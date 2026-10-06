@@ -128,9 +128,22 @@ export function PhysicalModularPanel({
         const orientation = slotOrientation(mapped.bbox);
         const role = view?.role ?? mapped.role;
         const fit = view ? (slotFit?.(view.slotId) ?? null) : null;
+        /**
+         * Fase B: a lista de compatibilidades saiu do corpo do slot (que ficava
+         * com cara de debug) e vive no tooltip — e continua no inspector. Nada
+         * de informação funcional é perdida.
+         */
+        const compatibility = view?.compatibleModules?.length
+          ? view.compatibleModules.join(' · ')
+          : null;
         const moduleTitle = occupied
           ? `${view?.label || `Slot ${mapped.ordinal}`} · ${view?.moduleName ?? 'placa instalada'}`
-          : `${view?.label || `Slot ${mapped.ordinal}`} · vazio`;
+          : [
+              `${view?.label || `Slot ${mapped.ordinal}`} · vazio`,
+              compatibility ? `compatível: ${compatibility}` : null,
+            ]
+              .filter(Boolean)
+              .join(' · ');
 
         return (
           <div
@@ -186,18 +199,9 @@ export function PhysicalModularPanel({
                 data-blank-role={role}
                 aria-hidden="true"
               >
-                <b>{slotRoleLabel(role)}</b>
+                <b>SLOT {mapped.ordinal}</b>
+                <i>{slotRoleLabel(role)}</i>
               </span>
-            ) : null}
-            {!occupied && isTechnical ? (
-              <span className="physical-modular-panel__slot-empty" aria-hidden="true">
-                Vazio
-              </span>
-            ) : null}
-            {!occupied && isTechnical && view?.compatibleModules?.length ? (
-              <small className="physical-modular-panel__slot-compat" aria-hidden="true">
-                compatível: {view.compatibleModules.join(' · ')}
-              </small>
             ) : null}
             {/* LAB/DEV: chaves declaradas pelo catálogo para o slot. */}
             {showModuleKeys ? (

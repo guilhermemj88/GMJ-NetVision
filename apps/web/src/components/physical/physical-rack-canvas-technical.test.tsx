@@ -489,9 +489,10 @@ describe('visão técnica no rack canvas', () => {
     // PON óptico: receptáculo com classe própria, nunca RJ45
     expect(technical.match(/class="[^"]*physical-port--pon/g)).toHaveLength(16);
     expect(technical).not.toContain('physical-port--rj45');
-    // acento de papel nos slots + slots vazios operacionais
+    // acento de papel nos slots + slot vazio discreto (Fase B: "SLOT n" + papel)
     expect(technical).toContain('role-service');
-    expect(technical).toContain('>Vazio<');
+    expect(technical).toContain('physical-modular-panel__blank');
+    expect(technical).toContain('>SLOT 0<');
   });
 
   it('S6730-H24X6C: 24×10GE + 6×QSFP28 no faceplate da biblioteca', () => {
@@ -614,8 +615,8 @@ describe('visão técnica no rack canvas', () => {
     expect(technical.match(/data-slot-key=/g)).toHaveLength(8);
     // papel SERVICE → acento azul
     expect(technical.match(/role-service/g)?.length ?? 0).toBe(8);
-    // slot vazio: estado operacional sem geometria inventada
-    expect(technical.match(/>Vazio</g)).toHaveLength(7);
+    // slot vazio: estado operacional sem geometria inventada (Fase B: "SLOT n" + papel)
+    expect(technical.match(/physical-modular-panel__blank/g)).toHaveLength(7);
     // placa sem mapa frontal: badge honesto e nenhuma porta inventada
     expect(technical).toContain('Mapa frontal não disponível');
     expect(technical).not.toContain('data-port-id=');
@@ -990,7 +991,7 @@ describe('slot lab (encaixe real e orientação)', () => {
     const html = renderRack([asset], { catalog: [entry], visualMode: 'TECHNICAL' });
 
     expect(html).toContain('physical-modular-panel__blank');
-    expect(html).toContain('>Vazio<');
+    expect(html).toContain('>SLOT 0<');
     expect(html).not.toContain('data-port-id=');
     expect(html.match(/data-slot-state="EMPTY"/g)).toHaveLength(6);
   });
