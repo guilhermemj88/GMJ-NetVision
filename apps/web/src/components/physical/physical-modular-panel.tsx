@@ -9,6 +9,7 @@ import {
 } from './modular-chassis-map';
 import { slotRoleLabel } from './physical-catalog';
 import { slotRoleAccent } from './physical-technical';
+import { ma5800TechnicalSize } from './ma5800-technical';
 
 /** Visão de um slot do chassi para renderização (nada é inventado aqui). */
 export interface ModularSlotView {
@@ -85,6 +86,7 @@ export function PhysicalModularPanel({
   onSelectSlot,
   renderModule,
 }: Props) {
+  const ma5800 = isTechnical && Boolean(ma5800TechnicalSize(map.catalogKey));
   const slotBoxOf = (bbox: { x: number; y: number; width: number; height: number }): FrontPanelBoxPx => ({
     left: bbox.x * panelSize.width,
     top: bbox.y * panelSize.height,
@@ -96,12 +98,22 @@ export function PhysicalModularPanel({
     <div
       className={`physical-modular-panel ${map.image ? 'has-image' : 'is-logical'} ${
         showSlots ? 'is-slots-visible' : ''
-      } ${isTechnical ? 'is-technical' : ''} ${showBbox ? 'is-bbox-visible' : ''}`}
+      } ${isTechnical ? 'is-technical' : ''} ${ma5800 ? 'is-ma5800' : ''} ${showBbox ? 'is-bbox-visible' : ''}`}
       data-chassis-panel={map.catalogKey}
       data-mapping-mode={map.mappingMode}
       data-chassis-image-status={map.imageStatus}
       data-slot-count={map.slots.length}
     >
+      {ma5800 ? <>
+        <div className="ma5800-chassis-header" aria-hidden="true">
+          <span className="ma5800-chassis-brand"><i />HUAWEI</span>
+          <strong>{map.model}</strong>
+          <span className="ma5800-chassis-leds"><i />PWR <i />RUN <i />ALM</span>
+          <small>SmartAX · {map.slots.length} SLOTS</small>
+        </div>
+        <span className="ma5800-chassis-rail is-top" aria-hidden="true" />
+        <span className="ma5800-chassis-rail is-bottom" aria-hidden="true" style={{ top: `${(Math.min(0.8, ...map.slots.filter(slot => slot.role === 'POWER').map(slot => slot.bbox.y)) - 0.02) * 100}%` }} />
+      </> : null}
       {map.image ? (
         <img
           className="physical-modular-panel__image"
@@ -184,7 +196,7 @@ export function PhysicalModularPanel({
             {/* Slot limpo por padrão; bbox/ordinal só no modo de inspeção. */}
             {showSlotLabels && !showSlots ? (
               <em className="physical-modular-panel__slot-label" aria-hidden="true">
-                {view?.label ?? `Slot ${mapped.ordinal}`}
+                {ma5800 ? `SLOT ${mapped.ordinal}` : view?.label ?? `Slot ${mapped.ordinal}`}
               </em>
             ) : null}
             {showSlots ? (
@@ -199,8 +211,8 @@ export function PhysicalModularPanel({
                 data-blank-role={role}
                 aria-hidden="true"
               >
-                <b>SLOT {mapped.ordinal}</b>
-                <i>{slotRoleLabel(role)}</i>
+                {!ma5800 || !showSlotLabels || showSlots ? <b>SLOT {mapped.ordinal}</b> : null}
+                {!ma5800 ? <i>{slotRoleLabel(role)}</i> : null}
               </span>
             ) : null}
             {/* LAB/DEV: chaves declaradas pelo catálogo para o slot. */}

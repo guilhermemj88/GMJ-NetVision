@@ -859,7 +859,7 @@ describe('slot lab (encaixe real e orientação)', () => {
     }
   });
 
-  it('placa instalada em slot vertical gira 90° e mantém as 16 portas legíveis', () => {
+  it('MA5800 detalhada desenha a placa vertical diretamente e mantém as 16 portas', () => {
     for (const catalogKey of [
       'huawei-ma5800-x2',
       'huawei-ma5800-x7',
@@ -870,10 +870,10 @@ describe('slot lab (encaixe real e orientação)', () => {
       const html = renderRack([asset], { catalog: [entry], visualMode: 'TECHNICAL' });
       const vertical = catalogKey === 'huawei-ma5800-x15' || catalogKey === 'huawei-ma5800-x17';
 
-      expect(html).toContain(`data-module-rotation="${vertical ? 90 : 0}"`);
+      expect(html).toContain('data-module-rotation="0"');
       expect(html.match(/data-port-id=/g)).toHaveLength(16);
-      expect(html.includes('is-vertical-module')).toBe(vertical);
-      expect(html.includes('rotate(90deg)')).toBe(vertical);
+      expect(html.includes('ma5800-board-faceplate')).toBe(vertical);
+      expect(html.includes('rotate(90deg)')).toBe(false);
       // porta desenhada nunca abaixo do mínimo clicável (7px)
       const widths = [...html.matchAll(/data-port-id="[^"]+"[^>]*style="[^"]*width:(\d+)px/g)].map(
         (match) => Number(match[1]),
@@ -883,7 +883,7 @@ describe('slot lab (encaixe real e orientação)', () => {
     }
   });
 
-  it('placa vertical: a âncora do cabo coincide com o centro do conector girado', () => {
+  it('placa vertical: a âncora do cabo coincide com o centro do conector técnico', () => {
     const { asset, entry } = installAll('huawei-ma5800-x15', [[1, 'huawei-gpfd-16']]);
     const port = asset.ports.find((candidate) => candidate.name === 'GPON-1')!;
     const other = physicalAsset({
@@ -939,9 +939,7 @@ describe('slot lab (encaixe real e orientação)', () => {
     const anchorX = Number(/cx="([\d.]+)"/.exec(dot)?.[1] ?? Number.NaN);
     const anchorY = Number(/cy="([\d.]+)"/.exec(dot)?.[1] ?? Number.NaN);
 
-    // desenho: mesma cadeia de caixas usada pelo canvas (artigo → painel → área →
-    // slot → contêiner girado → porta) — a conta do CSS rotate(90deg) é a mesma
-    // função usada pela âncora.
+    // The vertical technical layout and cable share modulePortAnchorPx.
     const articleStyle =
       new RegExp(`<article[^>]*data-asset-id="${SLOT_LAB_ASSET_ID}"[^>]*style="([^"]+)"`).exec(html)?.[1] ??
       '';
@@ -953,7 +951,7 @@ describe('slot lab (encaixe real e orientação)', () => {
       /<div class="physical-modular-panel__slot[^>]*data-slot-ordinal="1"[^>]*>/.exec(html)?.[0] ?? '';
     const slotStyle = /style="([^"]+)"/.exec(slotTag)?.[1] ?? '';
     const modulePanelTag =
-      /<div class="physical-modular-panel__module-panel is-vertical-module"[^>]*>/.exec(html)?.[0] ??
+      /<div class="physical-modular-panel__module-panel ma5800-board"[^>]*>/.exec(html)?.[0] ??
       '';
     const moduleStyle = /style="([^"]+)"/.exec(modulePanelTag)?.[1] ?? '';
     const buttonTag = new RegExp(`<button[^>]*data-port-id="${port.id}"[^>]*>`).exec(html)?.[0] ?? '';
@@ -967,14 +965,12 @@ describe('slot lab (encaixe real e orientação)', () => {
     const slotY = (pct(slotStyle, 'top') / 100) * areaHeight;
     const containerLeft = num(moduleStyle, 'left');
     const containerTop = num(moduleStyle, 'top');
-    // rotate(90deg) com origem 0 0: (u, v) → (origemX - v, origemY + u)
-    const visualX = originX + slotX + containerLeft - (num(buttonStyle, 'top') + num(buttonStyle, 'height') / 2);
+    const visualX = originX + slotX + containerLeft + num(buttonStyle, 'left') + num(buttonStyle, 'width') / 2;
     const visualY =
-      originY + slotY + containerTop + (num(buttonStyle, 'left') + num(buttonStyle, 'width') / 2);
+      originY + slotY + containerTop + num(buttonStyle, 'top') + num(buttonStyle, 'height') / 2;
 
-    // 2px de tolerância: o desenho arredonda width/height e nunca desce de 7px
-    expect(Math.abs(anchorX - visualX)).toBeLessThanOrEqual(2);
-    expect(Math.abs(anchorY - visualY)).toBeLessThanOrEqual(2);
+    expect(anchorX).toBeCloseTo(visualX, 6);
+    expect(anchorY).toBeCloseTo(visualY, 6);
     // e o cabo começa exatamente nessa âncora
     const cable = /<path[^>]*d="M ([\d.]+) ([\d.]+)[^>]*class="physical-cable /.exec(html);
     expect(cable).not.toBeNull();
@@ -1164,14 +1160,14 @@ describe('chrome técnico do chassi e da placa', () => {
     expect(real).not.toContain('physical-module-shell');
   });
 
-  it('placa vertical usa a moldura vertical e o código no eixo do slot', () => {
+  it('placa MA5800 usa faceplate próprio e part number legível sem girar textos', () => {
     const vertical = installAll('huawei-ma5800-x15', [[1, 'huawei-gpfd-16']]);
     const html = renderRack([vertical.asset], {
       catalog: [vertical.entry],
       visualMode: 'TECHNICAL',
     });
 
-    expect(html).toContain('physical-module-shell is-vertical');
+    expect(html).toContain('ma5800-board-faceplate');
     expect(html).toContain('data-module-code="H802GPFD"');
     expect(html.match(/data-port-id=/g)).toHaveLength(16);
   });

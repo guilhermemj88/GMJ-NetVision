@@ -9701,6 +9701,93 @@ label > small {
 .physical-modular-panel__module-panel .physical-port {
   pointer-events: auto;
 }
+/* MA5800 detailed technical presentation. REAL and other chassis keep their geometry. */
+.physical-faceplate.is-ma5800 { border: 0; outline: 1px solid #334b64; }
+.ma5800-cable-overlay { position: absolute; inset: 0; z-index: 9; pointer-events: none; overflow: visible; }
+.ma5800-cable-trace { fill: none; stroke: #6b899e; stroke-width: 1; opacity: 0.3; pointer-events: none; }
+.ma5800-cable-trace.is-active { stroke: #9dcfd8; stroke-width: 1.5; opacity: 0.9; }
+.physical-modular-panel.is-ma5800 {
+  padding: 0;
+  border: 0;
+  outline: 1px solid #3b526a;
+  background: linear-gradient(90deg, #1d2b3d 0 12px, transparent 12px calc(100% - 12px), #1d2b3d calc(100% - 12px)), #0c1828;
+  box-shadow: inset 0 0 0 3px #132337, inset 0 12px 20px #07111e;
+}
+.ma5800-chassis-header {
+  position: absolute;
+  top: 24px;
+  left: 30px;
+  right: 30px;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  color: #dbe9f7;
+  font: 600 16px var(--font-mono);
+}
+.ma5800-chassis-brand { display: flex; align-items: center; gap: 8px; font: 750 16px var(--font-sans); }
+.ma5800-chassis-brand > i { width: 11px; height: 11px; border-radius: 50%; background: #e52d4a; }
+.ma5800-chassis-header > small { margin-left: auto; font: 10px var(--font-mono); color: #7e97af; }
+.ma5800-chassis-leds { display: flex; align-items: center; gap: 7px; font: 8px var(--font-mono); color: #8da7bf; }
+.ma5800-chassis-leds > i { width: 5px; height: 5px; border-radius: 50%; background: #254338; border: 1px solid #4e7465; }
+.ma5800-chassis-leds > i:last-of-type { background: #203046; border-color: #426078; }
+.ma5800-chassis-rail { position: absolute; left: 25px; right: 25px; height: 13px; border-block: 1px solid #40516a; background: repeating-linear-gradient(90deg,#24374c 0 2px,#152337 2px 12px); }
+.ma5800-chassis-rail.is-top { top: 8%; }
+.ma5800-chassis-rail.is-bottom { top: 78%; }
+.physical-modular-panel.is-ma5800 .physical-modular-panel__slot {
+  border: 0;
+  border-radius: 2px;
+  outline: 1px solid #35465b;
+  background: #101e2e;
+  box-shadow: inset 2px 0 2px #050d16;
+}
+.physical-modular-panel.is-ma5800 .physical-modular-panel__slot.is-occupied { outline-color: color-mix(in srgb, var(--tech-role) 55%, #35465b); }
+.physical-modular-panel.is-ma5800 .physical-modular-panel__slot.is-selected { outline: 2px solid #c4b5fd; }
+.physical-modular-panel.is-ma5800 .physical-modular-panel__slot:hover { outline-color: #89a7c8; }
+.physical-modular-panel.is-ma5800 .physical-modular-panel__slot-label {
+  top: 4px; left: 0; right: 0; text-align: center; transform: none; writing-mode: horizontal-tb;
+  font: 600 9px var(--font-mono); letter-spacing: 0.04em; color: #99adc4;
+}
+.physical-modular-panel.is-ma5800 .physical-modular-panel__blank {
+  inset: 22px 3px 4px; border-color: #293a4e;
+  background: linear-gradient(90deg,#1c2b3d,#132133 18%,#132133 82%,#1c2b3d);
+}
+.physical-modular-panel.is-ma5800 .physical-modular-panel__blank::before { top: 12px; left: calc(50% - 2px); }
+.physical-modular-panel.is-ma5800 .physical-modular-panel__blank::after { top: auto; bottom: 12px; left: calc(50% - 2px); }
+.physical-modular-panel.is-ma5800 .physical-modular-panel__blank b { writing-mode: horizontal-tb; letter-spacing: 0; font-size: 9px; }
+.physical-modular-panel.is-ma5800 .physical-modular-panel__slot-keys { max-width: 100%; overflow-wrap: anywhere; }
+.physical-modular-panel.is-ma5800 .physical-modular-panel__slot.is-fit-ok::before,
+.physical-modular-panel.is-ma5800 .physical-modular-panel__slot.is-fit-bad::before { max-width: 95%; white-space: normal; overflow-wrap: anywhere; text-align: center; }
+.physical-modular-panel.is-ma5800 .physical-slot-reason { overflow-wrap: anywhere; }
+.ma5800-board {
+  --board-accent: #50bacf;
+  background: linear-gradient(90deg,#31445b,#24354b 10%,#1a2b40 85%,#304158);
+  border-radius: 2px;
+  outline: 1px solid #52667b;
+  box-shadow: inset 3px 0 var(--board-accent), 2px 2px 3px #030912;
+}
+.ma5800-board[data-board-variant='xgspon'] { --board-accent: #72a8ff; }
+.ma5800-board[data-board-variant='control'] { --board-accent: #b19ae8; }
+.ma5800-board[data-board-variant='uplink'] { --board-accent: #7c96b7; }
+.ma5800-board-faceplate { position: absolute; inset: 0; pointer-events: none; }
+.ma5800-board-screw { position: absolute; top: 6px; left: calc(50% - 3px); width: 6px; height: 6px; border-radius: 50%; border: 1px solid #73869a; background: linear-gradient(90deg,#25364a 40%,#8b9aaa 40% 60%,#25364a 60%); }
+.ma5800-board-identity { position: absolute; top: 23px; left: 4px; right: 3px; text-align: center; }
+.ma5800-board-identity > strong { display: block; font: 700 9px var(--font-mono); color: #e3edf7; white-space: nowrap; letter-spacing: -0.3px; }
+.ma5800-board-identity > small { display: block; margin-top: 5px; color: var(--board-accent); font: 650 8px var(--font-mono); }
+.ma5800-board-leds { display: flex; align-items: center; justify-content: center; gap: 3px; margin-top: 10px; color: #a2b4c7; font: 6px var(--font-mono); }
+.ma5800-board-leds > i { width: 4px; height: 4px; border-radius: 50%; background: #386b60; border: 1px solid #82b19f; }
+.ma5800-board-leds > i:last-of-type { background: #243143; border-color: #607187; }
+.ma5800-board-port-rail { position: absolute; top: 84px; bottom: 38px; left: 22px; right: 5px; border-inline: 1px solid #526075; background: #0b1828; }
+.ma5800-board[data-board-variant='control'] .ma5800-board-port-rail,
+.ma5800-board[data-board-variant='uplink'] .ma5800-board-port-rail { left: 7px; right: 7px; background: #15253a; border-color: #30445b; }
+.ma5800-board-port-label { position: absolute; text-align: center; color: #d4e0ec; font: 650 8px var(--font-mono); white-space: nowrap; }
+.ma5800-board-port-label.is-number { color: #b7cbdc; font-size: 10px; }
+.ma5800-board-ejector { position: absolute; bottom: 8px; left: 7px; right: 6px; height: 20px; border: 1px solid #78899a; border-bottom: 4px solid #0a1422; border-radius: 2px 2px 5px 5px; background: linear-gradient(#485a6c,#263749); box-shadow: 0 2px 2px #020812; }
+.ma5800-board-ejector > i { position: absolute; top: 4px; left: 8px; right: 8px; height: 5px; border: 1px solid #17283d; background: #08121e; }
+.physical-canvas.is-technical .ma5800-board .physical-port { border-radius: 2px; border: 1px solid #8a9fb0; padding: 2px; box-shadow: 0 1px 2px #01060c; background: #435469; }
+.physical-canvas.is-technical .ma5800-board[data-board-variant='gpon'] .physical-port span { background: #146953; border-color: #80b79b; }
+.physical-canvas.is-technical .ma5800-board[data-board-variant='xgspon'] .physical-port span { background: #234477; border-color: #6e9ed6; }
+.physical-canvas.is-technical .ma5800-board .physical-port.is-selected { outline: 2px solid #f4c768; outline-offset: 2px; box-shadow: 0 0 8px #f4c76870; }
+.physical-canvas.is-technical .ma5800-board .physical-port:hover { outline: 2px solid #d0e4f7; outline-offset: 1px; }
 .physical-state {
   padding: 1px 5px;
   border: 1px solid #3b4c56;

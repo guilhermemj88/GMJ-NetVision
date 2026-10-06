@@ -195,7 +195,7 @@ describe('PhysicalModularPanel', () => {
     expect(container.querySelector('[data-slot-ordinal="19"]')).not.toBeNull();
 
     const slot1 = container.querySelector('[data-slot-ordinal="1"]') as HTMLElement;
-    expect(slot1.querySelector('.physical-modular-panel__blank b')?.textContent).toBe('SLOT 1');
+    expect(slot1.querySelector('.physical-modular-panel__slot-label')?.textContent).toBe('SLOT 1');
     // compatibilidade saiu do corpo do slot e continua no tooltip
     expect(slot1.getAttribute('title')).toContain('compatível: H802GPFD');
     expect(slot1.textContent ?? '').not.toContain('compatível:');

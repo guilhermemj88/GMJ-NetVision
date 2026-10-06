@@ -1,0 +1,101 @@
+import type { ModularChassisMap, ModulePanelPlacement } from './modular-chassis-map';
+import type { FrontPanelBoxPx } from './front-panel-image-map';
+import type { PanelLayout } from './physical-panel-layout';
+
+/** Presentation only: never changes inventory U, slot ordinals or module compatibility. */
+export function ma5800TechnicalSize(key: string | null | undefined) {
+  if (key === 'huawei-ma5800-x15') return { width: 1440, height: 900 };
+  if (key === 'huawei-ma5800-x17') return { width: 1560, height: 900 };
+  return null;
+}
+
+/** Keep every declared slot and the existing power bay arrangement. */
+export function ma5800TechnicalMap(map: ModularChassisMap): ModularChassisMap {
+  if (!ma5800TechnicalSize(map.catalogKey)) return map;
+  const boards = map.slots.filter((slot) => slot.role !== 'POWER');
+  const step = 0.944 / Math.max(1, boards.length);
+  const powerTop = Math.min(
+    0.8,
+    ...map.slots.filter((slot) => slot.role === 'POWER').map((slot) => slot.bbox.y),
+  );
+  return {
+    ...map,
+    slots: map.slots.map((slot) => {
+      const index = boards.indexOf(slot);
+      return index < 0
+        ? slot
+        : {
+            ...slot,
+            bbox: {
+              x: 0.028 + index * step,
+              y: 0.105,
+              width: step - 0.004,
+              height: powerTop - 0.135,
+            },
+          };
+    }),
+  };
+}
+
+export const MA5800_BOARD_PROFILES = {
+  'huawei-gpfd-16': { code: 'H802GPFD', label: 'GPON', role: 'service', variant: 'gpon' },
+  'huawei-xgspon-16': { code: 'H901XGPB', label: 'XGS-PON', role: 'service', variant: 'xgspon' },
+  'huawei-h901mpsc': { code: 'H901MPSC', label: 'CONTROL', role: 'control', variant: 'control' },
+  'huawei-h902mpla': { code: 'H902MPLA', label: 'UPLINK', role: 'uplink', variant: 'uplink' },
+} as const;
+export type Ma5800BoardProfile = (typeof MA5800_BOARD_PROFILES)[keyof typeof MA5800_BOARD_PROFILES];
+
+export function ma5800BoardProfile(
+  key: string | null | undefined,
+  model?: string | null,
+): Ma5800BoardProfile | null {
+  return (
+    (key && Object.hasOwn(MA5800_BOARD_PROFILES, key)
+      ? MA5800_BOARD_PROFILES[key as keyof typeof MA5800_BOARD_PROFILES]
+      : null) ??
+    Object.values(MA5800_BOARD_PROFILES).find((profile) => profile.code === model) ??
+    null
+  );
+}
+
+/** One pixel layout for ports, hitboxes and modulePortAnchorPx; no rotated DOM. */
+export function ma5800BoardGeometry(
+  slot: FrontPanelBoxPx,
+  source: PanelLayout,
+  profile: Ma5800BoardProfile,
+) {
+  const width = Math.floor(slot.width - 6);
+  const height = Math.floor(slot.height - 26);
+  const offset = { left: 3, top: 22 };
+  const placement: ModulePanelPlacement = {
+    left: slot.left + offset.left,
+    top: slot.top + offset.top,
+    width,
+    height,
+    scale: 1,
+    scaleY: 1,
+    rotation: 0,
+    offset,
+    board: { width, height },
+  };
+  const pon = profile.variant === 'gpon' || profile.variant === 'xgspon';
+  const top = pon ? 90 : 110;
+  const pitch = (height - top - 44) / Math.max(1, source.connectors.length);
+  const layout: PanelLayout = {
+    ...source,
+    width,
+    gridHeight: height,
+    connectors: source.connectors.map((port, index) => {
+      const usb = port.portName === 'USB';
+      const portWidth = usb ? 22 : pon ? 26 : 30;
+      const portHeight = usb ? 12 : pon ? 18 : 22;
+      return {
+        ...port,
+        x: Math.round(pon ? width - portWidth - 7 : (width - portWidth) / 2),
+        y: Math.round(top + index * pitch),
+        shape: { ...port.shape, width: portWidth, height: portHeight },
+      };
+    }),
+  };
+  return { placement, layout };
+}

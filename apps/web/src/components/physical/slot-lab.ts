@@ -74,8 +74,8 @@ export const SLOT_LAB_MODULES: readonly SlotLabModuleSpec[] = [
   {
     key: 'huawei-xgspon-16',
     name: 'XGS-PON 16 portas',
-    model: 'H803XGS',
-    partNumber: 'H803XGS',
+    model: 'H901XGPB',
+    partNumber: 'H901XGPB',
     role: 'SERVICE',
     ports: pon('XGSPON', 16, 'SFP_PLUS'),
   },
