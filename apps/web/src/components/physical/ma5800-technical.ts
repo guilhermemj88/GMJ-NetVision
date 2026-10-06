@@ -2,11 +2,60 @@ import type { ModularChassisMap, ModulePanelPlacement } from './modular-chassis-
 import type { FrontPanelBoxPx } from './front-panel-image-map';
 import type { PanelLayout } from './physical-panel-layout';
 
+export const MA5800_X15_CATALOG_KEY = 'huawei-ma5800-x15';
+
 /** Presentation only: never changes inventory U, slot ordinals or module compatibility. */
 export function ma5800TechnicalSize(key: string | null | undefined) {
-  if (key === 'huawei-ma5800-x15') return { width: 1440, height: 900 };
+  // X15: a largura técnica oversized entra ANTES de slots/placas/portas/âncoras.
+  // X17 mantém exatamente o tamanho anterior (sem refinamento nesta fase).
+  if (key === MA5800_X15_CATALOG_KEY) return { width: 1380, height: 760 };
   if (key === 'huawei-ma5800-x17') return { width: 1560, height: 900 };
   return null;
+}
+
+/** `true` apenas para a MA5800-X15 — refinamentos desta fase são gate-keep nela. */
+export function isMa5800X15(key: string | null | undefined): boolean {
+  return key === MA5800_X15_CATALOG_KEY;
+}
+
+const MA5800_ROLE_SHORT_LABELS: Record<string, string> = {
+  UNIVERSAL: 'UNI',
+  SERVICE_OR_UPLINK: 'SRV',
+  SERVICE: 'SRV',
+  CONTROL: 'CTRL',
+  POWER: 'PWR',
+};
+
+/** Rótulo curto do papel do slot para o blank panel (visual; papel vem do mapa). */
+export function ma5800RoleShortLabel(role: string | null | undefined): string {
+  return (role && MA5800_ROLE_SHORT_LABELS[role]) || 'SLOT';
+}
+
+/**
+ * Identidade exibida na faceplate: SEMPRE o dado do NetVision primeiro —
+ * `module.model` → catálogo (`partNumber`/`model`/`name`) → e só por último o
+ * código do profile visual, que é fallback defensivo, nunca fonte primária.
+ */
+export function ma5800BoardIdentity(
+  sources: {
+    moduleModel?: string | null | undefined;
+    catalogPartNumber?: string | null | undefined;
+    catalogModel?: string | null | undefined;
+    catalogName?: string | null | undefined;
+  },
+  fallbackCode: string,
+): string {
+  const clean = (value: string | null | undefined): string | null => {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : null;
+  };
+  return (
+    clean(sources.moduleModel) ??
+    clean(sources.catalogPartNumber) ??
+    clean(sources.catalogModel) ??
+    clean(sources.catalogName) ??
+    fallbackCode
+  );
 }
 
 /** Keep every declared slot and the existing power bay arrangement. */

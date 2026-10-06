@@ -137,7 +137,7 @@ for (const [key, control, power] of [
         new Map([[asset.id, height.height]]),
         new Map([[asset.id, height]]),
       );
-      expect(geometry.assets.get(asset.id)!.height).toBe(900);
+      expect(geometry.assets.get(asset.id)!.height).toBe(height.height);
       expect(geometry.assets.get(other.id)!.height).toBe(30);
       expect(geometry.assets.get(asset.id)!.startU).toBe(asset.startU);
     });

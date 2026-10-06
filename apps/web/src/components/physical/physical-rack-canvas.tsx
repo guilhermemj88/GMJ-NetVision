@@ -21,7 +21,7 @@ import {
 } from './physical-panel-layout';
 import { PhysicalPortShape } from './physical-port-shape';
 import { Ma5800BoardFaceplate } from './ma5800-board-faceplate';
-import { ma5800TechnicalSize, ma5800TechnicalMap, ma5800BoardGeometry, ma5800BoardProfile, type Ma5800BoardProfile } from './ma5800-technical';
+import { ma5800TechnicalSize, ma5800TechnicalMap, ma5800BoardGeometry, ma5800BoardProfile, ma5800BoardIdentity, isMa5800X15, type Ma5800BoardProfile } from './ma5800-technical';
 import { friendlySlotLabel } from './physical-catalog';
 import {
   type FrontPanelBoxPx,
@@ -184,6 +184,10 @@ type AssetPanel =
  */
 interface ModuleGeometry {
   technicalBoard?: Ma5800BoardProfile;
+  /** Identidade exibida (dado do NetVision; profile.code só como fallback). */
+  technicalIdentity?: string;
+  /** Refinamentos desta fase: apenas X15 (`true`); X17 mantém o desenho anterior. */
+  technicalRefined?: boolean;
   module: PhysicalAsset['modules'][number];
   map: ModuleFrontPanelMap | null;
   layout: ReturnType<typeof buildModulePanelLayout> | null;
@@ -270,8 +274,13 @@ interface Props {
    * O LAB decide (dados do catálogo); o canvas só desenha o resultado.
    */
   slotFit?: ((slotId: string) => SlotFitView | null) | undefined;
-  /** LAB/DEV: clique no slot (bancada usa para encaixar o módulo armado). */
-  onSelectSlot?: ((slotId: string) => void) | undefined;
+  /**
+   * Clique no slot do chassi. Recebe também o asset para o workspace manter a
+   * seleção e o foco (slot → inspector) sem geometria paralela.
+   */
+  onSelectSlot?: ((slotId: string, assetId: string) => void) | undefined;
+  /** Slot com foco ativo (vindo do clique no chassi): destaca sem mudar dados. */
+  focusedSlotId?: string | null | undefined;
   /** LAB/DEV: mostra o botão de remover placa no slot ocupado. */
   onRemoveModule?: ((slotId: string) => void) | undefined;
   onSelectAsset: (id: string) => void;
@@ -317,6 +326,7 @@ export function PhysicalRackCanvas({
   slotFit,
   onSelectSlot,
   onRemoveModule,
+  focusedSlotId = null,
   onSelectAsset,
   onSelectPort,
   onSelectConnection,
@@ -649,8 +659,23 @@ export function PhysicalRackCanvas({
       ? ma5800BoardProfile(catalogModule?.key, module.model) : null;
     if (technicalBoard) {
       const { placement, layout: boardLayout } = ma5800BoardGeometry(slotBox, layout, technicalBoard);
+      // X17 e demais chassis ma5800 mantêm EXATAMENTE o desenho anterior; os
+      // refinamentos (identidade por dado, ACT, LEDs de porta) são só da X15.
+      const refined = isMa5800X15(asset.template?.catalogKey);
       return {
         module, map: null, layout: boardLayout, technicalBoard,
+        technicalRefined: refined,
+        technicalIdentity: refined
+          ? ma5800BoardIdentity(
+              {
+                moduleModel: module.model,
+                catalogPartNumber: catalogModule?.partNumber,
+                catalogModel: catalogModule?.model,
+                catalogName: catalogModule?.name,
+              },
+              technicalBoard.code,
+            )
+          : technicalBoard.code,
         scale: 1, scaleY: 1, box: placement, offset: placement.offset,
         rotation: 0, board: placement.board, slack: { x: 6, y: 26 },
       };
@@ -1755,10 +1780,11 @@ export function PhysicalRackCanvas({
           /** Chassi modular: caixa da imagem (ou do painel lógico) + slots. */
           const modularBox = panel.kind === 'modular' ? modularBoxOf(asset) : null;
           const selectedModuleSlotId =
-            selection?.kind === 'port'
+            focusedSlotId ??
+            (selection?.kind === 'port'
               ? (asset.modules.find((item) => item.ports.some((port) => port.id === selection.id))
                   ?.slotId ?? null)
-              : null;
+              : null);
 
           return (
             <article
@@ -1769,7 +1795,9 @@ export function PhysicalRackCanvas({
                 active ? 'is-selected' : ''
               } ${dimmed ? 'is-dimmed' : ''} ${asset.slots.length ? 'is-modular' : ''} ${
                 technical ? 'is-technical' : ''
-              } ${presentationSizes.has(asset.id) ? 'is-ma5800' : ''} ${faceplate ? 'is-fixed-faceplate' : ''} ${
+              } ${presentationSizes.has(asset.id) ? 'is-ma5800' : ''} ${
+                technical && isMa5800X15(asset.template?.catalogKey) ? 'is-ma5800-x15' : ''
+              } ${faceplate ? 'is-fixed-faceplate' : ''} ${
                 libraryFaceplate ? 'is-fixed-profile' : ''
               }`}
               style={{
@@ -1892,7 +1920,7 @@ export function PhysicalRackCanvas({
                       onRemoveModule={onRemoveModule}
                       selectedSlotId={selectedModuleSlotId}
                       onSelectSlot={(slotId) => {
-                        if (onSelectSlot) onSelectSlot(slotId);
+                        if (onSelectSlot) onSelectSlot(slotId, asset.id);
                         else onSelectAsset(asset.id);
                       }}
                       renderModule={(slot) => {
@@ -1967,10 +1995,17 @@ export function PhysicalRackCanvas({
                             className={moduleClass}
                             data-module-rotation={rotation}
                             data-board-variant={geometry.technicalBoard?.variant}
-                            data-module-code={geometry.technicalBoard?.code}
+                            data-module-code={geometry.technicalIdentity ?? geometry.technicalBoard?.code}
                             style={panelStyle}
                           >
-                            {geometry.technicalBoard ? <Ma5800BoardFaceplate profile={geometry.technicalBoard} layout={moduleLayout} /> : null}
+                            {geometry.technicalBoard ? (
+                              <Ma5800BoardFaceplate
+                                profile={geometry.technicalBoard}
+                                layout={moduleLayout}
+                                identity={geometry.technicalIdentity ?? geometry.technicalBoard.code}
+                                refined={Boolean(geometry.technicalRefined)}
+                              />
+                            ) : null}
                             {technical && !geometry.technicalBoard ? (
                               <div
                                 className={`physical-module-shell ${

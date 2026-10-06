@@ -128,6 +128,7 @@ function render(
     catalog?: PhysicalCatalogEntry[];
     assets?: PhysicalAsset[];
     path?: PhysicalPath | null;
+    focusedSlotId?: string | null;
   } = {},
 ): Rendered {
   const inventory = physicalInventory({
@@ -176,6 +177,7 @@ function render(
         createElement(PhysicalInspector, {
           inventory,
           selection,
+          focusedSlotId: extra.focusedSlotId ?? undefined,
           path: extra.path ?? null,
           catalog: extra.catalog ?? [],
           canEdit: true,
@@ -229,6 +231,27 @@ describe('PhysicalInspector', () => {
     expect(container.textContent).toContain('Placa GPON 8 portas · H802GPBD');
     expect(container.textContent).toContain('1 portas');
     expect(container.textContent).toContain('1 / 2 ocupados');
+  });
+
+  it('destaca e revela a row do slot focado pelo chassi', () => {
+    const focusedSlotId = assetWithSlots.slots[0]!.id;
+    const otherSlotId = assetWithSlots.slots[1]!.id;
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      rendered = render([], { kind: 'asset', id: 'asset-olt' }, assetWithSlots, {
+        focusedSlotId,
+      });
+      const focusedRow = rendered.container.querySelector(`[data-slot-id="${focusedSlotId}"]`)!;
+      expect(focusedRow).not.toBeNull();
+      expect(focusedRow.className).toContain('is-focused');
+      expect(scrollIntoView).toHaveBeenCalled();
+      const otherRow = rendered.container.querySelector(`[data-slot-id="${otherSlotId}"]`)!;
+      expect(otherRow.className).not.toContain('is-focused');
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
   });
 
   it('installs the module template accepted by the slot and never invents a board', () => {

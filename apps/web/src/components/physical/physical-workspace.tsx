@@ -115,6 +115,13 @@ export function PhysicalWorkspace() {
   const [siteId, setSiteId] = useState('');
   const [rackId, setRackId] = useState('');
   const [selection, setSelection] = useState<PhysicalSelection>(null);
+  // Foco do slot (clique no chassi): derivado só quando o asset selecionado é o
+  // dono do slot — vive fora do dado, então sobrevive ao refetch do inventário.
+  const [slotFocus, setSlotFocus] = useState<{ assetId: string; slotId: string } | null>(null);
+  const focusedSlotId =
+    slotFocus && selection?.kind === 'asset' && selection.id === slotFocus.assetId
+      ? slotFocus.slotId
+      : null;
   const [mode, setMode] = useState<PhysicalConnectionMode>('selected');
   /**
    * Sugestões LLDP: camada separada dos cabos.
@@ -558,6 +565,11 @@ export function PhysicalWorkspace() {
               catalog={catalogQuery.data ?? []}
               remotePortNaming={portNaming}
               onSelectAsset={(id) => setSelection({ kind: 'asset', id })}
+              onSelectSlot={(slotId, assetId) => {
+                setSelection({ kind: 'asset', id: assetId });
+                setSlotFocus({ assetId, slotId });
+              }}
+              focusedSlotId={focusedSlotId}
               onSelectPort={(id) => setSelection({ kind: 'port', id })}
               onSelectConnection={(id) => setSelection({ kind: 'connection', id })}
               onSelectLldp={(id) => setSelection({ kind: 'lldp', id })}
@@ -576,6 +588,7 @@ export function PhysicalWorkspace() {
         <PhysicalInspector
           inventory={inventory}
           selection={selection}
+          focusedSlotId={focusedSlotId}
           path={pathQuery.data ?? null}
           catalog={catalogQuery.data ?? []}
           canEdit={canEdit}

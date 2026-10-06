@@ -9,7 +9,7 @@ import {
 } from './modular-chassis-map';
 import { slotRoleLabel } from './physical-catalog';
 import { slotRoleAccent } from './physical-technical';
-import { ma5800TechnicalSize } from './ma5800-technical';
+import { isMa5800X15, ma5800RoleShortLabel, ma5800TechnicalSize } from './ma5800-technical';
 
 /** Visão de um slot do chassi para renderização (nada é inventado aqui). */
 export interface ModularSlotView {
@@ -87,6 +87,19 @@ export function PhysicalModularPanel({
   renderModule,
 }: Props) {
   const ma5800 = isTechnical && Boolean(ma5800TechnicalSize(map.catalogKey));
+  const x15 = isTechnical && isMa5800X15(map.catalogKey);
+  // Ventilação central da zona de energia: derivada dos bboxes reais dos slots
+  // de fonte do mapa (nenhuma posição nova é inventada).
+  const powerSlots = map.slots.filter((slot) => slot.role === 'POWER');
+  const ventRect = (() => {
+    if (!x15 || powerSlots.length < 2) return null;
+    const sorted = [...powerSlots].sort((left, right) => left.bbox.x - right.bbox.x);
+    const first = sorted[0]!;
+    const last = sorted[sorted.length - 1]!;
+    const x = first.bbox.x + first.bbox.width;
+    const width = last.bbox.x - x;
+    return width > 0.05 ? { x, y: first.bbox.y, width, height: first.bbox.height } : null;
+  })();
   const slotBoxOf = (bbox: { x: number; y: number; width: number; height: number }): FrontPanelBoxPx => ({
     left: bbox.x * panelSize.width,
     top: bbox.y * panelSize.height,
@@ -98,7 +111,7 @@ export function PhysicalModularPanel({
     <div
       className={`physical-modular-panel ${map.image ? 'has-image' : 'is-logical'} ${
         showSlots ? 'is-slots-visible' : ''
-      } ${isTechnical ? 'is-technical' : ''} ${ma5800 ? 'is-ma5800' : ''} ${showBbox ? 'is-bbox-visible' : ''}`}
+      } ${isTechnical ? 'is-technical' : ''} ${ma5800 ? 'is-ma5800' : ''} ${x15 ? 'is-ma5800-x15' : ''} ${showBbox ? 'is-bbox-visible' : ''}`}
       data-chassis-panel={map.catalogKey}
       data-mapping-mode={map.mappingMode}
       data-chassis-image-status={map.imageStatus}
@@ -113,6 +126,26 @@ export function PhysicalModularPanel({
         </div>
         <span className="ma5800-chassis-rail is-top" aria-hidden="true" />
         <span className="ma5800-chassis-rail is-bottom" aria-hidden="true" style={{ top: `${(Math.min(0.8, ...map.slots.filter(slot => slot.role === 'POWER').map(slot => slot.bbox.y)) - 0.02) * 100}%` }} />
+        {x15 ? <>
+          <span className="ma5800-chassis-ear is-left" aria-hidden="true" />
+          <span className="ma5800-chassis-ear is-right" aria-hidden="true" />
+          <span className="ma5800-chassis-screw is-tl" aria-hidden="true" />
+          <span className="ma5800-chassis-screw is-tr" aria-hidden="true" />
+          <span className="ma5800-chassis-screw is-bl" aria-hidden="true" />
+          <span className="ma5800-chassis-screw is-br" aria-hidden="true" />
+          {ventRect ? (
+            <span
+              className="ma5800-chassis-vent"
+              aria-hidden="true"
+              style={{
+                left: `${ventRect.x * 100}%`,
+                top: `${ventRect.y * 100}%`,
+                width: `${ventRect.width * 100}%`,
+                height: `${ventRect.height * 100}%`,
+              }}
+            />
+          ) : null}
+        </> : null}
       </> : null}
       {map.image ? (
         <img
@@ -213,6 +246,7 @@ export function PhysicalModularPanel({
               >
                 {!ma5800 || !showSlotLabels || showSlots ? <b>SLOT {mapped.ordinal}</b> : null}
                 {!ma5800 ? <i>{slotRoleLabel(role)}</i> : null}
+                {x15 ? <em className="ma5800-blank-role">{`VAZIO · ${ma5800RoleShortLabel(role)}`}</em> : null}
               </span>
             ) : null}
             {/* LAB/DEV: chaves declaradas pelo catálogo para o slot. */}

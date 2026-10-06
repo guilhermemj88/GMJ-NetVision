@@ -73,6 +73,8 @@ function Field({ label, value }: { label: string; value: React.ReactNode }) {
 interface Props {
   inventory: PhysicalInventory;
   selection: PhysicalSelection;
+  /** Slot com foco vindo do clique no chassi (destaca a row e rola até ela). */
+  focusedSlotId?: string | null | undefined;
   path: PhysicalPath | null;
   /** Catálogo atual (papéis dos slots para rótulos amigáveis). */
   catalog?: readonly PhysicalCatalogEntry[];
@@ -228,6 +230,7 @@ export function PhysicalInspector({
   onUpdateConnection,
   onDeleteConnection,
   onUpdatePort,
+  focusedSlotId = null,
   onInstallModule,
   onRemoveModule,
   onConfirmLldp,
@@ -237,6 +240,13 @@ export function PhysicalInspector({
   onDeleteAsset,
 }: Props) {
   const asset = selection?.kind === 'asset' ? locateAsset(inventory, selection.id) : null;
+  // Slot focado pelo chassi: destaca a row e rola até ela. Roda de novo após o
+  // refetch do inventário, mantendo a row visível depois de instalar/remover.
+  useEffect(() => {
+    if (!focusedSlotId) return;
+    const row = document.getElementById(`physical-slot-${focusedSlotId}`);
+    row?.scrollIntoView?.({ block: 'nearest' });
+  }, [focusedSlotId, inventory]);
   const locatedPort = selection?.kind === 'port' ? locatePort(inventory, selection.id) : null;
   const connection =
     selection?.kind === 'connection'
@@ -527,7 +537,14 @@ export function PhysicalInspector({
                   slot.label,
                 );
                 return (
-                  <div key={slot.id} className={`physical-slot-row ${slot.module ? 'is-occupied' : ''}`}>
+                  <div
+                    key={slot.id}
+                    id={`physical-slot-${slot.id}`}
+                    data-slot-id={slot.id}
+                    className={`physical-slot-row ${slot.module ? 'is-occupied' : ''} ${
+                      focusedSlotId === slot.id ? 'is-focused' : ''
+                    }`}
+                  >
                     <header>
                       <strong>{slotTitle}</strong>
                       <small>
