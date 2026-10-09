@@ -597,6 +597,10 @@ describe('physical DCIM catalog, modules and LLDP (catálogo YAML real)', () => 
             'huawei-gpfd-16',
             'huawei-h901mpsc',
             'huawei-h902mpla',
+            'huawei-h903pila',
+            'huawei-h906cghf',
+            'huawei-h907cghf',
+            'huawei-h907mplb',
             'huawei-pac600s12-cb',
             'huawei-xgspon-16',
           ].sort(),
@@ -604,16 +608,71 @@ describe('physical DCIM catalog, modules and LLDP (catálogo YAML real)', () => 
         const byIndex = new Map(asset.template.slots.map((slot) => [slot.index, slot]));
         const serviceSlot = byIndex.get(1);
         expect(serviceSlot).toBeDefined();
+        // aditivo: o legado permanece e as placas reais entram ao lado
         expect(serviceSlot!.moduleKeys).toContain('huawei-gpfd-16');
         expect(serviceSlot!.moduleKeys).toContain('huawei-xgspon-16');
+        expect(serviceSlot!.moduleKeys).toContain('huawei-h902mpla');
+        expect(serviceSlot!.moduleKeys).toContain('huawei-h907cghf');
+        expect(serviceSlot!.moduleKeys).toContain('huawei-h906cghf');
 
         const controlSlot = byIndex.get(8);
         expect(controlSlot).toBeDefined();
         expect(controlSlot!.moduleKeys).toContain('huawei-h901mpsc');
+        expect(controlSlot!.moduleKeys).toContain('huawei-h907mplb');
+
+        const universalSlot = byIndex.get(0);
+        expect(universalSlot?.moduleKeys).toEqual(['huawei-h902mpla']);
 
         const powerSlot = byIndex.get(18);
         expect(powerSlot).toBeDefined();
         expect(powerSlot!.moduleKeys).toContain('huawei-pac600s12-cb');
+        expect(powerSlot!.moduleKeys).toContain('huawei-h903pila');
+      })();
+    });
+
+    it('instala as placas reais da MA5800-X15 sem remover as antigas (aditivo)', () => {
+      return (async () => {
+        const asset = await oltAsset('huawei-ma5800-x15');
+        const moduleOf = (key: string) =>
+          asset.template.modules.find((module) => module.catalogKey === key)!;
+        const install = (slotIndex: number, key: string) => {
+          const slot = asset.slots.find((candidate) => candidate.index === slotIndex)!;
+          const module = moduleOf(key);
+          return app.inject({
+            method: 'POST',
+            url: `/api/physical/assets/${asset.id}/modules`,
+            payload: { slotId: slot.id, moduleTemplateId: module.id, name: module.name },
+          });
+        };
+
+        const cghf = await install(1, 'huawei-h907cghf');
+        expect(cghf.statusCode).toBe(201);
+        const cghfPorts = cghf.json().ports as Array<{ name: string }>;
+        expect(cghfPorts).toHaveLength(16);
+        expect(cghfPorts[0]!.name).toBe('PON-1');
+        expect(cghfPorts[15]!.name).toBe('PON-16');
+
+        const h906 = await install(2, 'huawei-h906cghf');
+        expect(h906.statusCode).toBe(201);
+        expect(h906.json().ports as unknown[]).toHaveLength(16);
+
+        const mplb = await install(8, 'huawei-h907mplb');
+        expect(mplb.statusCode).toBe(201);
+        expect(mplb.json().ports as unknown[]).toHaveLength(0);
+
+        const pila = await install(18, 'huawei-h903pila');
+        expect(pila.statusCode).toBe(201);
+        expect(pila.json().ports as unknown[]).toHaveLength(0);
+
+        // aditivo: o legado continua instalavel em outro slot de servico
+        const gpfd = await install(3, 'huawei-gpfd-16');
+        expect(gpfd.statusCode).toBe(201);
+        expect(gpfd.json().ports as unknown[]).toHaveLength(16);
+
+        // incompativel continua 409 (fonte num slot de servico)
+        const refused = await install(4, 'huawei-pac600s12-cb');
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json().message).toContain('não aceita o módulo');
       })();
     });
 

@@ -2,10 +2,12 @@ import type { TechnicalLed, TechnicalLedTone } from './physical-technical';
 import {
   type FixedFaceplateLayoutSpec,
   type FixedFaceplateZone,
+  FIXED_FACEPLATE_MAX_VISUAL_UNITS,
+  FIXED_FACEPLATE_MIN_ASPECT,
   FIXED_FACEPLATE_PADDING,
   FIXED_INTERFACE_LINE_PX,
-  TECHNICAL_FIXED_MAX_HEIGHT,
   buildFixedFaceplateLayout,
+  fixedFaceplateCeiling,
   fixedFaceplateDisplayHeight,
   fixedFaceplateRegions,
 } from './fixed-faceplate/fixed-faceplate-layout';
@@ -24,10 +26,12 @@ import {
  */
 
 export {
+  FIXED_FACEPLATE_MAX_VISUAL_UNITS,
+  FIXED_FACEPLATE_MIN_ASPECT,
   FIXED_FACEPLATE_PADDING,
   FIXED_INTERFACE_LINE_PX,
-  TECHNICAL_FIXED_MAX_HEIGHT,
   buildFixedFaceplateLayout,
+  fixedFaceplateCeiling,
   fixedFaceplateRegions,
 };
 export type {
@@ -124,7 +128,7 @@ export function fixedFaceplateLeds(spec: FixedFaceplateSpec): TechnicalLed[] {
 
 /**
  * Altura visual de um equipamento fixo com faceplate desta camada: proporção do
- * chassi declarado, com teto próprio (`TECHNICAL_FIXED_MAX_HEIGHT`). A ocupação
+ * chassi declarado, com teto arquitetural (`fixedFaceplateCeiling`). A ocupação
  * no rack (`heightU`) continua exatamente a mesma.
  */
 export function technicalFixedFaceplateHeight(input: {
@@ -137,7 +141,7 @@ export function technicalFixedFaceplateHeight(input: {
   chromePx: number;
   /** linha extra pedida pelo conteúdo (ex.: faixa de interfaces CLI do grupo) */
   extraHeightPx?: number | undefined;
-  /** teto do desenho (default: `TECHNICAL_FIXED_MAX_HEIGHT`) */
+  /** limite absoluto do desenho (px), quando o chamador precisar */
   maxHeightPx?: number | undefined;
 }): number {
   return fixedFaceplateDisplayHeight({

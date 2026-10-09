@@ -15,6 +15,7 @@ import type {
 import { describe, expect, it } from 'vitest';
 import { PhysicalRackCanvas } from './physical-rack-canvas';
 import { modularChassisMap } from './modular-chassis-map';
+import { RACK_GEOMETRY } from './physical-rack-geometry';
 import type { PhysicalSelection, PhysicalVisualMode } from './physical-types';
 import {
   catalogEntry,
@@ -2147,5 +2148,75 @@ describe('biblioteca visual: verdade técnica preservada no rack', () => {
     expect(html).toContain('is-modular');
     expect(html).not.toContain('fixed-equipment-faceplate');
     expect(html).not.toContain('fixed-faceplate__group');
+  });
+});
+
+/**
+ * Largura útil do rack: a apresentação oversized da X15 estica o rack inteiro e
+ * todo equipamento sem apresentação própria passa a desenhar nessa largura.
+ * Antes, o chassi de 1U ficava preso na largura base (860px) e aparecia como
+ * miniatura à esquerda num rack de 1380px.
+ */
+describe('largura útil do rack com a X15 oversized', () => {
+  const articleStyle = (html: string, assetId: string) =>
+    new RegExp(`<article[^>]*data-asset-id="${assetId}"[^>]*style="([^"]+)"`).exec(html)?.[1] ?? '';
+  const chunkFor = (html: string, assetId: string) => {
+    const start = html.indexOf(`data-asset-id="${assetId}"`);
+    if (start < 0) return '';
+    const end = html.indexOf('</article>', start);
+    return html.slice(start, end < 0 ? html.length : end);
+  };
+  const panelStyleOf = (chunk: string) =>
+    /<div class="physical-faceplate__panel"[^>]*style="([^"]+)"/.exec(chunk)?.[1] ?? '';
+  const px = (style: string, property: string) =>
+    Number(new RegExp(`${property}:\\s*([\\d.]+)px`).exec(style)?.[1] ?? Number.NaN);
+
+  const portSpan = (source: string, assetId: string) => {
+    const boxes = [...chunkFor(source, assetId).matchAll(/data-port-id="[^"]+"[^>]*style="([^"]+)"/g)].map(
+      (match) => match[1] ?? '',
+    );
+    const edges = boxes.flatMap((style) => [px(style, 'left'), px(style, 'left') + px(style, 'width')]);
+    return { count: boxes.length, min: Math.min(...edges), max: Math.max(...edges) };
+  };
+
+  it('o 1U desenha na largura útil (painel, hitbox e âncora na mesma caixa)', () => {
+    const olt = buildSlotLabAsset('huawei-ma5800-x15', {});
+    const oltEntry = buildSlotLabCatalog('huawei-ma5800-x15', {});
+    const { asset: sw, entry: swEntry } = buildFixedDevice(S6730);
+    const html = renderRack([olt, sw], {
+      catalog: [oltEntry, swEntry],
+      visualMode: 'TECHNICAL',
+    });
+
+    const oltChunk = chunkFor(html, SLOT_LAB_ASSET_ID);
+    const swChunk = chunkFor(html, sw.id);
+    expect(oltChunk).not.toBe('');
+    expect(swChunk).not.toBe('');
+    const oltPanel = panelStyleOf(oltChunk);
+    const swArticle = articleStyle(html, sw.id);
+    const swPanel = panelStyleOf(swChunk);
+
+    // a X15 continua oversized: 1380 no artigo e a largura útil no painel
+    expect(px(articleStyle(html, SLOT_LAB_ASSET_ID), 'width')).toBe(1380);
+    expect(px(oltPanel, 'width')).toBe(1380 - RACK_GEOMETRY.frameInset * 2);
+    expect(px(oltPanel, 'left')).toBe(RACK_GEOMETRY.frameInset);
+
+    // o 1U usa a MESMA largura útil (era 860/828, preso na largura base)
+    expect(px(swArticle, 'width')).toBe(1380);
+    expect(px(swPanel, 'width')).toBe(1380 - RACK_GEOMETRY.frameInset * 2);
+    expect(px(swPanel, 'left')).toBe(RACK_GEOMETRY.frameInset);
+    // painel desenhado e caixa de clique/âncora saem da mesma conta
+    expect(px(swPanel, 'width')).toBe(px(swArticle, 'width') - RACK_GEOMETRY.frameInset * 2);
+
+    // o mesmo 1U sozinho num rack base: caixa menor e desenho menor
+    const narrow = renderRack([sw], { catalog: [swEntry], visualMode: 'TECHNICAL' });
+    expect(px(articleStyle(narrow, sw.id), 'width')).toBe(RACK_GEOMETRY.rackWidth);
+    const wideSpan = portSpan(html, sw.id);
+    const narrowSpan = portSpan(narrow, sw.id);
+    expect(wideSpan.count).toBe(narrowSpan.count);
+    expect(wideSpan.max - wideSpan.min).toBeGreaterThan(narrowSpan.max - narrowSpan.min);
+
+    // e a altura nunca passa do teto arquitetural (7 unidades visuais)
+    expect(px(swArticle, 'height')).toBeLessThanOrEqual(RACK_GEOMETRY.baseUnitHeight * 7);
   });
 });

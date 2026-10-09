@@ -25,6 +25,18 @@ export const RACK_GEOMETRY = {
   maxAssetHeight: 560,
 } as const;
 
+/**
+ * Largura útil do rack: a base do desenho, esticada apenas pela maior
+ * **apresentação** declarada (a X15 técnica é oversized de propósito). Todo
+ * equipamento sem apresentação própria desenha dentro desta largura.
+ */
+export function maxRackWidth(widths: readonly number[]): number {
+  return Math.max(
+    RACK_GEOMETRY.rackWidth,
+    ...widths.filter((width) => Number.isFinite(width)),
+  );
+}
+
 export interface UnitGeometry {
   unit: number;
   top: number;
@@ -135,8 +147,9 @@ export function buildRackGeometry(
     });
   }
 
-  const rackWidth = Math.max(RACK_GEOMETRY.rackWidth, ...rack.assets.map(asset =>
-    presentationSizes.get(asset.id)?.width ?? RACK_GEOMETRY.rackWidth));
+  const rackWidth = maxRackWidth(
+    rack.assets.map((asset) => presentationSizes.get(asset.id)?.width ?? 0),
+  );
   return {
     height: top + RACK_GEOMETRY.bottomPadding,
     width: RACK_GEOMETRY.rackLeft + rackWidth + RACK_GEOMETRY.laneWidth + 24,

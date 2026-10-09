@@ -113,11 +113,14 @@ for (const [key, control, power] of [
       expect(doc.querySelectorAll('[data-slot-role="POWER"] .physical-port')).toHaveLength(0);
       expect(doc.querySelectorAll('.physical-panel-caption')).toHaveLength(0);
       expect(doc.querySelectorAll('img')).toHaveLength(0);
+      // o chassi oversized estica o rack e o vizinho de 1U desenha na MESMA
+      // largura útil (antes ficava preso na largura base, como miniatura)
+      const rackWidth = `${ma5800TechnicalSize(key)!.width}px`;
       expect((doc.querySelector('[data-asset-id="other"]') as HTMLElement).style.width).toBe(
-        '860px',
+        rackWidth,
       );
       expect((doc.querySelector(`[data-asset-id="${asset.id}"]`) as HTMLElement).style.width).toBe(
-        `${ma5800TechnicalSize(key)!.width}px`,
+        rackWidth,
       );
       expect(doc.textContent).toContain('11U');
       expect(doc.textContent).toContain('H901XGPB');
@@ -143,3 +146,52 @@ for (const [key, control, power] of [
     });
   });
 }
+
+describe('MA5800 · perfil derivado do dado (sem hardcode de part number)', () => {
+  it('deriva controle/energia pelo papel do slot e PON pela contagem de portas', () => {
+    expect(
+      ma5800BoardProfile(null, 'H907MPLB', { slotRole: 'CONTROL', portCount: 0 }),
+    ).toMatchObject({ code: 'H907MPLB', label: 'CONTROL', role: 'control', variant: 'control' });
+    expect(
+      ma5800BoardProfile(null, 'H903PILA', { slotRole: 'POWER', portCount: 0 }),
+    ).toMatchObject({ label: 'POWER', role: 'power', variant: 'power' });
+    for (const model of ['H907CGHF', 'H906CGHF']) {
+      expect(
+        ma5800BoardProfile(null, model, { slotRole: 'SERVICE_OR_UPLINK', portCount: 16 }),
+      ).toMatchObject({ code: model, label: 'PON', role: 'service', variant: 'pon' });
+    }
+    expect(
+      ma5800BoardProfile(null, 'PLACA-4X', { slotRole: 'SERVICE_OR_UPLINK', portCount: 4 }),
+    ).toMatchObject({ label: 'BOARD', role: 'service', variant: 'generic' });
+    // sem contexto nada e inventado (comportamento anterior preservado)
+    expect(ma5800BoardProfile('desconhecido', 'DESCONHECIDO')).toBeNull();
+    // a tabela legada vence o contexto
+    expect(
+      ma5800BoardProfile('huawei-gpfd-16', 'H802GPFD', { slotRole: 'CONTROL', portCount: 0 })!
+        .variant,
+    ).toBe('gpon');
+  });
+
+  it('a geometria 1x16 da placa real usa o variant derivado (pon)', () => {
+    const state: SlotLabState = { 1: 'huawei-gpfd-16' };
+    const asset = buildSlotLabAsset('huawei-ma5800-x15', state);
+    const entry = buildSlotLabCatalog('huawei-ma5800-x15', state);
+    const module = asset.modules.find((item) => item.ports.length > 0)!;
+    const catalog = entry.modules.find((item) => item.key === module.moduleTemplateId)!;
+    const profile = ma5800BoardProfile(null, 'H907CGHF', {
+      slotRole: 'SERVICE_OR_UPLINK',
+      portCount: module.ports.length,
+    })!;
+    const source = buildModulePanelLayout({ module, catalogModule: catalog });
+    const { layout } = ma5800BoardGeometry(
+      { left: 15, top: 28, width: 66, height: 570 },
+      source,
+      profile,
+    );
+    expect(profile.variant).toBe('pon');
+    expect(layout.connectors).toHaveLength(16);
+    expect(new Set(layout.connectors.map((port) => port.x)).size).toBe(1);
+    expect(layout.connectors[0]!.shape.width).toBe(26);
+    expect(layout.connectors[0]!.shape.height).toBe(18);
+  });
+});

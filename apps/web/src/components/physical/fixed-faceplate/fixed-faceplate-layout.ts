@@ -88,8 +88,19 @@ export interface FixedFaceplateLayoutSpec {
   readonly blockGap?: number;
 }
 
-/** Teto da altura visual de um equipamento **fixo** no desenho técnico (px). */
-export const TECHNICAL_FIXED_MAX_HEIGHT = 140;
+/**
+ * Teto da altura visual de um equipamento **fixo**:
+ *
+ * - o desenho nunca fica mais alto que `largura útil / MIN_ASPECT` (evita um
+ *   painel vertical);
+ * - e nunca ocupa mais que `MAX_VISUAL_UNITS` vezes a própria altura física
+ *   (um switch 1U não vira um bloco de rack).
+ *
+ * A altura efetiva continua ditada pela **proporção do frontal** — isto é só o
+ * limite superior. `startU`/`heightU` persistidos nunca mudam.
+ */
+export const FIXED_FACEPLATE_MIN_ASPECT = 6;
+export const FIXED_FACEPLATE_MAX_VISUAL_UNITS = 7;
 
 /** Colunas por bloco de jaulas na biblioteca visual. */
 export const FIXED_COLUMN_BLOCK = 8;
@@ -505,10 +516,32 @@ export function buildFixedFaceplateLayout(
 }
 
 /**
+ * Teto arquitetural da altura visual de um equipamento fixo (px): o menor entre
+ * o limite absoluto do chamador, a proporção mínima do frontal desenhado
+ * (`FIXED_FACEPLATE_MIN_ASPECT`) e o múltiplo máximo da altura física
+ * (`FIXED_FACEPLATE_MAX_VISUAL_UNITS`). Um switch 1U pode ficar alto o
+ * suficiente para preencher um rack largo — nunca virar um painel de 7U.
+ */
+export function fixedFaceplateCeiling(input: {
+  panelWidthPx: number;
+  heightU: number;
+  baseUnitHeight: number;
+  chromePx: number;
+  /** limite absoluto declarado pelo chamador (px), quando existir */
+  maxHeightPx?: number | undefined;
+}): number {
+  const aspect =
+    input.chromePx + Math.round(Math.max(0, input.panelWidthPx) / FIXED_FACEPLATE_MIN_ASPECT);
+  const units =
+    Math.max(1, input.heightU) * input.baseUnitHeight * FIXED_FACEPLATE_MAX_VISUAL_UNITS;
+  return Math.min(input.maxHeightPx ?? Number.POSITIVE_INFINITY, aspect, units);
+}
+
+/**
  * Altura visual de um equipamento fixo com faceplate: a **proporção do frontal
- * real** (chassi + chrome) manda, com teto próprio (`TECHNICAL_FIXED_MAX_HEIGHT`)
- * para um switch 1U nunca virar um painel de 4–5U. A ocupação no rack
- * (`heightU`) continua exatamente a mesma — isto é só o desenho.
+ * real** (chassi + chrome) manda, com teto arquitetural
+ * (`fixedFaceplateCeiling`). A ocupação no rack (`heightU`) continua exatamente
+ * a mesma — isto é só o desenho.
  */
 export function fixedFaceplateDisplayHeight(input: {
   /** altura do chassi desenhado (unidades de grade) */
@@ -523,7 +556,7 @@ export function fixedFaceplateDisplayHeight(input: {
   chromePx: number;
   /** linha extra pedida pelo conteúdo (ex.: faixa de interfaces CLI do grupo) */
   extraHeightPx?: number | undefined;
-  /** teto do desenho (default: `TECHNICAL_FIXED_MAX_HEIGHT`) */
+  /** limite absoluto do desenho (px), quando o chamador precisar */
   maxHeightPx?: number | undefined;
 }): number {
   const physical = Math.max(1, input.heightU) * input.baseUnitHeight;
@@ -533,8 +566,7 @@ export function fixedFaceplateDisplayHeight(input: {
     FIXED_FACEPLATE_PADDING +
     Math.max(0, input.extraHeightPx ?? 0);
   const desired = input.chromePx + drawing;
-  const ceiling = input.maxHeightPx ?? TECHNICAL_FIXED_MAX_HEIGHT;
-  return Math.max(physical, Math.min(ceiling, desired));
+  return Math.max(physical, Math.min(fixedFaceplateCeiling(input), desired));
 }
 
 /** Propriedades de layout legadas (compatível com a primeira passada). */

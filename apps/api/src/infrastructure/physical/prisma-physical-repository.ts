@@ -226,6 +226,32 @@ function mapModule(module: {
   };
 }
 
+/**
+ * Nome persistido da porta de uma placa instalada.
+ *
+ * Duas placas iguais no mesmo asset repetem o rotulo do painel (`PON-1`..`16`)
+ * e `PhysicalPort` tem `@@unique([assetId, side, name])`: quando o nome colide,
+ * o persistido ganha o ordinal do slot (`4/PON-1`) e `label` continua o rotulo
+ * fisico. O ordinal do conector fica no FIM para o faceplate (que numera a porta
+ * pelos ultimos digitos do nome) continuar mostrando 1..16.
+ */
+export function uniqueModulePortName(
+  name: string,
+  usedNames: ReadonlySet<string>,
+  slotIndex: number,
+): string {
+  if (!usedNames.has(name)) return name;
+  let candidate = `${slotIndex}/${name}`;
+  let attempt = 2;
+  while (usedNames.has(candidate)) {
+    // O contador vai ANTES do rotulo para o ordinal do conector continuar no
+    // fim do nome (`lastOrdinal` -> 1 em `4/PON-1` e `4#2/PON-1`).
+    candidate = `${slotIndex}#${attempt}/${name}`;
+    attempt += 1;
+  }
+  return candidate;
+}
+
 function mapSlot(slot: {
   id: string;
   assetId: string;
@@ -1075,6 +1101,14 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
       _max: { sortOrder: true },
     });
     let order = lastOrder._max.sortOrder ?? 0;
+    const existingPortNames = new Set(
+      (
+        await this.prisma.physicalPort.findMany({
+          where: { assetId, side: 'DEVICE' },
+          select: { name: true },
+        })
+      ).map((port) => port.name),
+    );
     const module = await this.prisma.physicalModule.create({
       data: {
         assetId,
@@ -1086,9 +1120,11 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
         ports: {
           create: (moduleTemplate?.ports ?? []).map((port) => {
             order += 1;
+            const name = uniqueModulePortName(port.name, existingPortNames, slot.index);
+            existingPortNames.add(name);
             return {
               assetId,
-              name: port.name,
+              name,
               label: port.label,
               sortOrder: order,
               side: 'DEVICE' as const,

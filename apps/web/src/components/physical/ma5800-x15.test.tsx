@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import type { PhysicalAsset, PhysicalCatalogEntry } from '@gmj/shared';
+import type { PhysicalAsset, PhysicalCatalogEntry, PhysicalCatalogModule } from '@gmj/shared';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -406,6 +406,200 @@ describe('MA5800-X15 · não-regressão dos demais chassis', () => {
       expect(ma5800TechnicalMap(map!)).toBe(map);
       expect(ma5800TechnicalSize(key)).toBeNull();
       expect(isMa5800X15(key)).toBe(false);
+    }
+  });
+});
+
+describe('MA5800-X15 · placas reais observadas via SNMP (aditivo)', () => {
+  const REAL = {
+    'huawei-h907cghf': {
+      model: 'H907CGHF',
+      label: 'H907CGHF (16 portas XG-PON/GPON combo)',
+      ports: 16,
+    },
+    'huawei-h906cghf': {
+      model: 'H906CGHF',
+      label: 'H906CGHF (16 portas XG-PON/GPON combo)',
+      ports: 16,
+    },
+    'huawei-h907mplb': { model: 'H907MPLB', label: 'H907MPLB (controle)', ports: 0 },
+    'huawei-h903pila': { model: 'H903PILA', label: 'H903PILA (fonte)', ports: 0 },
+  } as const;
+  type RealKey = keyof typeof REAL;
+
+  function catalogPorts(key: string, count: number) {
+    return Array.from({ length: count }, (_, index) => ({
+      name: `PON-${index + 1}`,
+      label: `PON-${index + 1}`,
+      order: index + 1,
+      side: 'DEVICE' as const,
+      type: 'OTHER' as const,
+      connector: 'OTHER',
+      portFunction: 'SERVICE',
+      speeds: [],
+      breakoutCapable: false,
+      groupKey: `${key}-pon`,
+      interfaceName: null,
+      notes: null,
+      visual: null,
+    }));
+  }
+
+  /** X15 real (fixture local, nada e gravado): CGHF no servico, MPLB no controle, PILA nas fontes. */
+  function realBoardsFixture() {
+    const state: SlotLabState = {
+      1: 'huawei-gpfd-16',
+      8: 'huawei-h901mpsc',
+      18: 'huawei-pac600s12-cb',
+      19: 'huawei-pac600s12-cb',
+    };
+    const asset = buildSlotLabAsset(X15, state);
+    const entry = buildSlotLabCatalog(X15, state);
+
+    for (const [key, spec] of Object.entries(REAL) as Array<[RealKey, (typeof REAL)[RealKey]]>) {
+      entry.modules.push({
+        key,
+        name: spec.label,
+        model: spec.model,
+        partNumber: spec.model,
+        description: '',
+        slotsRequired: 1,
+        vendorVerified: false,
+        ports: catalogPorts(key, spec.ports),
+      } as PhysicalCatalogModule);
+    }
+
+    const install = (
+      ordinal: number,
+      key: RealKey,
+      portName: (index: number) => string = (index) => `PON-${index + 1}`,
+    ) => {
+      const slot = asset.slots.find((item) => item.index === ordinal)!;
+      const spec = REAL[key];
+      const source = asset.modules.find((item) => item.ports.length)!;
+      const module = structuredClone(source);
+      module.id = `module-real-${ordinal}`;
+      module.slotId = slot.id;
+      module.slotIndex = ordinal;
+      module.moduleTemplateId = key;
+      module.name = spec.label;
+      module.model = spec.model;
+      module.ports = Array.from({ length: spec.ports }, (_, index) => {
+        const port = structuredClone(source.ports[index % source.ports.length]!);
+        port.id = `port-${ordinal}-${index + 1}`;
+        port.moduleId = module.id;
+        port.slotId = slot.id;
+        port.name = portName(index);
+        port.label = `PON-${index + 1}`;
+        port.order = index + 1;
+        // as portas novas nao apontam para o template da placa antiga
+        port.templatePortId = null;
+        return port;
+      });
+      const previous = asset.modules.findIndex((item) => item.id === slot.module?.id);
+      if (previous >= 0) asset.modules[previous] = module;
+      else asset.modules.push(module);
+      asset.ports = asset.ports.filter((port) => port.moduleId !== slot.module?.id);
+      asset.ports.push(...module.ports);
+      slot.module = module;
+      slot.ports = module.ports;
+    };
+
+    install(1, 'huawei-h907cghf');
+    install(8, 'huawei-h907mplb');
+    install(18, 'huawei-h903pila');
+    install(19, 'huawei-h903pila');
+    return { asset, entry, install };
+  }
+
+  it('CGHF desenha 16 portas 1x16 com identidade do dado e LEDs (sem hardcode)', () => {
+    const { asset, entry } = realBoardsFixture();
+    const html = renderRack([asset], [entry]);
+    const cghf = asset.modules.find((item) => item.moduleTemplateId === 'huawei-h907cghf')!;
+    expect(cghf.ports).toHaveLength(16);
+    expect([cghf.ports[0]!.name, cghf.ports[15]!.name]).toEqual(['PON-1', 'PON-16']);
+    expect(html).toContain('data-module-code="H907CGHF"');
+    expect(html).toContain('<strong>H907CGHF</strong>');
+    expect(html.match(/ma5800-board-port-label is-number/g)).toHaveLength(16);
+    expect(html.match(/ma5800-board-port-led/g)).toHaveLength(16);
+    expect(html).not.toContain('GPON-');
+  });
+
+  it('desenha as 16 portas do CGHF quando asset.modules nao traz ports (formato do inventario)', () => {
+    const { asset, entry } = realBoardsFixture();
+    // O inventario da API devolve asset.modules sem ports e slot.module com ports
+    // (no JSON sao objetos distintos, mesmo sendo a mesma linha do banco).
+    asset.modules = asset.modules.map((module) => ({ ...module, ports: [] }));
+    const html = renderRack([asset], [entry]);
+    expect(html.match(/ma5800-board-port-label is-number/g)).toHaveLength(16);
+    expect(html.match(/ma5800-board-port-led/g)).toHaveLength(16);
+    expect(html).toContain('data-module-code="H907CGHF"');
+    expect(html).not.toContain('data-board-variant="generic"');
+  });
+
+  it('segunda placa igual (nome persistido 4/PON-n) mantem a numeracao 1..16 no faceplate', () => {
+    const { asset, entry, install } = realBoardsFixture();
+    // Unicidade por asset: a segunda placa grava `4/PON-n` e o label fica PON-n.
+    install(4, 'huawei-h906cghf', (index) => `4/PON-${index + 1}`);
+    const html = renderRack([asset], [entry]);
+    const labels = Array.from(
+      html.matchAll(/ma5800-board-port-label is-number"[^>]*>([^<]+)</g),
+    ).map((match) => match[1]);
+    const expected = Array.from({ length: 16 }, (_value, index) => String(index + 1));
+    expect(labels).toHaveLength(32);
+    expect(labels.slice(0, 16)).toEqual(expected);
+    expect(labels.slice(16)).toEqual(expected);
+    expect(html).toContain('data-port-name="4/PON-1"');
+    expect(html).toContain('data-module-code="H906CGHF"');
+  });
+
+  it('MPLB (controle) e PILA (fontes) ficam sem porta de servico inventada', () => {
+    const { asset, entry } = realBoardsFixture();
+    const doc = document.createElement('div');
+    doc.innerHTML = renderRack([asset], [entry]);
+    for (const code of ['H907MPLB', 'H903PILA']) {
+      const board = doc.querySelector(`[data-module-code="${code}"]`);
+      expect(board).not.toBeNull();
+      expect(board!.querySelectorAll('.physical-port')).toHaveLength(0);
+    }
+    const mplb = asset.modules.find((item) => item.moduleTemplateId === 'huawei-h907mplb')!;
+    expect(mplb.ports).toHaveLength(0);
+    expect(asset.modules.filter((item) => item.moduleTemplateId === 'huawei-h903pila')).toHaveLength(2);
+    expect(
+      asset.slots.filter((slot) => slot.module?.moduleTemplateId === 'huawei-h903pila'),
+    ).toHaveLength(2);
+  });
+
+  it('ancoras 0/7/15 continuam coerentes para a placa real derivada do dado', () => {
+    const { asset, entry } = realBoardsFixture();
+    const cghf = asset.modules.find((item) => item.moduleTemplateId === 'huawei-h907cghf')!;
+    const catalog = entry.modules.find((item) => item.key === 'huawei-h907cghf')!;
+    const profile = ma5800BoardProfile(catalog.key, cghf.model, {
+      slotRole: 'SERVICE_OR_UPLINK',
+      portCount: cghf.ports.length,
+    })!;
+    expect(profile.variant).toBe('pon');
+    const source = buildModulePanelLayout({ module: cghf, catalogModule: catalog });
+    const map = ma5800TechnicalMap(modularChassisMap(X15)!);
+    const size = ma5800TechnicalSize(X15)!;
+    const slot = map.slots.find((item) => item.ordinal === 1)!;
+    const slotBox = {
+      left: 40 + slot.bbox.x * size.width,
+      top: 120 + slot.bbox.y * size.height,
+      width: slot.bbox.width * size.width,
+      height: slot.bbox.height * size.height,
+    };
+    const { placement, layout } = ma5800BoardGeometry(slotBox, source, profile);
+    expect(layout.connectors).toHaveLength(16);
+    for (const index of [0, 7, 15]) {
+      const port = layout.connectors[index]!;
+      const absolute = modulePortAnchorPx({ ...placement, scale: 1 }, port);
+      expect(absolute.x).toBeCloseTo(placement.left + port.x + port.shape.width / 2, 6);
+      expect(absolute.y).toBeCloseTo(placement.top + port.y + port.shape.height / 2, 6);
+      expect(absolute.x).toBeGreaterThan(slotBox.left);
+      expect(absolute.x).toBeLessThan(slotBox.left + slotBox.width);
+      expect(absolute.y).toBeGreaterThan(slotBox.top);
+      expect(absolute.y).toBeLessThan(slotBox.top + slotBox.height);
     }
   });
 });

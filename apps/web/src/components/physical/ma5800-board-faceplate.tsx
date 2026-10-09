@@ -16,7 +16,8 @@ export function Ma5800BoardFaceplate({
   /** Refinamentos da fase X15 (ACT + LEDs de porta); X17 mantém o desenho anterior. */
   refined?: boolean;
 }) {
-  const pon = profile.variant === 'gpon' || profile.variant === 'xgspon';
+  const pon =
+    profile.variant === 'gpon' || profile.variant === 'xgspon' || profile.variant === 'pon';
   return (
     <div className="ma5800-board-faceplate" aria-hidden="true">
       <i className="ma5800-board-screw" />

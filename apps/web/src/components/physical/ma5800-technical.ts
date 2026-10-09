@@ -86,25 +86,65 @@ export function ma5800TechnicalMap(map: ModularChassisMap): ModularChassisMap {
   };
 }
 
-export const MA5800_BOARD_PROFILES = {
+export type Ma5800BoardVariant =
+  | 'gpon'
+  | 'xgspon'
+  | 'pon'
+  | 'control'
+  | 'uplink'
+  | 'power'
+  | 'generic';
+
+export interface Ma5800BoardProfile {
+  /** Fallback de identidade; o que aparece na faceplate vem sempre do dado. */
+  code: string;
+  label: string;
+  role: 'service' | 'control' | 'uplink' | 'power';
+  variant: Ma5800BoardVariant;
+}
+
+/** Tabela legada (fixtures e desenhos anteriores); nao recebe placas novas. */
+export const MA5800_BOARD_PROFILES: Record<string, Ma5800BoardProfile> = {
   'huawei-gpfd-16': { code: 'H802GPFD', label: 'GPON', role: 'service', variant: 'gpon' },
   'huawei-xgspon-16': { code: 'H901XGPB', label: 'XGS-PON', role: 'service', variant: 'xgspon' },
   'huawei-h901mpsc': { code: 'H901MPSC', label: 'CONTROL', role: 'control', variant: 'control' },
   'huawei-h902mpla': { code: 'H902MPLA', label: 'UPLINK', role: 'uplink', variant: 'uplink' },
-} as const;
-export type Ma5800BoardProfile = (typeof MA5800_BOARD_PROFILES)[keyof typeof MA5800_BOARD_PROFILES];
+};
+
+/** Contexto de dado (papel do slot + portas instaladas) p/ modulos nao tabelados. */
+export interface Ma5800BoardContext {
+  slotRole?: string | null;
+  portCount?: number;
+}
+
+/**
+ * Perfil DERIVADO DO DADO: nenhum part number e codificado aqui. O papel do
+ * slot decide controle/energia; a contagem de portas decide o desenho PON.
+ */
+export function ma5800DerivedBoardProfile(
+  identity: string | null | undefined,
+  context: Ma5800BoardContext,
+): Ma5800BoardProfile {
+  const code = identity?.trim() || 'PLACA';
+  const role = (context.slotRole ?? '').toUpperCase();
+  if (role === 'CONTROL') return { code, label: 'CONTROL', role: 'control', variant: 'control' };
+  if (role === 'POWER') return { code, label: 'POWER', role: 'power', variant: 'power' };
+  if ((context.portCount ?? 0) >= 8) return { code, label: 'PON', role: 'service', variant: 'pon' };
+  return { code, label: 'BOARD', role: 'service', variant: 'generic' };
+}
 
 export function ma5800BoardProfile(
   key: string | null | undefined,
   model?: string | null,
+  context?: Ma5800BoardContext,
 ): Ma5800BoardProfile | null {
-  return (
-    (key && Object.hasOwn(MA5800_BOARD_PROFILES, key)
-      ? MA5800_BOARD_PROFILES[key as keyof typeof MA5800_BOARD_PROFILES]
-      : null) ??
+  const explicit =
+    (key && Object.hasOwn(MA5800_BOARD_PROFILES, key) ? MA5800_BOARD_PROFILES[key] : null) ??
     Object.values(MA5800_BOARD_PROFILES).find((profile) => profile.code === model) ??
-    null
-  );
+    null;
+  if (explicit) return explicit;
+  if (!context) return null;
+  return ma5800DerivedBoardProfile(model ?? key, context);
 }
 
 /** One pixel layout for ports, hitboxes and modulePortAnchorPx; no rotated DOM. */
@@ -127,7 +167,8 @@ export function ma5800BoardGeometry(
     offset,
     board: { width, height },
   };
-  const pon = profile.variant === 'gpon' || profile.variant === 'xgspon';
+  const pon =
+    profile.variant === 'gpon' || profile.variant === 'xgspon' || profile.variant === 'pon';
   const top = pon ? 90 : 110;
   const pitch = (height - top - 44) / Math.max(1, source.connectors.length);
   const layout: PanelLayout = {

@@ -8,11 +8,12 @@ import type {
 import { physicalPort } from '../physical-fixtures';
 import { buildPanelLayout } from '../physical-panel-layout';
 import {
-  TECHNICAL_FIXED_MAX_HEIGHT,
+  FIXED_FACEPLATE_MIN_ASPECT,
+  buildFixedFaceplateLayout,
+  fixedFaceplateCeiling,
   fixedFaceplateChrome,
   fixedFaceplateDisplayHeight,
   fixedFaceplateRegions,
-  buildFixedFaceplateLayout,
 } from './fixed-faceplate-layout';
 import {
   FIXED_FACEPLATE_PROFILE_KEYS,
@@ -362,35 +363,51 @@ describe('altura visual do faceplate da biblioteca', () => {
     showLcd: false,
   });
 
-  it('respeita a ocupação física e o teto do desenho técnico', () => {
-    const { layout } = buildFor('huawei-s6730-h48x6c', S6730_H48);
-    const height = fixedFaceplateDisplayHeight({
+  /** altura do desenho para uma largura útil de painel */
+  const heightAt = (catalogKey: string, decls: readonly GroupDecl[], panelWidthPx: number) => {
+    const { layout } = buildFor(catalogKey, decls);
+    return fixedFaceplateDisplayHeight({
       gridHeight: layout.gridHeight,
       gridWidth: layout.width,
-      panelWidthPx: 828,
-      heightU: 1,
-      baseUnitHeight: 30,
-      chromePx: 20 + 8,
-    });
-    expect(height).toBeGreaterThanOrEqual(30);
-    expect(height).toBeLessThanOrEqual(TECHNICAL_FIXED_MAX_HEIGHT);
-    // chassi: cabeçalho + painel + legendas + rodapé (nunca um painel de 4–5U)
-    expect(height).toBeLessThan(136);
-    expect(chrome.chassisWidthUnits).toBeCloseTo(layout.width, 5);
-  });
-
-  it('1U continua 1U: desenho bem mais baixo que o renderer técnico anterior', () => {
-    const { layout } = buildFor('huawei-s6750-h36c', S6750_H36C);
-    const height = fixedFaceplateDisplayHeight({
-      gridHeight: layout.gridHeight,
-      gridWidth: layout.width,
-      panelWidthPx: 828,
+      panelWidthPx,
       heightU: 1,
       baseUnitHeight: 30,
       chromePx: 28,
     });
+  };
+
+  it('respeita a ocupação física e o teto arquitetural do desenho', () => {
+    const { layout } = buildFor('huawei-s6730-h48x6c', S6730_H48);
+    const panelWidthPx = 828;
+    const chromePx = 20 + 8;
+    const height = heightAt('huawei-s6730-h48x6c', S6730_H48, panelWidthPx);
+    expect(height).toBeGreaterThanOrEqual(30);
+    expect(height).toBeLessThanOrEqual(
+      fixedFaceplateCeiling({ panelWidthPx, heightU: 1, baseUnitHeight: 30, chromePx }),
+    );
+    // o desenho (fora do chrome) nunca passa da proporção mínima do frontal
+    expect(height - chromePx).toBeLessThanOrEqual(
+      Math.round(panelWidthPx / FIXED_FACEPLATE_MIN_ASPECT),
+    );
+    expect(chrome.chassisWidthUnits).toBeCloseTo(layout.width, 5);
+  });
+
+  it('rack largo: o painel cresce com a largura útil em vez de virar miniatura', () => {
+    const narrow = heightAt('huawei-s6730-h48x6c', S6730_H48, 828);
+    const wide = heightAt('huawei-s6730-h48x6c', S6730_H48, 1348);
+    expect(wide).toBeGreaterThan(narrow);
+    // e continua dentro do teto: `heightU` preservado, no máximo 7 unidades visuais
+    expect(wide).toBeLessThanOrEqual(
+      fixedFaceplateCeiling({ panelWidthPx: 1348, heightU: 1, baseUnitHeight: 30, chromePx: 28 }),
+    );
+    expect(wide).toBeLessThanOrEqual(30 * 7);
+  });
+
+  it('1U continua 1U: desenho bem mais baixo que o renderer técnico anterior', () => {
     // o desenho técnico anterior crescia com a grade (gridHeight × 19px)
-    expect(height).toBeLessThan((38 + 11 * 19) / 2);
+    expect(heightAt('huawei-s6750-h36c', S6750_H36C, 828)).toBeLessThan((38 + 11 * 19) / 2);
+    // qualquer que seja a largura, o teto de 7 unidades visuais não é ultrapassado
+    expect(heightAt('huawei-s6750-h36c', S6750_H36C, 1348)).toBeLessThanOrEqual(30 * 7);
   });
 
   it('a faixa de interfaces CLI soma uma linha quando existe', () => {

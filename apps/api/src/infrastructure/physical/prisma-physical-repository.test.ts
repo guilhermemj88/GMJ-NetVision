@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PhysicalCatalogEntry } from '@gmj/shared';
 import { PrismaClient } from '../../generated/prisma';
-import { PrismaPhysicalRepository } from './prisma-physical-repository';
+import { PrismaPhysicalRepository, uniqueModulePortName } from './prisma-physical-repository';
 
 /**
  * Unit tests for PrismaPhysicalRepository catalog/asset synchronization.
@@ -141,6 +141,39 @@ function buildPrismaStub() {
   };
 }
 
+describe('uniqueModulePortName', () => {
+  it('mantem o nome original quando o asset ainda nao tem a porta', () => {
+    expect(uniqueModulePortName('PON-1', new Set(), 4)).toBe('PON-1');
+  });
+
+  it('prefixa o slot quando uma segunda placa igual repete o rotulo do painel', () => {
+    expect(uniqueModulePortName('PON-1', new Set(['PON-1']), 4)).toBe('4/PON-1');
+  });
+
+  it('nao devolve nome repetido nem quando o prefixo tambem existe', () => {
+    const used = new Set(['PON-1', '4/PON-1']);
+    const name = uniqueModulePortName('PON-1', used, 4);
+    expect(name).toBe('4#2/PON-1');
+    expect(used.has(name)).toBe(false);
+  });
+
+  it('mantem o ordinal do conector no fim do nome em qualquer colisao (lastOrdinal)', () => {
+    // mesma regra do `lastOrdinal` do web: ultimo numero do nome e o conector
+    const lastOrdinal = (value: string) => /(\d+)(?!.*\d)/.exec(value)?.[1] ?? null;
+    const cases: Array<[string, Set<string>]> = [
+      ['PON-1', new Set()],
+      ['PON-1', new Set(['PON-1'])],
+      ['PON-1', new Set(['PON-1', '4/PON-1'])],
+      ['PON-16', new Set(['PON-16', '4/PON-16', '4#2/PON-16'])],
+    ];
+    const names = cases.map(([name, used]) => uniqueModulePortName(name, used, 4));
+    expect(names).toEqual(['PON-1', '4/PON-1', '4#2/PON-1', '4#3/PON-16']);
+    for (const name of names) {
+      expect(lastOrdinal(name)).toBe(name.endsWith('16') ? '16' : '1');
+    }
+  });
+});
+
 describe('PrismaPhysicalRepository.syncCatalog', () => {
   let prisma: ReturnType<typeof buildPrismaStub>;
   let repository: PrismaPhysicalRepository;
@@ -228,6 +261,77 @@ describe('PrismaPhysicalRepository.syncCatalog', () => {
     expect(prisma.physicalModuleTemplatePort.update).not.toHaveBeenCalled();
   });
 
+  it('is additive: re-sync keeps existing slot options and adds new modules', async () => {
+    prisma.physicalEquipmentTemplate.findUnique.mockResolvedValue(
+      emptyPhysicalTemplate('tpl-1', 'test-chassis'),
+    );
+    prisma.physicalTemplateSlot.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([{ id: 'slot-1', index: 1 }]);
+    prisma.physicalModuleTemplate.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'module-1', catalogKey: 'huawei-gpfd-16', ports: [] }])
+      .mockResolvedValueOnce([{ id: 'module-1', catalogKey: 'huawei-gpfd-16', ports: [] }])
+      .mockResolvedValue([
+        { id: 'module-1', catalogKey: 'huawei-gpfd-16', ports: [] },
+        { id: 'module-2', catalogKey: 'huawei-h907cghf', ports: [] },
+      ]);
+    prisma.physicalModuleTemplate.create
+      .mockResolvedValueOnce({ id: 'module-1', catalogKey: 'huawei-gpfd-16' })
+      .mockResolvedValue({ id: 'module-2', catalogKey: 'huawei-h907cghf' });
+
+    const legacyModule = {
+      key: 'huawei-gpfd-16',
+      name: 'H802GPFD',
+      model: 'H802GPFD',
+      description: '16-port GPON',
+      slotsRequired: 1,
+      ports: [
+        { name: 'GPON-1', label: 'GPON 1', order: 0, side: 'DEVICE' as const, type: 'OTHER' as const },
+      ],
+    };
+    const realModule = {
+      key: 'huawei-h907cghf',
+      name: 'H907CGHF (16 portas XG-PON/GPON combo)',
+      model: 'H907CGHF',
+      description: '16-port XG-PON/GPON combo (ENTITY-MIB)',
+      slotsRequired: 1,
+      ports: [
+        { name: 'PON-1', label: 'PON-1', order: 0, side: 'DEVICE' as const, type: 'OTHER' as const },
+      ],
+    };
+
+    await repository.syncCatalog([
+      buildEntry({
+        slots: [{ index: 1, label: 'Slot 1', description: '', moduleKeys: ['huawei-gpfd-16'] }],
+        modules: [legacyModule],
+      }),
+    ]);
+    await repository.syncCatalog([
+      buildEntry({
+        slots: [
+          {
+            index: 1,
+            label: 'Slot 1',
+            description: '',
+            moduleKeys: ['huawei-gpfd-16', 'huawei-h907cghf'],
+          },
+        ],
+        modules: [legacyModule, realModule],
+      }),
+    ]);
+
+    const upserted = prisma.physicalTemplateSlotModule.upsert.mock.calls.map(
+      (call) =>
+        (
+          call[0] as {
+            where: { slotId_moduleTemplateId: { moduleTemplateId: string } };
+          }
+        ).where.slotId_moduleTemplateId.moduleTemplateId,
+    );
+    // o stub nao implementa deleteMany: qualquer prune novo falharia aqui
+    expect(upserted).toEqual(['module-1', 'module-1', 'module-2']);
+  });
   it('updates metadata and ports of existing SYSTEM module templates', async () => {
     prisma.physicalEquipmentTemplate.findUnique.mockResolvedValue(
       emptyPhysicalTemplate('tpl-1', 'test-chassis'),

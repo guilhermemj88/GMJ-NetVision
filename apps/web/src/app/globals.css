@@ -9860,6 +9860,7 @@ label > small {
 .physical-catalog-card a { color: var(--physical-accent); font: 8px var(--font-mono); }
 .physical-slot-rows { display: flex; flex-direction: column; gap: 5px; }
 .physical-slot-row {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -9869,10 +9870,20 @@ label > small {
   background: #0c151b;
 }
 .physical-slot-row.is-occupied { border-color: rgba(67, 197, 158, 0.4); }
-.physical-slot-row header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.physical-slot-row header strong { color: #a8c5d2; font: 550 9px var(--font-mono); }
-.physical-slot-row header small { color: #647985; font: 8px var(--font-mono); }
-.physical-slot-row__actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.physical-slot-row header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.physical-slot-row header strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #a8c5d2;
+  font: 550 9px var(--font-mono);
+}
+.physical-slot-row header small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #647985;
+  font: 8px var(--font-mono);
+}
+.physical-slot-row__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .physical-slot-row__actions span { color: #5f7681; font: 8px var(--font-mono); }
 .physical-module-form { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .physical-module-form select,
@@ -9998,10 +10009,17 @@ label > small {
   letter-spacing: 0.02em;
 }
 .physical-inspector__section {
+  flex: 0 0 auto;
   padding: 12px 14px;
   border-bottom: 1px solid #1e2d36;
 }
-.physical-inspector__section--grow { min-height: 0; flex: 1; }
+/*
+ * A listagem de slots e a mais alta do painel: a secao cresce com o conteudo
+ * (`flex: 0 0 auto`), enquanto o painel inteiro rola. Antes ela era `flex: 1`
+ * com `min-height: 0`, colapsava para poucos pixels e a lista de portas
+ * (sem rolagem propria) era pintada por cima dos cards seguintes.
+ */
+.physical-inspector__section--grow { min-height: 0; }
 .physical-inspector__section > h3 { margin: 0 0 8px; }
 .physical-placement-form,
 .physical-form-row {
@@ -10021,7 +10039,14 @@ label > small {
   font: 8px var(--font-mono);
   letter-spacing: 0.06em;
 }
-.physical-port-list { display: flex; flex-direction: column; gap: 3px; }
+.physical-port-list {
+  max-height: min(320px, 42vh);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .physical-port-list button {
   min-height: 34px;
   display: grid;

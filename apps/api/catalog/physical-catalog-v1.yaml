@@ -1394,6 +1394,8 @@ templates:
     - huawei-gpfd-16
     - huawei-xgspon-16
     - huawei-h902mpla
+    - huawei-h907cghf
+    - huawei-h906cghf
   - groupKey: control
     slotIds:
     - '8'
@@ -1401,6 +1403,7 @@ templates:
     role: CONTROL
     moduleKeys:
     - huawei-h901mpsc
+    - huawei-h907mplb
   - groupKey: universal
     slotIds:
     - '0'
@@ -1414,6 +1417,7 @@ templates:
     role: POWER
     moduleKeys:
     - huawei-pac600s12-cb
+    - huawei-h903pila
   compatibleModuleKeys: []
   managementPorts: []
   consolePorts: []
@@ -5025,6 +5029,61 @@ moduleTemplates:
   vendorVerified: false
   portGroups: []
   notes: 'Módulo de energia: sem porta de dados declarada (somente imagem no manifesto).'
+- moduleKey: huawei-h907cghf
+  manufacturer: Huawei
+  partNumber: H907CGHF
+  name: H907CGHF (16 portas XG-PON/GPON combo)
+  compatibleCatalogKeys:
+  - huawei-ma5800-x15
+  vendorVerified: false
+  portGroups:
+  - groupKey: pon
+    count: 16
+    connector: OTHER
+    role: PON
+    breakoutCapable: false
+    physicalLabelPattern: PON-{n}
+  notes: 'Observed via ENTITY-MIB on production MA5800-X15 (IIE-VSR-X15-OLT-01):
+    "16-port Advanced XG-PON & GPON Combo OLT Interface Board", 16 physical ports in order 1..16.
+    Connector family and broader chassis compatibility unverified - no official Huawei source reviewed.'
+- moduleKey: huawei-h906cghf
+  manufacturer: Huawei
+  partNumber: H906CGHF
+  name: H906CGHF (16 portas XG-PON/GPON combo)
+  compatibleCatalogKeys:
+  - huawei-ma5800-x15
+  vendorVerified: false
+  portGroups:
+  - groupKey: pon
+    count: 16
+    connector: OTHER
+    role: PON
+    breakoutCapable: false
+    physicalLabelPattern: PON-{n}
+  notes: 'Observed via ENTITY-MIB on production MA5800-X15 (IIE-VSR-X15-OLT-01):
+    "16-port Advanced XG-PON & GPON Combo OLT Interface Board", 16 physical ports in order 1..16.
+    Connector family and broader chassis compatibility unverified - no official Huawei source reviewed.'
+- moduleKey: huawei-h907mplb
+  manufacturer: Huawei
+  partNumber: H907MPLB
+  name: H907MPLB (controle)
+  compatibleCatalogKeys:
+  - huawei-ma5800-x15
+  vendorVerified: false
+  portGroups: []
+  notes: 'Observed via ENTITY-MIB on production MA5800-X15 (IIE-VSR-X15-OLT-01): "Main Processing Board".
+    Port inventory unverified (SNMP/ifTable or official source pending) - no ports declared to avoid inventing connectors.
+    Broader chassis compatibility unverified.'
+- moduleKey: huawei-h903pila
+  manufacturer: Huawei
+  partNumber: H903PILA
+  name: H903PILA (fonte)
+  compatibleCatalogKeys:
+  - huawei-ma5800-x15
+  vendorVerified: false
+  portGroups: []
+  notes: 'Observed via ENTITY-MIB on production MA5800-X15 (IIE-VSR-X15-OLT-01): "Connect Power Board".
+    Power module: no service port declared. Broader chassis compatibility unverified.'
 implementationNotes:
 - Port group physicalLabelPattern is a compact declaration. Importer/bootstrap may expand it into individual PhysicalTemplatePort rows.
 - Patterns containing {n+5} are semantic offset patterns; importer should expand to the actual ordinals instead of treating them literally.
