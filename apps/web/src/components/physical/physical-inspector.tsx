@@ -8,6 +8,7 @@ import type {
   PhysicalAsset,
   PhysicalCatalogEntry,
   PhysicalConnectionMedium,
+  PhysicalHardwareApplyResult,
   PhysicalInventory,
   PhysicalHardwareDiscoveryPreview,
   PhysicalPath,
@@ -35,7 +36,10 @@ import { classifyPhysicalInterface } from '@gmj/shared';
 import { getHost } from '@/lib/api';
 import { PORT_STATE_LABELS, friendlySlotLabel } from './physical-catalog';
 import { PhysicalConnectionForm } from './physical-connection-form';
-import { PhysicalHardwareDiscoveryPanel } from './physical-hardware-discovery';
+import {
+  PhysicalHardwareApplySummary,
+  PhysicalHardwareDiscoveryPanel,
+} from './physical-hardware-discovery';
 import { createPhysicalPortNamingResolver } from './physical-port-naming';
 import { buildPhysicalLldpGhosts, type PhysicalLldpGhost } from './physical-lldp';
 import type { PhysicalSelection } from './physical-types';
@@ -103,11 +107,15 @@ interface Props {
   onReconcilePorts: (assetId: string) => void;
   onDeleteAsset: (assetId: string) => void;
   /**
-   * Preview read-only do ENTITY-MIB do asset selecionado (fase C1: nada é
-   * aplicado). `null` quando ainda não houve descoberta para este asset.
+   * Preview read-only do ENTITY-MIB do asset selecionado. `null` quando ainda
+   * não houve descoberta para este asset.
    */
   hardwarePreview?: PhysicalHardwareDiscoveryPreview | null;
   onDiscoverHardware?: (assetId: string) => void;
+  /** APPLY controlado (fase C2): aplica apenas os slots escolhidos do preview aprovado. */
+  onApplyHardware?: (assetId: string, slots: number[]) => void;
+  applyingHardware?: boolean;
+  hardwareApplyResult?: PhysicalHardwareApplyResult | null;
 }
 
 const LLDP_MEDIA: readonly PhysicalConnectionMedium[] = [
@@ -249,6 +257,9 @@ export function PhysicalInspector({
   onDeleteAsset,
   hardwarePreview = null,
   onDiscoverHardware,
+  onApplyHardware,
+  applyingHardware = false,
+  hardwareApplyResult = null,
 }: Props) {
   const asset = selection?.kind === 'asset' ? locateAsset(inventory, selection.id) : null;
   // Slot focado pelo chassi: destaca a row e rola até ela. Roda de novo após o
@@ -531,7 +542,18 @@ export function PhysicalInspector({
               <CircleAlert size={12} /> Vincule um Device SNMP ao equipamento para habilitar a descoberta.
             </p>
           )}
-          {hardwarePreview ? <PhysicalHardwareDiscoveryPanel preview={hardwarePreview} /> : null}
+          {hardwarePreview ? (
+            <PhysicalHardwareDiscoveryPanel
+              preview={hardwarePreview}
+              onApply={
+                onApplyHardware ? (slots) => onApplyHardware(asset.id, slots) : undefined
+              }
+              applying={applyingHardware}
+              applyResult={hardwareApplyResult}
+            />
+          ) : hardwareApplyResult ? (
+            <PhysicalHardwareApplySummary result={hardwareApplyResult} selectedCount={1} />
+          ) : null}
         </section>
         <section className="physical-inspector__section physical-inspector__section--grow">
           <h3>PORTAS</h3>

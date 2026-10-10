@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PhysicalInventory } from '@gmj/shared';
+import type { CreatePhysicalModuleInput, PhysicalInventory } from '@gmj/shared';
 import { PHYSICAL_CATALOG } from '../infrastructure/physical/physical-catalog';
 import { loadPhysicalCatalog } from '../infrastructure/physical/physical-catalog-yaml';
 import { PhysicalInventoryError } from '../infrastructure/physical/physical-repository';
@@ -10,7 +10,11 @@ import {
   type EntityMibWalkClient,
 } from '../infrastructure/physical/discovery/entity-mib';
 import { MA5800_X15_ENTITY_ROWS } from '../infrastructure/physical/discovery/ma5800-x15-entity.fixture';
-import { PhysicalHardwareDiscoveryService } from './physical-hardware-discovery-service';
+import type { PhysicalModuleChange } from '../infrastructure/physical/physical-repository';
+import {
+  PhysicalHardwareDiscoveryService,
+  type PhysicalHardwareDiscoveryWriteDeps,
+} from './physical-hardware-discovery-service';
 
 const catalog = loadPhysicalCatalog(PHYSICAL_CATALOG).entries;
 const TIMESTAMP = '2026-10-09T12:00:00.000Z';
@@ -60,10 +64,14 @@ const PERSISTED: Array<[number, string]> = [
 interface InventoryOptions {
   catalogKey?: string;
   deviceId?: string | null;
-  installed?: Array<[number, string]>;
+  /** Slot → template key do módulo instalado; `null` esvazia o slot. */
+  installed?: Array<[number, string | null]>;
   /** Portas do asset: usadas para derivar cabo/mapeamento dos módulos instalados. */
   ports?: Array<{ moduleId: string; connectionId?: string | null; mappedInterfaceId?: string | null }>;
 }
+
+/** Inventário em que NENHUM slot tem módulo instalado. */
+const NO_MODULES: Array<[number, string | null]> = Array.from({ length: 20 }, (_value, index) => [index, null]);
 
 function buildInventory(options: InventoryOptions = {}): PhysicalInventory {
   const catalogKey = options.catalogKey ?? 'huawei-ma5800-x15';
@@ -213,10 +221,81 @@ function buildInventory(options: InventoryOptions = {}): PhysicalInventory {
   };
 }
 
+interface WriteRecorder {
+  /** Um registro por CHAMADA do lote — prova "uma transação por apply". */
+  batches: Array<{ assetId: string; changes: PhysicalModuleChange[] }>;
+  /** Marcado enquanto o lote (a transação) está em execução, para a prova de fronteira. */
+  inBatch: boolean;
+}
+
+function buildWriteDeps(
+  recorder: WriteRecorder,
+  options: { rejectAt?: number } = {},
+): PhysicalHardwareDiscoveryWriteDeps {
+  const materialize = (input: CreatePhysicalModuleInput, assetId: string) => ({
+    id: `module-${input.slotId}`,
+    assetId,
+    slotId: input.slotId,
+    slotIndex: 0,
+    moduleTemplateId: input.moduleTemplateId ?? null,
+    name: input.name,
+    model: input.model ?? '',
+    serial: '',
+    ports: Array.from({ length: 16 }, (_value, index) => ({
+      id: `port-${index + 1}`,
+      assetId,
+      slotId: input.slotId,
+      moduleId: `module-${input.slotId}`,
+      name: `PON-${index + 1}`,
+      label: `PON-${index + 1}`,
+      order: index + 1,
+      side: 'DEVICE' as const,
+      type: 'SFP' as const,
+      role: 'TEMPLATE' as const,
+      notes: '',
+      pairedPortId: null,
+      templatePortId: null,
+      mappedInterfaceId: null,
+      mappedInterface: null,
+      connectionId: null,
+      state: 'FREE' as const,
+      operStatus: null,
+      lldp: null,
+      createdAt: TIMESTAMP,
+      updatedAt: TIMESTAMP,
+    })),
+  });
+  return {
+    applyModuleChanges: async (assetId, changes) => {
+      recorder.batches.push({ assetId, changes: [...changes] });
+      recorder.inBatch = true;
+      try {
+        if (options.rejectAt !== undefined) {
+          return {
+            ok: false as const,
+            rejectedIndex: options.rejectAt,
+            reason: 'pré-condição violada dentro do lote',
+          };
+        }
+        return {
+          ok: true as const,
+          outcomes: changes.map((change) => {
+            const input = change.input;
+            return { moduleId: `module-${input.slotId}`, module: materialize(input, assetId) as never };
+          }),
+        };
+      } finally {
+        recorder.inBatch = false;
+      }
+    },
+  };
+}
+
 function buildService(options: {
   inventory?: PhysicalInventory;
   walk?: ReturnType<typeof walkFromFixture>;
   recorder?: string[];
+  write?: PhysicalHardwareDiscoveryWriteDeps;
 } = {}) {
   const calls: string[] = options.recorder ?? [];
   const service = new PhysicalHardwareDiscoveryService({
@@ -237,6 +316,7 @@ function buildService(options: {
       return (options.walk ?? walkFromFixture(MA5800_X15_ENTITY_ROWS))(host, oid, walkOptions);
     },
     now: () => new Date(TIMESTAMP),
+    ...(options.write ? { write: options.write } : {}),
   });
   return { service, calls };
 }
@@ -367,5 +447,249 @@ describe('PhysicalHardwareDiscoveryService (read-only)', () => {
     const slot4 = withoutDeps.slots.find((slot) => slot.slotNumber === 4)!;
     expect(slot4.persisted).toMatchObject({ hasCable: false, hasMapping: false });
     expect(slot4.action).toBe('REPLACE');
+  });
+});
+
+describe('PhysicalHardwareDiscoveryService.apply (C2, aplicação controlada)', () => {
+  const emptyRecorder = (): WriteRecorder => ({ batches: [], inBatch: false });
+
+  it('sem dependências de escrita → 501 e nenhuma escrita', async () => {
+    const { service } = buildService();
+    const error = await errorOf(service.apply('asset-x15', { previewId: 'x'.repeat(16) }));
+    expect(error.statusCode).toBe(501);
+  });
+
+  it('previewId ausente → 422; previewId divergente → 409 PREVIEW_STALE sem escrita', async () => {
+    const recorder = emptyRecorder();
+    const { service } = buildService({ write: buildWriteDeps(recorder) });
+
+    const missing = await errorOf(service.apply('asset-x15', { previewId: '' }));
+    expect(missing.statusCode).toBe(422);
+
+    const stale = await errorOf(service.apply('asset-x15', { previewId: 'a'.repeat(64) }));
+    expect(stale.statusCode).toBe(409);
+    expect(stale.message).toContain('PREVIEW_STALE');
+    expect(recorder.batches).toEqual([]);
+  });
+
+  it('ADD aplica a board em slot vazio pelo LOTE atômico com o template do catálogo', async () => {
+    const recorder = emptyRecorder();
+    const inventory = buildInventory({ installed: NO_MODULES }); // nenhum módulo instalado
+    const { service } = buildService({ inventory, write: buildWriteDeps(recorder) });
+
+    const preview = await service.discover('asset-x15');
+    const slot2 = preview.slots.find((slot) => slot.slotNumber === 2)!;
+    expect(slot2.action).toBe('ADD');
+
+    const result = await service.apply('asset-x15', { previewId: preview.previewId, slots: [2] });
+
+    expect(result.applied).toBe(1);
+    expect(result.failed).toBe(0);
+    expect(result.previewId).toBe(preview.previewId);
+    // UMA chamada de lote = UMA transação no repositório
+    expect(recorder.batches).toHaveLength(1);
+    expect(recorder.batches[0]).toMatchObject({ assetId: 'asset-x15' });
+    expect(recorder.batches[0]!.changes).toEqual([
+      {
+        kind: 'INSTALL',
+        slotId: 'slot-2',
+        input: {
+          slotId: 'slot-2',
+          moduleTemplateId: 'mt-huawei-h907cghf',
+          name: 'H907CGHF',
+          model: 'H907CGHF',
+          serial: '',
+        },
+      },
+    ]);
+    expect(result.slots[0]).toMatchObject({
+      slotNumber: 2,
+      action: 'ADD',
+      outcome: 'APPLIED',
+      moduleKey: 'huawei-h907cghf',
+      portsCreated: 16,
+    });
+    expect(result.slots[0]!.portNames[0]).toBe('PON-1');
+  });
+
+  it('idempotência: depois de instalado o mesmo slot vira KEEP e o segundo apply não abre lote', async () => {
+    const recorder = emptyRecorder();
+    const write = buildWriteDeps(recorder);
+    const empty = buildService({ inventory: buildInventory({ installed: NO_MODULES }), write });
+    const first = await empty.service.discover('asset-x15');
+    await empty.service.apply('asset-x15', { previewId: first.previewId, slots: [2] });
+    expect(recorder.batches).toHaveLength(1);
+
+    const filled = buildService({
+      inventory: buildInventory({ installed: [[2, 'huawei-h907cghf']] }),
+      write,
+    });
+    const after = await filled.service.discover('asset-x15');
+    expect(after.slots.find((slot) => slot.slotNumber === 2)!.action).toBe('KEEP');
+
+    const second = await filled.service.apply('asset-x15', { previewId: after.previewId, slots: [2] });
+    expect(second.applied).toBe(0);
+    expect(second.skipped).toBe(1);
+    expect(second.slots[0]!.reason).toContain('KEEP');
+    // nada elegível → nenhuma transação é aberta
+    expect(recorder.batches).toHaveLength(1);
+  });
+
+  it('KEEP/EMPTY/UNKNOWN/AMBIGUOUS/INCOMPATIBLE nunca são aplicados; os elegíveis vão em UMA chamada', async () => {
+    const recorder = emptyRecorder();
+    const { service } = buildService({ inventory: buildInventory({ installed: NO_MODULES }), write: buildWriteDeps(recorder) });
+    const preview = await service.discover('asset-x15');
+
+    const result = await service.apply('asset-x15', { previewId: preview.previewId, slots: [0] });
+    expect(result.applied).toBe(0);
+    expect(result.slots[0]).toMatchObject({ slotNumber: 0, action: 'EMPTY', outcome: 'SKIPPED' });
+    expect(recorder.batches).toEqual([]); // só skips: nenhuma transação
+
+    const all = await service.apply('asset-x15', { previewId: preview.previewId });
+    expect(all.applied).toBe(8);
+    expect(recorder.batches).toHaveLength(1);
+    expect(recorder.batches[0]!.changes.map((change) => change.input.slotId)).toEqual([
+      'slot-1',
+      'slot-2',
+      'slot-3',
+      'slot-4',
+      'slot-8',
+      'slot-9',
+      'slot-18',
+      'slot-19',
+    ]);
+    expect(all.slots.filter((slot) => slot.outcome === 'SKIPPED')).toHaveLength(12);
+  });
+
+  it('lote atômico: mudança rejeitada → 409 e NENHUM slot aplicado', async () => {
+    const recorder = emptyRecorder();
+    const { service } = buildService({
+      inventory: buildInventory({ installed: NO_MODULES }),
+      write: buildWriteDeps(recorder, { rejectAt: 1 }),
+    });
+    const preview = await service.discover('asset-x15');
+
+    const error = await errorOf(
+      service.apply('asset-x15', { previewId: preview.previewId, slots: [2, 3] }),
+    );
+    expect(error.statusCode).toBe(409);
+    expect(error.message).toContain('lote atômico');
+    expect(error.message).toContain('nada foi gravado');
+    // o lote foi enviado UMA vez; o serviço não tenta reaplicar nada
+    expect(recorder.batches).toHaveLength(1);
+    expect(recorder.batches[0]!.changes).toHaveLength(2);
+  });
+
+  it('SNMP walk acontece FORA e ANTES do lote de escrita (fronteira transacional)', async () => {
+    const events: string[] = [];
+    const recorder = emptyRecorder();
+    const write = buildWriteDeps(recorder);
+    const writeWithTrace: PhysicalHardwareDiscoveryWriteDeps = {
+      applyModuleChanges: (assetId, changes) => {
+        // Nenhum walk pode acontecer com o lote aberto.
+        events.push('batch:begin');
+        const result = write.applyModuleChanges(assetId, changes);
+        events.push('batch:end');
+        return result;
+      },
+    };
+    const walkWithTrace: EntityMibWalkClient['walk'] = (host, oid, walkOptions) => {
+      events.push(recorder.inBatch ? `walk:INSIDE-BATCH:${oid}` : `walk:${oid}`);
+      return walkFromFixture(MA5800_X15_ENTITY_ROWS)(host, oid, walkOptions);
+    };
+
+    const { service } = buildService({
+      inventory: buildInventory({ installed: NO_MODULES }),
+      write: writeWithTrace,
+      walk: walkWithTrace,
+    });
+    const preview = await service.discover('asset-x15');
+    const result = await service.apply('asset-x15', { previewId: preview.previewId, slots: [2, 3] });
+
+    expect(result.applied).toBe(2);
+    // 1) nenhum walk aconteceu dentro do lote
+    expect(events.filter((event) => event.includes('INSIDE-BATCH'))).toEqual([]);
+    // 2) todos os walks (a descoberta do preview + o guard) vieram ANTES do lote
+    const batchIndex = events.indexOf('batch:begin');
+    expect(batchIndex).toBeGreaterThan(0);
+    expect(events.slice(batchIndex)).toEqual(['batch:begin', 'batch:end']);
+    // 3) o lote abre UMA vez e cobre as duas mudanças
+    expect(recorder.batches).toHaveLength(1);
+    expect(recorder.batches[0]!.changes).toHaveLength(2);
+  });
+
+  it('REPLACE com cabo/interface mapeada é recusado (CONFLICT nunca é aplicado)', async () => {
+    const recorder = emptyRecorder();
+    const inventory = buildInventory({
+      installed: [[4, 'huawei-gpfd-16']],
+      ports: [{ moduleId: 'module-4', connectionId: 'connection-1' }],
+    });
+    const { service } = buildService({ inventory, write: buildWriteDeps(recorder) });
+    const preview = await service.discover('asset-x15');
+    expect(preview.slots.find((slot) => slot.slotNumber === 4)!.action).toBe('CONFLICT');
+
+    const result = await service.apply('asset-x15', { previewId: preview.previewId, slots: [4] });
+    expect(result.applied).toBe(0);
+    expect(result.slots[0]!.outcome).toBe('SKIPPED');
+    expect(result.slots[0]!.reason).toContain('não é aplicável');
+    expect(recorder.batches).toEqual([]);
+  });
+
+  it('REPLACE sem dependência vira uma mudança REPLACE do módulo persistido', async () => {
+    const recorder = emptyRecorder();
+    const { service } = buildService({
+      inventory: buildInventory({ installed: [[4, 'huawei-gpfd-16']] }),
+      write: buildWriteDeps(recorder),
+    });
+    const preview = await service.discover('asset-x15');
+    expect(preview.slots.find((slot) => slot.slotNumber === 4)!.action).toBe('REPLACE');
+
+    const result = await service.apply('asset-x15', { previewId: preview.previewId, slots: [4] });
+    expect(result.applied).toBe(1);
+    expect(recorder.batches).toHaveLength(1);
+    expect(recorder.batches[0]!.changes).toEqual([
+      {
+        kind: 'REPLACE',
+        moduleId: 'module-4',
+        input: { slotId: 'slot-4', moduleTemplateId: 'mt-huawei-h906cghf', name: 'H906CGHF', model: 'H906CGHF', serial: '' },
+      },
+    ]);
+    expect(result.slots[0]).toMatchObject({ action: 'REPLACE', outcome: 'APPLIED', portsCreated: 16 });
+  });
+
+  it('lote misto ADD + REPLACE vai inteiro em UMA chamada, na ordem dos slots', async () => {
+    const recorder = emptyRecorder();
+    const { service } = buildService({
+      // slot 4 tem uma placa divergente; o resto do chassis está vazio
+      inventory: buildInventory({
+        installed: NO_MODULES.map(([index]) => [
+          index,
+          index === 4 ? 'huawei-gpfd-16' : null,
+        ]) as Array<[number, string | null]>,
+      }),
+      write: buildWriteDeps(recorder),
+    });
+    const preview = await service.discover('asset-x15');
+    expect(preview.slots.find((slot) => slot.slotNumber === 2)!.action).toBe('ADD');
+    expect(preview.slots.find((slot) => slot.slotNumber === 4)!.action).toBe('REPLACE');
+
+    const result = await service.apply('asset-x15', { previewId: preview.previewId, slots: [4, 2] });
+    expect(result.applied).toBe(2);
+    expect(recorder.batches).toHaveLength(1);
+    expect(
+      recorder.batches[0]!.changes.map((change) => `${change.kind}:${change.input.slotId}`),
+    ).toEqual(['INSTALL:slot-2', 'REPLACE:slot-4']); // ordem dos slots no preview
+    expect(result.slots.map((slot) => slot.slotNumber)).toEqual([2, 4]);
+  });
+
+  it('slot não observado no equipamento → 422 sem escrever', async () => {
+    const recorder = emptyRecorder();
+    const { service } = buildService({ write: buildWriteDeps(recorder) });
+    const preview = await service.discover('asset-x15');
+    const error = await errorOf(
+      service.apply('asset-x15', { previewId: preview.previewId, slots: [99] }),
+    );
+    expect(error.statusCode).toBe(422);
+    expect(recorder.batches).toEqual([]);
   });
 });

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   PhysicalAsset,
+  PhysicalHardwareApplyResult,
   PhysicalHardwareDiscoveryPreview,
   PhysicalInterfaceSyncReport,
 } from '@gmj/shared';
@@ -26,6 +27,7 @@ import {
 import { useAuth } from '@/app/providers';
 import { useMapStore } from '@/store/map-store';
 import {
+  applyPhysicalHardwareDiscovery,
   confirmPhysicalLldp,
   createPhysicalAsset,
   createPhysicalConnection,
@@ -159,6 +161,13 @@ export function PhysicalWorkspace() {
     assetId: string;
     preview: PhysicalHardwareDiscoveryPreview;
   } | null>(null);
+
+  /** Último APPLY do preview aprovado (fase C2) — também só em memória. */
+  const [hardwareApply, setHardwareApply] = useState<{
+    assetId: string;
+    result: PhysicalHardwareApplyResult;
+  } | null>(null);
+  const [applyingHardware, setApplyingHardware] = useState(false);
 
   const site = inventory?.sites.find((candidate) => candidate.id === siteId) ?? inventory?.sites[0];
   const rack = site?.racks.find((candidate) => candidate.id === rackId) ?? site?.racks[0];
@@ -419,6 +428,7 @@ export function PhysicalWorkspace() {
     await run(async () => {
       const preview = await discoverPhysicalHardware(assetId);
       setHardwarePreview({ assetId, preview });
+      setHardwareApply(null);
       setNotice({
         level: preview.warnings.length ? 'warning' : 'info',
         message: describeHardwareDiscovery(preview),
@@ -426,6 +436,39 @@ export function PhysicalWorkspace() {
       });
       return preview;
     });
+  }
+
+  /**
+   * APPLY controlado (fase C2): o operador escolhe os slots do preview aprovado
+   * e a API confere o `previewId` contra uma nova leitura antes de escrever.
+   */
+  async function applyHardware(assetId: string, slots: number[]) {
+    if (!slots.length) return;
+    const approved = hardwarePreview?.assetId === assetId ? hardwarePreview.preview.previewId : null;
+    if (!approved) {
+      setNotice({ level: 'warning', message: 'Rode a descoberta antes de aplicar o hardware.' });
+      return;
+    }
+    const label = slots.length === 1 ? `slot ${slots[0]}` : `${slots.length} slots`;
+    if (!window.confirm(`Aplicar o preview aprovado no ${label}? Placas e portas do template serão criadas; nenhum cabo é criado.`)) return;
+    setApplyingHardware(true);
+    try {
+      await run(async () => {
+        const result = await applyPhysicalHardwareDiscovery(assetId, { previewId: approved, slots });
+        setHardwareApply({ assetId, result });
+        setHardwarePreview(null);
+        setNotice({
+          level: result.failed ? 'error' : result.applied ? 'info' : 'warning',
+          message: `Aplicação concluída: ${result.applied} slot(s) aplicado(s), ${result.skipped} ignorado(s), ${result.failed} falha(s). Rode a descoberta para conferir o KEEP.`,
+          details: result.slots
+            .filter((slot) => slot.outcome !== 'SKIPPED')
+            .map((slot) => `SLOT ${slot.slotNumber ?? '?'} ${slot.action}: ${slot.reason}`),
+        });
+        return result;
+      });
+    } finally {
+      setApplyingHardware(false);
+    }
   }
 
   async function reconcilePorts(assetId: string) {
@@ -648,6 +691,13 @@ export function PhysicalWorkspace() {
               : null
           }
           onDiscoverHardware={(id) => void discoverHardware(id)}
+          onApplyHardware={(id, slots) => void applyHardware(id, slots)}
+          applyingHardware={applyingHardware}
+          hardwareApplyResult={
+            selection?.kind === 'asset' && hardwareApply?.assetId === selection.id
+              ? hardwareApply.result
+              : null
+          }
           onDeleteAsset={(id) => void deleteAsset(id)}
           onConnect={(input) => void run(() => createPhysicalConnection(input), (created) => setSelection({ kind: 'connection', id: created.id }))}
           onUpdateConnection={(id, input) =>

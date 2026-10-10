@@ -58,6 +58,8 @@ import {
   type PhysicalAsset,
   type PhysicalCatalogEntry,
   type PhysicalConnection,
+  type PhysicalHardwareApplyInput,
+  type PhysicalHardwareApplyResult,
   type PhysicalHardwareDiscoveryPreview,
   type PhysicalInventory,
   type PhysicalInterfaceSyncReport,
@@ -681,6 +683,21 @@ export function discoverPhysicalHardware(
   return request<PhysicalHardwareDiscoveryPreview>(
     `/api/physical/assets/${encodeURIComponent(assetId)}/discovery/snmp`,
     { method: 'POST' },
+  );
+}
+
+/**
+ * APPLY controlado do preview: envia o `previewId` aprovado (o servidor refaz a
+ * leitura e recusa com 409 se o hardware/inventário mudou) e, opcionalmente, a
+ * lista de slots. Só cria módulo + portas do template.
+ */
+export function applyPhysicalHardwareDiscovery(
+  assetId: string,
+  input: PhysicalHardwareApplyInput,
+): Promise<PhysicalHardwareApplyResult> {
+  return request<PhysicalHardwareApplyResult>(
+    `/api/physical/assets/${encodeURIComponent(assetId)}/discovery/snmp/apply`,
+    { method: 'POST', body: JSON.stringify(input) },
   );
 }
 

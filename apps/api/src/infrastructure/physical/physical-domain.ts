@@ -935,3 +935,30 @@ export function materializeTemplate(
   return { slots, ports: [...templatePorts, ...genericPorts] };
 }
 
+
+/**
+ * Rotulo persistido da porta de uma placa instalada — regra do DOMINIO,
+ * compartilhada pelo repositório Prisma e pelo demo.
+ *
+ * Duas placas iguais no mesmo asset repetem o rotulo do painel (`PON-1`..`16`)
+ * e `PhysicalPort` tem `@@unique([assetId, side, name])`: quando o nome colide,
+ * o persistido ganha o ordinal do slot (`4/PON-1`) e `label` continua o rotulo
+ * fisico. O ordinal do conector fica no FIM para o faceplate (que numera a
+ * porta pelos ultimos digitos do nome) continuar mostrando 1..16.
+ */
+export function uniqueModulePortName(
+  name: string,
+  usedNames: ReadonlySet<string>,
+  slotIndex: number,
+): string {
+  if (!usedNames.has(name)) return name;
+  let candidate = `${slotIndex}/${name}`;
+  let attempt = 2;
+  while (usedNames.has(candidate)) {
+    // O contador vai ANTES do rotulo para o ordinal do conector continuar no
+    // fim do nome (`lastOrdinal` -> 1 em `4/PON-1` e `4#2/PON-1`).
+    candidate = `${slotIndex}#${attempt}/${name}`;
+    attempt += 1;
+  }
+  return candidate;
+}

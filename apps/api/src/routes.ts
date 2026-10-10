@@ -570,6 +570,10 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       return { host: host.snmp.host, port: host.snmp.port, community: credentials.community };
     },
     walk: (host, oid, options) => physicalDiscoverySnmp.walk(host, oid, options),
+    write: {
+      applyModuleChanges: (assetId, changes) =>
+        physicalRepository.applyModuleChanges(assetId, changes),
+    },
   });
   const alarmRepository = config.DEMO_MODE
     ? new DemoAlarmRepository()

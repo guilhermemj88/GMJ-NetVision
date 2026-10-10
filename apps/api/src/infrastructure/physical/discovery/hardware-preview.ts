@@ -10,6 +10,7 @@ import type {
 import { compareEntityIndex, toEntityInteger } from './entity-mib';
 import type { EntityTreeResult, PhysicalEntityNode } from './entity-tree';
 import { classifyPhysicalEntity } from './ma5800-entity-classification';
+import { hardwarePreviewFingerprint } from './preview-identity';
 import { resolveMa5800SlotIdentity } from './ma5800-slot-identity';
 import {
   boardTemplateTokenSources,
@@ -382,7 +383,7 @@ export function buildHardwarePreview(input: HardwarePreviewInput): PhysicalHardw
     ports: input.observation.ports,
   };
 
-  return {
+  const preview: Omit<PhysicalHardwareDiscoveryPreview, 'previewId'> = {
     assetId: input.assetId,
     deviceId: input.deviceId,
     discoveredAt: input.discoveredAt,
@@ -395,4 +396,5 @@ export function buildHardwarePreview(input: HardwarePreviewInput): PhysicalHardw
     unknownEntities,
     warnings,
   };
+  return { ...preview, previewId: hardwarePreviewFingerprint(preview) };
 }

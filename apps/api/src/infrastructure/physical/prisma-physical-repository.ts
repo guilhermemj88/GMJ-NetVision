@@ -21,18 +21,35 @@ import type {
 } from '@gmj/shared';
 import { Prisma, PrismaClient } from '../../generated/prisma';
 import { materializeTemplate, planInterfaceSync, portState, isVendorTemplate, syncDiagnostics } from './physical-domain';
+import { uniqueModulePortName } from './physical-domain';
 import type {
   CreatePhysicalTemplateInput,
   InterfaceSyncExecution,
   PhysicalCatalogSyncResult,
   PhysicalLldpAdjacencyInput,
   PhysicalLldpAdjacencyRecord,
+  PhysicalModuleBatchResult,
+  PhysicalModuleChange,
   PhysicalRepository,
   UpdatePhysicalAssetInput,
   UpdatePhysicalPortInput,
   UpdatePhysicalRackInput,
   UpdatePhysicalSiteInput,
 } from './physical-repository';
+
+/**
+ * Rejeição de UMA mudança do lote. Lançada DENTRO da transação interativa do
+ * Prisma para forçar o rollback do lote inteiro (all-or-nothing).
+ */
+class ModuleChangeRejectedError extends Error {
+  constructor(
+    readonly index: number,
+    readonly reason: string,
+  ) {
+    super(reason);
+    this.name = 'ModuleChangeRejectedError';
+  }
+}
 
 const templateInclude = {
   ports: { orderBy: [{ side: 'asc' as const }, { sortOrder: 'asc' as const }] },
@@ -226,31 +243,7 @@ function mapModule(module: {
   };
 }
 
-/**
- * Nome persistido da porta de uma placa instalada.
- *
- * Duas placas iguais no mesmo asset repetem o rotulo do painel (`PON-1`..`16`)
- * e `PhysicalPort` tem `@@unique([assetId, side, name])`: quando o nome colide,
- * o persistido ganha o ordinal do slot (`4/PON-1`) e `label` continua o rotulo
- * fisico. O ordinal do conector fica no FIM para o faceplate (que numera a porta
- * pelos ultimos digitos do nome) continuar mostrando 1..16.
- */
-export function uniqueModulePortName(
-  name: string,
-  usedNames: ReadonlySet<string>,
-  slotIndex: number,
-): string {
-  if (!usedNames.has(name)) return name;
-  let candidate = `${slotIndex}/${name}`;
-  let attempt = 2;
-  while (usedNames.has(candidate)) {
-    // O contador vai ANTES do rotulo para o ordinal do conector continuar no
-    // fim do nome (`lastOrdinal` -> 1 em `4/PON-1` e `4#2/PON-1`).
-    candidate = `${slotIndex}#${attempt}/${name}`;
-    attempt += 1;
-  }
-  return candidate;
-}
+export { uniqueModulePortName };
 
 function mapSlot(slot: {
   id: string;
@@ -1081,14 +1074,131 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
     assetId: string,
     input: CreatePhysicalModuleInput,
   ): Promise<PhysicalModule | null> {
+    const batch = await this.applyModuleChanges(assetId, [
+      { kind: 'INSTALL', slotId: input.slotId, input },
+    ]);
+    if (!batch.ok) return null;
+    return batch.outcomes[0]?.module ?? null;
+  }
+
+  /**
+   * Substitui a placa de um slot mantendo a atomicidade: valida que o módulo
+   * atual não tem cabo/interface mapeada, apaga as portas + módulo e instala o
+   * novo template DENTRO DA MESMA transação.
+   */
+  async replaceModule(
+    assetId: string,
+    moduleId: string,
+    input: CreatePhysicalModuleInput,
+  ): Promise<PhysicalModule | null> {
+    const batch = await this.applyModuleChanges(assetId, [
+      { kind: 'REPLACE', moduleId, input },
+    ]);
+    if (!batch.ok) return null;
+    return batch.outcomes[0]?.module ?? null;
+  }
+
+  /**
+   * Lote atômico: TODAS as mudanças rodam dentro de UMA transação interativa.
+   * Qualquer rejeição/erro lançado aqui aborta o commit — o banco reverte tudo.
+   * O walk SNMP e a validação do preview acontecem ANTES, fora da transação.
+   */
+  async applyModuleChanges(
+    assetId: string,
+    changes: readonly PhysicalModuleChange[],
+  ): Promise<PhysicalModuleBatchResult> {
+    if (!changes.length) return { ok: true, outcomes: [] };
+    let moduleIds: string[];
+    try {
+      moduleIds = await this.prisma.$transaction(async (tx) => {
+        const created: string[] = [];
+        for (let index = 0; index < changes.length; index += 1) {
+          const applied = await this.applyModuleChangeTx(tx, assetId, changes[index]!);
+          if (!applied.ok) throw new ModuleChangeRejectedError(index, applied.reason);
+          created.push(applied.moduleId);
+        }
+        return created;
+      });
+    } catch (error) {
+      if (error instanceof ModuleChangeRejectedError) {
+        return { ok: false, rejectedIndex: error.index, reason: error.reason };
+      }
+      throw error;
+    }
+
+    const modules = await this.modulesFromInventory(moduleIds);
+    return {
+      ok: true,
+      outcomes: moduleIds.map((moduleId) => ({
+        moduleId,
+        module: modules.get(moduleId) ?? null,
+      })),
+    };
+  }
+
+  /** Executa UMA mudança dentro da transação do lote, validando pré-condições. */
+  private async applyModuleChangeTx(
+    tx: Prisma.TransactionClient,
+    assetId: string,
+    change: PhysicalModuleChange,
+  ): Promise<{ ok: true; moduleId: string } | { ok: false; reason: string }> {
+    if (change.kind === 'REPLACE') {
+      const current = await tx.physicalModule.findUnique({
+        where: { id: change.moduleId },
+        select: { id: true, assetId: true, slotId: true },
+      });
+      if (!current) return { ok: false, reason: `módulo ${change.moduleId} não existe mais` };
+      if (current.assetId !== assetId) {
+        return { ok: false, reason: `módulo ${change.moduleId} não pertence a este equipamento` };
+      }
+      const blocking = await tx.physicalPort.count({
+        where: {
+          moduleId: change.moduleId,
+          OR: [{ connectionId: { not: null } }, { mappedInterfaceId: { not: null } }],
+        },
+      });
+      if (blocking > 0) {
+        return {
+          ok: false,
+          reason: `módulo ${change.moduleId} tem cabo ou interface mapeada — substituição bloqueada`,
+        };
+      }
+      await tx.physicalPort.deleteMany({ where: { moduleId: change.moduleId } });
+      await tx.physicalModule.delete({ where: { id: change.moduleId } });
+      const created = await this.createModuleTx(tx, assetId, {
+        ...change.input,
+        slotId: current.slotId,
+      });
+      if (!created) {
+        return { ok: false, reason: `slot do módulo ${change.moduleId} não aceitou a nova placa` };
+      }
+      return { ok: true, moduleId: created.moduleId };
+    }
+
+    const created = await this.createModuleTx(tx, assetId, change.input);
+    if (!created) {
+      return {
+        ok: false,
+        reason: `slot ${change.input.slotId} não aceitou a instalação (slot ocupado, template ausente ou equipamento inexistente)`,
+      };
+    }
+    return { ok: true, moduleId: created.moduleId };
+  }
+
+  /** Cria módulo + portas do template + vínculo porta→slot dentro de uma transação. */
+  private async createModuleTx(
+    tx: Prisma.TransactionClient,
+    assetId: string,
+    input: CreatePhysicalModuleInput,
+  ): Promise<{ moduleId: string; slotId: string } | null> {
     const [asset, slot, moduleTemplate] = await Promise.all([
-      this.prisma.physicalAsset.findUnique({ where: { id: assetId }, select: { id: true } }),
-      this.prisma.physicalSlot.findFirst({
+      tx.physicalAsset.findUnique({ where: { id: assetId }, select: { id: true } }),
+      tx.physicalSlot.findFirst({
         where: { id: input.slotId, assetId },
         include: { module: { select: { id: true } } },
       }),
       input.moduleTemplateId
-        ? this.prisma.physicalModuleTemplate.findUnique({
+        ? tx.physicalModuleTemplate.findUnique({
             where: { id: input.moduleTemplateId },
             include: { ports: { orderBy: { sortOrder: 'asc' } } },
           })
@@ -1096,20 +1206,20 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
     ]);
     if (!asset || !slot || slot.module || (input.moduleTemplateId && !moduleTemplate)) return null;
 
-    const lastOrder = await this.prisma.physicalPort.aggregate({
+    const lastOrder = await tx.physicalPort.aggregate({
       where: { assetId },
       _max: { sortOrder: true },
     });
     let order = lastOrder._max.sortOrder ?? 0;
     const existingPortNames = new Set(
       (
-        await this.prisma.physicalPort.findMany({
+        await tx.physicalPort.findMany({
           where: { assetId, side: 'DEVICE' },
           select: { name: true },
         })
       ).map((port) => port.name),
     );
-    const module = await this.prisma.physicalModule.create({
+    const module = await tx.physicalModule.create({
       data: {
         assetId,
         slotId: slot.id,
@@ -1136,17 +1246,36 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
       },
       select: { id: true },
     });
-    await this.prisma.physicalPort.updateMany({
+    await tx.physicalPort.updateMany({
       where: { moduleId: module.id },
       data: { slotId: slot.id },
     });
+    return { moduleId: module.id, slotId: slot.id };
+  }
+
+  /** Lê o módulo instalado direto do inventário (com portas) após a transação. */
+  private async moduleFromInventory(moduleId: string): Promise<PhysicalModule | null> {
+    const modules = await this.modulesFromInventory([moduleId]);
+    return modules.get(moduleId) ?? null;
+  }
+
+  /** Lê vários módulos em UMA passada de inventário (sempre fora da transação). */
+  private async modulesFromInventory(
+    moduleIds: readonly string[],
+  ): Promise<Map<string, PhysicalModule>> {
+    const wanted = new Set(moduleIds);
+    const found = new Map<string, PhysicalModule>();
     const inventory = await this.getInventory();
-    const installed = inventory.sites
-      .flatMap((site) => site.racks)
-      .flatMap((rack) => rack.assets)
-      .flatMap((item) => item.slots)
-      .find((item) => item.id === slot.id)?.module;
-    return installed ?? null;
+    for (const site of inventory.sites) {
+      for (const rack of site.racks) {
+        for (const asset of rack.assets) {
+          for (const module of asset.modules) {
+            if (wanted.has(module.id)) found.set(module.id, module);
+          }
+        }
+      }
+    }
+    return found;
   }
 
   async removeModule(moduleId: string): Promise<boolean> {

@@ -1042,6 +1042,7 @@ describe('painel físico: inventário X15 completo', () => {
       deviceId: 'host-x15',
       discoveredAt: '2026-06-01T12:00:00.000Z',
       source: 'SNMP_ENTITY_MIB',
+  previewId: 'preview-x15-hash',
       durationMs: 481,
       chassis: { entityIndex: '26544180', name: 'MA5800-X15', model: 'MA5800-X15', descr: 'Huawei MA5800-X15' },
       counts: { entities: 82, slots: 20, boards: 8, boardsMapped: 8, boardsUnknown: 0, structural: 3, ports: 49 },

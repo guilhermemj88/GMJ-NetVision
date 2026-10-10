@@ -28,6 +28,7 @@ const api = vi.hoisted(() => ({
   installPhysicalModule: vi.fn(),
   removePhysicalModule: vi.fn(),
   discoverPhysicalHardware: vi.fn(),
+  applyPhysicalHardwareDiscovery: vi.fn(),
   // O fallback do mapa reaproveita as MESMAS queries do canvas.
   getMaps: vi.fn(),
   getMap: vi.fn(),
@@ -727,6 +728,7 @@ describe('PhysicalWorkspace · descoberta de hardware (ENTITY-MIB)', () => {
     deviceId: 'host-x15',
     discoveredAt: '2026-06-01T12:00:00.000Z',
     source: 'SNMP_ENTITY_MIB',
+  previewId: 'preview-x15-hash',
     durationMs: 481,
     chassis: { entityIndex: '26544180', name: 'MA5800-X15', model: 'MA5800-X15', descr: 'Huawei MA5800-X15' },
     counts: { entities: 82, slots: 20, boards: 8, boardsMapped: 8, boardsUnknown: 0, structural: 3, ports: 49 },
@@ -759,6 +761,29 @@ describe('PhysicalWorkspace · descoberta de hardware (ENTITY-MIB)', () => {
         reason: 'Placa observada coincide com o módulo instalado.',
         plannedPortCount: 16,
         evidence: ['container 26544180 (SLOT 300) → slot 1'],
+      },
+      {
+        slotKey: 'slot-5',
+        slotNumber: 5,
+        role: 'SERVICE_OR_UPLINK',
+        moduleKeys: ['huawei-h907cghf'],
+        observedContainerIndex: '26517550',
+        board: {
+          entityIndex: '26517560',
+          name: 'H907CGHF',
+          modelName: 'H907CGHF',
+          descr: 'Huawei H907CGHF board',
+          isFru: true,
+          templateKey: 'huawei-h907cghf',
+          match: 'EXACT',
+          matchStage: 'modelName→partNumber',
+          candidates: [],
+        },
+        persisted: null,
+        action: 'ADD',
+        reason: 'board huawei-h907cghf observada; slot vazio no inventário',
+        plannedPortCount: 16,
+        evidence: ['container "SLOT-300" idx 26517550 parentRelPos=6 → slot observado 5'],
       },
     ],
     structuralEntities: [],
@@ -849,6 +874,65 @@ describe('PhysicalWorkspace · descoberta de hardware (ENTITY-MIB)', () => {
     // a descoberta não instala nem remove nada
     expect(api.installPhysicalModule).not.toHaveBeenCalled();
     expect(api.removePhysicalModule).not.toHaveBeenCalled();
+  });
+
+  it('APPLY: aplica o preview aprovado pelos slots escolhidos e nunca cria cabo', async () => {
+    api.discoverPhysicalHardware.mockResolvedValue(preview);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    api.applyPhysicalHardwareDiscovery.mockResolvedValue({
+      assetId: 'disc-asset',
+      deviceId: 'host-x15',
+      previewId: preview.previewId,
+      appliedAt: '2026-10-10T00:00:00.000Z',
+      durationMs: 150,
+      slots: [
+        {
+          slotNumber: 5,
+          action: 'ADD',
+          outcome: 'APPLIED',
+          reason: 'board huawei-h907cghf instalada no slot 5',
+          moduleId: 'module-5',
+          moduleKey: 'huawei-h907cghf',
+          portsCreated: 16,
+          portNames: ['PON-1', 'PON-2'],
+        },
+      ],
+      applied: 1,
+      skipped: 0,
+      failed: 0,
+    });
+
+    await act(async () => {
+      discoverButton()!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    // o slot 5 é o único elegível (ADD); seleciona e aplica
+    const selectAll = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Selecionar elegíveis'),
+    )!;
+    await act(async () => {
+      selectAll.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    const applyButton = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Aplicar 1 slot(s)'),
+    )!;
+    await act(async () => {
+      applyButton.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(confirmSpy).toHaveBeenCalled();
+    expect(api.applyPhysicalHardwareDiscovery).toHaveBeenCalledWith('disc-asset', {
+      previewId: preview.previewId,
+      slots: [5],
+    });
+    expect(container.textContent).toContain('Aplicação concluída: 1 slot(s) aplicado(s)');
+    expect(container.textContent).toContain('APPLY: 1 aplicado(s) · 0 ignorado(s) · 0 falha(s)');
+    // a UI não instala placa direto nem remove: tudo passa pelo apply guardado
+    expect(api.installPhysicalModule).not.toHaveBeenCalled();
+    expect(api.removePhysicalModule).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
   });
 
   it('falha de SNMP vira aviso no topo e nenhum preview é exibido', async () => {

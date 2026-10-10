@@ -719,10 +719,55 @@ export interface PhysicalHardwareDiscoveryPreview {
   discoveredAt: string;
   source: 'SNMP_ENTITY_MIB';
   durationMs: number;
+  /**
+   * Identidade determinística do estado observado (slots, boards, matches,
+   * inventário e catálogo). O APPLY só aceita este `previewId`: se o equipamento
+   * ou o inventário mudarem entre o preview e o apply, a aplicação é recusada
+   * com 409 (guard contra TOCTOU). Não inclui `discoveredAt`/`durationMs`.
+   */
+  previewId: string;
   chassis: { entityIndex: string; name: string; model: string; descr: string } | null;
   counts: PhysicalHardwareDiscoveryCounts;
   slots: PhysicalHardwareDiscoverySlot[];
   structuralEntities: PhysicalHardwareDiscoveryStructuralEntity[];
   unknownEntities: PhysicalHardwareDiscoveryStructuralEntity[];
   warnings: string[];
+}
+
+/** Como uma ação do preview terminou no APPLY. */
+export type PhysicalHardwareApplyOutcome = 'APPLIED' | 'SKIPPED' | 'FAILED';
+
+/** Resultado por slot do APPLY (nunca inclui remoção automática). */
+export interface PhysicalHardwareApplySlotResult {
+  slotNumber: number | null;
+  action: PhysicalHardwarePreviewAction;
+  outcome: PhysicalHardwareApplyOutcome;
+  reason: string;
+  moduleId: string | null;
+  moduleKey: string | null;
+  /** Portas materializadas a partir do template do módulo (nunca cabos). */
+  portsCreated: number;
+  portNames: string[];
+}
+
+/** Resultado do APPLY controlado do preview de descoberta. */
+export interface PhysicalHardwareApplyResult {
+  assetId: string;
+  deviceId: string;
+  /** Identidade do preview que autorizou esta aplicação (igual ao `previewId` conferido). */
+  previewId: string;
+  appliedAt: string;
+  durationMs: number;
+  slots: PhysicalHardwareApplySlotResult[];
+  applied: number;
+  skipped: number;
+  failed: number;
+}
+
+/** Entrada do APPLY: exige o `previewId` e permite restringir a slots específicos. */
+export interface PhysicalHardwareApplyInput {
+  /** Identidade do preview aprovado — obrigatória (guard contra TOCTOU). */
+  previewId: string;
+  /** Quando omitido, aplica todas as ações elegíveis (ADD/REPLACE seguro). */
+  slots?: number[] | undefined;
 }

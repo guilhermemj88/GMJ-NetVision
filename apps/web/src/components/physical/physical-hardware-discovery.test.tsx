@@ -3,6 +3,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
+  PhysicalHardwareApplyResult,
   PhysicalHardwareDiscoveryPreview,
   PhysicalHardwareDiscoverySlot,
 } from '@gmj/shared';
@@ -49,6 +50,7 @@ const preview: PhysicalHardwareDiscoveryPreview = {
   deviceId: 'host-x15',
   discoveredAt: '2026-06-01T12:00:00.000Z',
   source: 'SNMP_ENTITY_MIB',
+  previewId: 'preview-x15-hash',
   durationMs: 481,
   chassis: { entityIndex: '26544180', name: 'MA5800-X15', model: 'MA5800-X15', descr: 'Huawei MA5800-X15' },
   counts: { entities: 82, slots: 20, boards: 8, boardsMapped: 8, boardsUnknown: 0, structural: 3, ports: 49 },
@@ -72,12 +74,19 @@ const preview: PhysicalHardwareDiscoveryPreview = {
 let container: HTMLDivElement;
 let root: Root;
 
-function render(value: PhysicalHardwareDiscoveryPreview = preview): void {
+function render(
+  value: PhysicalHardwareDiscoveryPreview = preview,
+  extra: {
+    onApply?: (slots: number[]) => void;
+    applying?: boolean;
+    applyResult?: PhysicalHardwareApplyResult | null;
+  } = {},
+): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
-    root.render(createElement(PhysicalHardwareDiscoveryPanel, { preview: value }));
+    root.render(createElement(PhysicalHardwareDiscoveryPanel, { preview: value, ...extra }));
   });
 }
 
@@ -146,5 +155,91 @@ describe('PhysicalHardwareDiscoveryPanel', () => {
     expect(container.textContent).toContain('SENSOR-9');
     expect(container.querySelectorAll('.physical-discovery__warnings li')).toHaveLength(1);
     expect(container.textContent).toContain('Slot 1 não publicou descrição de board.');
+  });
+});
+
+describe('PhysicalHardwareDiscoveryPanel · APPLY controlado (C2)', () => {
+  function eligibleSlots(): number[] {
+    return [
+      ...container.querySelectorAll<HTMLInputElement>('.physical-discovery__pick input'),
+    ].map((input) => Number(input.closest('.physical-discovery__row')!.querySelector('strong')!.textContent!.replace(/\D/g, '')));
+  }
+
+  it('sem permissão de aplicação o painel continua somente leitura', () => {
+    render();
+    expect(container.querySelectorAll('.physical-discovery__pick')).toHaveLength(0);
+    expect(container.querySelector('.physical-discovery__apply')).toBeNull();
+    expect(container.textContent).toContain('Nenhuma placa, porta ou conexão é criada nesta etapa');
+  });
+
+  it('oferece checkbox apenas para slots elegíveis (ADD / REPLACE sem dependência)', () => {
+    render(preview, { onApply: () => undefined });
+    // ADD (slot 7) e REPLACE sem dependência (slot 9); EMPTY/AMBIGUOUS/CONFLICT ficam de fora
+    expect(eligibleSlots()).toEqual([7, 9]);
+    expect(container.textContent).toContain('2 slot(s) elegível(is) para aplicação segura');
+    expect(container.textContent).toContain('o lote é atômico: ou todos entram, ou nenhum');
+  });
+
+  it('seleciona elegíveis e devolve os slots ordenados ao aplicar', () => {
+    const applied: number[][] = [];
+    render(preview, { onApply: (slots) => applied.push(slots) });
+
+    const selectAll = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Selecionar elegíveis'),
+    )!;
+    act(() => {
+      selectAll.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelectorAll('.physical-discovery__pick input:checked')).toHaveLength(2);
+
+    const applyButton = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Aplicar 2 slot(s)'),
+    )!;
+    act(() => {
+      applyButton.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    expect(applied).toEqual([[7, 9]]);
+  });
+
+  it('mostra o resultado do apply por slot e lembra de refazer a descoberta', () => {
+    const result: PhysicalHardwareApplyResult = {
+      assetId: 'asset-olt',
+      deviceId: 'host-x15',
+      previewId: 'preview-x15-hash',
+      appliedAt: '2026-10-10T00:00:00.000Z',
+      durationMs: 120,
+      slots: [
+        {
+          slotNumber: 7,
+          action: 'ADD',
+          outcome: 'APPLIED',
+          reason: 'board huawei-h907cghf instalada no slot 7',
+          moduleId: 'module-7',
+          moduleKey: 'huawei-h907cghf',
+          portsCreated: 16,
+          portNames: ['PON-1', 'PON-2', 'PON-3', 'PON-4'],
+        },
+        {
+          slotNumber: 5,
+          action: 'EMPTY',
+          outcome: 'SKIPPED',
+          reason: 'ação EMPTY não é aplicável nesta fase',
+          moduleId: null,
+          moduleKey: null,
+          portsCreated: 0,
+          portNames: [],
+        },
+      ],
+      applied: 1,
+      skipped: 1,
+      failed: 0,
+    };
+    render(preview, { onApply: () => undefined, applyResult: result });
+
+    expect(container.textContent).toContain('APPLY: 1 aplicado(s) · 1 ignorado(s) · 0 falha(s)');
+    expect(container.textContent).toContain('SLOT 7 · ADD · APPLIED');
+    expect(container.textContent).toContain('16 portas: PON-1, PON-2, PON-3, …');
+    expect(container.textContent).toContain('Rode a descoberta novamente para conferir o slot aplicado como KEEP.');
+    expect(container.querySelector('.physical-discovery__result li')?.className).toContain('is-applied');
   });
 });
