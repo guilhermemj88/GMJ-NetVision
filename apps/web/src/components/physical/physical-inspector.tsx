@@ -9,6 +9,7 @@ import type {
   PhysicalCatalogEntry,
   PhysicalConnectionMedium,
   PhysicalInventory,
+  PhysicalHardwareDiscoveryPreview,
   PhysicalPath,
   PhysicalPort,
   UpdatePhysicalConnectionInput,
@@ -25,6 +26,7 @@ import {
   Pencil,
   Plug,
   RefreshCw,
+  ScanSearch,
   Trash2,
   Unplug,
   X,
@@ -33,6 +35,7 @@ import { classifyPhysicalInterface } from '@gmj/shared';
 import { getHost } from '@/lib/api';
 import { PORT_STATE_LABELS, friendlySlotLabel } from './physical-catalog';
 import { PhysicalConnectionForm } from './physical-connection-form';
+import { PhysicalHardwareDiscoveryPanel } from './physical-hardware-discovery';
 import { createPhysicalPortNamingResolver } from './physical-port-naming';
 import { buildPhysicalLldpGhosts, type PhysicalLldpGhost } from './physical-lldp';
 import type { PhysicalSelection } from './physical-types';
@@ -99,6 +102,12 @@ interface Props {
   /** Removes connectors fabricated for logical interfaces (old sync). */
   onReconcilePorts: (assetId: string) => void;
   onDeleteAsset: (assetId: string) => void;
+  /**
+   * Preview read-only do ENTITY-MIB do asset selecionado (fase C1: nada é
+   * aplicado). `null` quando ainda não houve descoberta para este asset.
+   */
+  hardwarePreview?: PhysicalHardwareDiscoveryPreview | null;
+  onDiscoverHardware?: (assetId: string) => void;
 }
 
 const LLDP_MEDIA: readonly PhysicalConnectionMedium[] = [
@@ -238,6 +247,8 @@ export function PhysicalInspector({
   onNavigateToPort,
   onReconcilePorts,
   onDeleteAsset,
+  hardwarePreview = null,
+  onDiscoverHardware,
 }: Props) {
   const asset = selection?.kind === 'asset' ? locateAsset(inventory, selection.id) : null;
   // Slot focado pelo chassi: destaca a row e rola até ela. Roda de novo após o
@@ -501,6 +512,27 @@ export function PhysicalInspector({
             ) : null}
           </section>
         ) : null}
+        <section className="physical-inspector__section">
+          <h3>DESCOBERTA DE HARDWARE</h3>
+          <p className="physical-form__hint">
+            Lê o ENTITY-MIB do equipamento e compara com o inventário. Somente leitura: nada é instalado nesta etapa.
+          </p>
+          {asset.deviceId ? (
+            <Button
+              compact
+              variant="ghost"
+              disabled={busy || !onDiscoverHardware}
+              onClick={() => onDiscoverHardware?.(asset.id)}
+            >
+              <ScanSearch size={13} /> Descobrir hardware
+            </Button>
+          ) : (
+            <p className="physical-warning">
+              <CircleAlert size={12} /> Vincule um Device SNMP ao equipamento para habilitar a descoberta.
+            </p>
+          )}
+          {hardwarePreview ? <PhysicalHardwareDiscoveryPanel preview={hardwarePreview} /> : null}
+        </section>
         <section className="physical-inspector__section physical-inspector__section--grow">
           <h3>PORTAS</h3>
           <div className="physical-port-list">

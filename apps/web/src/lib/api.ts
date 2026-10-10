@@ -58,6 +58,7 @@ import {
   type PhysicalAsset,
   type PhysicalCatalogEntry,
   type PhysicalConnection,
+  type PhysicalHardwareDiscoveryPreview,
   type PhysicalInventory,
   type PhysicalInterfaceSyncReport,
   type PhysicalLldpSuggestion,
@@ -666,6 +667,19 @@ export function syncPhysicalPorts(assetId: string): Promise<PhysicalInterfaceSyn
 export function reconcilePhysicalPorts(assetId: string): Promise<PhysicalReconcileResult> {
   return request<PhysicalReconcileResult>(
     `/api/physical/assets/${encodeURIComponent(assetId)}/reconcile-ports`,
+    { method: 'POST' },
+  );
+}
+
+/**
+ * Descoberta física read-only (ENTITY-MIB): o backend publica chassis, slots e
+ * boards observados + preview (KEEP/ADD/REPLACE/…). Nada é persistido.
+ */
+export function discoverPhysicalHardware(
+  assetId: string,
+): Promise<PhysicalHardwareDiscoveryPreview> {
+  return request<PhysicalHardwareDiscoveryPreview>(
+    `/api/physical/assets/${encodeURIComponent(assetId)}/discovery/snmp`,
     { method: 'POST' },
   );
 }

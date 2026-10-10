@@ -4,7 +4,7 @@ import { act } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PhysicalInventory } from '@gmj/shared';
+import type { PhysicalHardwareDiscoveryPreview, PhysicalInventory } from '@gmj/shared';
 import { PhysicalWorkspace } from './physical-workspace';
 import {
   PHYSICAL_TIMESTAMP,
@@ -27,6 +27,7 @@ const api = vi.hoisted(() => ({
   confirmPhysicalLldp: vi.fn(),
   installPhysicalModule: vi.fn(),
   removePhysicalModule: vi.fn(),
+  discoverPhysicalHardware: vi.fn(),
   // O fallback do mapa reaproveita as MESMAS queries do canvas.
   getMaps: vi.fn(),
   getMap: vi.fn(),
@@ -704,5 +705,161 @@ describe('PhysicalWorkspace · MA5800-X15 foco e ciclo de placa', () => {
     expect(api.removePhysicalModule).toHaveBeenCalledWith(MODULE_ID);
     expect(rowOf()!.className).not.toContain('is-occupied');
     expect(rowOf()!.className).toContain('is-focused');
+  });
+});
+
+/** Fase C1: a descoberta é read-only e o preview vive só na tela. */
+describe('PhysicalWorkspace · descoberta de hardware (ENTITY-MIB)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const linkedAsset = physicalAsset({
+    id: 'disc-asset',
+    name: 'OLT X15',
+    kind: 'OLT',
+    startU: 10,
+    heightU: 11,
+    deviceId: 'host-x15',
+  });
+
+  const preview: PhysicalHardwareDiscoveryPreview = {
+    assetId: 'disc-asset',
+    deviceId: 'host-x15',
+    discoveredAt: '2026-06-01T12:00:00.000Z',
+    source: 'SNMP_ENTITY_MIB',
+    durationMs: 481,
+    chassis: { entityIndex: '26544180', name: 'MA5800-X15', model: 'MA5800-X15', descr: 'Huawei MA5800-X15' },
+    counts: { entities: 82, slots: 20, boards: 8, boardsMapped: 8, boardsUnknown: 0, structural: 3, ports: 49 },
+    slots: [
+      {
+        slotKey: 'slot-1',
+        slotNumber: 1,
+        role: 'SERVICE',
+        moduleKeys: ['huawei-h907cghf'],
+        observedContainerIndex: '26544180',
+        board: {
+          entityIndex: '26544190',
+          name: 'H907CGHF',
+          modelName: 'H907CGHF',
+          descr: 'Huawei H907CGHF board',
+          isFru: true,
+          templateKey: 'huawei-h907cghf',
+          match: 'EXACT',
+          matchStage: 'modelName→partNumber',
+          candidates: [],
+        },
+        persisted: {
+          moduleId: 'module-1',
+          model: 'H907CGHF',
+          templateKey: 'huawei-h907cghf',
+          hasCable: false,
+          hasMapping: false,
+        },
+        action: 'KEEP',
+        reason: 'Placa observada coincide com o módulo instalado.',
+        plannedPortCount: 16,
+        evidence: ['container 26544180 (SLOT 300) → slot 1'],
+      },
+    ],
+    structuralEntities: [],
+    unknownEntities: [],
+    warnings: [],
+  };
+
+  const inventory = physicalInventory({
+    sites: [
+      {
+        id: 'site-1',
+        name: 'POP Centro',
+        code: 'CTO',
+        description: '',
+        racks: [physicalRack({ id: 'rack-1', units: 42, assets: [linkedAsset] })],
+        createdAt: PHYSICAL_TIMESTAMP,
+        updatedAt: PHYSICAL_TIMESTAMP,
+      },
+    ],
+  });
+
+  async function flush(times = 4) {
+    for (let index = 0; index < times; index += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    }
+  }
+
+  beforeEach(async () => {
+    api.getPhysicalInventory.mockResolvedValue(inventory);
+    api.getPhysicalCatalog.mockResolvedValue([]);
+    api.getHosts.mockResolvedValue([]);
+    api.getPhysicalPath.mockResolvedValue(null);
+    api.getMaps.mockResolvedValue([]);
+    api.getMap.mockResolvedValue(null);
+    api.discoverPhysicalHardware.mockReset();
+    Element.prototype.scrollIntoView = vi.fn();
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <PhysicalWorkspace />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    await act(async () => {
+      container
+        .querySelector('.physical-faceplate[data-asset-id="disc-asset"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush(2);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.clearAllMocks();
+  });
+
+  function discoverButton(): HTMLButtonElement | undefined {
+    return [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
+      button.textContent?.includes('Descobrir hardware'),
+    );
+  }
+
+  it('dispara a descoberta e apresenta o preview por slot sem tocar o inventário', async () => {
+    api.discoverPhysicalHardware.mockResolvedValue(preview);
+    const button = discoverButton();
+    expect(button).toBeDefined();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(api.discoverPhysicalHardware).toHaveBeenCalledWith('disc-asset');
+    expect(container.textContent).toContain('DESCOBERTA DE HARDWARE');
+    expect(container.textContent).toContain('SLOT 1');
+    expect(container.textContent).toContain('KEEP');
+    expect(container.textContent).toContain('nada foi alterado');
+    // a descoberta não instala nem remove nada
+    expect(api.installPhysicalModule).not.toHaveBeenCalled();
+    expect(api.removePhysicalModule).not.toHaveBeenCalled();
+  });
+
+  it('falha de SNMP vira aviso no topo e nenhum preview é exibido', async () => {
+    api.discoverPhysicalHardware.mockRejectedValue(new Error('Timeout ao consultar ENTITY-MIB'));
+    const button = discoverButton();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(container.textContent).toContain('Timeout ao consultar ENTITY-MIB');
+    expect(container.querySelector('.physical-discovery')).toBeNull();
   });
 });

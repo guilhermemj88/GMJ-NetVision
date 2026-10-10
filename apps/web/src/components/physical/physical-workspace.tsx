@@ -2,7 +2,11 @@
 
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { PhysicalAsset, PhysicalInterfaceSyncReport } from '@gmj/shared';
+import type {
+  PhysicalAsset,
+  PhysicalHardwareDiscoveryPreview,
+  PhysicalInterfaceSyncReport,
+} from '@gmj/shared';
 import { Button, MetaFact, ModuleHeader } from '@gmj/ui';
 import {
   Cable,
@@ -30,6 +34,7 @@ import {
   createPhysicalSite,
   deletePhysicalAsset,
   deletePhysicalConnection,
+  discoverPhysicalHardware,
   getHosts,
   getMap,
   getMaps,
@@ -143,6 +148,16 @@ export function PhysicalWorkspace() {
     message: string;
     /** Lista de nomes ignorados pelo sync (atrás de “Ver detalhes”). */
     details?: string[] | null;
+  } | null>(null);
+
+  /**
+   * Preview da descoberta física (ENTITY-MIB) do asset selecionado. Vive só em
+   * memória: a fase C1 entrega o que o equipamento publicou + a ação
+   * conceitual — nada é aplicado no inventário.
+   */
+  const [hardwarePreview, setHardwarePreview] = useState<{
+    assetId: string;
+    preview: PhysicalHardwareDiscoveryPreview;
   } | null>(null);
 
   const site = inventory?.sites.find((candidate) => candidate.id === siteId) ?? inventory?.sites[0];
@@ -259,6 +274,17 @@ export function PhysicalWorkspace() {
   /** Warning notice: the action worked, but something needs the operator's attention. */
   function warn(message: string) {
     setNotice({ level: 'warning', message });
+  }
+
+  /** Resumo curto do preview de descoberta para o aviso do topo. */
+  function describeHardwareDiscovery(preview: PhysicalHardwareDiscoveryPreview): string {
+    const parts = [
+      `${preview.counts.slots} slots e ${preview.counts.boards} placas lidas do equipamento`,
+      `${preview.counts.boardsMapped} reconhecidas no catálogo`,
+    ];
+    if (preview.counts.boardsUnknown) parts.push(`${preview.counts.boardsUnknown} desconhecidas`);
+    parts.push('nada foi alterado — revise o preview antes de aplicar');
+    return parts.join(' · ');
   }
 
   function describeSync(report: PhysicalInterfaceSyncReport): string {
@@ -381,6 +407,24 @@ export function PhysicalWorkspace() {
             },
       );
       return report;
+    });
+  }
+
+  /**
+   * Descoberta de hardware pelo ENTITY-MIB (somente leitura). O preview fica
+   * apenas na memória do navegador, amarrado ao asset consultado: nesta fase
+   * nada é aplicado ao inventário.
+   */
+  async function discoverHardware(assetId: string) {
+    await run(async () => {
+      const preview = await discoverPhysicalHardware(assetId);
+      setHardwarePreview({ assetId, preview });
+      setNotice({
+        level: preview.warnings.length ? 'warning' : 'info',
+        message: describeHardwareDiscovery(preview),
+        details: preview.warnings.length ? preview.warnings : null,
+      });
+      return preview;
     });
   }
 
@@ -598,6 +642,12 @@ export function PhysicalWorkspace() {
           onUpdateAsset={(id, placement) => void run(() => updatePhysicalAsset(id, placement))}
           onSyncPorts={(id) => void syncPorts(id)}
           onReconcilePorts={(id) => void reconcilePorts(id)}
+          hardwarePreview={
+            selection?.kind === 'asset' && hardwarePreview?.assetId === selection.id
+              ? hardwarePreview.preview
+              : null
+          }
+          onDiscoverHardware={(id) => void discoverHardware(id)}
           onDeleteAsset={(id) => void deleteAsset(id)}
           onConnect={(input) => void run(() => createPhysicalConnection(input), (created) => setSelection({ kind: 'connection', id: created.id }))}
           onUpdateConnection={(id, input) =>

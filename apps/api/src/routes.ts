@@ -51,6 +51,8 @@ import { DemoPhysicalRepository } from './infrastructure/physical/demo-physical-
 import { PrismaPhysicalRepository } from './infrastructure/physical/prisma-physical-repository';
 import { PhysicalService } from './infrastructure/physical/physical-service';
 import { PhysicalCatalogError } from './infrastructure/physical/physical-catalog-yaml';
+import { PhysicalInventoryError } from './infrastructure/physical/physical-repository';
+import { PhysicalHardwareDiscoveryService } from './application/physical-hardware-discovery-service';
 import { DemoMetricAdapter } from './infrastructure/metrics/demo-adapter';
 import { ZabbixAdapter } from './infrastructure/metrics/zabbix-adapter';
 import { DemoAuthRepository } from './infrastructure/persistence/demo-auth-repository';
@@ -540,6 +542,35 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     ? new DemoPhysicalRepository(hosts)
     : new PrismaPhysicalRepository();
   const physicalService = new PhysicalService(physicalRepository);
+  const physicalDiscoverySnmp = new SnmpClientImpl(5000, 1);
+  /**
+   * Descoberta física read-only (ENTITY-MIB): resolve host/porta/community do
+   * Device vinculado sem tocar em configuração — o walk usa o MESMO cliente
+   * net-snmp do projeto e a fase C1 termina em preview (sem escrita).
+   */
+  const physicalDiscovery = new PhysicalHardwareDiscoveryService({
+    loadInventory: () => physicalService.getInventoryRaw(),
+    loadCatalog: () => physicalService.getCatalog(),
+    resolveSnmpTarget: async (deviceId) => {
+      const host = await hosts.getHost(deviceId);
+      if (!host) throw new PhysicalInventoryError('Device não encontrado', 404);
+      if (!host.snmpEnabled || !host.snmp?.host || !host.snmp.port) {
+        throw new PhysicalInventoryError('SNMP não está habilitado para este Device', 422);
+      }
+      if (host.snmp.version && host.snmp.version !== 'SNMP_V2C') {
+        throw new PhysicalInventoryError(
+          'Descoberta ENTITY-MIB suporta apenas SNMP v2c nesta fase',
+          422,
+        );
+      }
+      const credentials = await hosts.getDecryptedSnmpCredentials(deviceId);
+      if (!credentials?.community) {
+        throw new PhysicalInventoryError('Credencial SNMP não configurada para este Device', 422);
+      }
+      return { host: host.snmp.host, port: host.snmp.port, community: credentials.community };
+    },
+    walk: (host, oid, options) => physicalDiscoverySnmp.walk(host, oid, options),
+  });
   const alarmRepository = config.DEMO_MODE
     ? new DemoAlarmRepository()
     : new PrismaAlarmRepository();
@@ -775,6 +806,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   registerPhysicalRoutes(app, {
     repository: physicalRepository,
     service: physicalService,
+    hardwareDiscovery: physicalDiscovery,
     enforcePermissions: options.requireAuth ?? !config.DEMO_MODE,
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
   });

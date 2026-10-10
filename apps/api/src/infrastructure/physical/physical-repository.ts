@@ -154,7 +154,7 @@ export interface PhysicalRepository {
 export class PhysicalInventoryError extends Error {
   constructor(
     message: string,
-    readonly statusCode: 400 | 404 | 409 = 400,
+    readonly statusCode: 400 | 404 | 409 | 422 | 502 = 400,
   ) {
     super(message);
     this.name = 'PhysicalInventoryError';

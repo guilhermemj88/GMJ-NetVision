@@ -10,6 +10,7 @@ import type {
   PhysicalAsset,
   PhysicalCatalogEntry,
   PhysicalConnection,
+  PhysicalHardwareDiscoveryPreview,
   PhysicalLldpSuggestion,
   PhysicalModule,
   PhysicalPath,
@@ -118,6 +119,7 @@ interface Rendered {
   confirmations: string[];
   reconciliations: string[];
   deletions: string[];
+  discoveries: string[];
   connectionUpdates: UpdatePhysicalConnectionInput[];
 }
 
@@ -134,6 +136,7 @@ function render(
     assets?: PhysicalAsset[];
     path?: PhysicalPath | null;
     focusedSlotId?: string | null;
+    hardwarePreview?: PhysicalHardwareDiscoveryPreview | null;
   } = {},
 ): Rendered {
   const inventory = physicalInventory({
@@ -173,6 +176,7 @@ function render(
   const confirmations: string[] = [];
   const reconciliations: string[] = [];
   const deletions: string[] = [];
+  const discoveries: string[] = [];
   const connectionUpdates: UpdatePhysicalConnectionInput[] = [];
   act(() => {
     root.render(
@@ -202,11 +206,13 @@ function render(
             confirmations.push(`${adjacencyId}:${medium}`),
           onReconcilePorts: (assetId: string) => reconciliations.push(assetId),
           onDeleteAsset: (assetId: string) => deletions.push(assetId),
+          hardwarePreview: extra.hardwarePreview ?? null,
+          onDiscoverHardware: (assetId: string) => discoveries.push(assetId),
         }),
       ),
     );
   });
-  return { container, root, installs, removals, confirmations, reconciliations, deletions, connectionUpdates };
+  return { container, root, installs, removals, confirmations, reconciliations, deletions, discoveries, connectionUpdates };
 }
 
 function click(element: Element | null | undefined): void {
@@ -1009,5 +1015,93 @@ describe('painel físico: inventário X15 completo', () => {
     // cada card de slot mantém a altura do próprio conteúdo
     const row = /\.physical-slot-row \{[^}]*\}/.exec(css)?.[0] ?? '';
     expect(row).toContain('flex: 0 0 auto');
+  });
+
+  it('só oferece a descoberta de hardware quando o equipamento tem Device vinculado', () => {
+    rendered = render([], { kind: 'asset', id: 'asset-olt' });
+    const withoutDevice = [...rendered.container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Descobrir hardware'),
+    );
+    expect(withoutDevice).toBeUndefined();
+    expect(rendered.container.textContent).toContain('Vincule um Device SNMP');
+
+    const linked = physicalAsset({ ...assetWithSlots, deviceId: 'host-x15' });
+    rendered = render([], { kind: 'asset', id: 'asset-olt' }, linked);
+    const button = [...rendered.container.querySelectorAll('button')].find((item) =>
+      item.textContent?.includes('Descobrir hardware'),
+    );
+    expect(button).toBeDefined();
+    click(button);
+    expect(rendered.discoveries).toEqual(['asset-olt']);
+    expect(rendered.container.textContent).toContain('Somente leitura');
+  });
+
+  it('renderiza o preview da descoberta com ação por slot sem oferecer escrita', () => {
+    const preview: PhysicalHardwareDiscoveryPreview = {
+      assetId: 'asset-olt',
+      deviceId: 'host-x15',
+      discoveredAt: '2026-06-01T12:00:00.000Z',
+      source: 'SNMP_ENTITY_MIB',
+      durationMs: 481,
+      chassis: { entityIndex: '26544180', name: 'MA5800-X15', model: 'MA5800-X15', descr: 'Huawei MA5800-X15' },
+      counts: { entities: 82, slots: 20, boards: 8, boardsMapped: 8, boardsUnknown: 0, structural: 3, ports: 49 },
+      slots: [
+        {
+          slotKey: 'slot-1',
+          slotNumber: 1,
+          role: 'SERVICE',
+          moduleKeys: ['huawei-h907cghf'],
+          observedContainerIndex: '26544180',
+          board: {
+            entityIndex: '26544190',
+            name: 'H907CGHF',
+            modelName: 'H907CGHF',
+            descr: 'Huawei H907CGHF board',
+            isFru: true,
+            templateKey: 'huawei-h907cghf',
+            match: 'EXACT',
+            matchStage: 'modelName→partNumber',
+            candidates: [],
+          },
+          persisted: {
+            moduleId: 'module-1',
+            model: 'H907CGHF',
+            templateKey: 'huawei-h907cghf',
+            hasCable: false,
+            hasMapping: false,
+          },
+          action: 'KEEP',
+          reason: 'Placa observada coincide com o módulo instalado.',
+          plannedPortCount: 16,
+          evidence: ['container 26544180 (SLOT 300) → slot 1'],
+        },
+        {
+          slotKey: 'slot-5',
+          slotNumber: 5,
+          role: 'SERVICE',
+          moduleKeys: ['huawei-h907cghf'],
+          observedContainerIndex: '26544181',
+          board: null,
+          persisted: null,
+          action: 'EMPTY',
+          reason: 'Slot sem board publicada.',
+          plannedPortCount: null,
+          evidence: [],
+        },
+      ],
+      structuralEntities: [],
+      unknownEntities: [],
+      warnings: [],
+    };
+    const linked = physicalAsset({ ...assetWithSlots, deviceId: 'host-x15' });
+    rendered = render([], { kind: 'asset', id: 'asset-olt' }, linked, { hardwarePreview: preview });
+    const { container } = rendered;
+    expect(container.textContent).toContain('SLOT 1');
+    expect(container.textContent).toContain('KEEP');
+    expect(container.textContent).toContain('huawei-h907cghf');
+    expect(container.textContent).toContain('EMPTY');
+    // o preview é informativo: nenhum botão de aplicar/instalar nasce dele
+    const discoveryButtons = [...container.querySelectorAll('.physical-discovery button')];
+    expect(discoveryButtons).toEqual([]);
   });
 });

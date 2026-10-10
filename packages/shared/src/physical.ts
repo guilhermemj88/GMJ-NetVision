@@ -625,3 +625,104 @@ export interface PhysicalPortLocation {
   lldp: PhysicalPortLldp | null;
   confidence: 'CONFIRMED';
 }
+
+/** ————————————————— Descoberta física read-only (ENTITY-MIB) ————————————————— */
+
+/**
+ * Como a board observada no equipamento casou com o catálogo de módulos.
+ * `EXACT`/`ALIAS` são determinísticos; `AMBIGUOUS` nunca pode virar instalação.
+ */
+export type PhysicalHardwareMatchKind = 'EXACT' | 'ALIAS' | 'UNKNOWN' | 'AMBIGUOUS';
+
+/**
+ * Ação conceitual do preview de descoberta. Nesta fase NADA é aplicado e não
+ * existe `DELETE`: `EMPTY` significa apenas "o equipamento não publicou board
+ * neste slot nesta leitura". `CONFLICT` marca remoção/substituição que exigiria
+ * revisão manual (o módulo instalado tem cabo ou interface mapeada).
+ */
+export type PhysicalHardwarePreviewAction =
+  | 'KEEP'
+  | 'ADD'
+  | 'REPLACE'
+  | 'EMPTY'
+  | 'UNKNOWN'
+  | 'AMBIGUOUS'
+  | 'INCOMPATIBLE'
+  | 'CONFLICT';
+
+export interface PhysicalHardwareDiscoveryBoard {
+  /** `entPhysicalIndex` da board (string: identificador SNMP, nunca truncado). */
+  entityIndex: string;
+  name: string;
+  modelName: string;
+  descr: string;
+  isFru: boolean | null;
+  /** `moduleKey` do catálogo quando o match foi determinístico. */
+  templateKey: string | null;
+  match: PhysicalHardwareMatchKind;
+  /** Estágio determinístico que decidiu o match (ex.: `modelName→partNumber`). */
+  matchStage: string | null;
+  /** Candidatos quando o match ficou AMBIGUOUS. */
+  candidates: string[];
+}
+
+export interface PhysicalHardwareDiscoveryPersistedModule {
+  moduleId: string;
+  model: string;
+  templateKey: string | null;
+  /** O módulo instalado tem cabo conectado (bloqueia remoção/substituição automática). */
+  hasCable: boolean;
+  /** Alguma porta do módulo está mapeada para uma interface lógica. */
+  hasMapping: boolean;
+}
+
+export interface PhysicalHardwareDiscoverySlot {
+  /** Identidade estável do slot no catálogo (`slot-<index>`). */
+  slotKey: string;
+  slotNumber: number | null;
+  role: string | null;
+  moduleKeys: string[];
+  observedContainerIndex: string | null;
+  board: PhysicalHardwareDiscoveryBoard | null;
+  persisted: PhysicalHardwareDiscoveryPersistedModule | null;
+  action: PhysicalHardwarePreviewAction;
+  reason: string;
+  /** Portas que o template declara (preview; nada é materializado nesta fase). */
+  plannedPortCount: number | null;
+  /** Trilha de evidência: container → slot, classe da board, estágios do match. */
+  evidence: string[];
+}
+
+export interface PhysicalHardwareDiscoveryStructuralEntity {
+  entityIndex: string;
+  kind: string;
+  name: string;
+  modelName: string;
+  descr: string;
+  reason: string;
+}
+
+export interface PhysicalHardwareDiscoveryCounts {
+  entities: number;
+  slots: number;
+  boards: number;
+  boardsMapped: number;
+  boardsUnknown: number;
+  structural: number;
+  ports: number;
+}
+
+/** Resultado read-only da descoberta de hardware (preview; sem persistência). */
+export interface PhysicalHardwareDiscoveryPreview {
+  assetId: string;
+  deviceId: string | null;
+  discoveredAt: string;
+  source: 'SNMP_ENTITY_MIB';
+  durationMs: number;
+  chassis: { entityIndex: string; name: string; model: string; descr: string } | null;
+  counts: PhysicalHardwareDiscoveryCounts;
+  slots: PhysicalHardwareDiscoverySlot[];
+  structuralEntities: PhysicalHardwareDiscoveryStructuralEntity[];
+  unknownEntities: PhysicalHardwareDiscoveryStructuralEntity[];
+  warnings: string[];
+}

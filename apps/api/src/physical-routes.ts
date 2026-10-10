@@ -1,4 +1,4 @@
-import type { AuthUser } from '@gmj/shared';
+import type { AuthUser, PhysicalHardwareDiscoveryPreview } from '@gmj/shared';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PhysicalService } from './infrastructure/physical/physical-service';
@@ -98,6 +98,11 @@ export interface PhysicalRouteOptions {
   repository: PhysicalRepository;
   /** Shared service instance so other routes can feed the LLDP snapshot. */
   service?: PhysicalService;
+  /**
+   * Descoberta física read-only (ENTITY-MIB → preview). Opcional para que os
+   * testes e instâncias demo possam registrar as rotas sem SNMP real.
+   */
+  hardwareDiscovery?: { discover(assetId: string): Promise<PhysicalHardwareDiscoveryPreview> };
   enforcePermissions?: boolean;
   currentUser?: (request: FastifyRequest) => Promise<AuthUser | null>;
 }
@@ -244,6 +249,20 @@ export function registerPhysicalRoutes(app: FastifyInstance, options: PhysicalRo
     if (!(await requireEditor(request, reply))) return;
     const { id } = idParams.parse(request.params);
     return service.reconcilePorts(id);
+  });
+
+  /**
+   * Descoberta física read-only (ENTITY-MIB): publica o que o equipamento
+   * reporta por slot + a ação conceitual do preview. Não materializa módulo,
+   * porta nem conexão — a aplicação fica para a fase seguinte (C2).
+   */
+  app.post('/api/physical/assets/:id/discovery/snmp', async (request, reply) => {
+    if (!(await requireEditor(request, reply))) return;
+    const { id } = idParams.parse(request.params);
+    if (!options.hardwareDiscovery) {
+      return reply.code(503).send({ message: 'Descoberta física indisponível nesta instância' });
+    }
+    return options.hardwareDiscovery.discover(id);
   });
 
   app.post('/api/physical/ports/:id/pair', async (request, reply) => {
