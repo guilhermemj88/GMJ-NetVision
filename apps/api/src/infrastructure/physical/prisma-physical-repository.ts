@@ -1270,7 +1270,13 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
       for (const rack of site.racks) {
         for (const asset of rack.assets) {
           for (const module of asset.modules) {
-            if (wanted.has(module.id)) found.set(module.id, module);
+            if (!wanted.has(module.id)) continue;
+            // O include de `modules` no inventário não traz portas (elas vêm no
+            // nível do asset): hidrata para o resultado do apply.
+            const ports = asset.ports
+              .filter((port) => port.moduleId === module.id)
+              .sort((left, right) => left.order - right.order);
+            found.set(module.id, { ...module, ports });
           }
         }
       }

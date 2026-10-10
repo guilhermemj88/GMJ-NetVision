@@ -174,6 +174,33 @@ describe('PrismaPhysicalRepository — lote atômico de módulos (C2)', () => {
   /** Inventário derivado do estado COMMITADO (o repo lê isso depois do commit). */
   function inventoryOf(current: ReturnType<typeof buildStub>): PhysicalInventory {
     const assets = (INVENTORY.sites[0]!.racks[0]!.assets as unknown) as Array<Record<string, unknown>>;
+    // Espelha o include REAL do repositório: `asset.ports` tem as portas e
+    // `asset.modules[].ports` vem VAZIO (o repo precisa hidratar).
+    const ports = current.committed.modules.flatMap((moduleId) =>
+      TEMPLATE_PORTS.map((port, index) => ({
+        id: `${moduleId}-port-${index + 1}`,
+        assetId: 'asset-1',
+        slotId: 'slot-2',
+        moduleId,
+        name: port.name,
+        label: port.label,
+        order: index + 1,
+        side: 'DEVICE',
+        type: 'SFP',
+        role: 'TEMPLATE',
+        notes: '',
+        pairedPortId: null,
+        templatePortId: null,
+        mappedInterfaceId: null,
+        mappedInterface: null,
+        connectionId: null,
+        state: 'FREE',
+        operStatus: null,
+        lldp: null,
+        createdAt: '',
+        updatedAt: '',
+      })),
+    );
     return {
       ...INVENTORY,
       sites: [
@@ -185,6 +212,7 @@ describe('PrismaPhysicalRepository — lote atômico de módulos (C2)', () => {
               assets: [
                 {
                   ...assets[0],
+                  ports,
                   modules: current.committed.modules.map((moduleId) => ({
                     id: moduleId,
                     assetId: 'asset-1',
@@ -194,29 +222,7 @@ describe('PrismaPhysicalRepository — lote atômico de módulos (C2)', () => {
                     name: 'H907CGHF',
                     model: 'H907CGHF',
                     serial: '',
-                    ports: TEMPLATE_PORTS.map((port, index) => ({
-                      id: `${moduleId}-port-${index + 1}`,
-                      assetId: 'asset-1',
-                      slotId: 'slot-2',
-                      moduleId,
-                      name: port.name,
-                      label: port.label,
-                      order: index + 1,
-                      side: 'DEVICE',
-                      type: 'SFP',
-                      role: 'TEMPLATE',
-                      notes: '',
-                      pairedPortId: null,
-                      templatePortId: null,
-                      mappedInterfaceId: null,
-                      mappedInterface: null,
-                      connectionId: null,
-                      state: 'FREE',
-                      operStatus: null,
-                      lldp: null,
-                      createdAt: '',
-                      updatedAt: '',
-                    })),
+                    ports: [],
                   })),
                 },
               ],
