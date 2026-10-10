@@ -51,6 +51,8 @@ export function slotRoleLabel(role: string | null | undefined): string {
       return 'Controle';
     case 'UNIVERSAL':
       return 'Universal';
+    case 'PIC':
+      return 'PIC';
     case 'POWER':
       return 'Energia';
     case 'FAN':

@@ -38,6 +38,7 @@ describe('physical technical rendering', () => {
         'huawei-ne8000-m4',
         'huawei-ne8000-m8-ac',
         'huawei-ne8000-m8-dc',
+        'huawei-ne40e-m2k-b',
         'huawei-ne40e-x3-ac',
         'huawei-ne40e-x3-dc',
         'huawei-ne40e-x3a',

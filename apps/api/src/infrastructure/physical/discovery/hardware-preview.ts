@@ -9,9 +9,13 @@ import type {
 } from '@gmj/shared';
 import { compareEntityIndex, toEntityInteger } from './entity-mib';
 import type { EntityTreeResult, PhysicalEntityNode } from './entity-tree';
+import {
+  MA5800_DISCOVERY_PROFILE,
+  type PhysicalDiscoveryProfile,
+} from './discovery-profile';
 import { classifyPhysicalEntity } from './ma5800-entity-classification';
+import { resolveSlotIdentity } from './ma5800-slot-identity';
 import { hardwarePreviewFingerprint } from './preview-identity';
-import { resolveMa5800SlotIdentity } from './ma5800-slot-identity';
 import {
   boardTemplateTokenSources,
   matchBoardTemplate,
@@ -31,6 +35,8 @@ export interface ObservedBoard {
 export interface ObservedHardwareSlot {
   containerIndex: string;
   slotNumber: number;
+  /** Papel declarado pelo perfil do equipamento (ex.: `PIC`), quando houver. */
+  role: string | null;
   board: ObservedBoard | null;
   evidence: string[];
 }
@@ -66,7 +72,10 @@ function toObservedBoard(node: PhysicalEntityNode): ObservedBoard {
  * publicou por slot — sem consultar catálogo nem inventário. Estruturais
  * (chassi, rack, fan tray, sub-slots, sensores) ficam separados de boards.
  */
-export function observeHardware(tree: EntityTreeResult): ObservedHardware {
+export function observeHardware(
+  tree: EntityTreeResult,
+  profile: PhysicalDiscoveryProfile = MA5800_DISCOVERY_PROFILE,
+): ObservedHardware {
   const warnings = [...tree.warnings];
   const slots: ObservedHardwareSlot[] = [];
   const structural: PhysicalHardwareDiscoveryStructuralEntity[] = [];
@@ -78,7 +87,7 @@ export function observeHardware(tree: EntityTreeResult): ObservedHardware {
   for (const node of nodes) {
     if (node.orphaned || node.inCycle) continue;
     const parent = tree.byIndex.get(node.parentIndex) ?? null;
-    const classification = classifyPhysicalEntity(node, parent);
+    const classification = classifyPhysicalEntity(node, parent, profile);
     const structuralEntry = (reason: string): PhysicalHardwareDiscoveryStructuralEntity => ({
       entityIndex: node.index,
       kind: classification.kind,
@@ -103,16 +112,16 @@ export function observeHardware(tree: EntityTreeResult): ObservedHardware {
         break;
       }
       case 'SLOT': {
-        const identity = resolveMa5800SlotIdentity(node, parent);
+        const identity = resolveSlotIdentity(node, parent, profile);
         if (!identity) {
           warnings.push(
-            `container de slot idx ${node.index} sem parentRelPos — slot não resolvido (diagnóstico)`,
+            `container de slot idx ${node.index} sem identidade resolvida pelo perfil ${profile.key} — slot não resolvido (diagnóstico)`,
           );
-          structural.push(structuralEntry(`${classification.reason}; sem parentRelPos`));
+          structural.push(structuralEntry(`${classification.reason}; slot não resolvido`));
           break;
         }
         const boards = node.children.filter(
-          (child) => classifyPhysicalEntity(child, node).kind === 'BOARD',
+          (child) => classifyPhysicalEntity(child, node, profile).kind === 'BOARD',
         );
         if (boards.length > 1) {
           warnings.push(
@@ -129,6 +138,7 @@ export function observeHardware(tree: EntityTreeResult): ObservedHardware {
         slots.push({
           containerIndex: node.index,
           slotNumber: identity.observedSlotNumber,
+          role: profile.slotRole(node),
           board,
           evidence,
         });
@@ -243,6 +253,25 @@ export function buildHardwarePreview(input: HardwarePreviewInput): PhysicalHardw
     const evidence = observed ? [...observed.evidence] : [];
 
     if (!observed || !observed.board) {
+      /**
+       * Ausência ≠ "slot vazio confirmado": no NE40E-M2K-B o equipamento não
+       * publica container para PIC vazia, então a posição existe APENAS no
+       * catálogo. A evidência registra o que faltou no ENTITY-MIB — nunca
+       * "o equipamento publicou o slot e informou que está vazio".
+       */
+      evidence.push(
+        `CATALOG_SLOT: posição ${def.index}${def.role ? ` (${def.role})` : ''} declarada pelo catálogo ${
+          input.catalogEntry?.catalogKey ?? 'do template do equipamento'
+        }`,
+      );
+      evidence.push(
+        observed
+          ? `ENTITY_MIB_ABSENCE: container idx ${observed.containerIndex} publicado sem board — nenhuma placa observada dentro do slot`
+          : `ENTITY_MIB_ABSENCE: nenhum container nem board publicados para a posição ${def.index} — ausência no ENTITY-MIB não confirma slot vazio`,
+      );
+      const absence = observed
+        ? 'o equipamento publicou o container do slot sem board'
+        : 'o equipamento não publicou container nem board para esta posição';
       if (persisted) {
         const blocked = persisted.hasCable || persisted.hasMapping;
         evidence.push(
@@ -250,39 +279,43 @@ export function buildHardwarePreview(input: HardwarePreviewInput): PhysicalHardw
             persisted.hasMapping ? ' com interface mapeada' : ''
           }`,
         );
+        const removalHint = observed
+          ? 'possível remoção física'
+          : 'possível remoção física ou posição simplesmente não publicada pelo equipamento';
         warnings.push(
           blocked
-            ? `slot ${def.index}: equipamento não publicou board, mas o inventário tem ${persisted.model} com dependência física (cabo/mapeamento) — remoção exige revisão manual (fase C2, sem DELETE nesta fase)`
-            : `slot ${def.index}: equipamento não publicou board, mas o inventário tem ${persisted.model} — possível remoção física; aplicação fica para a fase C2 (sem DELETE nesta fase)`,
+            ? `slot ${def.index}: ${absence}, mas o inventário tem ${persisted.model} com dependência física (cabo/mapeamento) — remoção exige revisão manual (fase C2, sem DELETE nesta fase)`
+            : `slot ${def.index}: ${absence}, mas o inventário tem ${persisted.model} — ${removalHint}; aplicação fica para a fase C2 (sem DELETE nesta fase)`,
         );
         slots.push({
           slotKey: `slot-${def.index}`,
           slotNumber: def.index,
-          role: def.role,
+          role: def.role ?? observed?.role ?? null,
           moduleKeys: def.moduleKeys,
           observedContainerIndex: observed?.containerIndex ?? null,
           board: null,
           persisted,
           action: blocked ? 'CONFLICT' : 'EMPTY',
           reason: blocked
-            ? `equipamento não publicou board; inventário tem ${persisted.model} com cabo/mapeamento — remoção automática bloqueada`
-            : `equipamento não publicou board; inventário tem ${persisted.model} (divergência — sem remoção nesta fase)`,
+            ? `${absence}; inventário tem ${persisted.model} com cabo/mapeamento — remoção automática bloqueada`
+            : `${absence}; inventário tem ${persisted.model} (divergência — sem remoção nesta fase)`,
           plannedPortCount: null,
           evidence,
         });
         continue;
       }
-      evidence.push('equipamento não publicou board neste container');
       slots.push({
         slotKey: `slot-${def.index}`,
         slotNumber: def.index,
-        role: def.role,
+        role: def.role ?? observed?.role ?? null,
         moduleKeys: def.moduleKeys,
         observedContainerIndex: observed?.containerIndex ?? null,
         board: null,
         persisted,
         action: 'EMPTY',
-        reason: 'slot vazio no equipamento e no inventário',
+        reason: observed
+          ? 'slot vazio no equipamento e no inventário'
+          : `Slot definido pelo catálogo ${input.catalogEntry?.manufacturer ?? 'do modelo'}; nenhuma PIC foi observada via ENTITY-MIB`,
         plannedPortCount: null,
         evidence,
       });
@@ -361,7 +394,7 @@ export function buildHardwarePreview(input: HardwarePreviewInput): PhysicalHardw
     slots.push({
       slotKey: `slot-${def.index}`,
       slotNumber: def.index,
-      role: def.role,
+      role: def.role ?? observed.role ?? null,
       moduleKeys: def.moduleKeys,
       observedContainerIndex: observed.containerIndex,
       board,

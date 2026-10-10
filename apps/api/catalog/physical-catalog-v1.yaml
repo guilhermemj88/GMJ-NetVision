@@ -320,6 +320,11 @@ sources:
     title: NetEngine40E-X Series Specifications
     url: https://e.huawei.com/br/products/routers/ne40e
     kind: official
+  huawei-ne40e-m2k-b-doc:
+    vendor: Huawei
+    title: NetEngine 40E-M2K-B Product Description — chassis slots and interfaces (V800R024C00SPC500)
+    url: https://support.huawei.com/enterprise/en/doc/EDOC1100410977/642c91b7/ne40e-m2k-b
+    kind: official
   huawei-s6750-h-100g:
     vendor: Huawei
     title: CloudEngine S6750-H Series 100GE Switches
@@ -878,6 +883,112 @@ templates:
   - huawei-ne40e-x-series
   verificationNote: 'Official Huawei NE40E-X specifications: 40U, 2 MPU slots, 4 SFU slots, 16 LPU slots. Only LPU service positions are materialized
     here; MPU/SFU counts remain chassis metadata until dedicated module templates are defined.'
+- catalogKey: huawei-ne40e-m2k-b
+  manufacturer: Huawei
+  family: NE40E
+  model: NE40E-M2K-B
+  aliases:
+  - NetEngine 40E-M2K-B
+  kind: ROUTER
+  layoutType: MODULAR
+  heightU: 2
+  rackMount: true
+  # Chassi HÍBRIDO: bloco de interfaces FIXAS (0/3/0-23, conjunto integrado) mais
+  # 2 posições de sub-placa PIC. Painel LOGICAL de propósito: as coordenadas
+  # abaixo são um desenho técnico (jaulas à esquerda, PICs empilhadas à direita),
+  # não a planta oficial do frontal.
+  panelLayout: {type: LOGICAL, width: 100, height: 8}
+  vendorVerified: true
+  portGroups:
+  - groupKey: qsfp28-100g
+    count: 1
+    visual: {row: 1, columns: 1, x: 2, y: 2.1, gapX: 0.6}
+    connector: QSFP28
+    role: UPLINK
+    speeds:
+    - 40G
+    - 100G
+    breakoutCapable: false
+    panelNumberStart: 0
+    interfaceNamePattern: 100GE0/3/{n}
+    physicalLabelPattern: 100GE-{n}
+    notes: 'Posição física 0: QSFP28 (100GE/40GE). Com óptico de 100G o equipamento publica 100GE0/3/0 (IF-MIB real); a jaula é a mesma em qualquer rate.'
+  - groupKey: qsfp28-40g
+    count: 3
+    visual: {row: 1, columns: 3, x: 8.4, y: 2.1, gapX: 0.6}
+    connector: QSFP28
+    role: UPLINK
+    speeds:
+    - 40G
+    - 100G
+    breakoutCapable: false
+    panelNumberStart: 1
+    interfaceNamePattern: 40GE0/3/{n}
+    physicalLabelPattern: 40GE-{n}
+    notes: 'Posições físicas 1-3: QSFP28 (100GE/40GE). Hoje publicadas como 40GE0/3/1..3 — o nome acompanha o rate do óptico inserido, a posição física não muda.'
+  - groupKey: sfpplus-10g
+    count: 10
+    # 5 colunas × 2 fileiras (par em cima, ímpar embaixo): 0/3/4-13.
+    visual: {row: 1, x: 25.2, y: 0.9, gapX: 0.6, pairing: EVEN_ODD}
+    connector: SFP_PLUS
+    role: SERVICE
+    speeds:
+    - 1G
+    - 10G
+    breakoutCapable: false
+    panelNumberStart: 4
+    interfaceNamePattern: GigabitEthernet0/3/{n}
+    physicalLabelPattern: 10GE-{n}
+    notes: 'Posições físicas 4-13: 10 × SFP+ (10GE/GE), publicadas como GigabitEthernet0/3/4..13.'
+  - groupKey: ge-1g
+    count: 10
+    visual: {row: 1, x: 46, y: 0.9, gapX: 0.6, pairing: EVEN_ODD}
+    connector: SFP
+    role: SERVICE
+    speeds:
+    - 1G
+    breakoutCapable: false
+    panelNumberStart: 14
+    interfaceNamePattern: GigabitEthernet0/3/{n}
+    physicalLabelPattern: GE-{n}
+    notes: 'Posições físicas 14-23: 10 × SFP (GE), publicadas como GigabitEthernet0/3/14..23.'
+  - groupKey: mgmt
+    count: 1
+    visual: {row: 1, columns: 1, x: 66.8, y: 3.2}
+    connector: OTHER
+    role: MGMT
+    interfaceNamePattern: GigabitEthernet0/0/0
+    physicalLabelPattern: MGMT
+    notes: 'Porta física de gerência publicada pelo equipamento (GigabitEthernet0/0/0, ENTITY-MIB class 10 sob o IPU). O conector externo não foi confirmado em fonte oficial — fica OTHER em vez de RJ45.'
+  slotGroups:
+  - groupKey: pic
+    slotIds:
+    - '1'
+    role: PIC
+    moduleKeys: []
+    capacityNote: 'PIC 1: posição de sub-placa (PIC) do M2K-B — 2 slots de serviço no total. Nenhum template de PIC verificado ainda; o slot fica vazio/UNKNOWN até existir catálogo oficial da placa.'
+    visual: {x: 72.4, y: 0.9, width: 25.6, height: 3.2}
+  - groupKey: pic
+    slotIds:
+    - '2'
+    role: PIC
+    moduleKeys: []
+    capacityNote: 'PIC 2: posição de sub-placa (PIC) do M2K-B.'
+    visual: {x: 72.4, y: 4.5, width: 25.6, height: 3.2}
+  compatibleModuleKeys: []
+  managementPorts: []
+  consolePorts: []
+  sourceRefs:
+  - huawei-ne40e-m2k-b-doc
+  - huawei-ne40e
+  verificationNote: 'Huawei NE40E-M2K-B (2U): chassi de conjunto INTEGRADO com 2 slots de sub-placa PIC (posições de serviço oficiais) e bloco fixo de interfaces
+    100GE/40GE. Captura ENTITY-MIB/IF-MIB read-only do BHE-VTA-NE40-BRAS-01 (sysObjectID 1.3.6.1.4.1.2011.2.62.30, identificado em mibs/huawei/HUAWEI-MIB.mib)
+    confirma as 24 jaulas físicas 0/3/0-23 (100GE0/3/0, 40GE0/3/1..3, GigabitEthernet0/3/4..13 a 10G/1G e GigabitEthernet0/3/14..23 a 1G) mais a gerência
+    GigabitEthernet0/0/0. Documentação oficial descreve o bloco fixo como 4*100GE + 10*10GE + 10*GE, 2 slots de serviço, PWR 4/5, FAN 6 e CLK 7; o IPU (CR5B0BKP0393,
+    isFru=2) e o CFCARD interno são estrutura do chassi e nunca viram módulo. NÃO incluídos por falta de fonte oficial: "12*10GE", PAC-600WA-B e CR51PSUF2
+    (este último é o PSU que o próprio equipamento publica, mas não aparece em fonte Huawei consultada). GigabitEthernet3/2/0-1 (host interno do IPU) também
+    não é conector de painel. Nenhum módulo PIC é declarado: sem catálogo oficial da placa, o slot permanece vazio/UNKNOWN. As PICs da família NE40E listadas
+    na HUAWEI-TC-MIB NÃO foram usadas como prova de compatibilidade com o M2K-B (compatibilidade exige placa observada em campo ou documentação oficial).'
 - catalogKey: huawei-s5700-family
   manufacturer: Huawei
   family: S5700

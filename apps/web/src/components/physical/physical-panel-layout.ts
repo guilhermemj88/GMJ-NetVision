@@ -366,10 +366,19 @@ function placeSlots(
   width: number,
 ): PlacedSlot[] {
   if (!slots.length) return [];
-  const visuals = (entry?.slots ?? []).map((slot) => slot.visual ?? null);
+  const catalogSlots = entry?.slots ?? [];
+  const visuals = catalogSlots.map((slot) => slot.visual ?? null);
+  /**
+   * A coordenada pertence ao ORDINAL do slot, não à posição na lista: num chassi
+   * híbrido (jaulas fixas + slots) a ordem devolvida pelo inventário não é
+   * garantida, e trocar dois slots de lugar desenharia um dentro do outro.
+   */
+  const visualByOrdinal = new Map(
+    catalogSlots.map((slot) => [slot.index, slot.visual ?? null] as const),
+  );
   const slotWidth = Math.max(2.4, (width - 24) / slots.length - 1.2);
   return slots.map((slot, index) => {
-    const visual = visuals[index] ?? null;
+    const visual = visualByOrdinal.get(slot.index) ?? visuals[index] ?? null;
     return {
       slotId: slot.id,
       index: slot.index,

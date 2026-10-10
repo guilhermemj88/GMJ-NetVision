@@ -10,6 +10,10 @@ import type {
 } from '@gmj/shared';
 import { findAsset } from '../infrastructure/physical/physical-domain';
 import {
+  discoveryFamilyLabels,
+  resolveDiscoveryProfile,
+} from '../infrastructure/physical/discovery/discovery-profile';
+import {
   PhysicalInventoryError,
   type PhysicalModuleBatchResult,
   type PhysicalModuleChange,
@@ -83,9 +87,10 @@ export class PhysicalHardwareDiscoveryService {
       );
     }
     const catalogKey = asset.template?.catalogKey ?? null;
-    if (!catalogKey || !catalogKey.startsWith(MA5800_DISCOVERY_CATALOG_PREFIX)) {
+    const profile = resolveDiscoveryProfile(catalogKey);
+    if (!profile) {
       throw new PhysicalInventoryError(
-        `Descoberta física ENTITY-MIB disponível apenas para a família MA5800 (modelo atual: ${catalogKey ?? 'sem template'})`,
+        `Descoberta física ENTITY-MIB não tem perfil para este modelo (${catalogKey ?? 'sem template'}). Famílias atendidas: ${discoveryFamilyLabels()}`,
         422,
       );
     }
@@ -104,7 +109,7 @@ export class PhysicalHardwareDiscoveryService {
     }
 
     const tree = buildEntityTree(table.rows);
-    const observation = observeHardware(tree);
+    const observation = observeHardware(tree, profile);
 
     const catalogEntry = this.deps.loadCatalog().find((entry) => entry.catalogKey === catalogKey) ?? null;
     const templateSlots = asset.template?.slots ?? [];

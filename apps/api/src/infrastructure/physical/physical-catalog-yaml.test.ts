@@ -62,13 +62,14 @@ describe('physical catalog YAML (arquivo real)', () => {
     const result = loadPhysicalCatalog(PHYSICAL_CATALOG);
     expect(result.counts.templates).toBe(raw.templates.length);
     expect(result.counts.moduleTemplates).toBe(raw.moduleTemplates.length);
-    // V1.1: 121 templates de equipamento (90 verificados / 31 pendentes) e 15
+    // V1.1: 122 templates de equipamento (91 verificados / 31 pendentes) e 15
     // de placa (5 MICs Juniper + 10 placas Huawei: 6 originais + as 4 placas
     // reais da MA5800-X15 observadas via ENTITY-MIB, todas não verificadas).
-    expect(result.counts.templates).toBe(121);
+    // O NE40E-M2K-B (híbrido: jaulas fixas + 2 slots PIC) é o 122º.
+    expect(result.counts.templates).toBe(122);
     expect(result.counts.moduleTemplates).toBe(15);
     expect(result.counts.vendorVerified + result.counts.unverified).toBe(result.counts.templates);
-    expect(result.counts.vendorVerified).toBe(90);
+    expect(result.counts.vendorVerified).toBe(91);
     expect(result.counts.unverified).toBe(31);
   });
 
@@ -305,9 +306,10 @@ describe('physical catalog YAML (arquivo real)', () => {
         key,
       ).toBe(true);
     }
-    // o layout não muda a estrutura física declarada no YAML
-    expect(result.counts.ports).toBe(1480);
-    expect(result.counts.slots).toBe(153);
+    // o layout não muda a estrutura física declarada no YAML (o NE40E-M2K-B
+    // soma 25 jaulas fixas + 2 posições de sub-placa PIC)
+    expect(result.counts.ports).toBe(1505);
+    expect(result.counts.slots).toBe(155);
   });
 
   it('mantém referenceUrls resolvidas a partir de sources', () => {

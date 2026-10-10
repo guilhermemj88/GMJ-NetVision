@@ -1,12 +1,17 @@
 import { entityPhysicalClassLabel, type EntityMibRow } from './entity-mib';
+import {
+  MA5800_DISCOVERY_PROFILE,
+  type PhysicalDiscoveryProfile,
+} from './discovery-profile';
 import type { PhysicalEntityNode } from './entity-tree';
 
 /**
- * Classificação estrutural da árvore ENTITY da MA5800-X15 (perfil desta fase).
+ * Classificação estrutural da árvore ENTITY.
  *
- * Prioridade: `entPhysicalClass` primeiro; dados Huawei (name/descr) apenas
- * para desambiguar o que a classe sozinha não distingue — fan tray Huawei é
- * anunciado como `module(9)`, por exemplo.
+ * A classe (`entPhysicalClass`) vem primeiro; dados Huawei (name/descr) só
+ * desambiguam o que a classe sozinha não distingue (fan tray Huawei é anunciado
+ * como `module(9)`, por exemplo). O que é "container de slot" e o que é "placa
+ * instalável" depende da FAMÍLIA e vem do perfil (ver `discovery-profile.ts`).
  */
 export type PhysicalEntityKind =
   | 'CHASSIS'
@@ -27,19 +32,17 @@ export interface EntityClassification {
   installableBoard: boolean;
 }
 
-const SLOT_CONTAINER_NAME = /^SLOT-\d+$/i;
-const SUB_SLOT_CONTAINER_NAME = /^SUB-SLOT/i;
 const FAN_NAME = /FML/i;
 const FAN_DESCR = /fan/i;
 
-/** Container de slot do chassi (ex.: `SLOT-300`). */
+/** Container de slot do chassi da MA5800 (ex.: `SLOT-300`). */
 export function isSlotContainer(node: PhysicalEntityNode): boolean {
-  return node.physicalClass === 5 && SLOT_CONTAINER_NAME.test(node.row.name.trim());
+  return MA5800_DISCOVERY_PROFILE.containerKind(node) === 'SLOT';
 }
 
-/** Container interno de módulo (ex.: `SUB-SLOT-300` dentro do MPLB). */
+/** Container interno de módulo da MA5800 (ex.: `SUB-SLOT-300`). */
 export function isSubSlotContainer(node: PhysicalEntityNode): boolean {
-  return node.physicalClass === 5 && SUB_SLOT_CONTAINER_NAME.test(node.row.name.trim());
+  return MA5800_DISCOVERY_PROFILE.containerKind(node) === 'SUB_SLOT';
 }
 
 function classEvidence(row: EntityMibRow): string {
@@ -51,6 +54,7 @@ function classEvidence(row: EntityMibRow): string {
 export function classifyPhysicalEntity(
   node: PhysicalEntityNode,
   parent: PhysicalEntityNode | null,
+  profile: PhysicalDiscoveryProfile = MA5800_DISCOVERY_PROFILE,
 ): EntityClassification {
   const { row } = node;
   const parsedClass = Number.parseInt(row.physicalClass, 10);
@@ -66,14 +70,15 @@ export function classifyPhysicalEntity(
     };
   }
   if (parsedClass === 5) {
-    if (isSubSlotContainer(node)) {
+    const containerKind = profile.containerKind(node);
+    if (containerKind === 'SUB_SLOT') {
       return {
         kind: 'SUB_SLOT',
         reason: `${classEvidence(row)} + name ${row.name} (container interno de módulo)`,
         installableBoard: false,
       };
     }
-    if (isSlotContainer(node)) {
+    if (containerKind === 'SLOT') {
       return {
         kind: 'SLOT',
         reason: `${classEvidence(row)} + name ${row.name} (container de slot do chassi)`,
@@ -82,16 +87,23 @@ export function classifyPhysicalEntity(
     }
     return {
       kind: 'OTHER',
-      reason: `${classEvidence(row)} + name ${row.name || 'sem nome'} (container genérico)`,
+      reason: `${classEvidence(row)} + name ${row.name || 'sem nome'} (container estrutural — não recebe módulo)`,
       installableBoard: false,
     };
   }
   if (parsedClass === 9) {
-    if (parent && isSlotContainer(parent)) {
+    if (profile.isInstallableBoard(node, parent)) {
       return {
         kind: 'BOARD',
-        reason: `${classEvidence(row)} dentro do container de slot ${parent.row.name} (idx ${parent.index})`,
+        reason: `${classEvidence(row)} dentro do container de slot ${parent?.row.name} (idx ${parent?.index}) isFru=${row.isFru || '-'}`,
         installableBoard: true,
+      };
+    }
+    if (parent && profile.containerKind(parent) === 'SLOT') {
+      return {
+        kind: 'OTHER',
+        reason: `${classEvidence(row)} dentro do slot ${parent.row.name} mas isFru=${row.isFru || '-'} (conjunto integrado/não substituível — estrutura)`,
+        installableBoard: false,
       };
     }
     if (FAN_NAME.test(row.name) || FAN_DESCR.test(row.descr)) {
@@ -103,7 +115,9 @@ export function classifyPhysicalEntity(
     }
     return {
       kind: 'OTHER',
-      reason: `${classEvidence(row)} fora de container de slot (módulo estrutural)`,
+      reason: `${classEvidence(row)} fora de container de slot (módulo estrutural${
+        row.isFru ? ` — isFru=${row.isFru}${row.isFru === '2' ? ' = conjunto integrado do chassi' : ''}` : ''
+      })`,
       installableBoard: false,
     };
   }
