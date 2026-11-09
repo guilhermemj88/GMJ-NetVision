@@ -1,0 +1,428 @@
+import type { AuthUser, HostRecord, MplsVsi } from '@gmj/shared';
+import type { HostRepository } from '../../persistence/host-repository';
+import type { MplsRepository } from '../mpls-repository';
+import {
+  VSI_MCP_TOOLS,
+  approvalScope,
+  type ToolEnvelope,
+  type ToolError,
+  type ToolEvidence,
+  type ToolStatus,
+  type VsiMcpToolName,
+} from './contracts';
+import type { VsiMcpOperation } from './command-policy';
+import {
+  compareEndpoints,
+  diagnoseEndpoint,
+  acVlanTransform,
+  type EndpointFacts,
+} from './correlator';
+import {
+  VsiMcpLiveError,
+  type LiveCapture,
+  type LiveSessionResult,
+  type SkippedOperation,
+  type VsiMcpLiveCollector,
+} from './live-collector';
+import { VsiMcpProfileError } from './access-profile';
+import { parseInterfaceConfig, parseMacTable, parseVsiVerbose } from './parsers';
+import { VsiMcpPolicyError } from './command-policy';
+
+type Operator = Pick<AuthUser, 'id' | 'username' | 'role'>;
+
+export interface VsiMcpDeps {
+  hosts: Pick<HostRepository, 'getHost'>;
+  mpls: Pick<MplsRepository, 'listVsis'>;
+  live: VsiMcpLiveCollector | null;
+  /** Consome a aprovacao one-shot (lanca se ausente/expirada/usada/de outro escopo). */
+  consumeApproval: (approvalId: string | undefined, hostId: string, scope: string) => void;
+  audit: (event: { tool: VsiMcpToolName; operatorId: string; hostId: string; command: string }) => void;
+  now?: () => Date;
+  /** Prazo total por chamada de ferramenta. */
+  deadlineMs?: number;
+}
+
+export class VsiMcpToolError extends Error {
+  constructor(
+    readonly httpStatus: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'VsiMcpToolError';
+  }
+}
+
+const EXCERPT = 1200;
+
+export class VsiMcpTools {
+  constructor(private readonly deps: VsiMcpDeps) {}
+
+  private now(): Date {
+    return this.deps.now?.() ?? new Date();
+  }
+
+  /** Ponto de entrada unico: valida schema, autoriza e despacha. */
+  async call(tool: VsiMcpToolName, rawInput: unknown, operator: Operator): Promise<ToolEnvelope> {
+    const parsed = VSI_MCP_TOOLS[tool].safeParse(rawInput ?? {});
+    if (!parsed.success)
+      throw new VsiMcpToolError(400, 'INVALID_INPUT', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ').slice(0, 300));
+    const input = parsed.data as Record<string, any>;
+
+    const live = this.requiresLive(tool, input);
+    if (live && !['ADMIN', 'OPERATOR'].includes(operator.role))
+      throw new VsiMcpToolError(403, 'FORBIDDEN', 'Execucao ao vivo exige ADMIN ou OPERATOR');
+    if (input.homologation === true && operator.role !== 'ADMIN')
+      throw new VsiMcpToolError(403, 'FORBIDDEN', 'Modo de homologacao exige ADMIN');
+    if (live && !this.deps.live) throw new VsiMcpToolError(503, 'LIVE_DISABLED', 'Diagnostico ao vivo desabilitado nesta instalacao');
+
+    const signal = AbortSignal.timeout(this.deps.deadlineMs ?? 90_000);
+    switch (tool) {
+      case 'list_vsi':
+        return input.source === 'LIVE' ? this.unsupportedLiveList(input) : this.listPersisted(input);
+      case 'get_vsi_details':
+      case 'get_vsi_ac_bindings':
+      case 'get_vsi_pseudowires':
+        return input.source === 'LIVE'
+          ? this.liveVsiView(tool, input, operator, signal)
+          : this.persistedVsiView(tool, input);
+      case 'get_vsi_mac_table':
+      case 'get_vsi_vlan_encapsulation':
+      case 'diagnose_vsi':
+        return this.liveVsiView(tool, input, operator, signal);
+      case 'compare_vsi_endpoints':
+        return this.compare(input, operator, signal);
+    }
+  }
+
+  private requiresLive(tool: VsiMcpToolName, input: Record<string, any>): boolean {
+    if (['get_vsi_mac_table', 'get_vsi_vlan_encapsulation', 'diagnose_vsi', 'compare_vsi_endpoints'].includes(tool)) return true;
+    return input.source === 'LIVE';
+  }
+
+  /* ----------------------------- persistidas ---------------------------- */
+
+  private envelope<T>(tool: VsiMcpToolName, init: Partial<ToolEnvelope<T>> & { status: ToolStatus }): ToolEnvelope<T> {
+    return {
+      tool,
+      generatedAt: this.now().toISOString(),
+      hostId: null,
+      vsiName: null,
+      data: null,
+      evidence: [],
+      skipped: [],
+      warnings: [],
+      errors: [],
+      ...init,
+    };
+  }
+
+  private async hostOrThrow(hostId: string): Promise<HostRecord> {
+    const host = await this.deps.hosts.getHost(hostId);
+    if (!host) throw new VsiMcpToolError(404, 'HOST_NOT_FOUND', 'Host inexistente');
+    return host;
+  }
+
+  private persistedEvidence(host: HostRecord, vsi: MplsVsi | null, count: number): ToolEvidence {
+    return {
+      id: `${host.id}:persisted:${vsi?.name ?? 'all'}`,
+      source: 'PERSISTED_SNMP',
+      hostId: host.id,
+      hostName: host.name,
+      collectedAt: this.now().toISOString(),
+      observedAt: vsi?.lastSeenAt ?? null,
+      command: null,
+      sha256: null,
+      bytes: count,
+      complete: true,
+      excerpt: null,
+    };
+  }
+
+  private async listPersisted(input: Record<string, any>): Promise<ToolEnvelope> {
+    const host = await this.hostOrThrow(input.hostId);
+    const all = await this.deps.mpls.listVsis(host.id);
+    const q = (input.q as string | undefined)?.toLowerCase();
+    const rows = all
+      .filter((v) => !q || v.name.toLowerCase().includes(q))
+      .filter((v) => !input.state || v.operationalStatus === input.state)
+      .slice(0, input.limit)
+      .map((v) => ({
+        name: v.name, operationalStatus: v.operationalStatus, adminStatus: v.adminStatus,
+        signalingType: v.signalingType, vcType: v.vcType, mtu: v.mtu, vlanId: v.vlanId,
+        acCount: v.acs.length, pwCount: v.pws.length, pwUp: v.pws.filter((p) => p.state === 'UP').length,
+        lastSeenAt: v.lastSeenAt,
+      }));
+    const warnings: string[] = [];
+    if (all.length === 0)
+      warnings.push('Nenhuma VSI persistida para este host (coleta SNMP VPLS pode nao ser suportada neste modelo). Use a ferramenta de diagnostico ao vivo.');
+    return this.envelope('list_vsi', {
+      status: all.length === 0 ? 'INCONCLUSIVE' : 'OK',
+      hostId: host.id,
+      data: { total: all.length, returned: rows.length, vsis: rows },
+      evidence: [this.persistedEvidence(host, null, all.length)],
+      warnings,
+    });
+  }
+
+  private unsupportedLiveList(input: Record<string, any>): ToolEnvelope {
+    return this.envelope('list_vsi', {
+      status: 'NOT_SUPPORTED',
+      hostId: input.hostId,
+      errors: [{ code: 'LIVE_LIST_NOT_HOMOLOGATED', message: '`display vsi` ao vivo ainda nao e homologado em nenhuma familia; use source=PERSISTED ou informe o nome da VSI nas demais ferramentas.' }],
+    });
+  }
+
+  private async persistedVsiView(tool: VsiMcpToolName, input: Record<string, any>): Promise<ToolEnvelope> {
+    const host = await this.hostOrThrow(input.hostId);
+    const vsi = (await this.deps.mpls.listVsis(host.id)).find((v) => v.name === input.vsiName);
+    if (!vsi)
+      return this.envelope(tool, {
+        status: 'INCONCLUSIVE', hostId: host.id, vsiName: input.vsiName,
+        warnings: ['VSI nao encontrada nos dados persistidos; tente source=LIVE (exige aprovacao).'],
+        evidence: [this.persistedEvidence(host, null, 0)],
+      });
+    const ev = [this.persistedEvidence(host, vsi, 1)];
+    if (tool === 'get_vsi_details')
+      return this.envelope(tool, { status: 'OK', hostId: host.id, vsiName: vsi.name, evidence: ev, data: {
+        name: vsi.name, operationalStatus: vsi.operationalStatus, adminStatus: vsi.adminStatus, signalingType: vsi.signalingType,
+        encapsulation: vsi.vcType, mtu: vsi.mtu, rd: vsi.rd, vsiIndex: vsi.vsiId, vlanId: vsi.vlanId, tunnelPolicy: vsi.tunnelPolicy,
+        description: vsi.description, acCount: vsi.acs.length, pwCount: vsi.pws.length,
+      } });
+    if (tool === 'get_vsi_ac_bindings')
+      return this.envelope(tool, { status: 'OK', hostId: host.id, vsiName: vsi.name, evidence: ev,
+        warnings: ['Dados SNMP: lista de ACs sem configuracao de encapsulamento. Use diagnose_vsi/get_vsi_vlan_encapsulation para Dot1Q/QinQ.'],
+        data: { acs: vsi.acs.map((a) => ({ interface: a.interface?.name ?? null, ifIndex: a.ifIndex, status: a.status, lastSeenAt: a.lastSeenAt })) } });
+    return this.envelope(tool, { status: 'OK', hostId: host.id, vsiName: vsi.name, evidence: ev, data: {
+      pws: vsi.pws.map((p) => ({
+        peerAddress: p.remoteIp, remoteHost: p.remoteHost?.name ?? null, pwId: p.pwId, state: p.state, status: p.status,
+        workingState: p.workingState, pwType: p.pwType, inboundLabel: p.inboundLabel, outboundLabel: p.outboundLabel, tunnelPolicy: p.tunnelPolicy,
+      })),
+    } });
+  }
+
+  /* -------------------------------- ao vivo ------------------------------ */
+
+  private persistedAcNames(vsis: MplsVsi[], vsiName: string): string[] | null {
+    const vsi = vsis.find((v) => v.name === vsiName);
+    const names = vsi?.acs.map((a) => a.interface?.name).filter((n): n is string => !!n);
+    return names && names.length === vsi!.acs.length && names.length > 0 ? names : null;
+  }
+
+  private toEvidence(host: HostRecord, session: LiveSessionResult): ToolEvidence[] {
+    return session.captures.map((c, i) => ({
+      id: `${host.id}:live:${c.sha256.slice(0, 12)}:${i}`,
+      source: 'LIVE_SSH' as const,
+      hostId: host.id,
+      hostName: host.name,
+      collectedAt: c.completedAt,
+      observedAt: null,
+      command: c.command,
+      sha256: c.sha256,
+      bytes: Buffer.byteLength(c.stdout),
+      complete: c.complete,
+      excerpt: c.stdout.slice(0, EXCERPT),
+    }));
+  }
+
+  private idOf(captures: LiveCapture[], evidence: ToolEvidence[], command: string): string | undefined {
+    const i = captures.findIndex((c) => c.command === command);
+    return i >= 0 ? evidence[i]?.id : undefined;
+  }
+
+  /**
+   * Coleta uma ponta ao vivo: consome a aprovacao, abre 1 sessao (version + VSI [+ MAC
+   * [+ configs conhecidas]]) e, se os ACs ainda forem desconhecidos, 1 segunda sessao
+   * para as configuracoes de interface.
+   */
+  private async collectEndpoint(
+    tool: VsiMcpToolName,
+    host: HostRecord,
+    p: { vsiName: string; approvalId: string; wantMac: boolean; wantConfigs: boolean; interfaces?: string[]; homologation?: boolean },
+    operator: Operator,
+    signal: AbortSignal,
+  ): Promise<{ facts: EndpointFacts; evidence: ToolEvidence[]; skipped: SkippedOperation[]; sessions: number; warnings: string[] }> {
+    this.deps.consumeApproval(p.approvalId, host.id, approvalScope(p.vsiName));
+    const collector = this.deps.live!;
+    const audit = (command: string) => this.deps.audit({ tool, operatorId: operator.id, hostId: host.id, command });
+    const warnings: string[] = [];
+
+    const known = p.interfaces ?? (p.wantConfigs ? this.persistedAcNames(await this.deps.mpls.listVsis(host.id), p.vsiName) : null);
+    const ops1: VsiMcpOperation[] = [{ kind: 'VSI_VERBOSE', vsiName: p.vsiName }];
+    if (p.wantMac) ops1.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
+    if (p.wantConfigs && known) for (const n of known) ops1.push({ kind: 'INTERFACE_CONFIG', interfaceName: n });
+
+    const s1 = await collector.collect(host, ops1, { signal, audit, homologation: p.homologation === true });
+    let sessions = 1;
+    const captures = [...s1.captures];
+    const skipped = [...s1.skipped];
+    const evidence = this.toEvidence(host, s1);
+    const session = (): LiveSessionResult => ({ ...s1, captures });
+
+    const verboseCap = captures.find((c) => c.operation.kind === 'VSI_VERBOSE');
+    const vsi = verboseCap ? parseVsiVerbose(verboseCap.stdout, p.vsiName) : null;
+
+    if (p.wantConfigs && !known && vsi?.complete && vsi.acs.length > 0) {
+      const names = vsi.acs.map((a) => a.interfaceName).slice(0, 8);
+      if (vsi.acs.length > 8) warnings.push(`VSI com ${vsi.acs.length} ACs; lidas as configuracoes de apenas 8.`);
+      const s2 = await collector.collect(host, names.map((n) => ({ kind: 'INTERFACE_CONFIG', interfaceName: n }) as VsiMcpOperation), {
+        signal, audit, homologation: p.homologation === true,
+      });
+      sessions = 2;
+      captures.push(...s2.captures.filter((c) => c.operation.kind !== 'VERSION'));
+      skipped.push(...s2.skipped.filter((s) => s.operation.kind !== 'VERSION'));
+      evidence.push(...this.toEvidence(host, s2).filter((e) => e.command !== 'display version'));
+    } else if (p.wantConfigs && known && vsi?.complete) {
+      const uncovered = vsi.acs.map((a) => a.interfaceName).filter((n) => !known.includes(n));
+      if (uncovered.length) warnings.push(`ACs vistos ao vivo sem configuracao lida: ${uncovered.join(', ')}.`);
+    }
+
+    const interfaces: EndpointFacts['interfaces'] = {};
+    const ifEvidence: Record<string, string> = {};
+    for (const c of captures) {
+      if (c.operation.kind !== 'INTERFACE_CONFIG') continue;
+      const cfg = parseInterfaceConfig(c.stdout, c.operation.interfaceName);
+      if (cfg.complete) {
+        interfaces[c.operation.interfaceName] = cfg;
+        const id = this.idOf(captures, evidence, c.command);
+        if (id) ifEvidence[c.operation.interfaceName] = id;
+      }
+    }
+    const macCap = captures.find((c) => c.operation.kind === 'VSI_MAC');
+    const macs = macCap ? parseMacTable(macCap.stdout) : null;
+
+    const facts: EndpointFacts = {
+      hostId: host.id,
+      hostName: host.name,
+      platform: session().platform,
+      vsiName: p.vsiName,
+      vsi: verboseCap && verboseCap.complete ? vsi : null,
+      interfaces,
+      macs: macCap && macCap.complete ? macs : null,
+      evidenceIds: {
+        ...(verboseCap ? { vsi: this.idOf(captures, evidence, verboseCap.command)! } : {}),
+        ...(macCap ? { macs: this.idOf(captures, evidence, macCap.command)! } : {}),
+        interfaces: ifEvidence,
+      },
+    };
+    return { facts, evidence, skipped, sessions, warnings };
+  }
+
+  private mapSkipped(host: HostRecord, skipped: SkippedOperation[]): ToolEnvelope['skipped'] {
+    return skipped.map((s) => ({ hostId: host.id, command: s.operation.kind, reason: s.reason, note: s.note }));
+  }
+
+  private liveError(tool: VsiMcpToolName, hostId: string, vsiName: string | null, error: unknown): ToolEnvelope {
+    if (error instanceof VsiMcpToolError) throw error;
+    let errors: ToolError;
+    let status: ToolStatus = 'ERROR';
+    if (error instanceof VsiMcpLiveError) {
+      errors = { code: error.code, message: error.message, hostId };
+      if (error.code === 'PLATFORM_MISMATCH') status = 'NOT_SUPPORTED';
+    } else if (error instanceof VsiMcpProfileError) {
+      errors = { code: error.code, message: error.message, hostId };
+      status = error.code === 'NO_PROFILE' || error.code === 'OPERATION_NOT_AUTHORIZED' ? 'NOT_SUPPORTED' : 'ERROR';
+    } else if (error instanceof VsiMcpPolicyError) {
+      errors = { code: error.code, message: error.message, hostId };
+    } else if (error instanceof Error && (error as { statusCode?: number }).statusCode === 423) {
+      // Aprovacao one-shot ausente/expirada/usada/de outro escopo (VsiDiagnosticError 423).
+      throw new VsiMcpToolError(423, 'APPROVAL_REQUIRED', error.message);
+    } else {
+      errors = { code: 'UNEXPECTED', message: 'Falha inesperada na coleta', hostId };
+    }
+    return this.envelope(tool, { status, hostId, vsiName, errors: [errors] });
+  }
+
+  private async liveVsiView(tool: VsiMcpToolName, input: Record<string, any>, operator: Operator, signal: AbortSignal): Promise<ToolEnvelope> {
+    const host = await this.hostOrThrow(input.hostId);
+    const wantConfigs = ['get_vsi_ac_bindings', 'get_vsi_vlan_encapsulation', 'diagnose_vsi'].includes(tool);
+    const wantMac = tool === 'get_vsi_mac_table' || (tool === 'diagnose_vsi' && input.includeMac !== false);
+    let r;
+    try {
+      r = await this.collectEndpoint(tool, host, {
+        vsiName: input.vsiName, approvalId: input.approvalId, wantMac, wantConfigs,
+        ...(input.interfaces ? { interfaces: input.interfaces } : {}), homologation: input.homologation === true,
+      }, operator, signal);
+    } catch (e) {
+      return this.liveError(tool, host.id, input.vsiName, e);
+    }
+    const { facts, evidence, skipped } = r;
+    const base = { hostId: host.id, vsiName: input.vsiName as string, evidence, skipped: this.mapSkipped(host, skipped), warnings: r.warnings };
+    const incomplete = !facts.vsi || (wantMac && !facts.macs && !skipped.some((s) => s.operation.kind === 'VSI_MAC'));
+
+    if (tool === 'get_vsi_mac_table') {
+      if (skipped.some((s) => s.operation.kind === 'VSI_MAC'))
+        return this.envelope(tool, { ...base, status: 'NOT_SUPPORTED', errors: [{ code: 'MAC_QUERY_NOT_HOMOLOGATED', message: 'Consulta de MAC por VSI ainda sem comprovacao nesta familia/versao.', hostId: host.id }] });
+      const m = facts.macs;
+      if (!m) return this.envelope(tool, { ...base, status: 'INCONCLUSIVE', errors: [{ code: 'MAC_TABLE_INCOMPLETE', message: 'Saida de MAC ausente ou incompleta.', hostId: host.id }] });
+      const ac = m.entries.filter((e) => e.side === 'AC').length;
+      return this.envelope(tool, { ...base, status: 'OK', data: {
+        total: m.entries.length, declaredTotal: m.declaredTotal, viaAc: ac, viaPw: m.entries.filter((e) => e.side === 'PW').length,
+        truncated: m.entries.length > input.maxEntries, entries: m.entries.slice(0, input.maxEntries),
+      } });
+    }
+
+    if (tool === 'get_vsi_details' || tool === 'get_vsi_pseudowires' || tool === 'get_vsi_ac_bindings') {
+      if (!facts.vsi) return this.envelope(tool, { ...base, status: 'INCONCLUSIVE', errors: [{ code: 'VSI_OUTPUT_INCOMPLETE', message: 'Saida da VSI ausente, paginada ou com nome divergente.', hostId: host.id }] });
+      const v = facts.vsi;
+      if (tool === 'get_vsi_details')
+        return this.envelope(tool, { ...base, status: 'OK', data: {
+          name: v.name, state: v.state, signaling: v.signaling, encapsulationType: v.encapsulationType, mtu: v.mtu, rd: v.rd,
+          vsiIndex: v.vsiIndex, acCount: v.acs.length, pwCount: v.pws.length, platform: facts.platform,
+        } });
+      if (tool === 'get_vsi_pseudowires') return this.envelope(tool, { ...base, status: 'OK', data: { pws: v.pws } });
+      const diag = diagnoseEndpoint(facts);
+      return this.envelope(tool, { ...base, status: 'OK', data: {
+        acs: v.acs.map((a) => ({
+          ...a,
+          configCollected: !!facts.interfaces[a.interfaceName],
+          l2BindingVsi: facts.interfaces[a.interfaceName]?.l2BindingVsi ?? null,
+          parentInterface: facts.interfaces[a.interfaceName]?.parentInterface ?? null,
+        })),
+        bindingFindings: diag.findings.filter((f) => f.code.startsWith('DUPLICATE_BINDING') || f.code.startsWith('AC_')),
+      } });
+    }
+
+    if (tool === 'get_vsi_vlan_encapsulation') {
+      const paths = Object.values(facts.interfaces).map(acVlanTransform);
+      return this.envelope(tool, { ...base, status: !facts.vsi || paths.length === 0 ? 'INCONCLUSIVE' : 'OK', data: { vlanPaths: paths, vsiEncapsulationType: facts.vsi?.encapsulationType ?? null } });
+    }
+
+    // diagnose_vsi
+    const diagnosis = diagnoseEndpoint(facts);
+    return this.envelope(tool, { ...base, status: incomplete ? 'INCONCLUSIVE' : diagnosis.status === 'FAILED' || diagnosis.status === 'WARNING' ? 'OK' : diagnosis.status, data: { diagnosis, platform: facts.platform, sessionsOpened: r.sessions } });
+  }
+
+  private async compare(input: Record<string, any>, operator: Operator, signal: AbortSignal): Promise<ToolEnvelope> {
+    const [ha, hb] = await Promise.all([this.hostOrThrow(input.a.hostId), this.hostOrThrow(input.b.hostId)]);
+    const run = (host: HostRecord, p: Record<string, any>) =>
+      this.collectEndpoint('compare_vsi_endpoints', host, {
+        vsiName: p.vsiName, approvalId: p.approvalId, wantMac: input.includeMac !== false, wantConfigs: true,
+        ...(p.interfaces ? { interfaces: p.interfaces } : {}), homologation: input.homologation === true,
+      }, operator, signal);
+    const [ra, rb] = await Promise.allSettled([run(ha, input.a), run(hb, input.b)]);
+    const errors: ToolError[] = [];
+    for (const [r, h] of [[ra, ha], [rb, hb]] as const)
+      if (r.status === 'rejected') {
+        const env = this.liveError('compare_vsi_endpoints', h.id, null, r.reason);
+        errors.push(...env.errors);
+      }
+    if (ra.status !== 'fulfilled' || rb.status !== 'fulfilled')
+      return this.envelope('compare_vsi_endpoints', {
+        status: 'INCONCLUSIVE', errors,
+        evidence: [...(ra.status === 'fulfilled' ? ra.value.evidence : []), ...(rb.status === 'fulfilled' ? rb.value.evidence : [])],
+        warnings: ['Comparacao nao executada: uma das pontas falhou. Pontas bem sucedidas consumiram suas aprovacoes one-shot.'],
+      });
+    const cmp = compareEndpoints(ra.value.facts, rb.value.facts, {
+      ...(input.a.peerAddress ? { peerAddressOnA: input.a.peerAddress } : {}),
+      ...(input.b.peerAddress ? { peerAddressOnB: input.b.peerAddress } : {}),
+    });
+    return this.envelope('compare_vsi_endpoints', {
+      status: cmp.status === 'INCONCLUSIVE' ? 'INCONCLUSIVE' : 'OK',
+      data: { comparison: cmp, endpoints: [{ hostId: ha.id, hostName: ha.name, vsiName: input.a.vsiName }, { hostId: hb.id, hostName: hb.name, vsiName: input.b.vsiName }] },
+      evidence: [...ra.value.evidence, ...rb.value.evidence],
+      skipped: [...this.mapSkipped(ha, ra.value.skipped), ...this.mapSkipped(hb, rb.value.skipped)],
+      warnings: [...ra.value.warnings, ...rb.value.warnings],
+    });
+  }
+}
