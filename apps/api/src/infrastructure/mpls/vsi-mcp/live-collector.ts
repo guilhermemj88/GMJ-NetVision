@@ -61,7 +61,22 @@ export class VsiMcpLiveError extends Error {
   }
 }
 
+/** Escopo fechado por host: VLAN e interfaces transportadoras so as listadas no perfil. */
+export function checkVsiMcpScope(profile: VsiMcpAccessProfile, operations: readonly VsiMcpOperation[]): void {
+  for (const operation of operations) {
+    if (operation.kind === 'VLAN_INFO' && !profile.vlans.includes(operation.vlanId))
+      throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `VLAN ${operation.vlanId} fora do escopo do perfil`);
+    if (operation.kind === 'INTERFACE_CONFIG' && operation.role === 'CARRIER' && !profile.carrierInterfaces.includes(operation.interfaceName))
+      throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `Interface ${operation.interfaceName} fora do escopo do perfil`);
+  }
+}
+
 export interface VsiMcpLiveCollector {
+  /**
+   * Valida SEM abrir SSH: perfil valido do host, operacoes autorizadas e escopo fechado (VLAN/interfaces).
+   * Chamado antes de consumir a aprovacao one-shot, para que um pedido fora do escopo nao a gaste.
+   */
+  preflight?(host: HostRecord, operations: readonly VsiMcpOperation[]): Promise<void>;
   /**
    * UMA sessao SSH por chamada, comandos executados em sequencia. `display version`
    * e sempre o primeiro e confirma a familia declarada no perfil.
@@ -142,6 +157,14 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     this.gate = new SessionGate(cooldownMs);
   }
 
+  async preflight(host: HostRecord, operations: readonly VsiMcpOperation[]): Promise<void> {
+    const fresh = await this.hosts.getHost(host.id);
+    if (!fresh || JSON.stringify(fresh.ssh) !== JSON.stringify(host.ssh) || fresh.sshEnabled !== host.sshEnabled)
+      throw new VsiMcpLiveError('SSH_FAILED', 'Inventario do host mudou durante a operacao');
+    const profile = matchVsiMcpProfile(await this.profiles(), fresh, ['VERSION', ...operations.map((o) => o.kind)]);
+    checkVsiMcpScope(profile, operations);
+  }
+
   async collect(
     host: HostRecord,
     operations: readonly VsiMcpOperation[],
@@ -160,13 +183,7 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     const preparation = diagnosticSessionPreparation({ disablePagingTemporary: profile.disablePagingTemporary });
     if (!preparation) throw new VsiMcpLiveError('SSH_FAILED', 'Preparacao de sessao nao confirmada');
 
-    // Escopo fechado por host: VLAN e interfaces transportadoras so as listadas no perfil.
-    for (const operation of operations) {
-      if (operation.kind === 'VLAN_INFO' && !profile.vlans.includes(operation.vlanId))
-        throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `VLAN ${operation.vlanId} fora do escopo do perfil`);
-      if (operation.kind === 'INTERFACE_CONFIG' && operation.role === 'CARRIER' && !profile.carrierInterfaces.includes(operation.interfaceName))
-        throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `Interface ${operation.interfaceName} fora do escopo do perfil`);
-    }
+    checkVsiMcpScope(profile, operations);
 
     // Decide ANTES de abrir a conexao o que pode ser enviado.
     const planned: Array<{ operation: VsiMcpOperation; command: string }> = [];

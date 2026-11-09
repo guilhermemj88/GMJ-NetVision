@@ -6,7 +6,7 @@ import { VsiMcpTools, type VsiMcpDeps } from './tools';
 import { VSI_MCP_TOOLS, approvalScope } from './contracts';
 import type { VsiMcpOperation } from './command-policy';
 import { SshVsiMcpLiveCollector, VsiMcpLiveError, type VsiMcpLiveCollector } from './live-collector';
-import { matchVsiMcpProfile, vsiMcpProfileSchema, type VsiMcpAccessProfile } from './access-profile';
+import { matchVsiMcpProfile, vsiMcpProfileSchema, VsiMcpProfileError, type VsiMcpAccessProfile } from './access-profile';
 import * as S from './__fixtures__/synthetic';
 import { fakeCollector, host } from './__fixtures__/harness';
 
@@ -187,7 +187,7 @@ describe('CENARIO A ponta a ponta (coletor falso, mesma politica)', () => {
 
   it('interfaces explicitas evitam a segunda sessao', async () => {
     const { collector, sessions } = fakeCollector(outputs);
-    const { tools } = build({ live: collector });
+    const { tools } = build({ live: collector }, [{ ...persistedVsi(), name: 'L2-PPPOE-3901' } as MplsVsi]);
     const r = await tools.call('get_vsi_vlan_encapsulation', {
       hostId: 'h-a', vsiName: 'L2-PPPOE-3901', approvalId: APPROVAL_A, homologation: true,
       interfaces: ['GigabitEthernet1/0/1.3901'],
@@ -195,6 +195,43 @@ describe('CENARIO A ponta a ponta (coletor falso, mesma politica)', () => {
     expect(sessions).toHaveLength(1);
     expect(r.status).toBe('OK');
     expect(j(r.data).vlanPaths[0]).toMatchObject({ mode: 'QINQ_TERMINATION' });
+  });
+
+  it('interfaces fora dos ACs conhecidos da VSI sao recusadas ANTES de consumir a aprovacao', async () => {
+    const { collector, sessions } = fakeCollector(outputs);
+    const { tools, consumeApproval } = build({ live: collector }, [{ ...persistedVsi(), name: 'L2-PPPOE-3901' } as MplsVsi]);
+    await expect(tools.call('diagnose_vsi', {
+      hostId: 'h-a', vsiName: 'L2-PPPOE-3901', approvalId: APPROVAL_A, homologation: true, interfaces: ['Eth-Trunk2'],
+    }, ADMIN)).rejects.toMatchObject({ httpStatus: 400, code: 'INTERFACE_NOT_AN_AC' });
+    expect(consumeApproval).not.toHaveBeenCalled();
+    expect(sessions).toHaveLength(0);
+  });
+
+  it('VSI sem ACs persistidos: interfaces explicitas tambem recusadas (fail-closed)', async () => {
+    const { collector } = fakeCollector(outputs);
+    const { tools, consumeApproval } = build({ live: collector });
+    await expect(tools.call('diagnose_vsi', {
+      hostId: 'h-a', vsiName: 'X', approvalId: APPROVAL_A, homologation: true, interfaces: ['GigabitEthernet1/0/1'],
+    }, ADMIN)).rejects.toMatchObject({ code: 'INTERFACE_NOT_AN_AC' });
+    expect(consumeApproval).not.toHaveBeenCalled();
+  });
+
+  it('pedido fora do escopo do perfil (preflight) NAO consome a aprovacao one-shot', async () => {
+    const { collector, sessions } = fakeCollector(outputs);
+    const guarded: VsiMcpLiveCollector = {
+      ...collector,
+      async preflight(_h, ops) {
+        if (ops.some((o) => o.kind === 'VLAN_INFO' && o.vlanId !== 3066)) throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', 'VLAN fora do escopo do perfil');
+      },
+    };
+    const { tools, consumeApproval } = build({ live: guarded });
+    const r = await tools.call('diagnose_vsi', {
+      hostId: 'h-a', vsiName: 'L2-X', approvalId: APPROVAL_A, homologation: true, vlanId: 3067,
+    }, ADMIN);
+    expect(r.status).toBe('NOT_SUPPORTED');
+    expect(j(r.errors)[0]).toMatchObject({ code: 'OPERATION_NOT_AUTHORIZED' });
+    expect(consumeApproval).not.toHaveBeenCalled();
+    expect(sessions).toHaveLength(0);
   });
 
   it('saida de VSI paginada => INCONCLUSIVE, nunca veredito', async () => {

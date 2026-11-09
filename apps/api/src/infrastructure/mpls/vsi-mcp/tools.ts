@@ -277,18 +277,29 @@ export class VsiMcpTools {
     operator: Operator,
     signal: AbortSignal,
   ): Promise<{ facts: EndpointFacts; evidence: ToolEvidence[]; skipped: SkippedOperation[]; sessions: number; warnings: string[] }> {
-    this.deps.consumeApproval(p.approvalId, host.id, approvalScope(p.vsiName));
     const collector = this.deps.live!;
     const audit = (command: string) => this.deps.audit({ tool, operatorId: operator.id, hostId: host.id, command });
     const warnings: string[] = [];
 
-    const known = p.interfaces ?? (p.wantConfigs ? this.persistedAcNames(await this.deps.mpls.listVsis(host.id), p.vsiName) : null);
+    // `interfaces` so pode nomear ACs que o NetVision ja conhece para esta VSI: nao e um canal para ler
+    // a configuracao de interface arbitraria (portas fora disso so via lista fechada `carrierInterfaces` do perfil).
+    const persistedNames = this.persistedAcNames(await this.deps.mpls.listVsis(host.id), p.vsiName);
+    if (p.interfaces) {
+      const outside = p.interfaces.filter((n) => !persistedNames?.includes(n));
+      if (outside.length)
+        throw new VsiMcpToolError(400, 'INTERFACE_NOT_AN_AC', `Interface(s) fora dos ACs conhecidos da VSI: ${outside.join(', ')}`);
+    }
+    const known = p.interfaces ?? (p.wantConfigs ? persistedNames : null);
     const ops1: VsiMcpOperation[] = [{ kind: 'VSI_VERBOSE', vsiName: p.vsiName }];
     if (p.wantConfigs && known) for (const n of known) ops1.push({ kind: 'INTERFACE_CONFIG', interfaceName: n });
     // VLAN e portas transportadoras (escopo fechado no perfil do host) vao antes do MAC.
     const vlanOps: VsiMcpOperation[] = [];
     if (p.vlanId !== undefined) vlanOps.push({ kind: 'VLAN_INFO', vlanId: p.vlanId });
     for (const n of p.carrierInterfaces ?? []) vlanOps.push({ kind: 'INTERFACE_CONFIG', interfaceName: n, role: 'CARRIER' });
+    // Perfil/escopo validados ANTES de consumir a aprovacao one-shot (nenhum SSH aqui).
+    await collector.preflight?.(host, [...ops1, ...vlanOps, ...(p.wantMac ? [{ kind: 'VSI_MAC', vsiName: p.vsiName } as VsiMcpOperation] : [])]);
+    this.deps.consumeApproval(p.approvalId, host.id, approvalScope(p.vsiName));
+
     // O MAC (consulta mais pesada e, em varias familias, ainda candidata) sempre vai POR ULTIMO na
     // sessao final: se a sintaxe falhar, nada anterior se perde.
     const macDeferred = p.wantConfigs && !known;
