@@ -284,8 +284,11 @@ export class VsiMcpTools {
 
     const known = p.interfaces ?? (p.wantConfigs ? this.persistedAcNames(await this.deps.mpls.listVsis(host.id), p.vsiName) : null);
     const ops1: VsiMcpOperation[] = [{ kind: 'VSI_VERBOSE', vsiName: p.vsiName }];
-    if (p.wantMac) ops1.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
     if (p.wantConfigs && known) for (const n of known) ops1.push({ kind: 'INTERFACE_CONFIG', interfaceName: n });
+    // O MAC (consulta mais pesada e, em varias familias, ainda candidata) sempre vai POR ULTIMO na
+    // sessao final: se a sintaxe falhar, nada anterior se perde.
+    const macDeferred = p.wantConfigs && !known;
+    if (p.wantMac && !macDeferred) ops1.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
 
     const s1 = await collector.collect(host, ops1, { signal, audit, homologation: p.homologation === true });
     let sessions = 1;
@@ -297,10 +300,14 @@ export class VsiMcpTools {
     const verboseCap = captures.find((c) => c.operation.kind === 'VSI_VERBOSE');
     const vsi = verboseCap ? parseVsiVerbose(verboseCap.stdout, p.vsiName) : null;
 
-    if (p.wantConfigs && !known && vsi?.complete && vsi.acs.length > 0) {
+    if (macDeferred && p.wantMac && !vsi?.complete)
+      warnings.push('MAC nao consultado: a saida da VSI esta ausente/incompleta.');
+    if (macDeferred && vsi?.complete && (vsi.acs.length > 0 || p.wantMac)) {
       const names = vsi.acs.map((a) => a.interfaceName).slice(0, 8);
       if (vsi.acs.length > 8) warnings.push(`VSI com ${vsi.acs.length} ACs; lidas as configuracoes de apenas 8.`);
-      const s2 = await collector.collect(host, names.map((n) => ({ kind: 'INTERFACE_CONFIG', interfaceName: n }) as VsiMcpOperation), {
+      const ops2: VsiMcpOperation[] = names.map((n) => ({ kind: 'INTERFACE_CONFIG', interfaceName: n }) as VsiMcpOperation);
+      if (p.wantMac) ops2.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
+      const s2 = await collector.collect(host, ops2, {
         signal, audit, homologation: p.homologation === true,
       });
       sessions = 2;

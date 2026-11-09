@@ -98,19 +98,6 @@
         "excerpt": "<PE-A>display vsi name L2-PPPOE-3901 verbose\n\n ***VSI Name               : L2-PPPOE-3901\n    Work Mode              : normal\n    VSI Index              : 7\n    PW Signaling           : ldp\n    Encapsulation Type     : vlan\n    MTU                    : 1500\n    VSI State              : up\n\n    Interface Name         : GigabitEthernet1/0/1\n    State                  : up\n    Ac Block State         : unblocked\n    Access Port            : false\n\n    Interface Name         : GigabitEthernet1/0/1.3901\n    State                  : up\n    Ac Block State         : unblocked\n    Access Port            : false\n\n  **PW Information:\n\n   *Peer Ip Address        : 10.0.0.2\n    PW State               : up\n    Local VC Label         : 1000\n    Remote VC Label        : 2000\n    PW Type                : label\n    Tunnel ID              : 0x0000000001004c4b81\n    Tnl Type               : ldp\n    OutInterface           : --\n<PE-A>"
       },
       {
-        "id": "h-a:live:f258e0750932:2",
-        "source": "LIVE_SSH",
-        "hostId": "h-a",
-        "hostName": "PE-A",
-        "collectedAt": "2026-11-09T12:00:00.000Z",
-        "observedAt": null,
-        "command": "display mac-address vsi L2-PPPOE-3901",
-        "sha256": "f258e075093262578210fc3d16f9ac860cdbef35f859d74e4f62d69fafc17a2c",
-        "bytes": 448,
-        "complete": true,
-        "excerpt": "<PE>display mac-address vsi X\nMAC Address    VLAN/VSI/BD                       Learned-From        Type\n-------------------------------------------------------------------------------\n0011-2233-4455 -/-/X                             GE1/0/1.3901        dynamic\n0011-2233-4466 -/-/X                             10.0.0.2            dynamic\n-------------------------------------------------------------------------------\nTotal items displayed = 2\n<PE>"
-      },
-      {
         "id": "h-a:live:009b5fb14e79:1",
         "source": "LIVE_SSH",
         "hostId": "h-a",
@@ -135,6 +122,19 @@
         "bytes": 223,
         "complete": true,
         "excerpt": "<PE-A>display current-configuration interface GigabitEthernet1/0/1.3901\n#\ninterface GigabitEthernet1/0/1.3901 mode l2\n encapsulation qinq vid 3901 ce-vid 100 to 200\n rewrite pop double\n l2 binding vsi L2-PPPOE-3901\n#\n<PE-A>"
+      },
+      {
+        "id": "h-a:live:f258e0750932:3",
+        "source": "LIVE_SSH",
+        "hostId": "h-a",
+        "hostName": "PE-A",
+        "collectedAt": "2026-11-09T12:00:00.000Z",
+        "observedAt": null,
+        "command": "display mac-address vsi L2-PPPOE-3901",
+        "sha256": "f258e075093262578210fc3d16f9ac860cdbef35f859d74e4f62d69fafc17a2c",
+        "bytes": 448,
+        "complete": true,
+        "excerpt": "<PE>display mac-address vsi X\nMAC Address    VLAN/VSI/BD                       Learned-From        Type\n-------------------------------------------------------------------------------\n0011-2233-4455 -/-/X                             GE1/0/1.3901        dynamic\n0011-2233-4466 -/-/X                             10.0.0.2            dynamic\n-------------------------------------------------------------------------------\nTotal items displayed = 2\n<PE>"
       }
     ],
     "skipped": [],
