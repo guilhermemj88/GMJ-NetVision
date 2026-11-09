@@ -21,10 +21,15 @@ export interface HuaweiPlatform {
 
 export function classifyHuaweiVersion(output: string): HuaweiPlatform {
   const text = output.replace(/\r/g, '');
-  const ne8000 = /\b(NE8000[\w-]*)\b[^\n]*?\b(V8\d\dR\d{3}C\d{2}(?:SPC\d+)?)/i.exec(text);
-  if (ne8000) return platform('NE8000_V800', ne8000[1]!, ne8000[2]!, ne8000[0]);
-  const ne40 = /\b(NE40E[\w-]*)\b[^\n]*?\b(V8\d\dR\d{3}C\d{2}(?:SPC\d+)?)/i.exec(text);
-  if (ne40) return platform('NE40E_V800', ne40[1]!, ne40[2]!, ne40[0]);
+  // O VRP escreve "NetEngine 8000 F1A-8H20Q" / "NetEngine 40E-X8A"; documentos usam "NE8000"/"NE40E".
+  const ne8000 = /\b(NE8000|NetEngine\s+8000)\b([^\n]*?)\b(V8\d\dR\d{3}C\d{2}(?:SPC\d+)?)/i.exec(text);
+  if (ne8000) {
+    // A linha "HUAWEI NetEngine 8000 F1A-8H20Q uptime is ..." traz o codigo completo do chassi.
+    const full = /\bNetEngine\s+8000\s+([A-Z0-9][A-Z0-9-]{1,24})\s+uptime\b/i.exec(text)?.[1];
+    return platform('NE8000_V800', full ? `NE8000 ${full}` : modelOf(ne8000[2]!, 'NE8000'), ne8000[3]!, ne8000[0]);
+  }
+  const ne40 = /\b(?:NE40E|NetEngine\s+40E)([\w-]*)\b([^\n]*?)\b(V8\d\dR\d{3}C\d{2}(?:SPC\d+)?)/i.exec(text);
+  if (ne40) return platform('NE40E_V800', 'NE40E' + (ne40[1] ?? ''), ne40[3]!, ne40[0]);
   const s6730 = /\b(S6730[\w-]*)\s+(V200R\d{3}C\d{2}(?:SPC\d+)?)/i.exec(text);
   if (s6730) return platform('S6730_V200', s6730[1]!, s6730[2]!, s6730[0]);
   const s6750 = /\b(S6700)\s+(V600R\d{3}C\d{2}(?:SPC\d+)?)/i.exec(text);
@@ -129,4 +134,10 @@ export function resolveCapability(
       ? { allowed: true, status: entry.status, reason: 'HOMOLOGATION_MODE', note: entry.note }
       : { allowed: false, status: entry.status, reason: 'CANDIDATE_NOT_HOMOLOGATED', note: entry.note };
   return { allowed: false, status: entry.status, reason: 'NOT_SUPPORTED', note: entry.note };
+}
+
+/** Codigo de modelo logo apos o nome ("NetEngine 8000 F1A V800R..." -> "NE8000 F1A"), se existir. */
+function modelOf(tail: string, short: string): string {
+  const code = /^\s+([A-Z][A-Z0-9-]{1,20})\b/.exec(tail)?.[1];
+  return code && !/^V8\d\d/i.test(code) ? `${short} ${code}` : short;
 }

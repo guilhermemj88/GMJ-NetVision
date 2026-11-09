@@ -127,6 +127,15 @@ describe('plataforma e matriz de capacidades', () => {
       classifyHuaweiVersion('VRP (R) software, Version 8.180 (NE40E-M2K-B V800R021C10SPC600)').family,
     ).toBe('NE40E_V800');
   });
+  it('NE8000 F1A real (formato NetEngine do VRP 8.220) => NE8000_V800 com modelo e release', () => {
+    const real = `Huawei Versatile Routing Platform Software
+VRP (R) software, Version 8.220 (NetEngine 8000 F1A V800R022C00SPC600)
+Copyright (C) 2012-2024 Huawei Technologies Co., Ltd.
+HUAWEI NetEngine 8000 F1A-8H20Q uptime is 82 days, 1 hour, 3 minutes`;
+    expect(classifyHuaweiVersion(real)).toMatchObject({ family: 'NE8000_V800', release: 'V800R022C00SPC600' });
+    expect(classifyHuaweiVersion('VRP (R) software, Version 8.220 (NetEngine 8000 F1A-8H20Q V800R022C00SPC600)').model).toBe('NE8000 F1A-8H20Q');
+    expect(classifyHuaweiVersion('VRP (R) software, Version 8.220 (NetEngine 40E-X8A V800R022C00SPC600)').family).toBe('NE40E_V800');
+  });
   it('plataforma desconhecida', () => {
     expect(classifyHuaweiVersion('Cisco IOS XR').family).toBe('UNKNOWN');
   });
