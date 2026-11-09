@@ -1,0 +1,143 @@
+import { z } from "zod";
+
+/**
+ * Ferramentas MCP de diagnostico VSI/MPLS (somente consulta).
+ *
+ * Camada fina: valida a forma da entrada e repassa a `POST /api/vsi-mcp/tools/:tool`.
+ * Toda a autorizacao (papel, aprovacao one-shot, perfil de acesso por host),
+ * politica de comandos (somente `display`), limites e evidencia ficam na API.
+ *
+ * Propositalmente NAO existe ferramenta para criar a aprovacao one-shot: ela
+ * continua sendo um ato humano (ADMIN) e nao pode ser concedida pelo modelo.
+ * Tambem NAO existe parametro de comando/texto livre em nenhuma ferramenta.
+ */
+
+const hostId = z.string().min(1).max(100).describe("ID do host no NetVision (list_hosts).");
+const vsiName = z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/).describe("Nome exato da VSI, ex.: L2-PPPOE-3901.");
+const approvalId = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+  .describe("Aprovacao one-shot criada por um ADMIN para este host e esta VSI. Consumida na execucao.");
+const interfaces = z
+  .array(z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,32}\d(?:[\d/]*\d)?(?:\.\d+)?$/))
+  .min(1)
+  .max(8)
+  .optional()
+  .describe("Opcional: interfaces cuja configuracao deve ser lida. Evita uma segunda sessao SSH.");
+const source = z
+  .enum(["PERSISTED", "LIVE"])
+  .default("PERSISTED")
+  .describe("PERSISTED = dados SNMP ja coletados (sem SSH). LIVE = SSH somente-leitura sob demanda (exige approvalId).");
+const homologation = z
+  .boolean()
+  .default(false)
+  .describe("Somente ADMIN. Libera comandos ainda CANDIDATOS (sem captura real) para homologacao; o resultado nao deve ser usado como veredito.");
+const peerAddress = z
+  .string()
+  .regex(/^(?:\d{1,3}\.){3}\d{1,3}$/)
+  .optional()
+  .describe("IP do peer do circuito visto DESTA ponta (necessario se houver mais de um PW).");
+
+const endpoint = z.object({ hostId, vsiName, approvalId, peerAddress, interfaces }).strict();
+
+export interface VsiToolDefinition {
+  name: string;
+  title: string;
+  description: string;
+  /** true quando a ferramenta nunca abre SSH nem consome aprovacao. */
+  persistedOnly: boolean;
+  inputSchema: z.ZodObject<z.ZodRawShape>;
+}
+
+const READ_NOTE =
+  " Somente consulta: nenhum comando de configuracao, reset, shutdown, clear, undo ou commit e possivel; a ferramenta nao aceita comando livre.";
+const LIVE_NOTE =
+  " Abre UMA sessao SSH sob demanda (sem polling), consome a aprovacao one-shot e pode retornar NOT_SUPPORTED/INCONCLUSIVE quando o comando nao for comprovado para o modelo/versao.";
+
+export const VSI_TOOL_DEFINITIONS: readonly VsiToolDefinition[] = [
+  {
+    name: "list_vsi",
+    title: "List VSIs",
+    persistedOnly: true,
+    description: "Lista as VSIs de um equipamento e seus estados a partir dos dados SNMP persistidos (sem SSH). Em NE8000/NE40E a coleta SNMP VPLS pode nao existir: o resultado sera INCONCLUSIVE." + READ_NOTE,
+    inputSchema: z.object({ hostId, source: z.literal("PERSISTED").default("PERSISTED"), q: z.string().max(64).regex(/^[A-Za-z0-9_.:-]*$/).optional(), state: z.enum(["UP", "DOWN"]).optional(), limit: z.number().int().min(1).max(200).default(50) }).strict(),
+  },
+  {
+    name: "get_vsi_details",
+    title: "Get VSI Details",
+    persistedOnly: false,
+    description: "Sinalizacao, tipo de encapsulamento, MTU, RD e estado de uma VSI. PERSISTED usa SNMP; LIVE le 'display vsi name <vsi> verbose'." + READ_NOTE + LIVE_NOTE,
+    inputSchema: z.object({ hostId, vsiName, source, approvalId: approvalId.optional() }).strict(),
+  },
+  {
+    name: "get_vsi_ac_bindings",
+    title: "Get VSI AC Bindings",
+    persistedOnly: false,
+    description: "Interfaces fisicas, subinterfaces e ACs vinculados a VSI. Em LIVE tambem le a configuracao de cada AC e sinaliza binding duplicado (interface-pai e subinterface na mesma VSI)." + READ_NOTE + LIVE_NOTE,
+    inputSchema: z.object({ hostId, vsiName, source, approvalId: approvalId.optional() }).strict(),
+  },
+  {
+    name: "get_vsi_pseudowires",
+    title: "Get VSI Pseudowires",
+    persistedOnly: false,
+    description: "Peers, estado, labels local/remoto e tunel de cada pseudowire da VSI." + READ_NOTE + LIVE_NOTE,
+    inputSchema: z.object({ hostId, vsiName, source, approvalId: approvalId.optional() }).strict(),
+  },
+  {
+    name: "get_vsi_mac_table",
+    title: "Get VSI MAC Table",
+    persistedOnly: false,
+    description: "MACs aprendidos na VSI, separados por AC e por PW. A sintaxe de consulta de MAC por VSI so e executada onde estiver homologada; senao retorna NOT_SUPPORTED." + READ_NOTE + LIVE_NOTE,
+    inputSchema: z.object({ hostId, vsiName, approvalId, homologation, maxEntries: z.number().int().min(1).max(500).default(200) }).strict(),
+  },
+  {
+    name: "get_vsi_vlan_encapsulation",
+    title: "Get VSI VLAN Encapsulation",
+    persistedOnly: false,
+    description: "Dot1Q, QinQ, termination, stacking, mapping e rewrite de cada AC da VSI (a partir da configuracao da interface), com a VLAN de entrada e a transportada." + READ_NOTE + LIVE_NOTE,
+    inputSchema: z.object({ hostId, vsiName, approvalId, interfaces, homologation }).strict(),
+  },
+  {
+    name: "diagnose_vsi",
+    title: "Diagnose VSI",
+    persistedOnly: false,
+    description: "Correlaciona VSI, ACs, PWs, encapsulamento e MAC de UMA ponta e aponta inconsistencias provaveis. Cada achado separa FATO (certainty) de EFEITO (impactCertainty: CONFIRMED/PROBABLE/HYPOTHESIS); nunca declara causa raiz confirmada." + READ_NOTE + LIVE_NOTE,
+    inputSchema: z.object({ hostId, vsiName, approvalId, includeMac: z.boolean().default(true), interfaces, homologation }).strict(),
+  },
+  {
+    name: "compare_vsi_endpoints",
+    title: "Compare VSI Endpoints",
+    persistedOnly: false,
+    description: "Compara os dois lados de um circuito MPLS/VPLS: tipo de encapsulamento, MTU, estado e labels do PW, VLAN original x transportada, tags e onde o aprendizado de MAC deixa de ser observado. Exige uma aprovacao one-shot por ponta." + READ_NOTE + LIVE_NOTE,
+    inputSchema: z.object({ a: endpoint, b: endpoint, includeMac: z.boolean().default(true), homologation }).strict(),
+  },
+];
+
+type ToolCaller = (tool: string, args: unknown) => Promise<string>;
+type McpRegistrar = {
+  registerTool: (
+    name: string,
+    config: { title: string; description: string; inputSchema: z.ZodObject<z.ZodRawShape>; annotations: Record<string, boolean> },
+    handler: (args: unknown) => Promise<{ content: Array<{ type: "text"; text: string }> }>,
+  ) => unknown;
+};
+
+export function registerVsiMcpTools(server: unknown, call: ToolCaller): string[] {
+  const registrar = server as McpRegistrar;
+  for (const tool of VSI_TOOL_DEFINITIONS) {
+    registrar.registerTool(
+      tool.name,
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        annotations: tool.persistedOnly
+          ? { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+          : // Consome uma aprovacao one-shot e abre SSH ao equipamento: nao e idempotente.
+            { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      },
+      async (args) => ({ content: [{ type: "text" as const, text: await call(tool.name, args) }] }),
+    );
+  }
+  return VSI_TOOL_DEFINITIONS.map((t) => t.name);
+}

@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { registerVsiMcpTools } from "./vsi-tools.js";
 
 const execFileAsync = promisify(execFile);
 const currentFile = fileURLToPath(import.meta.url);
@@ -494,6 +495,10 @@ export function createNetVisionMcpServer() {
     const host = result.body as Record<string, unknown>;
     return textResult(JSON.stringify({ hostId, hostname: host.hostname ?? null, bgpMonitoringEnabled: host.bgpMonitoringEnabled ?? enabled }, null, 2));
   });
+
+  // Diagnostico VSI/MPLS somente-consulta. As 8 ferramentas apenas repassam a /api/vsi-mcp/tools/:tool,
+  // onde ficam autorizacao, aprovacao one-shot, politica de comandos e limites.
+  registerVsiMcpTools(server, (tool, args) => apiRequest("POST", `/api/vsi-mcp/tools/${tool}`, args));
 
   return server;
 }
