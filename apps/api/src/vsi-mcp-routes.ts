@@ -44,7 +44,7 @@ export function registerVsiMcpRoutes(
     if (!user) return reply.code(401).send({ message: 'Sessão operacional obrigatória' });
     if (user.role !== 'ADMIN') return reply.code(403).send({ message: 'Criação de aprovação exige ADMIN' });
     const body = z
-      .object({ hostId: hostIdSchema, vsiName: vsiNameSchema, ttlSeconds: z.number().int().min(30).max(900).optional() })
+      .object({ hostId: hostIdSchema, vsiName: vsiNameSchema.optional(), ttlSeconds: z.number().int().min(30).max(900).optional() })
       .strict()
       .parse(request.body ?? {});
     return reply

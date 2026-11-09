@@ -61,12 +61,13 @@ test("handler repassa para /api/vsi-mcp/tools/:tool com os argumentos validados"
   assert.equal(out.content[0].type, "text");
 });
 
-test("anotacoes: persistida = somente leitura; ao vivo = nao idempotente (consome aprovacao)", () => {
+test("anotacoes: todas podem consumir aprovacao e abrir SSH => nao somente-leitura/idempotentes, nunca destrutivas", () => {
   const { registered } = harness();
-  assert.equal(registered.get("list_vsi")!.config.annotations.readOnlyHint, true);
-  assert.equal(registered.get("diagnose_vsi")!.config.annotations.readOnlyHint, false);
-  assert.equal(registered.get("diagnose_vsi")!.config.annotations.destructiveHint, false);
-  assert.equal(registered.get("diagnose_vsi")!.config.annotations.idempotentHint, false);
+  for (const [name, { config }] of registered) {
+    assert.equal(config.annotations.readOnlyHint, false, name);
+    assert.equal(config.annotations.destructiveHint, false, name);
+    assert.equal(config.annotations.idempotentHint, false, name);
+  }
 });
 
 test("descricoes declaram somente consulta", () => {

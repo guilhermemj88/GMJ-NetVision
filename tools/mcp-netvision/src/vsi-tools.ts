@@ -58,9 +58,9 @@ export const VSI_TOOL_DEFINITIONS: readonly VsiToolDefinition[] = [
   {
     name: "list_vsi",
     title: "List VSIs",
-    persistedOnly: true,
-    description: "Lista as VSIs de um equipamento e seus estados a partir dos dados SNMP persistidos (sem SSH). Em NE8000/NE40E a coleta SNMP VPLS pode nao existir: o resultado sera INCONCLUSIVE." + READ_NOTE,
-    inputSchema: z.object({ hostId, source: z.literal("PERSISTED").default("PERSISTED"), q: z.string().max(64).regex(/^[A-Za-z0-9_.:-]*$/).optional(), state: z.enum(["UP", "DOWN"]).optional(), limit: z.number().int().min(1).max(200).default(50) }).strict(),
+    persistedOnly: false,
+    description: "Lista as VSIs de um equipamento. PERSISTED (padrao) usa SNMP ja coletado, sem SSH; em NE8000/NE40E nao ha SNMP VPLS e o resultado e INCONCLUSIVE. LIVE descobre por SSH: probe=VERSION executa so 'display version' (identifica a plataforma); probe=LIST executa 'display vsi' (homologacao). LIVE usa aprovacao one-shot de escopo de host." + READ_NOTE + LIVE_NOTE,
+    inputSchema: z.object({ hostId, source, q: z.string().max(64).regex(/^[A-Za-z0-9_.:-]*$/).optional(), state: z.enum(["UP", "DOWN"]).optional(), limit: z.number().int().min(1).max(200).default(50), approvalId: approvalId.optional(), probe: z.enum(["LIST", "VERSION"]).default("LIST"), homologation }).strict(),
   },
   {
     name: "get_vsi_details",

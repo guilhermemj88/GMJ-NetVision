@@ -271,3 +271,23 @@ export function parseInterfaceConfig(raw: string, expectedInterface: string): Pa
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+/* ------------------------------------------------------------------ */
+/* display vsi  (lista)                                                */
+/* ------------------------------------------------------------------ */
+
+export interface ParsedVsiListEntry {
+  name: string;
+  state: 'UP' | 'DOWN' | null;
+}
+
+export interface ParsedVsiList {
+  complete: boolean;
+  vsis: ParsedVsiListEntry[];
+}
+
+/** PENDENTE de homologacao: so reconhece quando o formato for comprovado por captura real. */
+export function parseVsiList(raw: string): ParsedVsiList {
+  void raw;
+  return { complete: false, vsis: [] };
+}

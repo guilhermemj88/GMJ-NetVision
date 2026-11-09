@@ -16,6 +16,8 @@ export const VSI_MCP_LIMITS = Object.freeze({
   maxOperationsPerSession: 14,
   /** Sessoes SSH simultaneas em todo o processo (todos os hosts). */
   globalConcurrency: 2,
+  /** Intervalo minimo entre sessoes no MESMO equipamento (evita rajadas sobre o roteador). */
+  perHostCooldownMs: 8_000,
 });
 
 export interface LiveCapture {
@@ -79,7 +81,12 @@ export interface VsiMcpLiveCollector {
 class SessionGate {
   private active = 0;
   private readonly hosts = new Set<string>();
+  private readonly lastEnd = new Map<string, number>();
+  constructor(private readonly cooldownMs: number = VSI_MCP_LIMITS.perHostCooldownMs) {}
   acquire(hostId: string): () => void {
+    const since = Date.now() - (this.lastEnd.get(hostId) ?? 0);
+    if (since < this.cooldownMs)
+      throw new VsiMcpLiveError('BUSY', `Aguarde ${Math.ceil((this.cooldownMs - since) / 1000)}s: intervalo minimo entre sessoes neste equipamento`);
     if (this.hosts.has(hostId)) throw new VsiMcpLiveError('BUSY', 'Ja existe uma sessao de diagnostico neste equipamento');
     if (this.active >= VSI_MCP_LIMITS.globalConcurrency)
       throw new VsiMcpLiveError('BUSY', 'Limite de sessoes SSH simultaneas atingido');
@@ -91,6 +98,7 @@ class SessionGate {
       released = true;
       this.active--;
       this.hosts.delete(hostId);
+      this.lastEnd.set(hostId, Date.now());
     };
   }
 }
@@ -101,7 +109,7 @@ class SessionGate {
  * confirmado). Nao abre conexao propria nem implementa SSH novo.
  */
 export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
-  private readonly gate = new SessionGate();
+  private readonly gate: SessionGate;
 
   constructor(
     private readonly hosts: Pick<HostRepository, 'getHost' | 'getDecryptedSshCredentials'>,
@@ -110,7 +118,10 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     private readonly clientFactory: (opts: ConstructorParameters<typeof SshClientImpl>[0]) => Pick<SshClientImpl, 'execute'> = (
       opts,
     ) => new SshClientImpl(opts),
-  ) {}
+    cooldownMs: number = VSI_MCP_LIMITS.perHostCooldownMs,
+  ) {
+    this.gate = new SessionGate(cooldownMs);
+  }
 
   async collect(
     host: HostRecord,

@@ -22,6 +22,9 @@ export const listVsiInput = z
     state: z.enum(['UP', 'DOWN']).optional(),
     limit: z.number().int().min(1).max(200).default(50),
     approvalId: approvalIdSchema.optional(),
+    /** Somente source=LIVE. VERSION = apenas `display version` (identifica a plataforma). */
+    probe: z.enum(['LIST', 'VERSION']).default('LIST'),
+    homologation: z.boolean().default(false),
   })
   .strict();
 
@@ -143,4 +146,5 @@ export interface ToolEnvelope<T = unknown> {
 }
 
 /** Escopo do aprovacao one-shot: distinto do escopo (vsiId) do diagnostico legado. */
-export const approvalScope = (vsiName: string): string => `vsi-name:${vsiName}`;
+export const approvalScope = (vsiName?: string): string =>
+  vsiName === undefined ? 'vsi-host:discovery' : `vsi-name:${vsiName}`;

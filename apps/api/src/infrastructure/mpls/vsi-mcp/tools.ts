@@ -26,7 +26,7 @@ import {
   type VsiMcpLiveCollector,
 } from './live-collector';
 import { VsiMcpProfileError } from './access-profile';
-import { parseInterfaceConfig, parseMacTable, parseVsiVerbose } from './parsers';
+import { parseInterfaceConfig, parseMacTable, parseVsiList, parseVsiVerbose } from './parsers';
 import { VsiMcpPolicyError } from './command-policy';
 
 type Operator = Pick<AuthUser, 'id' | 'username' | 'role'>;
@@ -86,7 +86,7 @@ export class VsiMcpTools {
     switch (tool) {
       case 'list_vsi': {
         const input = parsed.data as ToolInput<'list_vsi'>;
-        return input.source === 'LIVE' ? this.unsupportedLiveList(input) : this.listPersisted(input);
+        return input.source === 'LIVE' ? this.listLive(input, operator, signal) : this.listPersisted(input);
       }
       case 'get_vsi_details':
       case 'get_vsi_ac_bindings':
@@ -175,12 +175,36 @@ export class VsiMcpTools {
     });
   }
 
-  private unsupportedLiveList(input: ToolInput<'list_vsi'>): ToolEnvelope {
-    return this.envelope('list_vsi', {
-      status: 'NOT_SUPPORTED',
-      hostId: input.hostId,
-      errors: [{ code: 'LIVE_LIST_NOT_HOMOLOGATED', message: '`display vsi` ao vivo ainda nao e homologado em nenhuma familia; use source=PERSISTED ou informe o nome da VSI nas demais ferramentas.' }],
-    });
+  /**
+   * Descoberta ao vivo (host sem SNMP VPLS): sonda `VERSION` (so `display version`) ou
+   * `LIST` (`display vsi`). Aprovacao de escopo de host (nao ha nome de VSI ainda).
+   */
+  private async listLive(input: ToolInput<'list_vsi'>, operator: Operator, signal: AbortSignal): Promise<ToolEnvelope> {
+    const host = await this.hostOrThrow(input.hostId);
+    this.deps.consumeApproval(input.approvalId, host.id, approvalScope());
+    const audit = (command: string) => this.deps.audit({ tool: 'list_vsi', operatorId: operator.id, hostId: host.id, command });
+    try {
+      const ops: VsiMcpOperation[] = input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }];
+      const session = await this.deps.live!.collect(host, ops, { signal, audit, homologation: input.homologation === true });
+      const evidence = this.toEvidence(host, session);
+      const skipped = this.mapSkipped(host, session.skipped);
+      if (input.probe === 'VERSION')
+        return this.envelope('list_vsi', { status: 'OK', hostId: host.id, evidence, skipped, data: { platform: session.platform } });
+      if (session.skipped.some((s) => s.operation.kind === 'VSI_LIST'))
+        return this.envelope('list_vsi', { status: 'NOT_SUPPORTED', hostId: host.id, evidence, skipped, data: { platform: session.platform },
+          errors: [{ code: 'VSI_LIST_NOT_HOMOLOGATED', message: '`display vsi` ainda sem comprovacao nesta familia/versao.', hostId: host.id }] });
+      const cap = session.captures.find((c) => c.operation.kind === 'VSI_LIST');
+      const parsed = cap && cap.complete ? parseVsiList(cap.stdout) : null;
+      if (!parsed || !parsed.complete)
+        return this.envelope('list_vsi', { status: 'INCONCLUSIVE', hostId: host.id, evidence, skipped, data: { platform: session.platform },
+          errors: [{ code: 'VSI_LIST_UNPARSED', message: 'Saida de `display vsi` ausente, incompleta ou em formato nao reconhecido.', hostId: host.id }] });
+      const q = input.q?.toLowerCase();
+      const rows = parsed.vsis.filter((v) => !q || v.name.toLowerCase().includes(q)).filter((v) => !input.state || v.state === input.state);
+      return this.envelope('list_vsi', { status: 'OK', hostId: host.id, evidence, skipped,
+        data: { platform: session.platform, total: parsed.vsis.length, returned: Math.min(rows.length, input.limit), vsis: rows.slice(0, input.limit) } });
+    } catch (e) {
+      return this.liveError('list_vsi', host.id, null, e);
+    }
   }
 
   private async persistedVsiView(tool: VsiMcpToolName, input: ToolInput<'get_vsi_details'>): Promise<ToolEnvelope> {
