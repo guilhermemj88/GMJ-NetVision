@@ -79,8 +79,8 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     VERSION: { status: 'HOMOLOGATED', note: 'captura real r2-version' },
     VSI_LIST: { status: 'CANDIDATE', note: 'sem captura real' },
     VSI_VERBOSE: { status: 'HOMOLOGATED', note: 'fixture r4-retest-vsi' },
-    VSI_MAC: { status: 'CANDIDATE', note: 'sem captura real' },
-    INTERFACE_CONFIG: { status: 'CANDIDATE', note: 'sem captura real' },
+    VSI_MAC: { status: 'HOMOLOGATED', note: 'S6750-H36C 1.24.0.1 V600R024C00SPC500 (2026-11-09): display mac-address vsi <vsi>; colunas MAC/VLAN-VSI-BD/Learned-From/Type/Age; "Total items: N"' },
+    INTERFACE_CONFIG: { status: 'HOMOLOGATED', note: 'S6750-H36C V600R024C00SPC500 (2026-11-09): Vlanif com "l2 binding vsi"; so interface Vlanif observada (sem dot1q/qinq/trunk)' },
     INTERFACE_STATE: { status: 'HOMOLOGATED', note: 'fixture r4-retest-interface' },
   },
   NE8000_V800: {

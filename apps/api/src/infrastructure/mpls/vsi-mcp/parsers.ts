@@ -166,7 +166,8 @@ export function parseMacTable(raw: string): ParsedMacTable {
       type: m[4]!.toLowerCase(),
     });
   }
-  const total = /Total items displayed\s*=\s*(\d+)/i.exec(text)?.[1];
+  // VRP V800: "Total items displayed = N"; YunShan V600: "Total items: N".
+  const total = /Total items(?: displayed)?\s*[=:]\s*(\d+)/i.exec(text)?.[1];
   const declaredTotal = total === undefined ? null : Number(total);
   // Se o equipamento declara N e extraimos outro valor, a captura e tratada como incompleta.
   const complete = declaredTotal === null ? entries.length > 0 || /no mac|0 mac|not found/i.test(text) || /Total/i.test(text) : declaredTotal === entries.length;

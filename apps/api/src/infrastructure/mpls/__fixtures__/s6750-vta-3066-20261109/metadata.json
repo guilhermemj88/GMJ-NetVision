@@ -6,8 +6,8 @@
   "vsi": "3066-BGP-FLASHTELECOM",
   "capturedAt": "2026-11-09T14:46Z",
   "path": "MCP(dev) -> API(dev) -> SSH, aprovacao one-shot vsi-name:3066-BGP-FLASHTELECOM",
-  "note": "Sessao 1 de 2: sessao 2 (config de interface + MAC) foi barrada pelo intervalo minimo entre sessoes (bug corrigido).",
-  "sanitization": "sem segredos; IP de peer privado de loopback MPLS mantido, como nos demais fixtures bhe-vta",
+  "note": "Execucao 1 (14:46Z): sessao 1 de 2 (sessao 2 barrada por bug de intervalo, corrigido). Execucao 2 (18:24Z): sessao unica completa.",
+  "sanitization": "sem segredos; enderecos MAC substituidos (OUI preservado, 16 bits finais trocados); IP de peer privado de loopback MPLS mantido",
   "files": {
     "preparation.sanitized.txt": {
       "command": "screen-length 0 temporary",
@@ -23,6 +23,27 @@
       "command": "display vsi name 3066-BGP-FLASHTELECOM verbose",
       "sha256": "650ec50a2b7e33f9c1d69cb2def84c7d014a24b6869462748fbe93953b00778e",
       "bytes": 2272
+    },
+    "config-vlanif3064.sanitized.txt": {
+      "command": "display current-configuration interface Vlanif3064",
+      "sha256": "37f542cbdce04267054d898c6afa6fe367de77ec5617cfd220dbf110b628fe12",
+      "bytes": 221
+    },
+    "config-vlanif3066.sanitized.txt": {
+      "command": "display current-configuration interface Vlanif3066",
+      "sha256": "3416e004394a6fdbde855536949c407dd6801029a29e25bb767bd6f32dcb68c4",
+      "bytes": 211
+    },
+    "mac-vsi.sanitized.txt": {
+      "command": "display mac-address vsi 3066-BGP-FLASHTELECOM",
+      "sha256": "dadf8d5c672a4c70ba0426ea2a6568eccf048f0502661a13a756f631aa48a93f",
+      "bytes": 795
     }
+  },
+  "run2": {
+    "capturedAt": "2026-11-09T18:24Z",
+    "approval": "one-shot vsi-name:3066-BGP-FLASHTELECOM",
+    "sessions": 1,
+    "note": "sessao unica: version + verbose + config Vlanif3064 + config Vlanif3066 + mac (todos aceitos)"
   }
 }

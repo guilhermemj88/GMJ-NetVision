@@ -90,6 +90,16 @@ export function acVlanTransform(cfg: ParsedInterfaceConfig): AcVlanTransform {
 
 /* ------------------------------ por ponta ---------------------------- */
 
+export type DimensionVerdict = 'OK' | 'ISSUE' | 'NOT_EVALUATED';
+export interface DiagnosisDimensions {
+  VSI_STATE: DimensionVerdict;
+  AC_STATE: DimensionVerdict;
+  PW_STATE: DimensionVerdict;
+  AC_BINDING: DimensionVerdict;
+  MAC_LEARNING: DimensionVerdict;
+  ENCAPSULATION: DimensionVerdict;
+}
+
 export interface EvidenceCoverage {
   vsi: boolean;
   acConfigs: { collected: number; total: number };
@@ -103,6 +113,8 @@ export interface EndpointDiagnosis {
   status: DiagnosticStatus;
   /** Cobertura das evidencias: base para dizer o que NAO foi verificado. */
   coverage: EvidenceCoverage;
+  /** Veredito por dimensao: o status geral so e OK se TODAS foram avaliadas e estao OK. */
+  dimensions: DiagnosisDimensions;
   findings: Finding[];
   vlanPaths: AcVlanTransform[];
 }
@@ -121,6 +133,7 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
     return {
       hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status: 'INCONCLUSIVE', findings, vlanPaths: [],
       coverage: { vsi: false, acConfigs: { collected: 0, total: 0 }, mac: f.requested?.mac === false ? 'NOT_REQUESTED' : 'MISSING' },
+      dimensions: { VSI_STATE: 'NOT_EVALUATED', AC_STATE: 'NOT_EVALUATED', PW_STATE: 'NOT_EVALUATED', AC_BINDING: 'NOT_EVALUATED', MAC_LEARNING: 'NOT_EVALUATED', ENCAPSULATION: 'NOT_EVALUATED' },
     };
   }
 
@@ -144,13 +157,34 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
 
   // Conferencia persistido x equipamento: AC no banco que a VSI viva nao lista.
   const liveAcs = new Set(vsi.acs.map((a) => a.interfaceName));
-  for (const name of f.persistedAcs ?? [])
-    if (!liveAcs.has(name))
+  for (const name of f.persistedAcs ?? []) {
+    if (liveAcs.has(name)) continue;
+    const cfg = f.interfaces[name];
+    const otherVsi = cfg?.complete && cfg.l2BindingVsi && cfg.l2BindingVsi !== f.vsiName ? cfg.l2BindingVsi : null;
+    const evidence = [...vsiEv, ...(f.evidenceIds.interfaces[name] ? [f.evidenceIds.interfaces[name]!] : [])];
+    if (otherVsi)
+      add({ code: 'PERSISTED_AC_OBSOLETE', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+        title: `Registro do AC ${name} na VSI ${f.vsiName} esta obsoleto`,
+        explanation: `${name} nao esta na VSI viva (ACs: ${[...liveAcs].join(', ') || 'nenhum'}) e sua configuracao atual faz "l2 binding vsi ${otherVsi}", outra VSI. O registro persistido nao representa um AC atual de ${f.vsiName}.`,
+        caveat: 'O fato (nao e AC atual) esta confirmado pelo equipamento; que a causa seja interface movida de VSI e registro antigo nao removido pela coleta SNMP e provavel, nao provado aqui.',
+        evidence });
+    else
       add({ code: 'PERSISTED_AC_NOT_IN_LIVE_VSI', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
         title: `AC ${name} consta no NetVision mas nao esta na VSI do equipamento`,
-        explanation: `O equipamento lista como AC de ${f.vsiName} apenas: ${[...liveAcs].join(', ') || '(nenhum)'}. O registro persistido de ${name} diverge.`,
+        explanation: `O equipamento lista como AC de ${f.vsiName} apenas: ${[...liveAcs].join(', ') || '(nenhum)'}. O registro persistido de ${name} diverge${cfg?.complete ? '' : ' e a configuracao desta interface nao foi coletada, entao a obsolescencia nao esta confirmada'}.`,
         caveat: 'Hipotese mais simples: registro persistido antigo (a coleta SNMP nao remove ACs que sairam da VSI). Nao indica falha do circuito.',
-        evidence: vsiEv });
+        evidence });
+  }
+
+  // Binding efetivo: cada AC vivo deve apontar, na propria config, para ESTA VSI.
+  for (const ac of vsi.acs) {
+    const cfg = f.interfaces[ac.interfaceName];
+    if (cfg?.complete && cfg.l2BindingVsi !== f.vsiName)
+      add({ code: 'AC_BINDING_MISMATCH', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+        title: `${ac.interfaceName} aparece na VSI ${f.vsiName} mas a config aponta para ${cfg.l2BindingVsi ?? 'nenhuma VSI'}`,
+        explanation: 'A lista de ACs da VSI e a configuracao da interface divergem.', caveat: 'As leituras nao sao atomicas; uma alteracao entre elas pode explicar a diferenca.',
+        evidence: [...vsiEv, ...(f.evidenceIds.interfaces[ac.interfaceName] ? [f.evidenceIds.interfaces[ac.interfaceName]!] : [])] });
+  }
 
   if (vsi.pws.length > 0 && vsi.pws.every((p) => p.state === 'DOWN'))
     add({ code: 'ALL_PW_DOWN', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
@@ -222,11 +256,38 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
         title: 'Nenhum MAC aprendido via AC no momento da consulta',
         explanation: `${acMacs} MAC(s) via AC e ${pwMacs} via PW. Isso sozinho nao prova falha: pode ser aging ou ausencia de trafego.`,
         caveat: 'So e relevante se houver trafego esperado e outros sinais de falha.', evidence: f.evidenceIds.macs ? [f.evidenceIds.macs] : [] });
+    if (vsi.state === 'UP' && vsi.pws.some((p) => p.state === 'UP') && pwMacs === 0 && acMacs > 0)
+      add({ code: 'NO_MAC_FROM_PW', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+        title: 'Nenhum MAC aprendido via PW no momento da consulta',
+        explanation: `${acMacs} MAC(s) via AC e nenhum via PW (PW up). Pode significar que a outra ponta nao enviou quadros para esta VSI recentemente.`,
+        caveat: 'Observacao pontual; o aprendizado depende de trafego e de aging. Nao e conclusao de falha.', evidence: f.evidenceIds.macs ? [f.evidenceIds.macs] : [] });
   } else if (macRequested && vsi.state === 'UP') {
     add({ code: 'MAC_EVIDENCE_MISSING', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
       title: 'Tabela MAC da VSI nao coletada',
       explanation: 'Sem a tabela MAC nao ha como avaliar aprendizado nem a presenca de trafego.', caveat: null, evidence: [] });
   }
+
+  // Encapsulamento so e AVALIADO se cada AC vivo tem config coletada com diretiva de encapsulamento (Dot1Q/QinQ/untag/...).
+  // AC VLANIF (VLAN inferida pelo nome) exige ainda ler a membership da VLAN nas portas: nao coberto.
+  const acsWithConfig = vsi.acs.filter((a) => f.interfaces[a.interfaceName]?.complete);
+  const encapEvaluated = vsi.acs.length > 0 && acsWithConfig.length === vsi.acs.length &&
+    acsWithConfig.every((a) => acVlanTransform(f.interfaces[a.interfaceName]!).mode !== 'NONE');
+  if (vsi.acs.length > 0 && !encapEvaluated && acsWithConfig.length > 0)
+    add({ code: 'ENCAPSULATION_NOT_EVALUATED', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
+      title: 'Encapsulamento/VLAN nao avaliado',
+      explanation: `A configuracao de ${acsWithConfig.map((a) => a.interfaceName).join(', ')} nao traz diretivas de encapsulamento (comum em interface VLANIF, cuja VLAN e a do numero da interface). Quais portas/trunks carregam a VLAN e como etiquetam nao foi consultado.`,
+      caveat: 'Avaliar exige leitura da membership da VLAN (ex.: display vlan <id>) e da config das portas/trunks, nao autorizadas neste escopo.',
+      evidence: acsWithConfig.flatMap((a) => (f.evidenceIds.interfaces[a.interfaceName] ? [f.evidenceIds.interfaces[a.interfaceName]!] : [])) });
+
+  const has = (code: string) => findings.some((x) => x.code === code);
+  const dimensions: DiagnosisDimensions = {
+    VSI_STATE: vsi.state === 'UP' ? 'OK' : vsi.state === 'DOWN' ? 'ISSUE' : 'NOT_EVALUATED',
+    AC_STATE: vsi.acs.length === 0 ? 'NOT_EVALUATED' : vsi.acs.some((a) => a.state === 'DOWN') ? 'ISSUE' : vsi.acs.every((a) => a.state === 'UP') ? 'OK' : 'NOT_EVALUATED',
+    PW_STATE: vsi.pws.length === 0 ? 'NOT_EVALUATED' : vsi.pws.some((p) => p.state === 'DOWN') ? 'ISSUE' : vsi.pws.every((p) => p.state === 'UP') ? 'OK' : 'NOT_EVALUATED',
+    AC_BINDING: has('AC_BINDING_MISMATCH') || has('DUPLICATE_BINDING_PARENT_AND_SUBINTERFACE') ? 'ISSUE' : vsi.acs.length > 0 && acsWithConfig.length === vsi.acs.length ? 'OK' : 'NOT_EVALUATED',
+    MAC_LEARNING: f.macs?.complete && f.macs.entries.length > 0 ? 'OK' : 'NOT_EVALUATED',
+    ENCAPSULATION: has('ENCAPSULATION_TYPE_MISMATCH') ? 'ISSUE' : encapEvaluated ? 'OK' : 'NOT_EVALUATED',
+  };
 
   const coverage: EvidenceCoverage = {
     vsi: true,
@@ -243,7 +304,7 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
       : hasGap
         ? 'INCONCLUSIVE'
         : 'OK';
-  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, coverage, findings, vlanPaths };
+  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, coverage, dimensions, findings, vlanPaths };
 }
 
 /* ----------------------------- comparacao ----------------------------- */

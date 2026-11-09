@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { classifyHuaweiVersion } from './platform';
-import { parseVsiVerbose, type ParsedVsiVerbose } from './parsers';
+import { parseInterfaceConfig, parseMacTable, parseVsiVerbose, type ParsedVsiVerbose } from './parsers';
 import { compareEndpoints, diagnoseEndpoint, type EndpointFacts } from './correlator';
 import { SshVsiMcpLiveCollector, VsiMcpLiveError } from './live-collector';
 import { vsiMcpProfileSchema } from './access-profile';
@@ -89,7 +89,7 @@ describe('S6750 real: o motor nao declara saude sem evidencia', () => {
       mtu: null, directives: [], parentInterface: null,
     };
     const f = facts({
-      interfaces: { Vlanif3066: cfg },
+      interfaces: { Vlanif3066: { ...cfg, directives: [{ kind: 'DOT1Q_TERMINATION', vid: '3066', raw: 'dot1q termination vid 3066' }] } },
       macs: { complete: true, declaredTotal: 2, entries: [
         { mac: '0011-2233-4455', learnedFrom: 'GE0/0/1', side: 'AC', type: 'dynamic' },
         { mac: '0011-2233-4466', learnedFrom: '10.100.101.6', side: 'PW', type: 'dynamic' },
@@ -174,5 +174,76 @@ describe('intervalo minimo entre sessoes: espera na mesma chamada (pace), falha 
     const p = c.collect(host(), [], { signal: ac.signal, audit: () => {}, pace: true });
     setTimeout(() => ac.abort(), 20);
     await expect(p).rejects.toBeInstanceOf(VsiMcpLiveError);
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * Execucao 2 (18:24Z): sessao unica com version, verbose, config Vlanif3064/3066 e MAC da VSI.
+ * ------------------------------------------------------------------------- */
+describe('S6750 real, execucao completa: o motor so conclui o que as evidencias provam', () => {
+  const full = (): EndpointFacts =>
+    facts({
+      persistedAcs: ['Vlanif3064', 'Vlanif3066'],
+      interfaces: {
+        Vlanif3064: parseInterfaceConfig(read('config-vlanif3064.sanitized.txt'), 'Vlanif3064'),
+        Vlanif3066: parseInterfaceConfig(read('config-vlanif3066.sanitized.txt'), 'Vlanif3066'),
+      },
+      macs: parseMacTable(read('mac-vsi.sanitized.txt')),
+      evidenceIds: { vsi: 'ev:vsi', macs: 'ev:mac', interfaces: { Vlanif3064: 'ev:if64', Vlanif3066: 'ev:if66' } },
+    });
+
+  it('parsers das capturas reais', () => {
+    const f = full();
+    expect(f.interfaces.Vlanif3066).toMatchObject({ complete: true, l2BindingVsi: VSI, shutdown: false });
+    expect(f.interfaces.Vlanif3064).toMatchObject({ complete: true, l2BindingVsi: '3064-PONTUALNET-IP-BHE-MQT' });
+    expect(f.macs).toMatchObject({ complete: true, declaredTotal: 2 });
+    expect(f.macs!.entries.map((e) => [e.learnedFrom, e.side])).toEqual([['Eth-Trunk1', 'AC'], ['Eth-Trunk6', 'AC']]);
+  });
+
+  it('Vlanif3064: registro persistido classificado como OBSOLETO (fato confirmado pelo equipamento)', () => {
+    const d = diagnoseEndpoint(full());
+    const f = d.findings.find((x) => x.code === 'PERSISTED_AC_OBSOLETE')!;
+    expect(f).toMatchObject({ severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE' });
+    expect(f.explanation).toContain('3064-PONTUALNET-IP-BHE-MQT');
+    expect(f.evidence).toEqual(expect.arrayContaining(['ev:vsi', 'ev:if64']));
+    expect(d.findings.some((x) => x.code === 'PERSISTED_AC_NOT_IN_LIVE_VSI')).toBe(false);
+  });
+
+  it('sem Vlanif3064 coletada a obsolescencia NAO e afirmada (permanece hipotese)', () => {
+    const f = full();
+    delete f.interfaces.Vlanif3064;
+    const d = diagnoseEndpoint(f);
+    expect(d.findings.some((x) => x.code === 'PERSISTED_AC_OBSOLETE')).toBe(false);
+    expect(d.findings.find((x) => x.code === 'PERSISTED_AC_NOT_IN_LIVE_VSI')).toMatchObject({ impactCertainty: 'HYPOTHESIS' });
+  });
+
+  it('dimensoes: VSI/AC/PW/binding OK; MAC observado; encapsulamento NAO avaliado => status INCONCLUSIVE (nao OK, nao falha)', () => {
+    const d = diagnoseEndpoint(full());
+    expect(d.dimensions).toEqual({
+      VSI_STATE: 'OK', AC_STATE: 'OK', PW_STATE: 'OK', AC_BINDING: 'OK', MAC_LEARNING: 'OK', ENCAPSULATION: 'NOT_EVALUATED',
+    });
+    expect(d.coverage).toEqual({ vsi: true, acConfigs: { collected: 1, total: 1 }, mac: 'COLLECTED' });
+    expect(d.status).toBe('INCONCLUSIVE');
+    expect(d.findings.some((x) => x.severity === 'CRITICAL' || x.severity === 'WARNING')).toBe(false);
+  });
+
+  it('sem falso positivo: MAC so via AC e informativo e nao vira falha de trafego', () => {
+    const d = diagnoseEndpoint(full());
+    expect(d.findings.find((x) => x.code === 'NO_MAC_FROM_PW')).toMatchObject({ severity: 'INFO', impactCertainty: 'HYPOTHESIS' });
+    expect(d.status).not.toBe('FAILED');
+    expect(d.status).not.toBe('WARNING');
+  });
+
+  it('binding divergente de um AC vivo e CRITICAL confirmado', () => {
+    const f = full();
+    f.interfaces.Vlanif3066 = { ...f.interfaces.Vlanif3066!, l2BindingVsi: 'OUTRA' };
+    const d = diagnoseEndpoint(f);
+    expect(d.findings.find((x) => x.code === 'AC_BINDING_MISMATCH')).toMatchObject({ severity: 'CRITICAL', certainty: 'CONFIRMED' });
+    expect(d.dimensions.AC_BINDING).toBe('ISSUE');
+    expect(d.status).toBe('FAILED');
+  });
+
+  it('MAC com total declarado divergente continua incompleto (YunShan: "Total items: N")', () => {
+    expect(parseMacTable(read('mac-vsi.sanitized.txt').replace('Total items: 2', 'Total items: 9')).complete).toBe(false);
   });
 });

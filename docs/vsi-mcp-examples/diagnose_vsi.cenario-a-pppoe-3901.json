@@ -28,6 +28,14 @@
           },
           "mac": "COLLECTED"
         },
+        "dimensions": {
+          "VSI_STATE": "OK",
+          "AC_STATE": "OK",
+          "PW_STATE": "OK",
+          "AC_BINDING": "ISSUE",
+          "MAC_LEARNING": "OK",
+          "ENCAPSULATION": "NOT_EVALUATED"
+        },
         "findings": [
           {
             "code": "DUPLICATE_BINDING_PARENT_AND_SUBINTERFACE",
@@ -39,6 +47,20 @@
             "caveat": "Nao e invalido em todo cenario: depende do modelo de ligacao (port-based vs sub-interface) e da versao. Confirmar com a remocao controlada do binding do pai em janela de manutencao e observar o PPPoE.",
             "evidence": [
               "h-a:live:ec5b4c300d8c:1",
+              "h-a:live:009b5fb14e79:1",
+              "h-a:live:a14c749fac01:2"
+            ],
+            "hostId": "h-a"
+          },
+          {
+            "code": "ENCAPSULATION_NOT_EVALUATED",
+            "severity": "INFO",
+            "certainty": "INCONCLUSIVE",
+            "impactCertainty": "INCONCLUSIVE",
+            "title": "Encapsulamento/VLAN nao avaliado",
+            "explanation": "A configuracao de GigabitEthernet1/0/1, GigabitEthernet1/0/1.3901 nao traz diretivas de encapsulamento (comum em interface VLANIF, cuja VLAN e a do numero da interface). Quais portas/trunks carregam a VLAN e como etiquetam nao foi consultado.",
+            "caveat": "Avaliar exige leitura da membership da VLAN (ex.: display vlan <id>) e da config das portas/trunks, nao autorizadas neste escopo.",
+            "evidence": [
               "h-a:live:009b5fb14e79:1",
               "h-a:live:a14c749fac01:2"
             ],
