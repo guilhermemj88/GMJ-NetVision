@@ -90,3 +90,37 @@ describe('vsi-mcp routes', () => {
     expect((await server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/list_vsi?cmd=reboot', payload: { hostId: 'h-a' } })).statusCode).toBe(400);
   });
 });
+
+describe('escopo da aprovacao de descoberta (approve.sh sem nome de VSI)', () => {
+  const store = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vsi-scope-'));
+    dirs.push(dir);
+    return new VsiDiagnosticApprovalStore(dir);
+  };
+  const HOST = 'host-1';
+
+  it('so autoriza a descoberta NESTE host: outro host, escopo de VSI, reuso e expiracao sao recusados', () => {
+    const s = store();
+    const make = (now?: number) =>
+      s.create({ hostId: HOST, vsiId: approvalScope(), createdBy: 'admin', ttlSeconds: 600, ...(now ? { now } : {}) });
+
+    const a = make();
+    expect(a.vsiId).toBe('vsi-host:discovery');
+    expect(Date.parse(a.expiresAt) - Date.parse(a.createdAt)).toBe(600_000);
+    expect(() => s.consume(a.approvalId, 'outro-host', approvalScope())).toThrow(/nao autoriza/i);
+    expect(() => s.consume(a.approvalId, HOST, approvalScope('L2-X'))).toThrow(/nao autoriza/i);
+    // As tentativas recusadas NAO consomem: a aprovacao continua valida para o uso correto...
+    expect(s.consume(a.approvalId, HOST, approvalScope()).approvalId).toBe(a.approvalId);
+    // ...mas uma unica vez.
+    expect(() => s.consume(a.approvalId, HOST, approvalScope())).toThrow(/ja utilizada/i);
+
+    const old = make(Date.now() - 3_600_000);
+    expect(() => s.consume(old.approvalId, HOST, approvalScope())).toThrow(/expirada/i);
+  });
+
+  it('aprovacao de uma VSI nao serve para a descoberta e vice-versa', () => {
+    const s = store();
+    const vsi = s.create({ hostId: HOST, vsiId: approvalScope('L2-X'), createdBy: 'admin' });
+    expect(() => s.consume(vsi.approvalId, HOST, approvalScope())).toThrow(/nao autoriza/i);
+  });
+});
