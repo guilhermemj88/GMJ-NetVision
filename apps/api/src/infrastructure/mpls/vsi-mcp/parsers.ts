@@ -410,14 +410,23 @@ export interface ParsedVlanInfo {
   status: 'ENABLE' | 'DISABLE' | null;
   description: string | null;
   ports: ParsedVlanPort[];
+  /** MAC-LRN (aprendizado de MAC na VLAN), quando a tabela de propriedades o informa. */
+  macLearning?: 'ENABLE' | 'DISABLE' | null;
+  /** Encaminhamento de BC / MC / UC (FWD ou DSD = discard), quando informado. */
+  forwarding?: { broadcast: 'FWD' | 'DSD'; multicast: 'FWD' | 'DSD'; unknownUnicast: 'FWD' | 'DSD' } | null;
 }
 
 const TAGGING: Record<string, ParsedVlanPort['tagging']> = { TG: 'TAGGED', UT: 'UNTAGGED', ST: 'STACKING', MP: 'MAPPING' };
 
 /**
- * `display vlan <id>` (VRP S-series). A sintaxe e do VRP padrao, mas o formato exato do YunShan V600 ainda
- * NAO foi capturado: sem a linha da VLAN pedida na tabela "VID Type Ports" (ou a negacao explicita de
- * existencia) a saida e `complete=false`; nada e adivinhado.
+ * `display vlan <id>` (VRP S-series).
+ *
+ * Formato REAL observado no S6750-H36C YunShan V600R024C00SPC500 (2026-11-09):
+ *   tabela 1 `VID  Ports`                       -> `3066  TG:Eth-Trunk1(U)`
+ *   tabela 2 `VID Type Status Property MAC-LRN STAT BC MC UC Description`
+ * Tambem aceita o formato VRP classico (`VID Type Ports` + `VID Status Property ...`).
+ * Sem a linha da VLAN pedida na tabela de portas (ou a negacao explicita de existencia) a saida e
+ * `complete=false`; nada e adivinhado.
  */
 export function parseVlanInfo(raw: string, vlanId: number): ParsedVlanInfo {
   const text = clean(raw);
@@ -427,12 +436,13 @@ export function parseVlanInfo(raw: string, vlanId: number): ParsedVlanInfo {
 
   const lines = text.split('\n');
   const rowStart = new RegExp('^[ \\t]*' + vlanId + '[ \\t]+(\\S+)[ \\t]*(.*)$');
-  const headerIdx = lines.findIndex((l) => /^\s*VID\s+Type\s+Ports/i.test(l));
+  const headerIdx = lines.findIndex((l) => /^\s*VID\s+(?:Type\s+)?Ports/i.test(l));
   if (headerIdx < 0) return empty;
+  const hasTypeColumn = /^\s*VID\s+Type\s+Ports/i.test(lines[headerIdx]!);
   let i = lines.findIndex((l, k) => k > headerIdx && rowStart.test(l));
   if (i < 0) return empty;
   const first = rowStart.exec(lines[i]!)!;
-  const portText: string[] = [first[2] ?? ''];
+  const portText: string[] = [hasTypeColumn ? (first[2] ?? '') : `${first[1] ?? ''} ${first[2] ?? ''}`];
   for (i = i + 1; i < lines.length; i++) {
     const l = lines[i]!;
     if (/^\s*$/.test(l) || /^-{5,}/.test(l) || /^\s*VID\b/.test(l) || /^\s*\d+\s+\S+/.test(l)) break;
@@ -452,15 +462,42 @@ export function parseVlanInfo(raw: string, vlanId: number): ParsedVlanInfo {
     if (port) ports.push({ name: port[1]!, tagging, state: port[2] === 'U' ? 'UP' : 'DOWN' });
   }
 
-  const statusIdx = lines.findIndex((l) => /^\s*VID\s+Status/i.test(l));
+  let vlanType = hasTypeColumn ? first[1]!.toLowerCase() : null;
   let status: ParsedVlanInfo['status'] = null;
   let description: string | null = null;
-  if (statusIdx >= 0) {
-    const sRow = lines.slice(statusIdx + 1).map((l) => new RegExp('^[ \\t]*' + vlanId + '[ \\t]+(enable|disable)\\b[ \\t]*(.*)$', 'i').exec(l)).find(Boolean);
-    if (sRow) {
-      status = sRow[1]!.toUpperCase() as 'ENABLE' | 'DISABLE';
-      description = sRow[2]!.trim().split(/\s{2,}|\s+/).at(-1) ?? null;
+  let macLearning: ParsedVlanInfo['macLearning'] = null;
+  let forwarding: ParsedVlanInfo['forwarding'] = null;
+
+  // Tabela de propriedades (formato YunShan): VID Type Status Property MAC-LRN STAT BC MC UC Description
+  const propIdx = lines.findIndex((l) => /^\s*VID\s+Type\s+Status/i.test(l));
+  if (propIdx >= 0) {
+    const row = new RegExp(
+      '^[ \\t]*' + vlanId + '[ \\t]+(\\S+)[ \\t]+(enable|disable)[ \\t]+(\\S+)[ \\t]+(enable|disable)[ \\t]+(enable|disable)[ \\t]+(FWD|DSD)[ \\t]+(FWD|DSD)[ \\t]+(FWD|DSD)[ \\t]*(.*)$',
+      'i',
+    );
+    for (const l of lines.slice(propIdx + 1)) {
+      const m = row.exec(l);
+      if (!m) continue;
+      vlanType = m[1]!.toLowerCase();
+      status = m[2]!.toUpperCase() as 'ENABLE' | 'DISABLE';
+      macLearning = m[4]!.toUpperCase() as 'ENABLE' | 'DISABLE';
+      forwarding = { broadcast: m[6]!.toUpperCase() as 'FWD' | 'DSD', multicast: m[7]!.toUpperCase() as 'FWD' | 'DSD', unknownUnicast: m[8]!.toUpperCase() as 'FWD' | 'DSD' };
+      description = m[9]!.trim() || null;
+      break;
+    }
+  } else {
+    // Formato VRP classico: VID Status Property MAC-LRN Statistics Description
+    const statusIdx = lines.findIndex((l) => /^\s*VID\s+Status/i.test(l));
+    if (statusIdx >= 0) {
+      const sRow = lines
+        .slice(statusIdx + 1)
+        .map((l) => new RegExp('^[ \\t]*' + vlanId + '[ \\t]+(enable|disable)\\b[ \\t]*(.*)$', 'i').exec(l))
+        .find(Boolean);
+      if (sRow) {
+        status = sRow[1]!.toUpperCase() as 'ENABLE' | 'DISABLE';
+        description = sRow[2]!.trim().split(/\s{2,}|\s+/).at(-1) ?? null;
+      }
     }
   }
-  return { complete: true, vlanId, exists: true, vlanType: first[1]!.toLowerCase(), status, description, ports };
+  return { complete: true, vlanId, exists: true, vlanType, status, description, ports, macLearning, forwarding };
 }

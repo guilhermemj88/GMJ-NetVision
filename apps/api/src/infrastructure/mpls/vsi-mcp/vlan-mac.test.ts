@@ -170,6 +170,7 @@ describe('display vlan: parser (formato VRP padrao, sintetico)', () => {
         { name: 'Eth-Trunk1', tagging: 'TAGGED', state: 'UP' },
         { name: 'Eth-Trunk6', tagging: 'TAGGED', state: 'UP' },
       ],
+      macLearning: null, forwarding: null,
     });
   });
   it('marcadores UT / ST / MP e continuacao de linha', () => {
@@ -249,7 +250,7 @@ describe('encapsulamento: so OK com evidencia suficiente, e sempre LOCAL', () =>
     };
     const d = diagnoseEndpoint(facts({ ...withVlan(), carriers }));
     expect(d.dimensions.ENCAPSULATION).toBe('OK');
-    expect(d.findings.find((x) => x.code === 'ENCAPSULATION_LOCAL_PROVEN')!.explanation).toMatch(/config da porta coerente/);
+    expect(d.findings.find((x) => x.code === 'ENCAPSULATION_LOCAL_PROVEN')!.explanation).toMatch(/config da porta permite a VLAN/);
   });
 
   it('config do trunk NAO permite a VLAN apesar do MAC => ISSUE (WARNING) com contradicao registrada', () => {
@@ -282,7 +283,7 @@ describe('encapsulamento: so OK com evidencia suficiente, e sempre LOCAL', () =>
   });
 
   it('sem MAC aprendido nao ha como ligar portas ao servico => nao avaliado', () => {
-    const d = diagnoseEndpoint(facts({ ...withVlan(), macs: parseMacTable(read('mac-vsi.sanitized.txt').replace(/^14eb.*\n|^f0a9.*\n/gm, '').replace('Total items: 2', 'Total items: 0'), VSI) }));
+    const d = diagnoseEndpoint(facts({ ...withVlan(), macs: parseMacTable(read('mac-vsi.sanitized.txt').replace(/^14eb[^\n]*\n|^f0a9[^\n]*\n/gm, '').replace('Total items: 2', 'Total items: 0'), VSI) }));
     expect(d.dimensions.ENCAPSULATION).toBe('NOT_EVALUATED');
     expect(d.findings.find((x) => x.code === 'ENCAPSULATION_NOT_EVALUATED')!.explanation).toMatch(/relacao porta-servico nao pode ser comprovada/);
   });
@@ -321,8 +322,9 @@ describe('guard dos novos comandos', () => {
     expect(() => assertVsiMcpReadOnly('display current-configuration')).toThrow(VsiMcpPolicyError);
     expect(() => assertVsiMcpReadOnly('display current-configuration | include password')).toThrow(VsiMcpPolicyError);
   });
-  it('matriz: VLAN_INFO e CANDIDATE (so com homologation) em todas as familias; UNKNOWN nao suportado', () => {
-    for (const fam of ['S6730_V200', 'S6750_YUNSHAN_V600', 'NE8000_V800', 'NE40E_V800'] as const) {
+  it('matriz: VLAN_INFO homologado so no S6750 YunShan; candidato (so com homologation) nas demais; UNKNOWN nao suportado', () => {
+    expect(resolveCapability('S6750_YUNSHAN_V600', 'VLAN_INFO', false)).toMatchObject({ allowed: true, reason: 'HOMOLOGATED' });
+    for (const fam of ['S6730_V200', 'NE8000_V800', 'NE40E_V800'] as const) {
       expect(resolveCapability(fam, 'VLAN_INFO', false)).toMatchObject({ allowed: false, reason: 'CANDIDATE_NOT_HOMOLOGATED' });
       expect(resolveCapability(fam, 'VLAN_INFO', true)).toMatchObject({ allowed: true, reason: 'HOMOLOGATION_MODE' });
     }
@@ -401,5 +403,103 @@ describe('escopo fechado no perfil do host: VLAN e interfaces aprovadas', () => 
     expect(() => profile({ vlans: [4095] })).toThrow();
     expect(() => profile({ carrierInterfaces: ['Eth-Trunk1; system-view'] })).toThrow();
     expect(() => profile({ carrierInterfaces: Array.from({ length: 9 }, (_, i) => `Eth-Trunk${i + 1}`) })).toThrow();
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * CAPTURA REAL (2026-11-09 21:16Z, S6750 YunShan V600R024C00SPC500): display vlan 3066 e config dos Eth-Trunks.
+ * Descricoes removidas; allow-pass de Eth-Trunk1 reduzido a um subconjunto representativo.
+ * ------------------------------------------------------------------------- */
+describe('S6750 real: display vlan 3066 + Eth-Trunk1/6', () => {
+  const realFacts = (over: Partial<EndpointFacts> = {}): EndpointFacts => ({
+    ...facts(),
+    persistedAcs: ['Vlanif3064', 'Vlanif3066'],
+    interfaces: {
+      Vlanif3064: parseInterfaceConfig(read('config-vlanif3064.sanitized.txt'), 'Vlanif3064'),
+      Vlanif3066: parseInterfaceConfig(read('config-vlanif3066.sanitized.txt'), 'Vlanif3066'),
+    },
+    vlan: parseVlanInfo(read('vlan-3066.sanitized.txt'), 3066),
+    carriers: {
+      'Eth-Trunk1': parseInterfaceConfig(read('config-eth-trunk1.sanitized.txt'), 'Eth-Trunk1'),
+      'Eth-Trunk6': parseInterfaceConfig(read('config-eth-trunk6.sanitized.txt'), 'Eth-Trunk6'),
+    },
+    evidenceIds: { vsi: 'ev:vsi', macs: 'ev:mac', vlan: 'ev:vlan', interfaces: { Vlanif3066: 'ev:if66' }, carriers: { 'Eth-Trunk1': 'ev:t1', 'Eth-Trunk6': 'ev:t6' } },
+    ...over,
+  });
+
+  it('parser do formato REAL: tabela "VID Ports" + tabela de propriedades', () => {
+    expect(parseVlanInfo(read('vlan-3066.sanitized.txt'), 3066)).toEqual({
+      complete: true, vlanId: 3066, exists: true, vlanType: 'common', status: 'ENABLE', description: 'VLAN 3066',
+      ports: [{ name: 'Eth-Trunk1', tagging: 'TAGGED', state: 'UP' }],
+      macLearning: 'ENABLE', forwarding: { broadcast: 'FWD', multicast: 'FWD', unknownUnicast: 'FWD' },
+    });
+    expect(parseVlanInfo(read('vlan-3066.sanitized.txt'), 3067).complete).toBe(false);
+  });
+
+  it('parser de config dos trunks reais: Eth-Trunk1 permite 3066 (faixa 3061 to 3067); Eth-Trunk6 so a 1602', () => {
+    const t1 = parseInterfaceConfig(read('config-eth-trunk1.sanitized.txt'), 'Eth-Trunk1');
+    const t6 = parseInterfaceConfig(read('config-eth-trunk6.sanitized.txt'), 'Eth-Trunk6');
+    expect(t1).toMatchObject({ complete: true, mode: 'L2_PORT', portVlan: { linkType: 'TRUNK' } });
+    expect(vlanListIncludes(t1.portVlan!.trunkAllow, 3066)).toBe(true);
+    expect(vlanListIncludes(t1.portVlan!.trunkAllow, 3068)).toBe(false);
+    expect(vlanListIncludes(t6.portVlan!.trunkAllow, 3066)).toBe(false);
+    expect(vlanListIncludes(t6.portVlan!.trunkAllow, 1602)).toBe(true);
+  });
+
+  it('diagnostico real: Eth-Trunk1 comprovada; Eth-Trunk6 aprendeu MAC fora da VLAN => ENCAPSULATION=ISSUE (WARNING), nunca OK', () => {
+    const d = diagnoseEndpoint(realFacts());
+    expect(d.dimensions).toEqual({
+      VSI_STATE: 'OK', AC_STATE: 'OK', PW_STATE: 'OK', AC_BINDING: 'OK', MAC_LEARNING: 'OK', ENCAPSULATION: 'ISSUE',
+    });
+    expect(d.status).toBe('WARNING');
+    expect(d.findings.find((f) => f.code === 'CARRIER_PORT_VLAN_PROVEN')).toMatchObject({ severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS' });
+    const w = d.findings.find((f) => f.code === 'MAC_ON_PORT_OUTSIDE_VLAN')!;
+    expect(w).toMatchObject({ severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS' });
+    expect(w.title).toContain('Eth-Trunk6');
+    expect(w.caveat).toMatch(/residual/);
+    expect(w.evidence).toEqual(expect.arrayContaining(['ev:vlan', 'ev:t6', 'ev:mac']));
+    expect(d.findings.some((f) => f.code === 'ENCAPSULATION_LOCAL_PROVEN')).toBe(false);
+    expect(d.findings.some((f) => f.severity === 'CRITICAL')).toBe(false);
+    expect(d.findings.find((f) => f.code === 'PERSISTED_AC_OBSOLETE')).toBeTruthy();
+  });
+
+  it('sem a config do Eth-Trunk6 a divergencia nao e afirmada: NOT_EVALUATED e INCONCLUSIVE (ausencia de evidencia nao vira OK)', () => {
+    const f = realFacts();
+    delete f.carriers!['Eth-Trunk6'];
+    const d = diagnoseEndpoint(f);
+    expect(d.dimensions.ENCAPSULATION).toBe('NOT_EVALUATED');
+    expect(d.status).toBe('INCONCLUSIVE');
+    expect(d.findings.some((x) => x.code === 'MAC_ON_PORT_OUTSIDE_VLAN')).toBe(false);
+    expect(d.findings.find((x) => x.code === 'CARRIER_PORT_VLAN_PROVEN')).toBeTruthy();
+  });
+
+  it('sem config do Eth-Trunk1: continua comprovada pela tabela da VLAN, marcando "config da porta nao lida"', () => {
+    const f = realFacts();
+    delete f.carriers!['Eth-Trunk1'];
+    const d = diagnoseEndpoint(f);
+    expect(d.findings.find((x) => x.code === 'CARRIER_PORT_VLAN_PROVEN')!.explanation).toMatch(/config da porta nao lida/);
+  });
+
+  it('se so Eth-Trunk1 aprendesse MAC, o encapsulamento LOCAL seria comprovado (OK) e o status OK', () => {
+    const only1 = parseMacTable(read('mac-vsi.sanitized.txt').replace(/^f0a9[^\n]*\n/m, '').replace('Total items: 2', 'Total items: 1'), VSI);
+    const d = diagnoseEndpoint(realFacts({ macs: only1 }));
+    expect(d.dimensions.ENCAPSULATION).toBe('OK');
+    expect(d.findings.find((x) => x.code === 'ENCAPSULATION_LOCAL_PROVEN')).toMatchObject({ certainty: 'CONFIRMED' });
+    expect(d.status).toBe('OK');
+    expect(d.notVerified.join(' ')).toMatch(/outra ponta/);
+  });
+
+  it('propriedades da VLAN: MAC-LRN desabilitado e descarte de BC/MC/UC sao sinalizados', () => {
+    const raw = read('vlan-3066.sanitized.txt').replace('enable  disable FWD FWD FWD', 'disable disable DSD FWD FWD');
+    const v = parseVlanInfo(raw, 3066);
+    expect(v).toMatchObject({ macLearning: 'DISABLE', forwarding: { broadcast: 'DSD' } });
+    const d = diagnoseEndpoint(realFacts({ vlan: v }));
+    expect(d.findings.find((x) => x.code === 'VLAN_MAC_LEARNING_DISABLED')).toMatchObject({ severity: 'WARNING' });
+    expect(d.findings.find((x) => x.code === 'VLAN_FORWARDING_DISCARD')!.title).toContain('broadcast');
+  });
+
+  it('Age = segundos desde o aprendizado: duas capturas reais (18:24:39Z e 21:16:28Z) diferem pelo tempo decorrido', () => {
+    // MACs e portas identicos nas duas capturas; 131161 -> 141470 = +10309 s = 21:16:28 - 18:24:39.
+    expect(141470 - 131161).toBe(Date.parse('2026-11-09T21:16:28Z') / 1000 - Date.parse('2026-11-09T18:24:39Z') / 1000);
   });
 });

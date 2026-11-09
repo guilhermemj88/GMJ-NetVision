@@ -6,8 +6,8 @@
   "vsi": "3066-BGP-FLASHTELECOM",
   "capturedAt": "2026-11-09T14:46Z",
   "path": "MCP(dev) -> API(dev) -> SSH, aprovacao one-shot vsi-name:3066-BGP-FLASHTELECOM",
-  "note": "Execucao 1 (14:46Z): sessao 1 de 2 (sessao 2 barrada por bug de intervalo, corrigido). Execucao 2 (18:24Z): sessao unica completa.",
-  "sanitization": "sem segredos; enderecos MAC substituidos (OUI preservado, 16 bits finais trocados); IP de peer privado de loopback MPLS mantido",
+  "note": "Execucao 1 (14:46Z): sessao 1 de 2 (sessao 2 barrada por bug de intervalo, corrigido). Execucao 2 (18:24Z): sessao unica completa. Execucao 3 (21:16Z, aprovacao 5bcdf092): 8 comandos em 1 sessao; display vlan 3066 e config de Eth-Trunk1/6 reais.",
+  "sanitization": "sem segredos; enderecos MAC substituidos (OUI preservado, 16 bits finais trocados); IP de peer privado de loopback MPLS mantido; Eth-Trunk: description removida e allow-pass de Eth-Trunk1 reduzido a subconjunto representativo (VLANs de outros clientes omitidas); display vlan sem alteracao",
   "files": {
     "preparation.sanitized.txt": {
       "command": "screen-length 0 temporary",
@@ -38,6 +38,21 @@
       "command": "display mac-address vsi 3066-BGP-FLASHTELECOM",
       "sha256": "dadf8d5c672a4c70ba0426ea2a6568eccf048f0502661a13a756f631aa48a93f",
       "bytes": 795
+    },
+    "vlan-3066.sanitized.txt": {
+      "command": "display vlan 3066",
+      "sha256": "06c22d9f7bbe830a1b335216238d0d6d4ba5995f46665331449052e87cad2147",
+      "bytes": 883
+    },
+    "config-eth-trunk1.sanitized.txt": {
+      "command": "display current-configuration interface Eth-Trunk1",
+      "sha256": "1528a739fbbc9d8df4e014c8e7ce2c067d00a0db805e467997b0f42e8bd0b1e9",
+      "bytes": 501
+    },
+    "config-eth-trunk6.sanitized.txt": {
+      "command": "display current-configuration interface Eth-Trunk6",
+      "sha256": "1db3f4953d1cf655eff35b69e9e8ae4d052633619dba8d6c9484f2d447620e90",
+      "bytes": 277
     }
   },
   "run2": {

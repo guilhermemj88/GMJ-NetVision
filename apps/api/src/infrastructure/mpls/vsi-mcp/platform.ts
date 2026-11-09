@@ -81,9 +81,9 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     VSI_LIST: { status: 'CANDIDATE', note: 'sem captura real' },
     VSI_VERBOSE: { status: 'HOMOLOGATED', note: 'fixture r4-retest-vsi' },
     VSI_MAC: { status: 'HOMOLOGATED', note: 'S6750-H36C 1.24.0.1 V600R024C00SPC500 (2026-11-09): display mac-address vsi <vsi>; colunas MAC/VLAN-VSI-BD/Learned-From/Type/Age; "Total items: N"' },
-    INTERFACE_CONFIG: { status: 'HOMOLOGATED', note: 'S6750-H36C V600R024C00SPC500 (2026-11-09): Vlanif com "l2 binding vsi"; so interface Vlanif observada (sem dot1q/qinq/trunk)' },
+    INTERFACE_CONFIG: { status: 'HOMOLOGATED', note: 'S6750-H36C V600R024C00SPC500 (2026-11-09): Vlanif com "l2 binding vsi"; Vlanif (l2 binding vsi) e Eth-Trunk em modo trunk (port link-type trunk, port trunk allow-pass vlan, multiplas linhas); dot1q/qinq/vlan-mapping/stacking NUNCA observados' },
     INTERFACE_STATE: { status: 'HOMOLOGATED', note: 'fixture r4-retest-interface' },
-    VLAN_INFO: { status: 'CANDIDATE', note: 'display vlan <id>: sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    VLAN_INFO: { status: 'HOMOLOGATED', note: 'S6750-H36C V600R024C00SPC500 (2026-11-09): display vlan <id>; tabelas "VID Ports" (TG:/UT:/ST:/MP: + (U|D)) e "VID Type Status Property MAC-LRN STAT BC MC UC Description"' },
   },
   NE8000_V800: {
     VERSION: { status: 'HOMOLOGATED', note: 'captura real MCP->API->SSH em F1A-8H20Q V800R022C00SPC600 (2026-11-09)' },

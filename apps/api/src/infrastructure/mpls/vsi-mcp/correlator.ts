@@ -407,59 +407,97 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
     } else {
       // Portas pelas quais a VSI aprendeu MAC (diferentes do AC = porta fisica/trunk da VLAN).
       const carriers = [...new Set((f.macs?.complete ? f.macs.entries : []).filter((e) => e.side === 'AC' && e.learnedFrom !== onlyAc.interfaceName).map((e) => e.learnedFrom))];
+      // Propriedades da VLAN que afetam o aprendizado/encaminhamento da VSI.
+      if (v.macLearning === 'DISABLE')
+        add({ code: 'VLAN_MAC_LEARNING_DISABLED', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+          title: `Aprendizado de MAC desabilitado na VLAN ${vlanifId}`, explanation: 'MAC-LRN = disable na tabela de propriedades da VLAN.',
+          caveat: 'Pode ser intencional; a VSI depende de aprendizado de MAC para encaminhar unicast.', evidence: vlanEv });
+      if (v.forwarding && (v.forwarding.broadcast === 'DSD' || v.forwarding.multicast === 'DSD' || v.forwarding.unknownUnicast === 'DSD'))
+        add({ code: 'VLAN_FORWARDING_DISCARD', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+          title: `VLAN ${vlanifId} descarta ${[v.forwarding.broadcast === 'DSD' ? 'broadcast' : '', v.forwarding.multicast === 'DSD' ? 'multicast' : '', v.forwarding.unknownUnicast === 'DSD' ? 'unicast desconhecido' : ''].filter(Boolean).join(', ')}`,
+          explanation: 'Controle de encaminhamento BC/MC/UC configurado como DSD.', caveat: 'Pode ser intencional.', evidence: vlanEv });
+
       const notes: string[] = [];
-      let proven = carriers.length > 0;
+      const proven: string[] = [];
+      const outside: string[] = [];
+      const unresolved: string[] = [];
       for (const port of carriers) {
         const member = v.ports.find((p) => p.name === port);
         const cfg = f.carriers?.[port];
         const cfgEv = f.evidenceIds.carriers?.[port] ? [f.evidenceIds.carriers[port]!] : [];
+        // O que a config da porta diz sobre a VLAN (independe de a porta constar na tabela da VLAN).
+        let carries: boolean | null = null;
+        if (cfg?.complete && cfg.portVlan) {
+          const pv = cfg.portVlan;
+          const tagged = vlanListIncludes(pv.hybridTagged, vlanifId);
+          const untagged = vlanListIncludes(pv.hybridUntagged, vlanifId);
+          carries =
+            pv.linkType === 'TRUNK' ? vlanListIncludes(pv.trunkAllow, vlanifId)
+            : pv.linkType === 'HYBRID' ? (tagged === true || untagged === true ? true : tagged === false && untagged === false ? false : null)
+            : pv.linkType === 'ACCESS' ? pv.defaultVlan === vlanifId
+            : null;
+        }
         if (!member) {
-          proven = false;
-          notes.push(`${port}: MAC aprendido na VSI, mas a porta nao consta na tabela da VLAN ${vlanifId}`);
+          if (carries === false) {
+            outside.push(port);
+            add({ code: 'MAC_ON_PORT_OUTSIDE_VLAN', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+              title: `${port} tem MAC aprendido na VSI, mas nao participa da VLAN ${vlanifId}`,
+              explanation: `A tabela MAC da VSI lista ${port}; ${port} nao consta em display vlan ${vlanifId} e sua config (${cfg!.portVlan!.linkType}) nao permite a VLAN. Pelo estado atual a porta nao deveria aprender MAC desta VSI.`,
+              caveat: 'Hipoteses nao distinguidas: entrada residual (porta/VLAN reconfigurada apos o aprendizado), outro mecanismo de entrada nao refletido nestes comandos, ou leitura nao atomica. Nao prova falha do servico.',
+              evidence: [...vlanEv, ...cfgEv, ...(f.evidenceIds.macs ? [f.evidenceIds.macs] : [])] });
+          } else {
+            unresolved.push(port);
+            notes.push(`${port}: MAC aprendido na VSI, mas a porta nao consta na tabela da VLAN ${vlanifId} e a config da porta ${cfg?.complete ? 'nao permite concluir' : 'nao foi lida'}`);
+          }
           continue;
         }
         if (member.tagging === 'STACKING' || member.tagging === 'MAPPING') {
-          proven = false;
+          unresolved.push(port);
           add({ code: 'VLAN_TRANSFORM_ON_CARRIER', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
             title: `${port} aplica ${member.tagging === 'STACKING' ? 'vlan-stacking (QinQ)' : 'vlan-mapping'} na VLAN ${vlanifId}`,
             explanation: 'A porta transforma a VLAN; a tag no cliente pode diferir da VLAN do AC.',
             caveat: 'A traducao exata so se confirma pela config da porta.', evidence: [...vlanEv, ...cfgEv] });
           continue;
         }
-        if (cfg?.complete && cfg.portVlan) {
-          const pv = cfg.portVlan;
-          const tagged = vlanListIncludes(pv.hybridTagged, vlanifId);
-          const untagged = vlanListIncludes(pv.hybridUntagged, vlanifId);
-          const carries =
-            pv.linkType === 'TRUNK' ? vlanListIncludes(pv.trunkAllow, vlanifId)
-            : pv.linkType === 'HYBRID' ? (tagged === true || untagged === true ? true : tagged === false && untagged === false ? false : null)
-            : pv.linkType === 'ACCESS' ? pv.defaultVlan === vlanifId
-            : null;
-          if (carries === false) {
-            encapVerdict = 'ISSUE';
-            add({ code: 'CARRIER_CONFIG_CONTRADICTS_VLAN', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
-              title: `${port} aprendeu MAC na VSI mas a config da porta nao permite a VLAN ${vlanifId}`,
-              explanation: `link-type ${pv.linkType}; allow-pass/tagged/default nao incluem ${vlanifId}.`,
-              caveat: 'Pode ter sido alterada entre as leituras; confira o historico.', evidence: [...vlanEv, ...cfgEv] });
-            proven = false;
-            continue;
-          }
+        if (carries === false) {
+          outside.push(port);
+          add({ code: 'CARRIER_CONFIG_CONTRADICTS_VLAN', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+            title: `${port} consta na VLAN ${vlanifId} mas a config da porta nao a permite`,
+            explanation: `link-type ${cfg!.portVlan!.linkType}; allow-pass/tagged/default nao incluem ${vlanifId}.`,
+            caveat: 'Pode ter sido alterada entre as leituras; confira o historico.', evidence: [...vlanEv, ...cfgEv] });
+          continue;
         }
-        notes.push(`${port}: ${member.tagging === 'TAGGED' ? 'tagged' : member.tagging === 'UNTAGGED' ? 'untagged' : 'tagging nao informado'}, ${member.state === 'UP' ? 'up' : member.state === 'DOWN' ? 'down' : 'estado n/d'}${cfg?.complete ? ', config da porta coerente' : ', config da porta nao lida'}`);
-        if (member.tagging === null) proven = false;
+        if (member.tagging === null) {
+          unresolved.push(port);
+          notes.push(`${port}: tagging nao informado`);
+          continue;
+        }
+        proven.push(port);
+        notes.push(`${port}: ${member.tagging === 'TAGGED' ? 'tagged' : 'untagged'}, ${member.state === 'UP' ? 'up' : member.state === 'DOWN' ? 'down' : 'estado n/d'}${carries === true ? ', config da porta permite a VLAN' : ', config da porta nao lida'}`);
       }
-      if (encapVerdict !== 'ISSUE') {
-        encapVerdict = proven ? 'OK' : 'NOT_EVALUATED';
-        add({ code: proven ? 'ENCAPSULATION_LOCAL_PROVEN' : 'ENCAPSULATION_NOT_EVALUATED', severity: 'INFO',
-          certainty: proven ? 'CONFIRMED' : 'INCONCLUSIVE', impactCertainty: proven ? 'HYPOTHESIS' : 'INCONCLUSIVE',
-          title: proven ? `Encapsulamento LOCAL comprovado: VLAN ${vlanifId} em ${carriers.join(', ')}` : 'Encapsulamento/VLAN nao avaliado',
-          explanation: proven
-            ? `VLAN ${vlanifId} existe${v.status ? ` (${v.status.toLowerCase()})` : ''}, ${onlyAc.interfaceName} usa a VLAN pelo numero e os MACs da VSI foram aprendidos em portas listadas nela: ${notes.join('; ')}.`
-            : carriers.length === 0
+
+      const all = carriers.length > 0 && proven.length === carriers.length;
+      if (outside.length) encapVerdict = 'ISSUE';
+      else encapVerdict = all ? 'OK' : 'NOT_EVALUATED';
+      const evAll = [...vlanEv, ...(f.evidenceIds.macs ? [f.evidenceIds.macs] : [])];
+      if (all)
+        add({ code: 'ENCAPSULATION_LOCAL_PROVEN', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+          title: `Encapsulamento LOCAL comprovado: VLAN ${vlanifId} em ${carriers.join(', ')}`,
+          explanation: `VLAN ${vlanifId} existe${v.status ? ` (${v.status.toLowerCase()})` : ''}, ${onlyAc.interfaceName} usa a VLAN pelo numero e os MACs da VSI foram aprendidos em portas listadas nela: ${notes.join('; ')}.`,
+          caveat: 'Comprova somente o tratamento local de VLAN; a outra ponta e o trafego fim a fim nao foram verificados e VLAN existente nao implica conectividade.', evidence: evAll });
+      else {
+        if (proven.length)
+          add({ code: 'CARRIER_PORT_VLAN_PROVEN', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+            title: `Caminho local da VLAN ${vlanifId} comprovado em ${proven.join(', ')}`,
+            explanation: `${notes.filter((n) => proven.some((p) => n.startsWith(p + ':'))).join('; ')}. A porta consta na VLAN (tagging/estado do equipamento) e o MAC da VSI foi aprendido nela.`,
+            caveat: 'Comprova somente o tratamento local daquela porta; nao e conectividade fim a fim.', evidence: evAll });
+        if (!outside.length)
+          add({ code: 'ENCAPSULATION_NOT_EVALUATED', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
+            title: 'Encapsulamento/VLAN nao avaliado',
+            explanation: carriers.length === 0
               ? 'Nenhum MAC aprendido na VSI para identificar as portas que a transportam; a relacao porta-servico nao pode ser comprovada.'
               : `Evidencia insuficiente: ${notes.join('; ') || 'tagging nao informado'}.`,
-          caveat: 'Comprova somente o tratamento local de VLAN; a outra ponta e o trafego fim a fim nao foram verificados e VLAN existente nao implica conectividade.',
-          evidence: [...vlanEv, ...(f.evidenceIds.macs ? [f.evidenceIds.macs] : [])] });
+            caveat: 'Comprova somente o tratamento local de VLAN; a outra ponta e o trafego fim a fim nao foram verificados e VLAN existente nao implica conectividade.', evidence: evAll });
       }
     }
   }

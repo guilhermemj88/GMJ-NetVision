@@ -91,3 +91,15 @@ Relação Eth-Trunk × serviço: a evidência é **MAC aprendido na VSI naquela 
 |---|---|---|---|---|
 | `display vlan <id>` | C (preparado) | C | C | C |
 | `display current-configuration interface Eth-Trunk<N>` | C (hoje só Vlanif é H) | C | C | C |
+
+## 5. Resultado da execução (2026-11-09 21:16Z, aprovação 5bcdf092…, 1 sessão, 8 comandos)
+
+Todos os 8 `display` aceitos e completos. `display vlan` e a config de Eth-Trunk passam a **HOMOLOGADOS no S6750 YunShan V600R024C00SPC500** (modo trunk; dot1q/qinq/mapping/stacking nunca observados).
+
+- **Formato real de `display vlan` diverge do VRP clássico**: tabela `VID Ports` (sem coluna Type) + tabela `VID Type Status Property MAC-LRN STAT BC MC UC Description`. O parser inicial (formato clássico) devolveu `VLAN_OUTPUT_INCOMPLETE` — o motor ficou INCONCLUSIVE em vez de adivinhar. Parser corrigido sobre a captura real (sem nova sessão), mantendo o formato clássico.
+- **VLAN 3066**: common, enable, MAC-LRN enable, BC/MC/UC = FWD; única porta listada: `TG:Eth-Trunk1(U)`.
+- **Eth-Trunk1** (trunk LACP estático): `allow-pass` inclui 3066 (faixa `3061 to 3067`).
+- **Eth-Trunk6** (trunk LACP dinâmico): `allow-pass` **somente a VLAN 1602**; não consta em `display vlan 3066`.
+- **MAC**: 2 dinâmicos, um em Eth-Trunk1 e um em **Eth-Trunk6** (mesmos MACs/portas da captura das 18:24Z; `Age` avançou 10 309 s = tempo decorrido ⇒ `Age` = segundos desde o aprendizado, validado por duas capturas reais).
+- **Veredito corrigido do motor**: `ENCAPSULATION = ISSUE`, status `WARNING`: `CARRIER_PORT_VLAN_PROVEN` (Eth-Trunk1, tagged, up, config permite) + `MAC_ON_PORT_OUTSIDE_VLAN` (Eth-Trunk6: fato CONFIRMADO, efeito HYPOTHESIS — entrada residual, outro mecanismo de entrada não visível nestes comandos ou leitura não atômica; não prova falha do serviço).
+- Nunca OK sem evidência: sem a config do Eth-Trunk6 a divergência não é afirmada (NOT_EVALUATED/INCONCLUSIVE).
