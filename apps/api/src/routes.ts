@@ -40,6 +40,10 @@ import { config } from './config';
 import { registerHostRoutes } from './host-routes';
 import { registerMplsRoutes } from './mpls-routes';
 import { registerVsiDiagnosticRoutes } from './vsi-diagnostic-routes';
+import { registerVsiMcpRoutes } from './vsi-mcp-routes';
+import { vsiMcpEnabled } from './infrastructure/mpls/vsi-mcp/access-profile';
+import { SshVsiMcpLiveCollector } from './infrastructure/mpls/vsi-mcp/live-collector';
+import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
 import { VsiDiagnosticService } from './infrastructure/mpls/vsi-diagnostic-service';
 import { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagnostic-approval';
 import { InventoryVsiDiagnosticRunner } from './infrastructure/mpls/vsi-diagnostic-ssh';
@@ -784,6 +788,24 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     vsiApprovals,
   );
   app.addHook('onClose', () => vsiDiagnostics.close());
+  // Diagnostico VSI/MPLS por MCP (extensao do diagnostico acima). Default desligado:
+  // sem VSI_MCP_ENABLED=true nenhum coletor e criado e nenhum SSH e possivel.
+  registerVsiMcpRoutes(
+    app,
+    vsiMcpEnabled()
+      ? new VsiMcpTools({
+          hosts,
+          mpls: mplsRepository,
+          live: new SshVsiMcpLiveCollector(hosts),
+          consumeApproval: (approvalId, hostId, scope) => {
+            vsiApprovals.consume(approvalId, hostId, scope);
+          },
+          audit: (event) => app.log.info(event, 'vsi-mcp: comando somente leitura'),
+        })
+      : null,
+    (request) => auth.userForToken(request.cookies.netvision_session),
+    vsiApprovals,
+  );
   registerAlarmRoutes(app, {
     alarms: alarmRepository,
     rules: alarmRuleRepository,
