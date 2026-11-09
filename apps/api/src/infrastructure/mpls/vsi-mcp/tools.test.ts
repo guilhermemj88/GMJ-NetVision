@@ -119,9 +119,7 @@ describe('ferramentas persistidas (sem SSH)', () => {
     expect(sessions[0]!.commands).toEqual(['display version', 'display vsi']);
   });
   it('list_vsi LIVE com saida nao reconhecida => INCONCLUSIVE (nao inventa lista)', async () => {
-    const { collector } = fakeCollector({ 'h-a': { 'display version': S.NE_VERSION, 'display vsi': '<PE-A>display vsi
-VSI-A up
-<PE-A>' } });
+    const { collector } = fakeCollector({ 'h-a': { 'display version': S.NE_VERSION, 'display vsi': '<PE-A>display vsi\nVSI-A up\n<PE-A>' } });
     const { tools } = build({ live: collector });
     const r = await tools.call('list_vsi', { hostId: 'h-a', source: 'LIVE', approvalId: APPROVAL_A }, OPERATOR);
     expect(r.status).toBe('INCONCLUSIVE');
