@@ -26,14 +26,14 @@ import {
   type VsiMcpLiveCollector,
 } from './live-collector';
 import { VsiMcpProfileError } from './access-profile';
-import { parseInterfaceConfig, parseMacTable, parseVsiList, parseVsiVerbose } from './parsers';
+import { parseInterfaceConfig, parseMacTable, parseVlanInfo, parseVsiList, parseVsiVerbose } from './parsers';
 import { VsiMcpPolicyError } from './command-policy';
 
 type Operator = Pick<AuthUser, 'id' | 'username' | 'role'>;
 
 /** Entrada comum das ferramentas que leem uma VSI ao vivo (campos opcionais por ferramenta). */
 type LiveViewInput = ToolInput<'get_vsi_details'> &
-  Partial<Pick<ToolInput<'diagnose_vsi'>, 'includeMac' | 'interfaces' | 'homologation'>> &
+  Partial<Pick<ToolInput<'diagnose_vsi'>, 'includeMac' | 'interfaces' | 'homologation' | 'vlanId' | 'carrierInterfaces'>> &
   Partial<Pick<ToolInput<'get_vsi_mac_table'>, 'maxEntries'>>;
 
 export interface VsiMcpDeps {
@@ -273,7 +273,7 @@ export class VsiMcpTools {
   private async collectEndpoint(
     tool: VsiMcpToolName,
     host: HostRecord,
-    p: { vsiName: string; approvalId: string | undefined; wantMac: boolean; wantConfigs: boolean; interfaces?: string[]; homologation?: boolean },
+    p: { vsiName: string; approvalId: string | undefined; wantMac: boolean; wantConfigs: boolean; interfaces?: string[]; homologation?: boolean; vlanId?: number; carrierInterfaces?: string[] },
     operator: Operator,
     signal: AbortSignal,
   ): Promise<{ facts: EndpointFacts; evidence: ToolEvidence[]; skipped: SkippedOperation[]; sessions: number; warnings: string[] }> {
@@ -285,9 +285,14 @@ export class VsiMcpTools {
     const known = p.interfaces ?? (p.wantConfigs ? this.persistedAcNames(await this.deps.mpls.listVsis(host.id), p.vsiName) : null);
     const ops1: VsiMcpOperation[] = [{ kind: 'VSI_VERBOSE', vsiName: p.vsiName }];
     if (p.wantConfigs && known) for (const n of known) ops1.push({ kind: 'INTERFACE_CONFIG', interfaceName: n });
+    // VLAN e portas transportadoras (escopo fechado no perfil do host) vao antes do MAC.
+    const vlanOps: VsiMcpOperation[] = [];
+    if (p.vlanId !== undefined) vlanOps.push({ kind: 'VLAN_INFO', vlanId: p.vlanId });
+    for (const n of p.carrierInterfaces ?? []) vlanOps.push({ kind: 'INTERFACE_CONFIG', interfaceName: n, role: 'CARRIER' });
     // O MAC (consulta mais pesada e, em varias familias, ainda candidata) sempre vai POR ULTIMO na
     // sessao final: se a sintaxe falhar, nada anterior se perde.
     const macDeferred = p.wantConfigs && !known;
+    if (!macDeferred) ops1.push(...vlanOps);
     if (p.wantMac && !macDeferred) ops1.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
 
     const s1 = await collector.collect(host, ops1, { signal, audit, homologation: p.homologation === true });
@@ -306,6 +311,7 @@ export class VsiMcpTools {
       const names = vsi.acs.map((a) => a.interfaceName).slice(0, 8);
       if (vsi.acs.length > 8) warnings.push(`VSI com ${vsi.acs.length} ACs; lidas as configuracoes de apenas 8.`);
       const ops2: VsiMcpOperation[] = names.map((n) => ({ kind: 'INTERFACE_CONFIG', interfaceName: n }) as VsiMcpOperation);
+      ops2.push(...vlanOps);
       if (p.wantMac) ops2.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
       const s2 = await collector.collect(host, ops2, {
         signal, audit, homologation: p.homologation === true, pace: true,
@@ -321,17 +327,22 @@ export class VsiMcpTools {
 
     const interfaces: EndpointFacts['interfaces'] = {};
     const ifEvidence: Record<string, string> = {};
+    const carriers: NonNullable<EndpointFacts['carriers']> = {};
+    const carrierEvidence: Record<string, string> = {};
     for (const c of captures) {
       if (c.operation.kind !== 'INTERFACE_CONFIG') continue;
       const cfg = parseInterfaceConfig(c.stdout, c.operation.interfaceName);
       if (cfg.complete) {
-        interfaces[c.operation.interfaceName] = cfg;
+        const isCarrier = c.operation.role === 'CARRIER';
+        (isCarrier ? carriers : interfaces)[c.operation.interfaceName] = cfg;
         const id = this.idOf(captures, evidence, c.command);
-        if (id) ifEvidence[c.operation.interfaceName] = id;
+        if (id) (isCarrier ? carrierEvidence : ifEvidence)[c.operation.interfaceName] = id;
       }
     }
+    const vlanCap = captures.find((c) => c.operation.kind === 'VLAN_INFO');
+    const vlan = vlanCap && vlanCap.operation.kind === 'VLAN_INFO' ? parseVlanInfo(vlanCap.stdout, vlanCap.operation.vlanId) : null;
     const macCap = captures.find((c) => c.operation.kind === 'VSI_MAC');
-    const macs = macCap ? parseMacTable(macCap.stdout) : null;
+    const macs = macCap ? parseMacTable(macCap.stdout, p.vsiName) : null;
 
     const persistedAcs = this.persistedAcNames(await this.deps.mpls.listVsis(host.id), p.vsiName) ?? undefined;
     const facts: EndpointFacts = {
@@ -344,10 +355,14 @@ export class VsiMcpTools {
       vsi: verboseCap && verboseCap.complete ? vsi : null,
       interfaces,
       macs: macCap && macCap.complete ? macs : null,
+      ...(vlan && vlanCap?.complete ? { vlan } : {}),
+      ...(Object.keys(carriers).length ? { carriers } : {}),
       evidenceIds: {
         ...(verboseCap ? { vsi: this.idOf(captures, evidence, verboseCap.command)! } : {}),
         ...(macCap ? { macs: this.idOf(captures, evidence, macCap.command)! } : {}),
+        ...(vlanCap ? { vlan: this.idOf(captures, evidence, vlanCap.command)! } : {}),
         interfaces: ifEvidence,
+        ...(Object.keys(carrierEvidence).length ? { carriers: carrierEvidence } : {}),
       },
     };
     return { facts, evidence, skipped, sessions, warnings };
@@ -387,6 +402,8 @@ export class VsiMcpTools {
       r = await this.collectEndpoint(tool, host, {
         vsiName: input.vsiName, approvalId: input.approvalId, wantMac, wantConfigs,
         ...(input.interfaces ? { interfaces: input.interfaces } : {}), homologation: input.homologation === true,
+        ...(input.vlanId !== undefined ? { vlanId: input.vlanId } : {}),
+        ...(input.carrierInterfaces ? { carrierInterfaces: input.carrierInterfaces } : {}),
       }, operator, signal);
     } catch (e) {
       return this.liveError(tool, host.id, input.vsiName, e);
@@ -404,6 +421,7 @@ export class VsiMcpTools {
       return this.envelope(tool, { ...base, status: 'OK', data: {
         total: m.entries.length, declaredTotal: m.declaredTotal, viaAc: ac, viaPw: m.entries.filter((e) => e.side === 'PW').length,
         truncated: m.entries.length > (input.maxEntries ?? 200), entries: m.entries.slice(0, input.maxEntries ?? 200),
+        summary: diagnoseEndpoint(facts).macSummary,
       } });
     }
 
@@ -430,7 +448,7 @@ export class VsiMcpTools {
 
     if (tool === 'get_vsi_vlan_encapsulation') {
       const paths = Object.values(facts.interfaces).map(acVlanTransform);
-      return this.envelope(tool, { ...base, status: !facts.vsi || paths.length === 0 ? 'INCONCLUSIVE' : 'OK', data: { vlanPaths: paths, vsiEncapsulationType: facts.vsi?.encapsulationType ?? null } });
+      return this.envelope(tool, { ...base, status: !facts.vsi || paths.length === 0 ? 'INCONCLUSIVE' : 'OK', data: { vlanPaths: paths, vsiEncapsulationType: facts.vsi?.encapsulationType ?? null, encapsulation: diagnoseEndpoint(facts).dimensions.ENCAPSULATION, vlan: facts.vlan ?? null, carriers: facts.carriers ?? {} } });
     }
 
     // diagnose_vsi

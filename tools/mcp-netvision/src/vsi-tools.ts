@@ -38,6 +38,13 @@ const peerAddress = z
   .optional()
   .describe("IP do peer do circuito visto DESTA ponta (necessario se houver mais de um PW).");
 
+const vlanId = z.number().int().min(1).max(4094).optional().describe("Opcional: VLAN a consultar (display vlan <id>). Precisa constar na lista fechada do perfil do host.");
+const carrierInterfaces = z
+  .array(z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,32}\d(?:[\d/]*\d)?(?:\.\d+)?$/))
+  .min(1)
+  .max(4)
+  .optional()
+  .describe("Opcional: portas transportadoras (ex.: Eth-Trunk1) cuja config sera lida. Precisam constar na lista fechada do perfil do host.");
 const endpoint = z.object({ hostId, vsiName, approvalId, peerAddress, interfaces }).strict();
 
 export interface VsiToolDefinition {
@@ -95,14 +102,14 @@ export const VSI_TOOL_DEFINITIONS: readonly VsiToolDefinition[] = [
     title: "Get VSI VLAN Encapsulation",
     persistedOnly: false,
     description: "Dot1Q, QinQ, termination, stacking, mapping e rewrite de cada AC da VSI (a partir da configuracao da interface), com a VLAN de entrada e a transportada." + READ_NOTE + LIVE_NOTE,
-    inputSchema: z.object({ hostId, vsiName, approvalId, interfaces, homologation }).strict(),
+    inputSchema: z.object({ hostId, vsiName, approvalId, interfaces, vlanId, carrierInterfaces, homologation }).strict(),
   },
   {
     name: "diagnose_vsi",
     title: "Diagnose VSI",
     persistedOnly: false,
     description: "Correlaciona VSI, ACs, PWs, encapsulamento e MAC de UMA ponta e aponta inconsistencias provaveis. Cada achado separa FATO (certainty) de EFEITO (impactCertainty: CONFIRMED/PROBABLE/HYPOTHESIS); nunca declara causa raiz confirmada." + READ_NOTE + LIVE_NOTE,
-    inputSchema: z.object({ hostId, vsiName, approvalId, includeMac: z.boolean().default(true), interfaces, homologation }).strict(),
+    inputSchema: z.object({ hostId, vsiName, approvalId, includeMac: z.boolean().default(true), interfaces, vlanId, carrierInterfaces, homologation }).strict(),
   },
   {
     name: "compare_vsi_endpoints",

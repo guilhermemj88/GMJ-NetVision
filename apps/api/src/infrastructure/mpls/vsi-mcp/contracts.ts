@@ -51,6 +51,10 @@ export const getVsiVlanEncapsulationInput = z
     approvalId: approvalIdSchema,
     /** Opcional: limita/define quais interfaces ler; evita a segunda sessao SSH. */
     interfaces: z.array(interfaceNameSchema).min(1).max(8).optional(),
+    /** Opcional: VLAN a consultar (`display vlan <id>`); precisa constar na lista fechada do perfil do host. */
+    vlanId: z.number().int().min(1).max(4094).optional(),
+    /** Opcional: portas transportadoras (ex.: Eth-Trunk1) cuja config sera lida; lista fechada no perfil do host. */
+    carrierInterfaces: z.array(interfaceNameSchema).min(1).max(4).optional(),
     homologation: z.boolean().default(false),
   })
   .strict();
@@ -61,6 +65,10 @@ export const diagnoseVsiInput = z
     approvalId: approvalIdSchema,
     includeMac: z.boolean().default(true),
     interfaces: z.array(interfaceNameSchema).min(1).max(8).optional(),
+    /** Opcional: VLAN a consultar (`display vlan <id>`); precisa constar na lista fechada do perfil do host. */
+    vlanId: z.number().int().min(1).max(4094).optional(),
+    /** Opcional: portas transportadoras (ex.: Eth-Trunk1) cuja config sera lida; lista fechada no perfil do host. */
+    carrierInterfaces: z.array(interfaceNameSchema).min(1).max(4).optional(),
     homologation: z.boolean().default(false),
   })
   .strict();

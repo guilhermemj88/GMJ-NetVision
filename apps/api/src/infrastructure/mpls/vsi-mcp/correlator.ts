@@ -3,8 +3,10 @@ import type {
   EncapDirective,
   ParsedInterfaceConfig,
   ParsedMacTable,
+  ParsedVlanInfo,
   ParsedVsiVerbose,
 } from './parsers';
+import { vlanListIncludes } from './parsers';
 
 /**
  * Correlacionador de evidencias de VSI/VPLS.
@@ -42,12 +44,16 @@ export interface EndpointFacts {
   vsi: ParsedVsiVerbose | null;
   interfaces: Record<string, ParsedInterfaceConfig>;
   macs: ParsedMacTable | null;
+  /** `display vlan <id>` (so quando solicitado e autorizado no perfil). */
+  vlan?: ParsedVlanInfo | null;
+  /** Config de portas transportadoras (ex.: Eth-Trunk) NAO-AC, lidas por lista fechada do perfil. */
+  carriers?: Record<string, ParsedInterfaceConfig>;
   /** ACs que o NetVision tem PERSISTIDOS (SNMP) para esta VSI, para conferir contra o equipamento. */
   persistedAcs?: string[];
   /** O que o chamador pediu. MAC ausente so e lacuna se foi solicitado (padrao: solicitado). */
   requested?: { mac?: boolean };
   /** ids de evidencia por origem, para referenciar nos findings. */
-  evidenceIds: { vsi?: string; macs?: string; interfaces: Record<string, string> };
+  evidenceIds: { vsi?: string; macs?: string; vlan?: string; interfaces: Record<string, string>; carriers?: Record<string, string> };
 }
 
 const isParentOf = (parent: string, child: string): boolean => child.startsWith(parent + '.');
@@ -106,6 +112,21 @@ export interface EvidenceCoverage {
   mac: 'COLLECTED' | 'MISSING' | 'NOT_REQUESTED';
 }
 
+export interface MacSummary {
+  total: number;
+  declaredTotal: number | null;
+  viaAc: number;
+  viaPw: number;
+  byLearnedFrom: Record<string, number>;
+  byType: Record<string, number>;
+  oldestAgeSeconds: number | null;
+  newestAgeSeconds: number | null;
+  /** Contador `Mac Flapping` por PW, como o equipamento informou. */
+  pwMacFlapping: Array<{ peer: string; counter: number | null }>;
+  /** Nao ha historico confiavel entre coletas: cada diagnostico e uma fotografia. */
+  history: 'NOT_AVAILABLE';
+}
+
 export interface EndpointDiagnosis {
   hostId: string;
   hostName: string;
@@ -115,9 +136,19 @@ export interface EndpointDiagnosis {
   coverage: EvidenceCoverage;
   /** Veredito por dimensao: o status geral so e OK se TODAS foram avaliadas e estao OK. */
   dimensions: DiagnosisDimensions;
+  /** Aprendizado MAC resumido (null se a tabela nao foi coletada completa). */
+  macSummary: MacSummary | null;
+  /** O que este diagnostico de UMA ponta NAO verifica, sempre listado. */
+  notVerified: string[];
   findings: Finding[];
   vlanPaths: AcVlanTransform[];
 }
+
+const NOT_VERIFIED: string[] = [
+  'Encapsulamento e estado da outra ponta (use compare_vsi_endpoints)',
+  'Conectividade fim a fim e trafego real (MAC aprendido e evidencia indireta)',
+  'Historico: nao ha comparacao entre coletas, cada diagnostico e uma fotografia',
+];
 
 export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
   const findings: Finding[] = [];
@@ -134,6 +165,8 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
       hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status: 'INCONCLUSIVE', findings, vlanPaths: [],
       coverage: { vsi: false, acConfigs: { collected: 0, total: 0 }, mac: f.requested?.mac === false ? 'NOT_REQUESTED' : 'MISSING' },
       dimensions: { VSI_STATE: 'NOT_EVALUATED', AC_STATE: 'NOT_EVALUATED', PW_STATE: 'NOT_EVALUATED', AC_BINDING: 'NOT_EVALUATED', MAC_LEARNING: 'NOT_EVALUATED', ENCAPSULATION: 'NOT_EVALUATED' },
+      macSummary: null,
+      notVerified: NOT_VERIFIED,
     };
   }
 
@@ -247,32 +280,190 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
 
   /* ---- MAC ---- */
   const macRequested = f.requested?.mac !== false;
+  const macEv = f.evidenceIds.macs ? [f.evidenceIds.macs] : [];
+  let macSummary: MacSummary | null = null;
   if (f.macs?.complete) {
-    const acMacs = f.macs.entries.filter((e) => e.side === 'AC').length;
-    const pwMacs = f.macs.entries.filter((e) => e.side === 'PW').length;
+    const entries = f.macs.entries;
+    const acMacs = entries.filter((e) => e.side === 'AC').length;
+    const pwMacs = entries.filter((e) => e.side === 'PW').length;
+    const count = (key: (e: (typeof entries)[number]) => string): Record<string, number> => {
+      const out: Record<string, number> = {};
+      for (const e of entries) out[key(e)] = (out[key(e)] ?? 0) + 1;
+      return out;
+    };
+    const ages = entries.map((e) => e.ageSeconds).filter((x): x is number => typeof x === 'number');
+    macSummary = {
+      total: entries.length, declaredTotal: f.macs.declaredTotal, viaAc: acMacs, viaPw: pwMacs,
+      byLearnedFrom: count((e) => e.learnedFrom), byType: count((e) => e.type),
+      oldestAgeSeconds: ages.length ? Math.max(...ages) : null, newestAgeSeconds: ages.length ? Math.min(...ages) : null,
+      pwMacFlapping: vsi.pws.map((p) => ({ peer: p.peerAddress, counter: p.macFlapping ?? null })),
+      history: 'NOT_AVAILABLE',
+    };
     // Ausencia de MAC e INFORMATIVA: nao e prova de falha de trafego (aging, janela sem trafego, MAC so de um lado).
     if (vsi.state === 'UP' && acMacs === 0)
       add({ code: 'NO_MAC_FROM_AC', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
         title: 'Nenhum MAC aprendido via AC no momento da consulta',
         explanation: `${acMacs} MAC(s) via AC e ${pwMacs} via PW. Isso sozinho nao prova falha: pode ser aging ou ausencia de trafego.`,
-        caveat: 'So e relevante se houver trafego esperado e outros sinais de falha.', evidence: f.evidenceIds.macs ? [f.evidenceIds.macs] : [] });
+        caveat: 'So e relevante se houver trafego esperado e outros sinais de falha.', evidence: macEv });
     if (vsi.state === 'UP' && vsi.pws.some((p) => p.state === 'UP') && pwMacs === 0 && acMacs > 0)
       add({ code: 'NO_MAC_FROM_PW', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
         title: 'Nenhum MAC aprendido via PW no momento da consulta',
         explanation: `${acMacs} MAC(s) via AC e nenhum via PW (PW up). Pode significar que a outra ponta nao enviou quadros para esta VSI recentemente.`,
-        caveat: 'Observacao pontual; o aprendizado depende de trafego e de aging. Nao e conclusao de falha.', evidence: f.evidenceIds.macs ? [f.evidenceIds.macs] : [] });
+        caveat: 'Observacao pontual; o aprendizado depende de trafego e de aging. Nao e conclusao de falha.', evidence: macEv });
+
+    // MAC flapping: so o contador que o PROPRIO equipamento informa (campo `Mac Flapping` do PW).
+    const flapping = vsi.pws.filter((p) => (p.macFlapping ?? 0) > 0);
+    if (flapping.length)
+      add({ code: 'MAC_FLAPPING_REPORTED', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+        title: `Equipamento reporta MAC flapping em ${flapping.length} PW(s)`,
+        explanation: `Contador "Mac Flapping" > 0 em: ${flapping.map((p) => `${p.peerAddress}=${p.macFlapping}`).join(', ')}. MACs trocando de origem entre PW/AC costumam indicar laco ou duplicidade de caminho.`,
+        caveat: 'O contador e informado pelo equipamento desde que o PW subiu; nao indica se o flapping e atual nem qual MAC.', evidence: vsiEv });
+
+    // Duplicata do mesmo MAC na tabela da VSI (esperado: unico por VSI/VLAN).
+    const seen = new Map<string, string[]>();
+    for (const e of entries) seen.set(e.mac, [...(seen.get(e.mac) ?? []), e.learnedFrom]);
+    const dups = [...seen].filter(([, from]) => from.length > 1);
+    if (dups.length)
+      add({ code: 'MAC_DUPLICATE_IN_TABLE', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+        title: `${dups.length} MAC(s) aparecem mais de uma vez na tabela da VSI`,
+        explanation: dups.slice(0, 5).map(([mac, from]) => `${mac} em ${from.join(' e ')}`).join('; '),
+        caveat: 'Pode ser VLAN distinta dentro da mesma VSI ou mudanca de origem entre leituras; nao prova laco.', evidence: macEv });
+
+    const blackhole = entries.filter((e) => e.typeClass === 'BLACKHOLE');
+    if (blackhole.length)
+      add({ code: 'MAC_BLACKHOLE_PRESENT', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+        title: `${blackhole.length} MAC(s) de tipo blackhole na VSI`,
+        explanation: `Quadros para ${blackhole.slice(0, 5).map((e) => e.mac).join(', ')} sao descartados por configuracao.`,
+        caveat: 'Pode ser intencional (filtragem).', evidence: macEv });
+    const statics = entries.filter((e) => e.typeClass === 'STATIC' || e.typeClass === 'OTHER');
+    if (statics.length)
+      add({ code: 'MAC_NON_DYNAMIC_PRESENT', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+        title: `${statics.length} MAC(s) nao dinamicos (estatico/outro tipo)`,
+        explanation: `Tipos: ${[...new Set(statics.map((e) => e.type))].join(', ')}. Entradas estaticas nao dependem de aprendizado por trafego.`,
+        caveat: 'Verifique se sao esperadas.', evidence: macEv });
+
+    // Coerencia entre origem do aprendizado e ACs: so avaliavel quando o AC e uma subinterface/porta
+    // (para AC Vlanif o MAC e aprendido na porta fisica da VLAN, o que e esperado).
+    const acNames = vsi.acs.map((a) => a.interfaceName);
+    const allVlanif = acNames.length > 0 && acNames.every((n) => /^Vlanif\d+$/i.test(n));
+    if (!allVlanif && acNames.length > 0) {
+      const strangers = [...new Set(entries.filter((e) => e.side === 'AC' && !acNames.some((n) => n === e.learnedFrom || isParentOf(e.learnedFrom, n) || isParentOf(n, e.learnedFrom))).map((e) => e.learnedFrom))];
+      if (strangers.length)
+        add({ code: 'MAC_LEARNED_ON_NON_AC_INTERFACE', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+          title: `MAC aprendido em interface que nao e AC da VSI: ${strangers.join(', ')}`,
+          explanation: `ACs vivos: ${acNames.join(', ')}. A tabela da VSI mostra aprendizado por outra(s) interface(s).`,
+          caveat: 'Interface pai/filha ou mudanca entre leituras podem explicar; nao inferimos local/remoto alem do campo Learned-From.', evidence: [...macEv, ...vsiEv] });
+    }
   } else if (macRequested && vsi.state === 'UP') {
-    add({ code: 'MAC_EVIDENCE_MISSING', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
-      title: 'Tabela MAC da VSI nao coletada',
-      explanation: 'Sem a tabela MAC nao ha como avaliar aprendizado nem a presenca de trafego.', caveat: null, evidence: [] });
+    const reason = f.macs?.incompleteReason;
+    add({ code: reason ? 'MAC_TABLE_INCOMPLETE' : 'MAC_EVIDENCE_MISSING', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
+      title: reason ? 'Tabela MAC da VSI incompleta ou fora do escopo' : 'Tabela MAC da VSI nao coletada',
+      explanation: reason === 'OUT_OF_SCOPE'
+        ? 'A saida trouxe linhas de outra VSI: a consulta vazou do escopo pedido e foi descartada.'
+        : reason === 'TOTAL_MISMATCH'
+          ? `Total declarado (${f.macs?.declaredTotal}) difere das linhas lidas (${f.macs?.entries.length}): saida truncada ou formato inesperado.`
+          : reason === 'PAGED'
+            ? 'A saida foi paginada (More): captura descartada.'
+            : 'Sem a tabela MAC (ausente, truncada pelo limite de saida ou nao suportada) nao ha como avaliar aprendizado nem a presenca de trafego.',
+      caveat: null, evidence: macEv });
   }
 
-  // Encapsulamento so e AVALIADO se cada AC vivo tem config coletada com diretiva de encapsulamento (Dot1Q/QinQ/untag/...).
-  // AC VLANIF (VLAN inferida pelo nome) exige ainda ler a membership da VLAN nas portas: nao coberto.
+  // Encapsulamento so e AVALIADO com evidencia. Dois caminhos:
+  //  (1) AC de subinterface/porta: diretivas na config do proprio AC;
+  //  (2) AC Vlanif unico: `display vlan <id>` + portas por onde a VSI aprendeu MAC (+ config das portas, se lida).
+  // O resultado e sempre LOCAL: a outra ponta so e verificada por compare_vsi_endpoints.
   const acsWithConfig = vsi.acs.filter((a) => f.interfaces[a.interfaceName]?.complete);
-  const encapEvaluated = vsi.acs.length > 0 && acsWithConfig.length === vsi.acs.length &&
+  const directEncap = vsi.acs.length > 0 && acsWithConfig.length === vsi.acs.length &&
     acsWithConfig.every((a) => acVlanTransform(f.interfaces[a.interfaceName]!).mode !== 'NONE');
-  if (vsi.acs.length > 0 && !encapEvaluated && acsWithConfig.length > 0)
+  let encapVerdict: DimensionVerdict = directEncap ? 'OK' : 'NOT_EVALUATED';
+  let vlanEvidenceUsed = false;
+
+  const onlyAc = vsi.acs.length === 1 ? vsi.acs[0]! : null;
+  const vlanifMatch = onlyAc ? /^Vlanif(\d+)$/i.exec(onlyAc.interfaceName) : null;
+  const vlanifId = vlanifMatch ? Number(vlanifMatch[1]) : null;
+  if (!directEncap && onlyAc && vlanifId !== null && f.vlan) {
+    vlanEvidenceUsed = true;
+    const acEv = f.evidenceIds.interfaces[onlyAc.interfaceName];
+    const vlanEv = [...(f.evidenceIds.vlan ? [f.evidenceIds.vlan] : []), ...(acEv ? [acEv] : [])];
+    const v = f.vlan;
+    if (!v.complete)
+      add({ code: 'VLAN_OUTPUT_INCOMPLETE', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
+        title: `Saida de display vlan ${v.vlanId} ausente ou em formato nao reconhecido`,
+        explanation: 'Sem a linha da VLAN na tabela de portas nao e possivel comprovar a membership; nada foi presumido.', caveat: null, evidence: vlanEv });
+    else if (v.vlanId !== vlanifId)
+      add({ code: 'VLAN_AC_NUMBER_MISMATCH', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
+        title: `VLAN consultada (${v.vlanId}) difere da VLAN do AC (${vlanifId})`,
+        explanation: `${onlyAc.interfaceName} usa a VLAN ${vlanifId}; a evidencia de VLAN ${v.vlanId} nao se aplica.`, caveat: null, evidence: vlanEv });
+    else if (v.exists === false) {
+      encapVerdict = 'ISSUE';
+      add({ code: 'VLAN_NOT_FOUND', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+        title: `VLAN ${vlanifId} nao existe no equipamento`,
+        explanation: `${onlyAc.interfaceName} e AC da VSI, mas o switch informa que a VLAN ${vlanifId} nao existe.`,
+        caveat: 'Leituras nao atomicas: uma alteracao entre elas pode explicar.', evidence: vlanEv });
+    } else if (v.status === 'DISABLE') {
+      encapVerdict = 'ISSUE';
+      add({ code: 'VLAN_DISABLED', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+        title: `VLAN ${vlanifId} esta desabilitada`, explanation: 'O status da VLAN e disable.', caveat: null, evidence: vlanEv });
+    } else {
+      // Portas pelas quais a VSI aprendeu MAC (diferentes do AC = porta fisica/trunk da VLAN).
+      const carriers = [...new Set((f.macs?.complete ? f.macs.entries : []).filter((e) => e.side === 'AC' && e.learnedFrom !== onlyAc.interfaceName).map((e) => e.learnedFrom))];
+      const notes: string[] = [];
+      let proven = carriers.length > 0;
+      for (const port of carriers) {
+        const member = v.ports.find((p) => p.name === port);
+        const cfg = f.carriers?.[port];
+        const cfgEv = f.evidenceIds.carriers?.[port] ? [f.evidenceIds.carriers[port]!] : [];
+        if (!member) {
+          proven = false;
+          notes.push(`${port}: MAC aprendido na VSI, mas a porta nao consta na tabela da VLAN ${vlanifId}`);
+          continue;
+        }
+        if (member.tagging === 'STACKING' || member.tagging === 'MAPPING') {
+          proven = false;
+          add({ code: 'VLAN_TRANSFORM_ON_CARRIER', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+            title: `${port} aplica ${member.tagging === 'STACKING' ? 'vlan-stacking (QinQ)' : 'vlan-mapping'} na VLAN ${vlanifId}`,
+            explanation: 'A porta transforma a VLAN; a tag no cliente pode diferir da VLAN do AC.',
+            caveat: 'A traducao exata so se confirma pela config da porta.', evidence: [...vlanEv, ...cfgEv] });
+          continue;
+        }
+        if (cfg?.complete && cfg.portVlan) {
+          const pv = cfg.portVlan;
+          const tagged = vlanListIncludes(pv.hybridTagged, vlanifId);
+          const untagged = vlanListIncludes(pv.hybridUntagged, vlanifId);
+          const carries =
+            pv.linkType === 'TRUNK' ? vlanListIncludes(pv.trunkAllow, vlanifId)
+            : pv.linkType === 'HYBRID' ? (tagged === true || untagged === true ? true : tagged === false && untagged === false ? false : null)
+            : pv.linkType === 'ACCESS' ? pv.defaultVlan === vlanifId
+            : null;
+          if (carries === false) {
+            encapVerdict = 'ISSUE';
+            add({ code: 'CARRIER_CONFIG_CONTRADICTS_VLAN', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+              title: `${port} aprendeu MAC na VSI mas a config da porta nao permite a VLAN ${vlanifId}`,
+              explanation: `link-type ${pv.linkType}; allow-pass/tagged/default nao incluem ${vlanifId}.`,
+              caveat: 'Pode ter sido alterada entre as leituras; confira o historico.', evidence: [...vlanEv, ...cfgEv] });
+            proven = false;
+            continue;
+          }
+        }
+        notes.push(`${port}: ${member.tagging === 'TAGGED' ? 'tagged' : member.tagging === 'UNTAGGED' ? 'untagged' : 'tagging nao informado'}, ${member.state === 'UP' ? 'up' : member.state === 'DOWN' ? 'down' : 'estado n/d'}${cfg?.complete ? ', config da porta coerente' : ', config da porta nao lida'}`);
+        if (member.tagging === null) proven = false;
+      }
+      if (encapVerdict !== 'ISSUE') {
+        encapVerdict = proven ? 'OK' : 'NOT_EVALUATED';
+        add({ code: proven ? 'ENCAPSULATION_LOCAL_PROVEN' : 'ENCAPSULATION_NOT_EVALUATED', severity: 'INFO',
+          certainty: proven ? 'CONFIRMED' : 'INCONCLUSIVE', impactCertainty: proven ? 'HYPOTHESIS' : 'INCONCLUSIVE',
+          title: proven ? `Encapsulamento LOCAL comprovado: VLAN ${vlanifId} em ${carriers.join(', ')}` : 'Encapsulamento/VLAN nao avaliado',
+          explanation: proven
+            ? `VLAN ${vlanifId} existe${v.status ? ` (${v.status.toLowerCase()})` : ''}, ${onlyAc.interfaceName} usa a VLAN pelo numero e os MACs da VSI foram aprendidos em portas listadas nela: ${notes.join('; ')}.`
+            : carriers.length === 0
+              ? 'Nenhum MAC aprendido na VSI para identificar as portas que a transportam; a relacao porta-servico nao pode ser comprovada.'
+              : `Evidencia insuficiente: ${notes.join('; ') || 'tagging nao informado'}.`,
+          caveat: 'Comprova somente o tratamento local de VLAN; a outra ponta e o trafego fim a fim nao foram verificados e VLAN existente nao implica conectividade.',
+          evidence: [...vlanEv, ...(f.evidenceIds.macs ? [f.evidenceIds.macs] : [])] });
+      }
+    }
+  }
+  if (!directEncap && !vlanEvidenceUsed && vsi.acs.length > 0 && acsWithConfig.length > 0)
     add({ code: 'ENCAPSULATION_NOT_EVALUATED', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
       title: 'Encapsulamento/VLAN nao avaliado',
       explanation: `A configuracao de ${acsWithConfig.map((a) => a.interfaceName).join(', ')} nao traz diretivas de encapsulamento (comum em interface VLANIF, cuja VLAN e a do numero da interface). Quais portas/trunks carregam a VLAN e como etiquetam nao foi consultado.`,
@@ -285,8 +476,8 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
     AC_STATE: vsi.acs.length === 0 ? 'NOT_EVALUATED' : vsi.acs.some((a) => a.state === 'DOWN') ? 'ISSUE' : vsi.acs.every((a) => a.state === 'UP') ? 'OK' : 'NOT_EVALUATED',
     PW_STATE: vsi.pws.length === 0 ? 'NOT_EVALUATED' : vsi.pws.some((p) => p.state === 'DOWN') ? 'ISSUE' : vsi.pws.every((p) => p.state === 'UP') ? 'OK' : 'NOT_EVALUATED',
     AC_BINDING: has('AC_BINDING_MISMATCH') || has('DUPLICATE_BINDING_PARENT_AND_SUBINTERFACE') ? 'ISSUE' : vsi.acs.length > 0 && acsWithConfig.length === vsi.acs.length ? 'OK' : 'NOT_EVALUATED',
-    MAC_LEARNING: f.macs?.complete && f.macs.entries.length > 0 ? 'OK' : 'NOT_EVALUATED',
-    ENCAPSULATION: has('ENCAPSULATION_TYPE_MISMATCH') ? 'ISSUE' : encapEvaluated ? 'OK' : 'NOT_EVALUATED',
+    MAC_LEARNING: has('MAC_FLAPPING_REPORTED') || has('MAC_BLACKHOLE_PRESENT') ? 'ISSUE' : f.macs?.complete && f.macs.entries.length > 0 ? 'OK' : 'NOT_EVALUATED',
+    ENCAPSULATION: has('ENCAPSULATION_TYPE_MISMATCH') ? 'ISSUE' : encapVerdict,
   };
 
   const coverage: EvidenceCoverage = {
@@ -304,7 +495,7 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
       : hasGap
         ? 'INCONCLUSIVE'
         : 'OK';
-  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, coverage, dimensions, findings, vlanPaths };
+  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, coverage, dimensions, macSummary, notVerified: NOT_VERIFIED, findings, vlanPaths };
 }
 
 /* ----------------------------- comparacao ----------------------------- */

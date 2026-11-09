@@ -97,7 +97,7 @@ describe('command policy: somente consulta, sem texto livre', () => {
     ].filter((o) => o.kind !== 'INTERFACE_STATE') as VsiMcpOperation[];
     expect(new Set(ops.map((o) => o.kind)).size).toBeGreaterThan(3);
     for (const op of ops) expect(() => safeVsiMcpCommand(op)).not.toThrow();
-    expect(VSI_MCP_OPERATIONS.length).toBe(6);
+    expect(VSI_MCP_OPERATIONS.length).toBe(7);
   });
 
   it('nenhum comando permitido contem verbo de escrita', () => {
@@ -107,7 +107,9 @@ describe('command policy: somente consulta, sem texto livre', () => {
           ? ({ kind } as VsiMcpOperation)
           : kind === 'VSI_VERBOSE' || kind === 'VSI_MAC'
             ? ({ kind, vsiName: 'X' } as VsiMcpOperation)
-            : ({ kind, interfaceName: 'GigabitEthernet1/0/1' } as VsiMcpOperation);
+            : kind === 'VLAN_INFO'
+              ? ({ kind, vlanId: 3066 } as VsiMcpOperation)
+              : ({ kind, interfaceName: 'GigabitEthernet1/0/1' } as VsiMcpOperation);
       const cmd = safeVsiMcpCommand(op);
       expect(cmd.startsWith('display ')).toBe(true);
       expect(cmd).not.toMatch(/\b(undo|system-view|commit|save|reset|reboot|shutdown|clear|delete)\b/);

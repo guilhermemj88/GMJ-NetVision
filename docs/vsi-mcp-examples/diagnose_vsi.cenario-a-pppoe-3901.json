@@ -36,6 +36,33 @@
           "MAC_LEARNING": "OK",
           "ENCAPSULATION": "NOT_EVALUATED"
         },
+        "macSummary": {
+          "total": 2,
+          "declaredTotal": 2,
+          "viaAc": 1,
+          "viaPw": 1,
+          "byLearnedFrom": {
+            "GE1/0/1.3901": 1,
+            "10.0.0.2": 1
+          },
+          "byType": {
+            "dynamic": 2
+          },
+          "oldestAgeSeconds": null,
+          "newestAgeSeconds": null,
+          "pwMacFlapping": [
+            {
+              "peer": "10.0.0.2",
+              "counter": null
+            }
+          ],
+          "history": "NOT_AVAILABLE"
+        },
+        "notVerified": [
+          "Encapsulamento e estado da outra ponta (use compare_vsi_endpoints)",
+          "Conectividade fim a fim e trafego real (MAC aprendido e evidencia indireta)",
+          "Historico: nao ha comparacao entre coletas, cada diagnostico e uma fotografia"
+        ],
         "findings": [
           {
             "code": "DUPLICATE_BINDING_PARENT_AND_SUBINTERFACE",
@@ -49,6 +76,20 @@
               "h-a:live:ec5b4c300d8c:1",
               "h-a:live:009b5fb14e79:1",
               "h-a:live:a14c749fac01:2"
+            ],
+            "hostId": "h-a"
+          },
+          {
+            "code": "MAC_LEARNED_ON_NON_AC_INTERFACE",
+            "severity": "INFO",
+            "certainty": "CONFIRMED",
+            "impactCertainty": "HYPOTHESIS",
+            "title": "MAC aprendido em interface que nao e AC da VSI: GE1/0/1.3901",
+            "explanation": "ACs vivos: GigabitEthernet1/0/1, GigabitEthernet1/0/1.3901. A tabela da VSI mostra aprendizado por outra(s) interface(s).",
+            "caveat": "Interface pai/filha ou mudanca entre leituras podem explicar; nao inferimos local/remoto alem do campo Learned-From.",
+            "evidence": [
+              "h-a:live:f258e0750932:3",
+              "h-a:live:ec5b4c300d8c:1"
             ],
             "hostId": "h-a"
           },

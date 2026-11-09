@@ -7,7 +7,7 @@ import { isCompleteObservation } from '../vsi-diagnostic-observation';
 import { safeVsiOutput } from '../vsi-diagnostic-policy';
 import { safeVsiMcpCommand, type VsiMcpOperation, type VsiMcpOperationKind } from './command-policy';
 import { classifyHuaweiVersion, resolveCapability, type HuaweiPlatform } from './platform';
-import { matchVsiMcpProfile, readVsiMcpProfiles, type VsiMcpAccessProfile } from './access-profile';
+import { matchVsiMcpProfile, readVsiMcpProfiles, VsiMcpProfileError, type VsiMcpAccessProfile } from './access-profile';
 
 export const VSI_MCP_LIMITS = Object.freeze({
   commandMs: 12_000,
@@ -159,6 +159,14 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     const profile = matchVsiMcpProfile(await this.profiles(), fresh, ['VERSION', ...operations.map((o) => o.kind)]);
     const preparation = diagnosticSessionPreparation({ disablePagingTemporary: profile.disablePagingTemporary });
     if (!preparation) throw new VsiMcpLiveError('SSH_FAILED', 'Preparacao de sessao nao confirmada');
+
+    // Escopo fechado por host: VLAN e interfaces transportadoras so as listadas no perfil.
+    for (const operation of operations) {
+      if (operation.kind === 'VLAN_INFO' && !profile.vlans.includes(operation.vlanId))
+        throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `VLAN ${operation.vlanId} fora do escopo do perfil`);
+      if (operation.kind === 'INTERFACE_CONFIG' && operation.role === 'CARRIER' && !profile.carrierInterfaces.includes(operation.interfaceName))
+        throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `Interface ${operation.interfaceName} fora do escopo do perfil`);
+    }
 
     // Decide ANTES de abrir a conexao o que pode ser enviado.
     const planned: Array<{ operation: VsiMcpOperation; command: string }> = [];

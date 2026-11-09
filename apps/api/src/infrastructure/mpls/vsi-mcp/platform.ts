@@ -74,6 +74,7 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     VSI_MAC: { status: 'CANDIDATE', note: 'sintaxe de MAC por VSI nao capturada nesta familia' },
     INTERFACE_CONFIG: { status: 'CANDIDATE', note: 'display current-configuration interface <if>' },
     INTERFACE_STATE: { status: 'HOMOLOGATED', note: 'display interface <if> (fixture bhe-vta)' },
+    VLAN_INFO: { status: 'CANDIDATE', note: 'display vlan <id>: sintaxe VRP padrao, sem captura real nesta familia/versao' },
   },
   S6750_YUNSHAN_V600: {
     VERSION: { status: 'HOMOLOGATED', note: 'captura real r2-version' },
@@ -82,6 +83,7 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     VSI_MAC: { status: 'HOMOLOGATED', note: 'S6750-H36C 1.24.0.1 V600R024C00SPC500 (2026-11-09): display mac-address vsi <vsi>; colunas MAC/VLAN-VSI-BD/Learned-From/Type/Age; "Total items: N"' },
     INTERFACE_CONFIG: { status: 'HOMOLOGATED', note: 'S6750-H36C V600R024C00SPC500 (2026-11-09): Vlanif com "l2 binding vsi"; so interface Vlanif observada (sem dot1q/qinq/trunk)' },
     INTERFACE_STATE: { status: 'HOMOLOGATED', note: 'fixture r4-retest-interface' },
+    VLAN_INFO: { status: 'CANDIDATE', note: 'display vlan <id>: sintaxe VRP padrao, sem captura real nesta familia/versao' },
   },
   NE8000_V800: {
     VERSION: { status: 'HOMOLOGATED', note: 'captura real MCP->API->SSH em F1A-8H20Q V800R022C00SPC600 (2026-11-09)' },
@@ -90,6 +92,7 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     VSI_MAC: { status: 'CANDIDATE', note: 'sintaxe NE8000 a confirmar (display mac-address vsi?)' },
     INTERFACE_CONFIG: { status: 'CANDIDATE', note: 'sem captura real NE8000' },
     INTERFACE_STATE: { status: 'CANDIDATE', note: 'sem captura real NE8000' },
+    VLAN_INFO: { status: 'CANDIDATE', note: 'display vlan <id>: sintaxe VRP padrao, sem captura real nesta familia/versao' },
   },
   NE40E_V800: {
     VERSION: { status: 'HOMOLOGATED', note: 'comando universal VRP, ja usado em producao; necessario para identificar a plataforma' },
@@ -98,6 +101,7 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     VSI_MAC: { status: 'CANDIDATE', note: 'sintaxe NE40E a confirmar' },
     INTERFACE_CONFIG: { status: 'CANDIDATE', note: 'sem captura real NE40E' },
     INTERFACE_STATE: { status: 'CANDIDATE', note: 'sem captura real NE40E' },
+    VLAN_INFO: { status: 'CANDIDATE', note: 'display vlan <id>: sintaxe VRP padrao, sem captura real nesta familia/versao' },
   },
   UNKNOWN: {
     VERSION: { status: 'HOMOLOGATED', note: 'comando universal VRP, ja usado em producao; necessario para identificar a plataforma' },
@@ -106,6 +110,7 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     VSI_MAC: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
     INTERFACE_CONFIG: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
     INTERFACE_STATE: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
+    VLAN_INFO: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
   },
 };
 

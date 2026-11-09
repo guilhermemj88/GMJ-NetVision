@@ -1,0 +1,93 @@
+# Preparação da homologação VLAN/encapsulamento + aprendizado MAC (delta)
+
+Branch `feature/vsi-mcp-diagnostics` · 2026-11-09 · **nenhum SSH executado nesta etapa**. A execução física depende de uma NOVA aprovação ADMIN one-shot.
+
+## 1. Cobertura do aprendizado MAC (`display mac-address vsi <VSI>`)
+
+O coletor e o parser já existiam e estão homologados no S6750 (YunShan V600R024C00SPC500). Antes desta etapa o motor consumia da tabela apenas **contagem por lado (AC/PW)** e ignorava tipo, idade, escopo da VSI e o contador de flapping do PW.
+
+| Pedido | Antes | Agora |
+|---|---|---|
+| 1. Quantidade de MACs | só `viaAc`/`viaPw` | `macSummary.total`, `declaredTotal`, `viaAc`, `viaPw` |
+| 2. MAC, tipo, interface | MAC/interface/`type` bruto | + `typeClass` (DYNAMIC/STATIC/BLACKHOLE/OTHER), `ageSeconds`, flag `*`/`#`, resumo por interface e por tipo, idade máx./mín. |
+| 3. Local × remoto | `side` AC/PW | mantido **sem inventar**: `side` reflete só o campo Learned-From (interface vs. peer). Não existe campo "local/remoto" |
+| 4. Inconsistência MAC × AC × PW | só `NO_MAC_FROM_AC/PW` | + `MAC_LEARNED_ON_NON_AC_INTERFACE` (só quando o AC não é Vlanif), `MAC_DUPLICATE_IN_TABLE`, `MAC_BLACKHOLE_PRESENT` (WARNING), `MAC_NON_DYNAMIC_PRESENT` |
+| 5. MAC flapping | não lido | `Mac Flapping` do PW é parseado (`null` se ausente, nunca 0 inventado); `> 0` ⇒ `MAC_FLAPPING_REPORTED` (WARNING; fato confirmado, efeito provável) e dimensão `MAC_LEARNING = ISSUE` |
+| 6. Comparação entre coletas | — | **Não implementada de propósito**: não há histórico confiável persistido. `macSummary.history = 'NOT_AVAILABLE'` e `notVerified` declara que cada diagnóstico é uma fotografia |
+
+Regras preservadas: ausência de MAC (AC ou PW) continua INFO/HYPOTHESIS; MAC aprendido nunca prova fim a fim (`notVerified`); a consulta é sempre `display mac-address vsi <VSI>` — **linhas de outra VSI invalidam a tabela** (`OUT_OF_SCOPE`); total declarado ≠ linhas ⇒ `MAC_TABLE_INCOMPLETE` (truncamento sinalizado, nunca OK); limite de saída de 128 KiB inalterado.
+
+Testes sobre a captura real do S6750: `vlan-mac.test.ts` (campos por entrada, resumo, flapping 0 real e 7 simulado, escopo, truncamento, tipos, duplicata, Vlanif × subinterface).
+
+## 2. Próxima consulta: VLAN 3066 e Eth-Trunks (preparada, não executada)
+
+**Alvo**: `BHE-VTA-S6750-MPLS-01` (hostId `host-f995bc3c-1ffa-4f1b-adf5-ffb0578528b4`), VSI `3066-BGP-FLASHTELECOM`, VLAN 3066, Eth-Trunk1 e Eth-Trunk6.
+
+### Comandos exatos (1 sessão SSH)
+
+| # | Comando | Situação na matriz S6750 YunShan V600R024C00SPC500 |
+|---|---|---|
+| 0 | `screen-length 0 temporary` (preparação existente) | já usado |
+| 1 | `display version` | homologado (confirma a família; divergência aborta) |
+| 2 | `display vsi name 3066-BGP-FLASHTELECOM verbose` | homologado |
+| 3 | `display current-configuration interface Vlanif3064` | homologado (só Vlanif) |
+| 4 | `display current-configuration interface Vlanif3066` | homologado (só Vlanif) |
+| 5 | `display vlan 3066` | **CANDIDATO** (sintaxe VRP padrão; exige `homologation=true`) |
+| 6 | `display current-configuration interface Eth-Trunk1` | **config de trunk ainda sem captura**; operação homologada só para Vlanif |
+| 7 | `display current-configuration interface Eth-Trunk6` | idem |
+| 8 | `display mac-address vsi 3066-BGP-FLASHTELECOM` | homologado (por último, como sempre) |
+
+**Compatibilidade — confirmada o quê e o quê não:** a sintaxe de 5–7 é a do VRP padrão e a família já aceitou os demais `display` equivalentes, mas **não foi confirmada por captura** no YunShan V600R024C00SPC500. O formato de saída de `display vlan` (colunas, marcadores `TG:`/`UT:`, linha de status) pode diferir. O parser foi escrito para falhar de forma conservadora: sem a linha da VLAN na tabela `VID Type Ports` devolve `complete=false` e o motor mantém `ENCAPSULATION=NOT_EVALUATED` (INCONCLUSIVE). Se o formato divergir, a captura bruta vira fixture real e o parser é corrigido sem nova sessão SSH.
+
+Chamada prevista (todas as `interfaces` explícitas evitam uma 2ª sessão):
+```
+diagnose_vsi { hostId, vsiName:"3066-BGP-FLASHTELECOM", approvalId:<NOVO>, includeMac:true,
+               interfaces:["Vlanif3064","Vlanif3066"], vlanId:3066,
+               carrierInterfaces:["Eth-Trunk1","Eth-Trunk6"], homologation:true }
+```
+Limites: 1 sessão, ≤ 45 s/sessão, ≤ 12 s/comando, ≤ 128 KiB/saída, 8 comandos de consulta (teto 14). Se algum comando falhar, os seguintes ainda rodam (o MAC é o último) e **não há segunda tentativa sem nova aprovação**.
+
+### Validação de segurança (testes em `vlan-mac.test.ts`)
+
+- **Allowlist** `^display vlan <1..4094>$`: bloqueados `display vlan`, `… all`, `… verbose`, `… 3066 to 3070`, `… 0`, `… 4095`, zero à esquerda, `;`/`|`/quebra de linha, espaço duplo. VLAN fora de 1–4094 não vira comando.
+- **Escopo fechado por host, no perfil** (`/etc/netvision/…` no produto; `~/vsi-dev/profiles.json` no DEV): novos campos `vlans` (lista de VLANs consultáveis) e `carrierInterfaces` (interfaces NÃO-AC legíveis). VLAN ou interface transportadora fora da lista ⇒ `OPERATION_NOT_AUTHORIZED` **antes** de abrir SSH (teste confirma 0 comandos enviados). Padrão `[]`: nada é permitido sem inclusão explícita.
+- Interface arbitrária continua impossível: mesmo guard, só `display current-configuration interface <nome válido>`; `display current-configuration` sem interface e com `| include` são bloqueados.
+- A aprovação one-shot continua `vsi-name:3066-BGP-FLASHTELECOM` + hostId; **o escopo de VLAN/trunks não vai na aprovação, vai no perfil do host** (a aprovação não é ampliada).
+- `VLAN_INFO` entra como CANDIDATO em todas as famílias e NOT_SUPPORTED em UNKNOWN; sem `homologation=true` é negado.
+
+### Perfil DEV a alterar (somente quando você confirmar; ainda NÃO aplicado)
+```
+"operations": [... , "VLAN_INFO"],
+"vlans": [3066],
+"carrierInterfaces": ["Eth-Trunk1", "Eth-Trunk6"]
+```
+e sincronizar o bundle DEV (`tools/vsi-dev`) com este commit.
+
+### Escopo da nova aprovação ADMIN
+`~/vsi-dev/approve.sh 3066-BGP-FLASHTELECOM` (hostId acima; one-shot; validade curta do script; não reutiliza as aprovações 8f4553e8…, 18e1e333… nem a do F1A).
+
+### Dados sensíveis
+Config de Eth-Trunk é compartilhada (descrições, membros, VLANs de outros clientes). As capturas brutas ficam só no diretório DEV (`~/vsi-dev/captures`, 0600). Antes de virar fixture no repositório: remover `description`, IPs, MACs reais e VLANs/portas que não pertençam ao serviço.
+
+## 3. Regras do diagnóstico de encapsulamento (implementadas, testadas com texto sintético)
+
+`ENCAPSULATION = OK` (sempre **LOCAL**) só quando: AC Vlanif único; VLAN existe e não está `disable`; a VLAN consultada é a do AC; há MAC aprendido na VSI e **todas** as portas onde foram aprendidos constam em `display vlan` com tagging conhecido, sem `ST`/`MP`; e, se a config da porta foi lida, ela não contradiz (trunk `allow-pass`, hybrid tagged/untagged, access `default vlan`).
+
+| Situação | Resultado |
+|---|---|
+| sem `display vlan` | NOT_EVALUATED (como hoje) |
+| formato não reconhecido / outra VLAN | `VLAN_OUTPUT_INCOMPLETE` / `VLAN_AC_NUMBER_MISMATCH` (INCONCLUSIVE) |
+| VLAN inexistente / desabilitada | ISSUE, WARNING confirmado |
+| porta com MAC fora da tabela da VLAN | NOT_EVALUATED |
+| `vlan-stacking` / `vlan-mapping` na porta | `VLAN_TRANSFORM_ON_CARRIER`, NOT_EVALUATED |
+| config do trunk não permite a VLAN | `CARRIER_CONFIG_CONTRADICTS_VLAN`, ISSUE |
+| nenhum MAC aprendido | NOT_EVALUATED (relação porta–serviço não comprovável) |
+
+Relação Eth-Trunk × serviço: a evidência é **MAC aprendido na VSI naquela porta + porta listada na VLAN**. Isso comprova o caminho local; não comprova encapsulamento remoto nem conectividade fim a fim (`notVerified` sempre lista isso, e `compare_vsi_endpoints` é o instrumento da outra ponta).
+
+## 4. Matriz (acréscimo)
+
+| Operação | S6750 YunShan V600R024C00SPC500 | S6730 | NE8000 | NE40E |
+|---|---|---|---|---|
+| `display vlan <id>` | C (preparado) | C | C | C |
+| `display current-configuration interface Eth-Trunk<N>` | C (hoje só Vlanif é H) | C | C | C |

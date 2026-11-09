@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { z } from 'zod';
 import type { HostRecord } from '@gmj/shared';
 import { isDiagnosticSshContext } from '../../ssh/ssh-context';
+import { interfaceName as isInterfaceName } from '../vsi-diagnostic-policy';
 import { VSI_MCP_OPERATIONS } from './command-policy';
 
 /**
@@ -43,6 +44,10 @@ export const vsiMcpProfileSchema = z
     operations: z.array(z.enum(VSI_MCP_OPERATIONS)).min(1).max(VSI_MCP_OPERATIONS.length),
     /** Teto de interfaces lidas por execucao neste equipamento. */
     maxInterfaces: z.number().int().min(1).max(12).default(8),
+    /** VLANs que `display vlan <id>` pode consultar neste host (lista fechada; vazio = VLAN_INFO bloqueado). */
+    vlans: z.array(z.number().int().min(1).max(4094)).max(8).default([]),
+    /** Interfaces NAO-AC (ex.: Eth-Trunk) cuja config pode ser lida como "transportadora" (lista fechada). */
+    carrierInterfaces: z.array(z.string().refine(isInterfaceName)).max(8).default([]),
   })
   .strict();
 

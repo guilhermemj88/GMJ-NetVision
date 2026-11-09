@@ -20,13 +20,16 @@ export const VSI_MCP_OPERATIONS = [
   'VSI_MAC',
   'INTERFACE_CONFIG',
   'INTERFACE_STATE',
+  'VLAN_INFO',
 ] as const;
 export type VsiMcpOperationKind = (typeof VSI_MCP_OPERATIONS)[number];
 
 export type VsiMcpOperation =
   | { kind: 'VERSION' | 'VSI_LIST' }
   | { kind: 'VSI_VERBOSE' | 'VSI_MAC'; vsiName: string }
-  | { kind: 'INTERFACE_CONFIG' | 'INTERFACE_STATE'; interfaceName: string };
+  | { kind: 'INTERFACE_CONFIG'; interfaceName: string; role?: 'AC' | 'CARRIER' }
+  | { kind: 'INTERFACE_STATE'; interfaceName: string }
+  | { kind: 'VLAN_INFO'; vlanId: number };
 
 const VSI_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
@@ -35,6 +38,7 @@ export class VsiMcpPolicyError extends Error {
     readonly code:
       | 'UNSAFE_VSI_NAME'
       | 'UNSAFE_INTERFACE'
+      | 'UNSAFE_VLAN'
       | 'COMMAND_NOT_ALLOWED'
       | 'WRITE_VERB_BLOCKED'
       | 'METACHARACTER_BLOCKED',
@@ -60,11 +64,18 @@ export function buildVsiMcpCommand(operation: VsiMcpOperation): string {
       return `display current-configuration interface ${interfaceOrThrow(operation.interfaceName)}`;
     case 'INTERFACE_STATE':
       return `display interface ${interfaceOrThrow(operation.interfaceName)}`;
+    case 'VLAN_INFO':
+      return `display vlan ${vlanOrThrow(operation.vlanId)}`;
   }
 }
 
 function vsiNameOrThrow(value: string): string {
   if (!VSI_NAME.test(value)) throw new VsiMcpPolicyError('UNSAFE_VSI_NAME', 'Nome de VSI invalido');
+  return value;
+}
+
+function vlanOrThrow(value: number): number {
+  if (!Number.isInteger(value) || value < 1 || value > 4094) throw new VsiMcpPolicyError('UNSAFE_VLAN', 'VLAN invalida');
   return value;
 }
 
@@ -88,6 +99,7 @@ const ALLOWED: ReadonlyArray<RegExp> = [
   /^display vsi name [A-Za-z0-9_.:-]{1,64} verbose$/,
   /^display mac-address vsi [A-Za-z0-9_.:-]{1,64}$/,
   /^display current-configuration interface [A-Za-z][A-Za-z0-9-]{0,32}\d(?:[\d/]*\d)?(?:\.\d+)?$/,
+  /^display vlan (?:[1-9]\d{0,2}|[1-3]\d{3}|40[0-8]\d|409[0-4])$/,
   /^display interface [A-Za-z][A-Za-z0-9-]{0,32}\d(?:[\d/]*\d)?(?:\.\d+)?$/,
 ];
 

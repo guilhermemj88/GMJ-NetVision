@@ -45,6 +45,8 @@ export interface ParsedVsiPw {
   tunnelId: string | null;
   tunnelType: string | null;
   outInterface: string | null;
+  /** Contador `Mac Flapping` informado pelo equipamento para este PW (null = campo ausente). */
+  macFlapping?: number | null;
 }
 
 export interface ParsedVsiVerbose {
@@ -111,6 +113,7 @@ export function parseVsiVerbose(raw: string, expectedName: string): ParsedVsiVer
       tunnelId: field(block, 'Tunnel ID'),
       tunnelType: field(block, 'Tnl Type'),
       outInterface: field(block, 'OutInterface'),
+      macFlapping: toInt(field(block, 'Mac Flapping')),
     });
   });
 
@@ -132,12 +135,25 @@ export function parseVsiVerbose(raw: string, expectedName: string): ParsedVsiVer
 /* display mac-address vsi <v>                                         */
 /* ------------------------------------------------------------------ */
 
+export type MacTypeClass = 'DYNAMIC' | 'STATIC' | 'BLACKHOLE' | 'OTHER';
+
 export interface ParsedMacEntry {
   mac: string;
   learnedFrom: string;
-  /** AC quando o aprendizado e por interface; PW quando por peer/VC. */
+  /**
+   * Natureza da origem do aprendizado segundo o PROPRIO campo Learned-From:
+   * AC = nome de interface; PW = endereco de peer/PW. Nao afirma "local" ou "remoto" do ponto de
+   * vista do cliente: so o que o equipamento mostrou.
+   */
   side: 'AC' | 'PW' | 'UNKNOWN';
   type: string;
+  typeClass?: MacTypeClass;
+  /** Idade em segundos, quando a coluna Age existe e e numerica. */
+  ageSeconds?: number | null;
+  /** Segmento VSI da coluna VLAN/VSI/BD (null = '-' ou formato desconhecido). */
+  vsiColumn?: string | null;
+  /** Marcador `*` (backup) ou `#` (interface logica) que precede o MAC. */
+  flag?: '*' | '#' | null;
 }
 
 export interface ParsedMacTable {
@@ -145,33 +161,55 @@ export interface ParsedMacTable {
   entries: ParsedMacEntry[];
   /** Total declarado pelo equipamento, se houver. */
   declaredTotal: number | null;
+  /** Linhas cuja coluna VSI nomeia OUTRA VSI: a consulta vazou do escopo pedido. */
+  outOfScope?: number;
+  /** Por que a tabela nao e completa (para distinguir truncamento de formato desconhecido). */
+  incompleteReason?: 'PAGED' | 'TOTAL_MISMATCH' | 'OUT_OF_SCOPE' | 'NO_TOTAL_OR_ROWS' | null;
 }
 
-export function parseMacTable(raw: string): ParsedMacTable {
+const macTypeClass = (t: string): MacTypeClass =>
+  /^dynamic$/.test(t) ? 'DYNAMIC' : /^static$/.test(t) ? 'STATIC' : /black-?hole/.test(t) ? 'BLACKHOLE' : 'OTHER';
+
+export function parseMacTable(raw: string, expectedVsi?: string): ParsedMacTable {
   const text = clean(raw);
-  if (MORE.test(text)) return { complete: false, entries: [], declaredTotal: null };
+  if (MORE.test(text))
+    return { complete: false, entries: [], declaredTotal: null, outOfScope: 0, incompleteReason: 'PAGED' };
   const entries: ParsedMacEntry[] = [];
   const row =
-    /^[ \t]*([0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)(?:[ \t]+[^\n]*)?$/gim;
+    /^[ \t]*([*#])?[ \t]*([0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)(?:[ \t]+([^\n]*))?$/gim;
+  let outOfScope = 0;
   for (const m of text.matchAll(row)) {
-    const learnedFrom = m[3]!;
+    const learnedFrom = m[4]!;
+    const segments = m[3]!.split('/');
+    const vsiSeg = segments.length === 3 && segments[1] !== '-' ? segments[1]! : null;
+    if (expectedVsi && vsiSeg !== null && vsiSeg !== expectedVsi) outOfScope++;
+    const type = m[5]!.toLowerCase();
+    const age = /^\d+$/.test((m[6] ?? '').trim().split(/\s+/)[0] ?? '') ? Number((m[6] ?? '').trim().split(/\s+/)[0]) : null;
     entries.push({
-      mac: m[1]!.toLowerCase(),
+      mac: m[2]!.toLowerCase(),
       learnedFrom,
       side: /^\d+\.\d+\.\d+\.\d+/.test(learnedFrom) || /^pw/i.test(learnedFrom)
         ? 'PW'
         : /^[A-Za-z][A-Za-z0-9-]*\d/.test(learnedFrom)
           ? 'AC'
           : 'UNKNOWN',
-      type: m[4]!.toLowerCase(),
+      type,
+      typeClass: macTypeClass(type),
+      ageSeconds: age !== null && Number.isSafeInteger(age) ? age : null,
+      vsiColumn: vsiSeg,
+      flag: (m[1] as '*' | '#' | undefined) ?? null,
     });
   }
   // VRP V800: "Total items displayed = N"; YunShan V600: "Total items: N".
   const total = /Total items(?: displayed)?\s*[=:]\s*(\d+)/i.exec(text)?.[1];
   const declaredTotal = total === undefined ? null : Number(total);
-  // Se o equipamento declara N e extraimos outro valor, a captura e tratada como incompleta.
-  const complete = declaredTotal === null ? entries.length > 0 || /no mac|0 mac|not found/i.test(text) || /Total/i.test(text) : declaredTotal === entries.length;
-  return { complete, entries, declaredTotal };
+  let incompleteReason: ParsedMacTable['incompleteReason'] = null;
+  if (declaredTotal !== null && declaredTotal !== entries.length) incompleteReason = 'TOTAL_MISMATCH';
+  else if (declaredTotal === null && !(entries.length > 0 || /no mac|0 mac|not found/i.test(text) || /Total/i.test(text)))
+    incompleteReason = 'NO_TOTAL_OR_ROWS';
+  // Consulta que devolveu linhas de OUTRA VSI nao e confiavel como "tabela desta VSI".
+  if (outOfScope > 0) incompleteReason = 'OUT_OF_SCOPE';
+  return { complete: incompleteReason === null, entries, declaredTotal, outOfScope, incompleteReason };
 }
 
 /* ------------------------------------------------------------------ */
@@ -198,13 +236,48 @@ export interface ParsedInterfaceConfig {
   mtu: number | null;
   directives: EncapDirective[];
   parentInterface: string | null;
+  /** Interface de camada 2 de porta/trunk: como a porta trata VLANs (null = nao e porta L2 ou nao informado). */
+  portVlan?: PortVlanConfig | null;
+}
+
+export interface PortVlanConfig {
+  linkType: 'ACCESS' | 'TRUNK' | 'HYBRID' | null;
+  /** Texto de `port trunk allow-pass vlan ...` (pode haver varias linhas). */
+  trunkAllow: string[];
+  hybridTagged: string[];
+  hybridUntagged: string[];
+  pvid: number | null;
+  defaultVlan: number | null;
+}
+
+/**
+ * Avalia se uma lista de VLANs da VRP ("10 20 to 30", "all") contem `vlan`.
+ * null = lista nao interpretavel (nunca assumir que contem).
+ */
+export function vlanListIncludes(specs: readonly string[], vlan: number): boolean | null {
+  let known = false;
+  for (const spec of specs) {
+    const tokens = spec.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return null;
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i]!;
+      if (t === 'all') return true;
+      if (!/^\d+$/.test(t)) return null;
+      known = true;
+      if (tokens[i + 1] === 'to' && /^\d+$/.test(tokens[i + 2] ?? '')) {
+        if (vlan >= Number(t) && vlan <= Number(tokens[i + 2])) return true;
+        i += 2;
+      } else if (Number(t) === vlan) return true;
+    }
+  }
+  return known ? false : null;
 }
 
 export function parseInterfaceConfig(raw: string, expectedInterface: string): ParsedInterfaceConfig {
   const text = clean(raw);
   const empty: ParsedInterfaceConfig = {
     complete: false, interfaceName: null, l2BindingVsi: null, mode: 'UNKNOWN',
-    shutdown: false, mtu: null, directives: [], parentInterface: null,
+    shutdown: false, mtu: null, directives: [], parentInterface: null, portVlan: null,
   };
   if (MORE.test(text)) return empty;
   const header = new RegExp(
@@ -224,6 +297,7 @@ export function parseInterfaceConfig(raw: string, expectedInterface: string): Pa
   let l2BindingVsi: string | null = null;
   let shutdown = false;
   let mtu: number | null = null;
+  const portVlan: PortVlanConfig = { linkType: null, trunkAllow: [], hybridTagged: [], hybridUntagged: [], pvid: null, defaultVlan: null };
   let mode: ParsedInterfaceConfig['mode'] = /\bmode l2\b/i.test(headerTail) ? 'L2_PORT' : 'UNKNOWN';
 
   for (const lineRaw of body.split('\n')) {
@@ -233,7 +307,14 @@ export function parseInterfaceConfig(raw: string, expectedInterface: string): Pa
     if ((m = /^l2 binding vsi (\S+)/.exec(line))) l2BindingVsi = m[1]!;
     else if (line === 'shutdown') shutdown = true;
     else if ((m = /^mtu (\d+)$/.exec(line))) mtu = Number(m[1]);
-    else if (/^portswitch$/.test(line) || /^port link-type /.test(line)) mode = 'L2_PORT';
+    else if ((m = /^port link-type (access|trunk|hybrid)$/.exec(line))) {
+      mode = 'L2_PORT';
+      portVlan.linkType = m[1]!.toUpperCase() as 'ACCESS' | 'TRUNK' | 'HYBRID';
+    } else if ((m = /^port hybrid tagged vlan (.+)$/.exec(line))) portVlan.hybridTagged.push(m[1]!);
+    else if ((m = /^port hybrid untagged vlan (.+)$/.exec(line))) portVlan.hybridUntagged.push(m[1]!);
+    else if ((m = /^port (?:trunk|hybrid) pvid vlan (\d+)$/.exec(line))) portVlan.pvid = Number(m[1]);
+    else if ((m = /^port default vlan (\d+)$/.exec(line))) portVlan.defaultVlan = Number(m[1]);
+    else if (/^portswitch$/.test(line)) mode = 'L2_PORT';
     else if (/^undo portswitch$/.test(line) || /^ip address /.test(line)) mode = 'L3';
     else if (
       (m = /^(?:dot1q termination vid|encapsulation dot1q-termination vid|encapsulation dot1q vid)\s+(\S+)/.exec(line))
@@ -252,8 +333,10 @@ export function parseInterfaceConfig(raw: string, expectedInterface: string): Pa
     else if ((m = /^rewrite (.+)$/.exec(line))) directives.push({ kind: 'REWRITE', action: m[1]!, raw: line });
     else if ((m = /^vlan-type dot1q (\S+)/.exec(line)))
       directives.push({ kind: 'VLAN_TYPE', vlan: m[1]!, raw: line });
-    else if ((m = /^port trunk allow-pass vlan (.+)$/.exec(line)))
+    else if ((m = /^port trunk allow-pass vlan (.+)$/.exec(line))) {
       directives.push({ kind: 'TRUNK_ALLOW', vlans: m[1]!, raw: line });
+      portVlan.trunkAllow.push(m[1]!);
+    }
   }
 
   const dot = expectedInterface.lastIndexOf('.');
@@ -266,6 +349,8 @@ export function parseInterfaceConfig(raw: string, expectedInterface: string): Pa
     mtu,
     directives,
     parentInterface: dot > 0 ? expectedInterface.slice(0, dot) : null,
+    portVlan: portVlan.linkType !== null || portVlan.trunkAllow.length || portVlan.hybridTagged.length ||
+      portVlan.hybridUntagged.length || portVlan.pvid !== null || portVlan.defaultVlan !== null ? portVlan : null,
   };
 }
 
@@ -303,4 +388,79 @@ export function parseVsiList(raw: string): ParsedVsiList {
   const body = lines.slice(0, -1).filter((l) => !/^(?:<[^>]+>)?display vsi$/i.test(l));
   if (body.length === 0) return { complete: true, vsis: [] };
   return { complete: false, vsis: [] };
+}
+
+/* ------------------------------------------------------------------ */
+/* display vlan <id>                                                   */
+/* ------------------------------------------------------------------ */
+
+export interface ParsedVlanPort {
+  name: string;
+  /** TG = tagged, UT = untagged, ST = vlan-stacking, MP = vlan-mapping (marcador da VRP que precede a porta). */
+  tagging: 'TAGGED' | 'UNTAGGED' | 'STACKING' | 'MAPPING' | null;
+  state: 'UP' | 'DOWN' | null;
+}
+
+export interface ParsedVlanInfo {
+  complete: boolean;
+  vlanId: number;
+  /** false = o equipamento disse explicitamente que a VLAN nao existe. */
+  exists: boolean | null;
+  vlanType: string | null;
+  status: 'ENABLE' | 'DISABLE' | null;
+  description: string | null;
+  ports: ParsedVlanPort[];
+}
+
+const TAGGING: Record<string, ParsedVlanPort['tagging']> = { TG: 'TAGGED', UT: 'UNTAGGED', ST: 'STACKING', MP: 'MAPPING' };
+
+/**
+ * `display vlan <id>` (VRP S-series). A sintaxe e do VRP padrao, mas o formato exato do YunShan V600 ainda
+ * NAO foi capturado: sem a linha da VLAN pedida na tabela "VID Type Ports" (ou a negacao explicita de
+ * existencia) a saida e `complete=false`; nada e adivinhado.
+ */
+export function parseVlanInfo(raw: string, vlanId: number): ParsedVlanInfo {
+  const text = clean(raw);
+  const empty: ParsedVlanInfo = { complete: false, vlanId, exists: null, vlanType: null, status: null, description: null, ports: [] };
+  if (MORE.test(text)) return empty;
+  if (/does not exist|not exist|nonexistent/i.test(text)) return { ...empty, complete: true, exists: false };
+
+  const lines = text.split('\n');
+  const rowStart = new RegExp('^[ \\t]*' + vlanId + '[ \\t]+(\\S+)[ \\t]*(.*)$');
+  const headerIdx = lines.findIndex((l) => /^\s*VID\s+Type\s+Ports/i.test(l));
+  if (headerIdx < 0) return empty;
+  let i = lines.findIndex((l, k) => k > headerIdx && rowStart.test(l));
+  if (i < 0) return empty;
+  const first = rowStart.exec(lines[i]!)!;
+  const portText: string[] = [first[2] ?? ''];
+  for (i = i + 1; i < lines.length; i++) {
+    const l = lines[i]!;
+    if (/^\s*$/.test(l) || /^-{5,}/.test(l) || /^\s*VID\b/.test(l) || /^\s*\d+\s+\S+/.test(l)) break;
+    portText.push(l);
+  }
+  const ports: ParsedVlanPort[] = [];
+  let tagging: ParsedVlanPort['tagging'] = null;
+  for (const token of portText.join(' ').split(/\s+/).filter(Boolean)) {
+    let t = token;
+    const marker = /^(TG|UT|ST|MP):(.*)$/.exec(t);
+    if (marker) {
+      tagging = TAGGING[marker[1]!] ?? null;
+      t = marker[2]!;
+      if (!t) continue;
+    }
+    const port = /^([A-Za-z][A-Za-z0-9-]*\d(?:[\d/]*\d)?(?:\.\d+)?)\((U|D)\)$/.exec(t);
+    if (port) ports.push({ name: port[1]!, tagging, state: port[2] === 'U' ? 'UP' : 'DOWN' });
+  }
+
+  const statusIdx = lines.findIndex((l) => /^\s*VID\s+Status/i.test(l));
+  let status: ParsedVlanInfo['status'] = null;
+  let description: string | null = null;
+  if (statusIdx >= 0) {
+    const sRow = lines.slice(statusIdx + 1).map((l) => new RegExp('^[ \\t]*' + vlanId + '[ \\t]+(enable|disable)\\b[ \\t]*(.*)$', 'i').exec(l)).find(Boolean);
+    if (sRow) {
+      status = sRow[1]!.toUpperCase() as 'ENABLE' | 'DISABLE';
+      description = sRow[2]!.trim().split(/\s{2,}|\s+/).at(-1) ?? null;
+    }
+  }
+  return { complete: true, vlanId, exists: true, vlanType: first[1]!.toLowerCase(), status, description, ports };
 }
