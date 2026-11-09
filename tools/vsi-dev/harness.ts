@@ -87,6 +87,15 @@ app.post('/api/auth/login', async (req, reply) => {
   return reply.header('set-cookie', `netvision_session=${token}; Path=/; HttpOnly`).send({ ok: true });
 });
 
+// Dados SNMP ja persistidos (extraidos do banco em modo somente leitura) para conferir contra o equipamento.
+const persistedVsis = (): never[] => {
+  try {
+    return JSON.parse(readFileSync(join(ROOT, 'persisted.json'), 'utf8')) as never[];
+  } catch {
+    return [];
+  }
+};
+
 const approvals = new VsiDiagnosticApprovalStore(join(ROOT, 'approvals'));
 const hosts = {
   getHost: async (id: string) => (id === host.id ? host : null),
@@ -94,7 +103,7 @@ const hosts = {
 };
 const live = new SshVsiMcpLiveCollector(hosts as never, () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE), teeFactory);
 const tools = new VsiMcpTools({
-  hosts, mpls: { listVsis: async () => [] }, live,
+  hosts, mpls: { listVsis: async () => persistedVsis() }, live,
   consumeApproval: (approvalId, hostId, scope) => void approvals.consume(approvalId, hostId, scope),
   audit: (event) => log({ type: 'ssh-command', ...event }),
   deadlineMs: 90_000,

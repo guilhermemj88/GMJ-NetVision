@@ -308,7 +308,7 @@ export class VsiMcpTools {
       const ops2: VsiMcpOperation[] = names.map((n) => ({ kind: 'INTERFACE_CONFIG', interfaceName: n }) as VsiMcpOperation);
       if (p.wantMac) ops2.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
       const s2 = await collector.collect(host, ops2, {
-        signal, audit, homologation: p.homologation === true,
+        signal, audit, homologation: p.homologation === true, pace: true,
       });
       sessions = 2;
       captures.push(...s2.captures.filter((c) => c.operation.kind !== 'VERSION'));
@@ -333,7 +333,10 @@ export class VsiMcpTools {
     const macCap = captures.find((c) => c.operation.kind === 'VSI_MAC');
     const macs = macCap ? parseMacTable(macCap.stdout) : null;
 
+    const persistedAcs = this.persistedAcNames(await this.deps.mpls.listVsis(host.id), p.vsiName) ?? undefined;
     const facts: EndpointFacts = {
+      ...(persistedAcs ? { persistedAcs } : {}),
+      requested: { mac: p.wantMac },
       hostId: host.id,
       hostName: host.name,
       platform: session().platform,

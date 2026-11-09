@@ -42,6 +42,10 @@ export interface EndpointFacts {
   vsi: ParsedVsiVerbose | null;
   interfaces: Record<string, ParsedInterfaceConfig>;
   macs: ParsedMacTable | null;
+  /** ACs que o NetVision tem PERSISTIDOS (SNMP) para esta VSI, para conferir contra o equipamento. */
+  persistedAcs?: string[];
+  /** O que o chamador pediu. MAC ausente so e lacuna se foi solicitado (padrao: solicitado). */
+  requested?: { mac?: boolean };
   /** ids de evidencia por origem, para referenciar nos findings. */
   evidenceIds: { vsi?: string; macs?: string; interfaces: Record<string, string> };
 }
@@ -86,11 +90,19 @@ export function acVlanTransform(cfg: ParsedInterfaceConfig): AcVlanTransform {
 
 /* ------------------------------ por ponta ---------------------------- */
 
+export interface EvidenceCoverage {
+  vsi: boolean;
+  acConfigs: { collected: number; total: number };
+  mac: 'COLLECTED' | 'MISSING' | 'NOT_REQUESTED';
+}
+
 export interface EndpointDiagnosis {
   hostId: string;
   hostName: string;
   vsiName: string;
   status: DiagnosticStatus;
+  /** Cobertura das evidencias: base para dizer o que NAO foi verificado. */
+  coverage: EvidenceCoverage;
   findings: Finding[];
   vlanPaths: AcVlanTransform[];
 }
@@ -106,7 +118,10 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
       explanation: 'Sem a saida completa de `display vsi name <vsi> verbose` nenhuma conclusao sobre VSI, AC ou PW e possivel.',
       caveat: null, evidence: f.evidenceIds.vsi ? [f.evidenceIds.vsi] : [],
     });
-    return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status: 'INCONCLUSIVE', findings, vlanPaths: [] };
+    return {
+      hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status: 'INCONCLUSIVE', findings, vlanPaths: [],
+      coverage: { vsi: false, acConfigs: { collected: 0, total: 0 }, mac: f.requested?.mac === false ? 'NOT_REQUESTED' : 'MISSING' },
+    };
   }
 
   const vsi = f.vsi;
@@ -126,6 +141,16 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
     add({ code: 'NO_AC', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
       title: 'VSI sem AC', explanation: 'Nenhuma interface de acesso (AC) listada na VSI neste equipamento.',
       caveat: 'Em VSI puramente de transito (hub) a ausencia de AC pode ser intencional.', evidence: vsiEv });
+
+  // Conferencia persistido x equipamento: AC no banco que a VSI viva nao lista.
+  const liveAcs = new Set(vsi.acs.map((a) => a.interfaceName));
+  for (const name of f.persistedAcs ?? [])
+    if (!liveAcs.has(name))
+      add({ code: 'PERSISTED_AC_NOT_IN_LIVE_VSI', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+        title: `AC ${name} consta no NetVision mas nao esta na VSI do equipamento`,
+        explanation: `O equipamento lista como AC de ${f.vsiName} apenas: ${[...liveAcs].join(', ') || '(nenhum)'}. O registro persistido de ${name} diverge.`,
+        caveat: 'Hipotese mais simples: registro persistido antigo (a coleta SNMP nao remove ACs que sairam da VSI). Nao indica falha do circuito.',
+        evidence: vsiEv });
 
   if (vsi.pws.length > 0 && vsi.pws.every((p) => p.state === 'DOWN'))
     add({ code: 'ALL_PW_DOWN', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
@@ -187,22 +212,38 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
   }
 
   /* ---- MAC ---- */
+  const macRequested = f.requested?.mac !== false;
   if (f.macs?.complete) {
     const acMacs = f.macs.entries.filter((e) => e.side === 'AC').length;
     const pwMacs = f.macs.entries.filter((e) => e.side === 'PW').length;
+    // Ausencia de MAC e INFORMATIVA: nao e prova de falha de trafego (aging, janela sem trafego, MAC so de um lado).
     if (vsi.state === 'UP' && acMacs === 0)
-      add({ code: 'NO_MAC_FROM_AC', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
-        title: 'Nenhum MAC aprendido via AC',
-        explanation: `VSI up, mas nenhum MAC foi aprendido pelo lado AC (${pwMacs} via PW). O trafego do cliente pode nao estar chegando a VSI.`,
-        caveat: 'Em janela sem trafego ou apos aging os MACs podem ter expirado.', evidence: f.evidenceIds.macs ? [f.evidenceIds.macs] : [] });
+      add({ code: 'NO_MAC_FROM_AC', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+        title: 'Nenhum MAC aprendido via AC no momento da consulta',
+        explanation: `${acMacs} MAC(s) via AC e ${pwMacs} via PW. Isso sozinho nao prova falha: pode ser aging ou ausencia de trafego.`,
+        caveat: 'So e relevante se houver trafego esperado e outros sinais de falha.', evidence: f.evidenceIds.macs ? [f.evidenceIds.macs] : [] });
+  } else if (macRequested && vsi.state === 'UP') {
+    add({ code: 'MAC_EVIDENCE_MISSING', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
+      title: 'Tabela MAC da VSI nao coletada',
+      explanation: 'Sem a tabela MAC nao ha como avaliar aprendizado nem a presenca de trafego.', caveat: null, evidence: [] });
   }
 
+  const coverage: EvidenceCoverage = {
+    vsi: true,
+    acConfigs: { collected: vsi.acs.filter((a) => f.interfaces[a.interfaceName]?.complete).length, total: vsi.acs.length },
+    mac: f.macs?.complete ? 'COLLECTED' : macRequested ? 'MISSING' : 'NOT_REQUESTED',
+  };
+
+  // OK so com TODAS as evidencias solicitadas coletadas: "VSI up" sozinho nunca e "saudavel".
+  const hasGap = findings.some((x) => x.certainty === 'INCONCLUSIVE');
   const status: DiagnosticStatus = findings.some((x) => x.severity === 'CRITICAL')
     ? 'FAILED'
     : findings.some((x) => x.severity === 'WARNING')
       ? 'WARNING'
-      : 'OK';
-  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, findings, vlanPaths };
+      : hasGap
+        ? 'INCONCLUSIVE'
+        : 'OK';
+  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, coverage, findings, vlanPaths };
 }
 
 /* ----------------------------- comparacao ----------------------------- */

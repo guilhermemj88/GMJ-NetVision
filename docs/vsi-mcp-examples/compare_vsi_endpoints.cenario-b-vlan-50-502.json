@@ -29,12 +29,12 @@
         "findings": [
           {
             "code": "NO_MAC_FROM_AC",
-            "severity": "WARNING",
+            "severity": "INFO",
             "certainty": "CONFIRMED",
-            "impactCertainty": "PROBABLE",
-            "title": "Nenhum MAC aprendido via AC",
-            "explanation": "VSI up, mas nenhum MAC foi aprendido pelo lado AC (0 via PW). O trafego do cliente pode nao estar chegando a VSI.",
-            "caveat": "Em janela sem trafego ou apos aging os MACs podem ter expirado.",
+            "impactCertainty": "HYPOTHESIS",
+            "title": "Nenhum MAC aprendido via AC no momento da consulta",
+            "explanation": "0 MAC(s) via AC e 0 via PW. Isso sozinho nao prova falha: pode ser aging ou ausencia de trafego.",
+            "caveat": "So e relevante se houver trafego esperado e outros sinais de falha.",
             "evidence": [
               "h-b:live:2bf67a1348a8:2"
             ],

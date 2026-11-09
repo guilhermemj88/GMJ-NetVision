@@ -1,0 +1,28 @@
+{
+  "device": "BHE-VTA-S6750-MPLS-01",
+  "model": "S6750-H36C (YunShan OS)",
+  "version": "1.24.0.1 (S6700 V600R024C00SPC500)",
+  "patch": "V600R024SPH221",
+  "vsi": "3066-BGP-FLASHTELECOM",
+  "capturedAt": "2026-11-09T14:46Z",
+  "path": "MCP(dev) -> API(dev) -> SSH, aprovacao one-shot vsi-name:3066-BGP-FLASHTELECOM",
+  "note": "Sessao 1 de 2: sessao 2 (config de interface + MAC) foi barrada pelo intervalo minimo entre sessoes (bug corrigido).",
+  "sanitization": "sem segredos; IP de peer privado de loopback MPLS mantido, como nos demais fixtures bhe-vta",
+  "files": {
+    "preparation.sanitized.txt": {
+      "command": "screen-length 0 temporary",
+      "sha256": "d7924d1dd2e3e153e4bb020daa1c8bbf4064c95e5bf6692ec62ae2c3d0352106",
+      "bytes": 133
+    },
+    "version.sanitized.txt": {
+      "command": "display version",
+      "sha256": "b3391ad5d1e278720e09eae23f62d7c76527813cde3224554631f5e3451f36f3",
+      "bytes": 708
+    },
+    "vsi-verbose.sanitized.txt": {
+      "command": "display vsi name 3066-BGP-FLASHTELECOM verbose",
+      "sha256": "650ec50a2b7e33f9c1d69cb2def84c7d014a24b6869462748fbe93953b00778e",
+      "bytes": 2272
+    }
+  }
+}

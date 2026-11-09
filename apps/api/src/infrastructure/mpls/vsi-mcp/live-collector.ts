@@ -73,6 +73,8 @@ export interface VsiMcpLiveCollector {
       signal: AbortSignal;
       homologation?: boolean;
       audit: (command: string) => void;
+      /** Segunda sessao da MESMA chamada: aguarda o intervalo minimo em vez de falhar com BUSY. */
+      pace?: boolean;
     },
   ): Promise<LiveSessionResult>;
 }
@@ -83,6 +85,23 @@ class SessionGate {
   private readonly hosts = new Set<string>();
   private readonly lastEnd = new Map<string, number>();
   constructor(private readonly cooldownMs: number = VSI_MCP_LIMITS.perHostCooldownMs) {}
+  /** Espera o intervalo minimo restante (cancelavel); nao fura a exclusao por host nem o limite global. */
+  async waitCooldown(hostId: string, signal: AbortSignal): Promise<void> {
+    const remaining = this.cooldownMs - (Date.now() - (this.lastEnd.get(hostId) ?? 0));
+    if (remaining <= 0) return;
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new VsiMcpLiveError('ABORTED', 'Operacao abortada'));
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, remaining + 50);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   acquire(hostId: string): () => void {
     const since = Date.now() - (this.lastEnd.get(hostId) ?? 0);
     if (since < this.cooldownMs)
@@ -126,7 +145,7 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
   async collect(
     host: HostRecord,
     operations: readonly VsiMcpOperation[],
-    options: { signal: AbortSignal; homologation?: boolean; audit: (command: string) => void },
+    options: { signal: AbortSignal; homologation?: boolean; audit: (command: string) => void; pace?: boolean },
   ): Promise<LiveSessionResult> {
     if (operations.length + 1 > VSI_MCP_LIMITS.maxOperationsPerSession)
       throw new VsiMcpLiveError('TOO_MANY_OPERATIONS', 'Operacoes demais para uma sessao');
@@ -163,6 +182,7 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     const credentials = await this.hosts.getDecryptedSshCredentials(fresh.id);
     if (!credentials?.password) throw new VsiMcpLiveError('SSH_CREDENTIAL_UNAVAILABLE', 'Credencial SSH indisponivel');
 
+    if (options.pace) await this.gate.waitCooldown(fresh.id, options.signal);
     const release = this.gate.acquire(fresh.id);
     const controller = new AbortController();
     const abort = () => controller.abort(options.signal.reason ?? 'OPERATOR_CANCELLED');

@@ -20,6 +20,14 @@
         "hostName": "PE-A",
         "vsiName": "L2-PPPOE-3901",
         "status": "FAILED",
+        "coverage": {
+          "vsi": true,
+          "acConfigs": {
+            "collected": 2,
+            "total": 2
+          },
+          "mac": "COLLECTED"
+        },
         "findings": [
           {
             "code": "DUPLICATE_BINDING_PARENT_AND_SUBINTERFACE",
