@@ -5,8 +5,10 @@ import { VSI_TOOL_DEFINITIONS, registerVsiMcpTools } from "./vsi-tools.js";
 const UUID = "11111111-1111-4111-8111-111111111111";
 
 function harness() {
-  const registered = new Map<string, { config: any; handler: (a: unknown) => Promise<any> }>();
-  const server = { registerTool: (name: string, config: any, handler: any) => void registered.set(name, { config, handler }) };
+  type Config = { annotations: Record<string, boolean>; description: string };
+  type Handler = (a: unknown) => Promise<{ content: Array<{ type: string; text: string }> }>;
+  const registered = new Map<string, { config: Config; handler: Handler }>();
+  const server = { registerTool: (name: string, config: Config, handler: Handler) => void registered.set(name, { config, handler }) };
   const calls: Array<{ tool: string; args: unknown }> = [];
   const names = registerVsiMcpTools(server, async (tool, args) => (calls.push({ tool, args }), JSON.stringify({ ok: true })));
   return { registered, calls, names };

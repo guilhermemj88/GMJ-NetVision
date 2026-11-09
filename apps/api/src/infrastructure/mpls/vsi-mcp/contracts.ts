@@ -95,6 +95,7 @@ export const VSI_MCP_TOOLS = {
   compare_vsi_endpoints: compareVsiEndpointsInput,
 } as const;
 export type VsiMcpToolName = keyof typeof VSI_MCP_TOOLS;
+export type ToolInput<T extends VsiMcpToolName> = z.infer<(typeof VSI_MCP_TOOLS)[T]>;
 
 /** Ferramentas que abrem SSH (exigem papel ADMIN/OPERATOR + aprovacao one-shot). */
 export const LIVE_ONLY_TOOLS: ReadonlySet<VsiMcpToolName> = new Set([

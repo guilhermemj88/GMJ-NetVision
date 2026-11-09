@@ -1,53 +1,22 @@
-import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { HostRecord, MplsVsi } from '@gmj/shared';
-import { VsiMcpTools, VsiMcpToolError, type VsiMcpDeps } from './tools';
+import { VsiMcpTools, type VsiMcpDeps } from './tools';
 import { VSI_MCP_TOOLS, approvalScope } from './contracts';
-import { safeVsiMcpCommand, type VsiMcpOperation } from './command-policy';
-import { resolveCapability, classifyHuaweiVersion, type HuaweiFamily } from './platform';
-import { SshVsiMcpLiveCollector, VsiMcpLiveError, type LiveSessionResult, type VsiMcpLiveCollector } from './live-collector';
+import type { VsiMcpOperation } from './command-policy';
+import { SshVsiMcpLiveCollector, VsiMcpLiveError, type VsiMcpLiveCollector } from './live-collector';
 import { matchVsiMcpProfile, vsiMcpProfileSchema, type VsiMcpAccessProfile } from './access-profile';
 import * as S from './__fixtures__/synthetic';
+import { fakeCollector, host } from './__fixtures__/harness';
+
+type Hosts = ConstructorParameters<typeof SshVsiMcpLiveCollector>[0];
+/** Normaliza para JSON simples (acesso livre a campos em asserts). */
+const j = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 const APPROVAL_A = '11111111-1111-4111-8111-111111111111';
 const APPROVAL_B = '22222222-2222-4222-8222-222222222222';
 const ADMIN = { id: 'u1', username: 'admin', role: 'ADMIN' } as const;
 const OPERATOR = { id: 'u2', username: 'op', role: 'OPERATOR' } as const;
 const VIEWER = { id: 'u3', username: 'view', role: 'VIEWER' } as const;
-
-const host = (id: string, name: string): HostRecord =>
-  ({
-    id, name, vendor: 'Huawei', sshEnabled: true,
-    ssh: { host: id === 'h-a' ? '10.100.1.1' : '10.100.1.2', port: 2222, username: 'svc', contextCommand: null, credentialConfigured: true },
-  }) as unknown as HostRecord;
-
-/** Coletor falso que aplica a MESMA politica/matriz que o real. */
-function fakeCollector(outputs: Record<string, Record<string, string>>, family: HuaweiFamily = 'NE8000_V800') {
-  const sessions: Array<{ hostId: string; commands: string[] }> = [];
-  const collector: VsiMcpLiveCollector = {
-    async collect(h, operations, opts) {
-      const planned: VsiMcpOperation[] = [{ kind: 'VERSION' }, ...operations];
-      const captures: LiveSessionResult['captures'] = [];
-      const skipped: LiveSessionResult['skipped'] = [];
-      const sent: string[] = [];
-      for (const operation of planned) {
-        const d = resolveCapability(family, operation.kind, opts.homologation === true);
-        if (!d.allowed) {
-          skipped.push({ operation, reason: d.reason === 'NOT_SUPPORTED' ? 'NOT_SUPPORTED' : 'CANDIDATE_NOT_HOMOLOGATED', note: d.note });
-          continue;
-        }
-        const command = safeVsiMcpCommand(operation);
-        opts.audit(command);
-        sent.push(command);
-        const stdout = outputs[h.id]?.[command] ?? `<${h.name}>${command}\nError: Unrecognized command\n<${h.name}>`;
-        captures.push({ operation, command, stdout, completedAt: '2026-11-09T12:00:00.000Z', durationMs: 5, sha256: createHash('sha256').update(stdout).digest('hex'), complete: stdout.trimEnd().endsWith('>') });
-      }
-      sessions.push({ hostId: h.id, commands: sent });
-      return { platform: classifyHuaweiVersion(S.NE_VERSION), prompt: `<${h.name}>`, captures, skipped };
-    },
-  };
-  return { collector, sessions };
-}
 
 function build(over: Partial<VsiMcpDeps> = {}, vsis: MplsVsi[] = []) {
   const audit = vi.fn();
@@ -127,7 +96,7 @@ describe('ferramentas persistidas (sem SSH)', () => {
     const r = await tools.call('list_vsi', { hostId: 'h-a' }, VIEWER);
     expect(r.status).toBe('OK');
     expect(r.evidence[0]).toMatchObject({ source: 'PERSISTED_SNMP', hostId: 'h-a' });
-    expect((r.data as any).vsis[0]).toMatchObject({ name: 'L2-X', acCount: 1, pwCount: 1, pwUp: 1 });
+    expect(j(r.data).vsis[0]).toMatchObject({ name: 'L2-X', acCount: 1, pwCount: 1, pwUp: 1 });
   });
   it('host sem VSI persistida => INCONCLUSIVE com orientacao', async () => {
     const { tools } = build();
@@ -142,8 +111,8 @@ describe('ferramentas persistidas (sem SSH)', () => {
   });
   it('pseudowires e ACs persistidos', async () => {
     const { tools } = build({}, [persistedVsi()]);
-    expect(((await tools.call('get_vsi_pseudowires', { hostId: 'h-a', vsiName: 'L2-X' }, VIEWER)).data as any).pws[0]).toMatchObject({ peerAddress: '10.0.0.2', inboundLabel: 1000 });
-    expect(((await tools.call('get_vsi_ac_bindings', { hostId: 'h-a', vsiName: 'L2-X' }, VIEWER)).data as any).acs[0].interface).toBe('GigabitEthernet1/0/1.3901');
+    expect(j((await tools.call('get_vsi_pseudowires', { hostId: 'h-a', vsiName: 'L2-X' }, VIEWER)).data).pws[0]).toMatchObject({ peerAddress: '10.0.0.2', inboundLabel: 1000 });
+    expect(j((await tools.call('get_vsi_ac_bindings', { hostId: 'h-a', vsiName: 'L2-X' }, VIEWER)).data).acs[0].interface).toBe('GigabitEthernet1/0/1.3901');
   });
   it('VSI desconhecida => INCONCLUSIVE', async () => {
     const { tools } = build({}, [persistedVsi()]);
@@ -169,15 +138,19 @@ describe('CENARIO A ponta a ponta (coletor falso, mesma politica)', () => {
     expect(consumeApproval).toHaveBeenCalledTimes(1);
     expect(consumeApproval).toHaveBeenCalledWith(APPROVAL_A, 'h-a', approvalScope('L2-PPPOE-3901'));
     expect(sessions).toHaveLength(2);
-    expect((r.data as any).sessionsOpened).toBe(2);
-    const diag = (r.data as any).diagnosis;
+    expect(j(r.data).sessionsOpened).toBe(2);
+    const diag = j(r.data).diagnosis;
     expect(diag.status).toBe('FAILED');
-    const dup = diag.findings.find((f: any) => f.code === 'DUPLICATE_BINDING_PARENT_AND_SUBINTERFACE');
+    const dup = diag.findings.find((f: { code: string }) => f.code === 'DUPLICATE_BINDING_PARENT_AND_SUBINTERFACE');
     expect(dup).toMatchObject({ certainty: 'CONFIRMED', impactCertainty: 'PROBABLE' });
     // Toda auditoria foi de comandos display.
-    for (const [event] of audit.mock.calls) expect((event as any).command).toMatch(/^display /);
+    for (const [event] of audit.mock.calls) expect((event as { command: string }).command).toMatch(/^display /);
     // Cada evidencia traz origem, timestamp e hash.
-    for (const e of r.evidence) expect(e).toMatchObject({ source: 'LIVE_SSH', hostId: 'h-a' }), expect(e.sha256).toMatch(/^[0-9a-f]{64}$/), expect(e.collectedAt).toBeTruthy();
+    for (const e of r.evidence) {
+      expect(e).toMatchObject({ source: 'LIVE_SSH', hostId: 'h-a' });
+      expect(e.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(e.collectedAt).toBeTruthy();
+    }
   });
 
   it('sem homologacao: NE8000 nao executa MAC/config (candidatos) => reportado em skipped, nunca enviado', async () => {
@@ -199,7 +172,7 @@ describe('CENARIO A ponta a ponta (coletor falso, mesma politica)', () => {
     }, ADMIN);
     expect(sessions).toHaveLength(1);
     expect(r.status).toBe('OK');
-    expect((r.data as any).vlanPaths[0]).toMatchObject({ mode: 'QINQ_TERMINATION' });
+    expect(j(r.data).vlanPaths[0]).toMatchObject({ mode: 'QINQ_TERMINATION' });
   });
 
   it('saida de VSI paginada => INCONCLUSIVE, nunca veredito', async () => {
@@ -223,8 +196,8 @@ describe('CENARIO B: compare_vsi_endpoints', () => {
     const r = await tools.call('compare_vsi_endpoints', { a: endpoint('h-a', APPROVAL_A, '10.0.0.9'), b: endpoint('h-b', APPROVAL_B, '10.0.0.1'), homologation: true }, ADMIN);
     expect(consumeApproval).toHaveBeenCalledTimes(2);
     expect(new Set(sessions.map((s) => s.hostId))).toEqual(new Set(['h-a', 'h-b']));
-    const cmp = (r.data as any).comparison;
-    const f = cmp.findings.find((x: any) => x.code === 'VLAN_TRANSFORM_ASYMMETRIC');
+    const cmp = j(r.data).comparison;
+    const f = cmp.findings.find((x: { code: string }) => x.code === 'VLAN_TRANSFORM_ASYMMETRIC');
     expect(f.impactCertainty).toBe('HYPOTHESIS');
     expect(cmp.trafficObservation.lastObservedStage).toBe('A_PW');
     expect(JSON.stringify(r)).not.toMatch(/causa raiz confirmada|root cause confirmed/i);
@@ -254,7 +227,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
   function make(outputs: Record<string, string>, p = profile()) {
     const executed: string[][] = [];
     const hosts = { getHost: async () => host('h-a', 'PE-A'), getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'S3cr3t!' }) };
-    const collector = new SshVsiMcpLiveCollector(hosts as any, async () => [p], (opts) => ({
+    const collector = new SshVsiMcpLiveCollector(hosts as unknown as Hosts, async () => [p], (opts) => ({
       async execute(_h: string, commands: string[]) {
         const d = opts.diagnostic!;
         executed.push([...commands]);
@@ -316,7 +289,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
     const p = profile({ context: 'switch virtual-system IMPLANTAR-IXBR' });
     const h = { ...host('h-a', 'PE-A'), ssh: { ...host('h-a', 'PE-A').ssh!, contextCommand: 'switch virtual-system IMPLANTAR-IXBR' } } as HostRecord;
     const executed: string[][] = [];
-    const collector = new SshVsiMcpLiveCollector({ getHost: async () => h, getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as any, async () => [p], (opts) => ({
+    const collector = new SshVsiMcpLiveCollector({ getHost: async () => h, getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as unknown as Hosts, async () => [p], (opts) => ({
       async execute(_x: string, commands: string[]) {
         executed.push([...commands]);
         const d = opts.diagnostic!;
@@ -335,7 +308,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const p = profile();
-    const collector = new SshVsiMcpLiveCollector({ getHost: async () => host('h-a', 'PE-A'), getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as any, async () => [p], (opts) => ({
+    const collector = new SshVsiMcpLiveCollector({ getHost: async () => host('h-a', 'PE-A'), getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as unknown as Hosts, async () => [p], (opts) => ({
       async execute(_x: string, commands: string[]) {
         const d = opts.diagnostic!;
         for (const c of [d.sessionPreparation!, ...commands]) { d.onCommand(c); if (c === 'display version') await gate; d.onCommandComplete?.({ command: c, stdout: c === 'display version' ? S.NE_VERSION : `<PE-A>${c}\n<PE-A>`, completedAt: '2026-11-09T12:00:00.000Z' }); }
@@ -353,19 +326,15 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
 describe('invariante de seguranca', () => {
   it('nenhuma ferramenta aceita campo que vire comando', () => {
     const forbidden = /^(command|commands|cmd|raw|script|shell|args|expression)$/i;
-    const walk = (shape: any, path: string): string[] => {
-      const out: string[] = [];
-      for (const [k, v] of Object.entries(shape ?? {})) {
-        if (forbidden.test(k)) out.push(path + k);
-        const inner: any = (v as any)?._def?.innerType ?? (v as any)?._def?.defaultValue ? (v as any)._def.innerType : v;
-        const sh = (inner as any)?.shape ?? (inner as any)?._def?.shape;
-        if (sh) out.push(...walk(sh, path + k + '.'));
-      }
-      return out;
-    };
     for (const [name, schema] of Object.entries(VSI_MCP_TOOLS)) {
-      const shape = (schema as any).shape ?? (schema as any)._def?.innerType?.shape ?? (schema as any)._zod?.def?.shape;
-      expect(walk(shape, name + '.'), name).toEqual([]);
+      const keys = Object.keys((schema as unknown as { shape: Record<string, unknown> }).shape);
+      expect(keys.filter((k) => forbidden.test(k)), name).toEqual([]);
     }
+  });
+  it('compare tambem rejeita "command" dentro de cada ponta', () => {
+    const ok = { hostId: 'h-a', vsiName: 'X', approvalId: APPROVAL_A };
+    const b = { hostId: 'h-b', vsiName: 'X', approvalId: APPROVAL_B };
+    expect(VSI_MCP_TOOLS.compare_vsi_endpoints.safeParse({ a: ok, b }).success).toBe(true);
+    expect(VSI_MCP_TOOLS.compare_vsi_endpoints.safeParse({ a: { ...ok, command: 'reboot' }, b }).success).toBe(false);
   });
 });

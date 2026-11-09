@@ -5,6 +5,7 @@ import {
   VSI_MCP_TOOLS,
   approvalScope,
   type ToolEnvelope,
+  type ToolInput,
   type ToolError,
   type ToolEvidence,
   type ToolStatus,
@@ -29,6 +30,11 @@ import { parseInterfaceConfig, parseMacTable, parseVsiVerbose } from './parsers'
 import { VsiMcpPolicyError } from './command-policy';
 
 type Operator = Pick<AuthUser, 'id' | 'username' | 'role'>;
+
+/** Entrada comum das ferramentas que leem uma VSI ao vivo (campos opcionais por ferramenta). */
+type LiveViewInput = ToolInput<'get_vsi_details'> &
+  Partial<Pick<ToolInput<'diagnose_vsi'>, 'includeMac' | 'interfaces' | 'homologation'>> &
+  Partial<Pick<ToolInput<'get_vsi_mac_table'>, 'maxEntries'>>;
 
 export interface VsiMcpDeps {
   hosts: Pick<HostRepository, 'getHost'>;
@@ -67,35 +73,39 @@ export class VsiMcpTools {
     const parsed = VSI_MCP_TOOLS[tool].safeParse(rawInput ?? {});
     if (!parsed.success)
       throw new VsiMcpToolError(400, 'INVALID_INPUT', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ').slice(0, 300));
-    const input = parsed.data as Record<string, any>;
+    const data = parsed.data as { source?: string; homologation?: boolean };
 
-    const live = this.requiresLive(tool, input);
+    const live = this.requiresLive(tool, data);
     if (live && !['ADMIN', 'OPERATOR'].includes(operator.role))
       throw new VsiMcpToolError(403, 'FORBIDDEN', 'Execucao ao vivo exige ADMIN ou OPERATOR');
-    if (input.homologation === true && operator.role !== 'ADMIN')
+    if (data.homologation === true && operator.role !== 'ADMIN')
       throw new VsiMcpToolError(403, 'FORBIDDEN', 'Modo de homologacao exige ADMIN');
     if (live && !this.deps.live) throw new VsiMcpToolError(503, 'LIVE_DISABLED', 'Diagnostico ao vivo desabilitado nesta instalacao');
 
     const signal = AbortSignal.timeout(this.deps.deadlineMs ?? 90_000);
     switch (tool) {
-      case 'list_vsi':
+      case 'list_vsi': {
+        const input = parsed.data as ToolInput<'list_vsi'>;
         return input.source === 'LIVE' ? this.unsupportedLiveList(input) : this.listPersisted(input);
+      }
       case 'get_vsi_details':
       case 'get_vsi_ac_bindings':
-      case 'get_vsi_pseudowires':
+      case 'get_vsi_pseudowires': {
+        const input = parsed.data as ToolInput<'get_vsi_details'>;
         return input.source === 'LIVE'
           ? this.liveVsiView(tool, input, operator, signal)
           : this.persistedVsiView(tool, input);
+      }
       case 'get_vsi_mac_table':
       case 'get_vsi_vlan_encapsulation':
       case 'diagnose_vsi':
-        return this.liveVsiView(tool, input, operator, signal);
+        return this.liveVsiView(tool, parsed.data as LiveViewInput, operator, signal);
       case 'compare_vsi_endpoints':
-        return this.compare(input, operator, signal);
+        return this.compare(parsed.data as ToolInput<'compare_vsi_endpoints'>, operator, signal);
     }
   }
 
-  private requiresLive(tool: VsiMcpToolName, input: Record<string, any>): boolean {
+  private requiresLive(tool: VsiMcpToolName, input: { source?: string }): boolean {
     if (['get_vsi_mac_table', 'get_vsi_vlan_encapsulation', 'diagnose_vsi', 'compare_vsi_endpoints'].includes(tool)) return true;
     return input.source === 'LIVE';
   }
@@ -139,7 +149,7 @@ export class VsiMcpTools {
     };
   }
 
-  private async listPersisted(input: Record<string, any>): Promise<ToolEnvelope> {
+  private async listPersisted(input: ToolInput<'list_vsi'>): Promise<ToolEnvelope> {
     const host = await this.hostOrThrow(input.hostId);
     const all = await this.deps.mpls.listVsis(host.id);
     const q = (input.q as string | undefined)?.toLowerCase();
@@ -165,7 +175,7 @@ export class VsiMcpTools {
     });
   }
 
-  private unsupportedLiveList(input: Record<string, any>): ToolEnvelope {
+  private unsupportedLiveList(input: ToolInput<'list_vsi'>): ToolEnvelope {
     return this.envelope('list_vsi', {
       status: 'NOT_SUPPORTED',
       hostId: input.hostId,
@@ -173,7 +183,7 @@ export class VsiMcpTools {
     });
   }
 
-  private async persistedVsiView(tool: VsiMcpToolName, input: Record<string, any>): Promise<ToolEnvelope> {
+  private async persistedVsiView(tool: VsiMcpToolName, input: ToolInput<'get_vsi_details'>): Promise<ToolEnvelope> {
     const host = await this.hostOrThrow(input.hostId);
     const vsi = (await this.deps.mpls.listVsis(host.id)).find((v) => v.name === input.vsiName);
     if (!vsi)
@@ -238,7 +248,7 @@ export class VsiMcpTools {
   private async collectEndpoint(
     tool: VsiMcpToolName,
     host: HostRecord,
-    p: { vsiName: string; approvalId: string; wantMac: boolean; wantConfigs: boolean; interfaces?: string[]; homologation?: boolean },
+    p: { vsiName: string; approvalId: string | undefined; wantMac: boolean; wantConfigs: boolean; interfaces?: string[]; homologation?: boolean },
     operator: Operator,
     signal: AbortSignal,
   ): Promise<{ facts: EndpointFacts; evidence: ToolEvidence[]; skipped: SkippedOperation[]; sessions: number; warnings: string[] }> {
@@ -333,7 +343,7 @@ export class VsiMcpTools {
     return this.envelope(tool, { status, hostId, vsiName, errors: [errors] });
   }
 
-  private async liveVsiView(tool: VsiMcpToolName, input: Record<string, any>, operator: Operator, signal: AbortSignal): Promise<ToolEnvelope> {
+  private async liveVsiView(tool: VsiMcpToolName, input: LiveViewInput, operator: Operator, signal: AbortSignal): Promise<ToolEnvelope> {
     const host = await this.hostOrThrow(input.hostId);
     const wantConfigs = ['get_vsi_ac_bindings', 'get_vsi_vlan_encapsulation', 'diagnose_vsi'].includes(tool);
     const wantMac = tool === 'get_vsi_mac_table' || (tool === 'diagnose_vsi' && input.includeMac !== false);
@@ -358,7 +368,7 @@ export class VsiMcpTools {
       const ac = m.entries.filter((e) => e.side === 'AC').length;
       return this.envelope(tool, { ...base, status: 'OK', data: {
         total: m.entries.length, declaredTotal: m.declaredTotal, viaAc: ac, viaPw: m.entries.filter((e) => e.side === 'PW').length,
-        truncated: m.entries.length > input.maxEntries, entries: m.entries.slice(0, input.maxEntries),
+        truncated: m.entries.length > (input.maxEntries ?? 200), entries: m.entries.slice(0, input.maxEntries ?? 200),
       } });
     }
 
@@ -393,9 +403,9 @@ export class VsiMcpTools {
     return this.envelope(tool, { ...base, status: incomplete ? 'INCONCLUSIVE' : diagnosis.status === 'FAILED' || diagnosis.status === 'WARNING' ? 'OK' : diagnosis.status, data: { diagnosis, platform: facts.platform, sessionsOpened: r.sessions } });
   }
 
-  private async compare(input: Record<string, any>, operator: Operator, signal: AbortSignal): Promise<ToolEnvelope> {
+  private async compare(input: ToolInput<'compare_vsi_endpoints'>, operator: Operator, signal: AbortSignal): Promise<ToolEnvelope> {
     const [ha, hb] = await Promise.all([this.hostOrThrow(input.a.hostId), this.hostOrThrow(input.b.hostId)]);
-    const run = (host: HostRecord, p: Record<string, any>) =>
+    const run = (host: HostRecord, p: ToolInput<'compare_vsi_endpoints'>['a']) =>
       this.collectEndpoint('compare_vsi_endpoints', host, {
         vsiName: p.vsiName, approvalId: p.approvalId, wantMac: input.includeMac !== false, wantConfigs: true,
         ...(p.interfaces ? { interfaces: p.interfaces } : {}), homologation: input.homologation === true,
