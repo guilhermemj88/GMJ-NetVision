@@ -10,7 +10,7 @@ import {
   type VsiMcpOperation,
 } from './command-policy';
 import { classifyHuaweiVersion, resolveCapability } from './platform';
-import { parseInterfaceConfig, parseMacTable, parseVsiVerbose } from './parsers';
+import { parseInterfaceConfig, parseMacTable, parseVsiList, parseVsiVerbose } from './parsers';
 import { compareEndpoints, diagnoseEndpoint, type EndpointFacts } from './correlator';
 import * as S from './__fixtures__/synthetic';
 
@@ -336,5 +336,43 @@ describe('CENARIO B: VLAN 50 -> 502 entre NE8000 e NE40E', () => {
     const none = facts('NE40-B', 'SVC-50-502', '', []);
     expect(compareEndpoints(A(), none).status).toBe('INCONCLUSIVE');
     expect(diagnoseEndpoint(none).status).toBe('INCONCLUSIVE');
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * CAPTURAS REAIS: BHE-VTA-F1A-BGP-01, NetEngine 8000 F1A-8H20Q, VRP 8.220 V800R022C00SPC600,
+ * coletadas em 2026-11-09 pelo fluxo MCP -> API -> SSH (aprovacao one-shot vsi-host:discovery).
+ * ------------------------------------------------------------------------- */
+describe('NE8000 F1A-8H20Q (captura real, 2026-11-09)', () => {
+  const dir = join(__dirname, '..', '__fixtures__', 'ne8000-f1a-bhe-vta-20261109');
+  const version = readFileSync(join(dir, 'version.sanitized.txt'), 'utf8');
+  const vsi = readFileSync(join(dir, 'vsi.sanitized.txt'), 'utf8');
+
+  it('identifica a plataforma a partir do display version real', () => {
+    expect(classifyHuaweiVersion(version)).toMatchObject({
+      family: 'NE8000_V800',
+      model: 'NE8000 F1A-8H20Q',
+      release: 'V800R022C00SPC600',
+    });
+  });
+
+  it('display vsi real (corpo vazio) => lista completa e vazia', () => {
+    expect(parseVsiList(vsi)).toEqual({ complete: true, vsis: [] });
+  });
+
+  it('nao adivinha: corpo nao vazio, erro de comando, paginacao ou sem prompt => incompleto', () => {
+    const p = '<BHE-VTA-F1A-BGP-01>';
+    expect(parseVsiList(`display vsi\r\nVSI-A up\r\n${p}`).complete).toBe(false);
+    expect(parseVsiList(`display vsi\r\n ^\r\nError: Unrecognized command found at '^' position.\r\n${p}`).complete).toBe(false);
+    expect(parseVsiList(`display vsi\r\n---- More ----\r\n${p}`).complete).toBe(false);
+    expect(parseVsiList('display vsi\r\n').complete).toBe(false);
+    expect(parseVsiList('').complete).toBe(false);
+  });
+
+  it('matriz: VERSION e VSI_LIST executam sem modo de homologacao; os demais continuam candidatos', () => {
+    expect(resolveCapability('NE8000_V800', 'VERSION').allowed).toBe(true);
+    expect(resolveCapability('NE8000_V800', 'VSI_LIST').allowed).toBe(true);
+    for (const op of ['VSI_VERBOSE', 'VSI_MAC', 'INTERFACE_CONFIG', 'INTERFACE_STATE'] as const)
+      expect(resolveCapability('NE8000_V800', op).allowed, op).toBe(false);
   });
 });

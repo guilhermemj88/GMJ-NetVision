@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { HostRecord, MplsVsi } from '@gmj/shared';
 import { VsiMcpTools, type VsiMcpDeps } from './tools';
@@ -104,9 +106,31 @@ describe('ferramentas persistidas (sem SSH)', () => {
     expect(r.status).toBe('INCONCLUSIVE');
     expect(r.warnings[0]).toMatch(/ao vivo/);
   });
-  it('list_vsi LIVE => NOT_SUPPORTED (display vsi nao homologado)', async () => {
-    const { tools } = build({ live: fakeCollector({}).collector });
-    const r = await tools.call('list_vsi', { hostId: 'h-a', source: 'LIVE' }, ADMIN);
+  it('list_vsi LIVE com a captura REAL do NE8000 F1A (sem VSI) => OK, total 0, evidencia do display vsi', async () => {
+    const dir = join(__dirname, '..', '__fixtures__', 'ne8000-f1a-bhe-vta-20261109');
+    const outputs = { 'h-a': { 'display version': readFileSync(join(dir, 'version.sanitized.txt'), 'utf8'), 'display vsi': readFileSync(join(dir, 'vsi.sanitized.txt'), 'utf8') } };
+    const { collector, sessions } = fakeCollector(outputs);
+    const { tools } = build({ live: collector });
+    const r = await tools.call('list_vsi', { hostId: 'h-a', source: 'LIVE', probe: 'LIST', approvalId: APPROVAL_A }, OPERATOR);
+    expect(r.status).toBe('OK');
+    expect(j(r.data)).toMatchObject({ total: 0, vsis: [] });
+    expect(r.warnings[0]).toMatch(/nenhuma VSI configurada/);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.commands).toEqual(['display version', 'display vsi']);
+  });
+  it('list_vsi LIVE com saida nao reconhecida => INCONCLUSIVE (nao inventa lista)', async () => {
+    const { collector } = fakeCollector({ 'h-a': { 'display version': S.NE_VERSION, 'display vsi': '<PE-A>display vsi
+VSI-A up
+<PE-A>' } });
+    const { tools } = build({ live: collector });
+    const r = await tools.call('list_vsi', { hostId: 'h-a', source: 'LIVE', approvalId: APPROVAL_A }, OPERATOR);
+    expect(r.status).toBe('INCONCLUSIVE');
+    expect(r.errors[0]?.code).toBe('VSI_LIST_UNPARSED');
+  });
+  it('list_vsi LIVE em familia ainda candidata para VSI_LIST => NOT_SUPPORTED', async () => {
+    const { collector } = fakeCollector({}, 'NE40E_V800');
+    const { tools } = build({ live: collector });
+    const r = await tools.call('list_vsi', { hostId: 'h-a', source: 'LIVE', approvalId: APPROVAL_A }, OPERATOR);
     expect(r.status).toBe('NOT_SUPPORTED');
   });
   it('pseudowires e ACs persistidos', async () => {

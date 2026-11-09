@@ -84,8 +84,8 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     INTERFACE_STATE: { status: 'HOMOLOGATED', note: 'fixture r4-retest-interface' },
   },
   NE8000_V800: {
-    VERSION: { status: 'HOMOLOGATED', note: 'comando universal VRP, ja usado em producao; necessario para identificar a plataforma' },
-    VSI_LIST: { status: 'CANDIDATE', note: 'sem captura real NE8000' },
+    VERSION: { status: 'HOMOLOGATED', note: 'captura real MCP->API->SSH em F1A-8H20Q V800R022C00SPC600 (2026-11-09)' },
+    VSI_LIST: { status: 'HOMOLOGATED', note: 'F1A-8H20Q V800R022C00SPC600 (2026-11-09): comando aceito; SOMENTE o caso vazio foi observado; formato com VSIs nao observado (parser devolve INCONCLUSIVE)' },
     VSI_VERBOSE: { status: 'CANDIDATE', note: 'campos AC/PW do NE8000 diferem; sem captura' },
     VSI_MAC: { status: 'CANDIDATE', note: 'sintaxe NE8000 a confirmar (display mac-address vsi?)' },
     INTERFACE_CONFIG: { status: 'CANDIDATE', note: 'sem captura real NE8000' },

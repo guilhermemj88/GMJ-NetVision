@@ -201,6 +201,7 @@ export class VsiMcpTools {
       const q = input.q?.toLowerCase();
       const rows = parsed.vsis.filter((v) => !q || v.name.toLowerCase().includes(q)).filter((v) => !input.state || v.state === input.state);
       return this.envelope('list_vsi', { status: 'OK', hostId: host.id, evidence, skipped,
+        warnings: parsed.vsis.length === 0 ? ['`display vsi` aceito pelo equipamento e sem conteudo: nenhuma VSI configurada (observacao unica, nao ha outro indicio independente).'] : [],
         data: { platform: session.platform, total: parsed.vsis.length, returned: Math.min(rows.length, input.limit), vsis: rows.slice(0, input.limit) } });
     } catch (e) {
       return this.liveError('list_vsi', host.id, null, e);

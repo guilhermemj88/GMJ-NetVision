@@ -286,8 +286,20 @@ export interface ParsedVsiList {
   vsis: ParsedVsiListEntry[];
 }
 
-/** PENDENTE de homologacao: so reconhece quando o formato for comprovado por captura real. */
+/**
+ * Homologado em NE8000 F1A-8H20Q (VRP 8.220 V800R022C00SPC600) APENAS para o caso vazio:
+ * comando aceito, eco + prompt e nenhum outro conteudo => lista completa e vazia.
+ * O formato COM VSIs ainda nao foi observado em hardware: qualquer corpo nao vazio
+ * devolve `complete=false` (INCONCLUSIVE) em vez de adivinhar colunas.
+ */
 export function parseVsiList(raw: string): ParsedVsiList {
-  void raw;
+  const text = clean(raw);
+  if (MORE.test(text)) return { complete: false, vsis: [] };
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  // Descarta o eco do comando e o prompt final; exige o prompt como ultima linha.
+  const prompt = lines.at(-1);
+  if (!prompt || !/^<[A-Za-z0-9_.:-]{1,120}>$/.test(prompt)) return { complete: false, vsis: [] };
+  const body = lines.slice(0, -1).filter((l) => !/^(?:<[^>]+>)?display vsi$/i.test(l));
+  if (body.length === 0) return { complete: true, vsis: [] };
   return { complete: false, vsis: [] };
 }
