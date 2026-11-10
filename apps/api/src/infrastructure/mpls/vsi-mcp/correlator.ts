@@ -117,6 +117,12 @@ export interface MacSummary {
   declaredTotal: number | null;
   viaAc: number;
   viaPw: number;
+  /**
+   * Entradas cujo Learned-From e uma interface FORA da VLAN do AC enquanto ha PW up: o campo nao
+   * distingue porta de acesso de interface de saida do tunel do PW, logo nao contam como AC nem como PW.
+   */
+  viaUnresolved: number;
+  unresolvedOrigin: string[];
   byLearnedFrom: Record<string, number>;
   byType: Record<string, number>;
   oldestAgeSeconds: number | null;
@@ -278,13 +284,46 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
     vlanPaths.push(acVlanTransform(cfg));
   }
 
+  /* ---- contexto VLAN/portas usado pelo MAC e pelo encapsulamento ---- */
+  const onlyAc = vsi.acs.length === 1 ? vsi.acs[0]! : null;
+  const vlanifMatch = onlyAc ? /^Vlanif(\d+)$/i.exec(onlyAc.interfaceName) : null;
+  const vlanifId = vlanifMatch ? Number(vlanifMatch[1]) : null;
+  const pwUp = vsi.pws.some((p) => p.state === 'UP');
+  /** O que a config de uma porta L2 diz sobre a VLAN do AC: true/false/null (nao lida ou nao interpretavel). */
+  const portCarriesVlan = (port: string): boolean | null => {
+    const cfg = f.carriers?.[port];
+    if (!cfg?.complete || !cfg.portVlan || vlanifId === null) return null;
+    const pv = cfg.portVlan;
+    const tagged = vlanListIncludes(pv.hybridTagged, vlanifId);
+    const untagged = vlanListIncludes(pv.hybridUntagged, vlanifId);
+    return pv.linkType === 'TRUNK' ? vlanListIncludes(pv.trunkAllow, vlanifId)
+      : pv.linkType === 'HYBRID' ? (tagged === true || untagged === true ? true : tagged === false && untagged === false ? false : null)
+      : pv.linkType === 'ACCESS' ? pv.defaultVlan === vlanifId
+      : null;
+  };
+  // Portas (Learned-From com nome de interface, diferente do AC) pelas quais a VSI aprendeu MAC.
+  const macPorts = onlyAc
+    ? [...new Set((f.macs?.complete ? f.macs.entries : []).filter((e) => e.side === 'AC' && e.learnedFrom !== onlyAc.interfaceName).map((e) => e.learnedFrom))]
+    : [];
+  // Porta fora da VLAN do AC: nao listada em `display vlan` E config lida que nao permite a VLAN.
+  const vlanUsable = !!f.vlan?.complete && f.vlan.exists !== false && vlanifId !== null && f.vlan.vlanId === vlanifId;
+  const outsideVlanPorts = vlanUsable ? macPorts.filter((p) => !f.vlan!.ports.some((x) => x.name === p) && portCarriesVlan(p) === false) : [];
+  // Com PW up, o campo Learned-From nao distingue "porta de acesso" de "interface de saida do tunel do PW"
+  // (comportamento nao documentado/nao homologado): a origem dessas entradas fica INDETERMINADA.
+  const unresolvedOrigin = pwUp ? outsideVlanPorts : [];
+  /** Segundos entre o ultimo up do PW (unico PW up com uptime) e o aprendizado do MAC; >0 = depois do PW subir. */
+  const pwUpRefs = vsi.pws.filter((p) => p.state === 'UP' && typeof p.totalUpSeconds === 'number');
+  const sinceLastPwUp = (ageSeconds: number | null | undefined): number | null =>
+    pwUpRefs.length === 1 && typeof ageSeconds === 'number' ? pwUpRefs[0]!.totalUpSeconds! - ageSeconds : null;
+
   /* ---- MAC ---- */
   const macRequested = f.requested?.mac !== false;
   const macEv = f.evidenceIds.macs ? [f.evidenceIds.macs] : [];
   let macSummary: MacSummary | null = null;
   if (f.macs?.complete) {
     const entries = f.macs.entries;
-    const acMacs = entries.filter((e) => e.side === 'AC').length;
+    const unresolvedMacs = entries.filter((e) => unresolvedOrigin.includes(e.learnedFrom)).length;
+    const acMacs = entries.filter((e) => e.side === 'AC' && !unresolvedOrigin.includes(e.learnedFrom)).length;
     const pwMacs = entries.filter((e) => e.side === 'PW').length;
     const count = (key: (e: (typeof entries)[number]) => string): Record<string, number> => {
       const out: Record<string, number> = {};
@@ -294,6 +333,7 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
     const ages = entries.map((e) => e.ageSeconds).filter((x): x is number => typeof x === 'number');
     macSummary = {
       total: entries.length, declaredTotal: f.macs.declaredTotal, viaAc: acMacs, viaPw: pwMacs,
+      viaUnresolved: unresolvedMacs, unresolvedOrigin,
       byLearnedFrom: count((e) => e.learnedFrom), byType: count((e) => e.type),
       oldestAgeSeconds: ages.length ? Math.max(...ages) : null, newestAgeSeconds: ages.length ? Math.min(...ages) : null,
       pwMacFlapping: vsi.pws.map((p) => ({ peer: p.peerAddress, counter: p.macFlapping ?? null })),
@@ -305,11 +345,21 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
         title: 'Nenhum MAC aprendido via AC no momento da consulta',
         explanation: `${acMacs} MAC(s) via AC e ${pwMacs} via PW. Isso sozinho nao prova falha: pode ser aging ou ausencia de trafego.`,
         caveat: 'So e relevante se houver trafego esperado e outros sinais de falha.', evidence: macEv });
-    if (vsi.state === 'UP' && vsi.pws.some((p) => p.state === 'UP') && pwMacs === 0 && acMacs > 0)
+    // Com entradas de origem indeterminada, "nenhum MAC via PW" nao pode ser afirmado (podem SER as do PW).
+    if (vsi.state === 'UP' && pwUp && pwMacs === 0 && acMacs > 0 && unresolvedMacs === 0)
       add({ code: 'NO_MAC_FROM_PW', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
         title: 'Nenhum MAC aprendido via PW no momento da consulta',
         explanation: `${acMacs} MAC(s) via AC e nenhum via PW (PW up). Pode significar que a outra ponta nao enviou quadros para esta VSI recentemente.`,
         caveat: 'Observacao pontual; o aprendizado depende de trafego e de aging. Nao e conclusao de falha.', evidence: macEv });
+
+    // Relacao temporal MAC x PW, calculada na MESMA sessao (Age do MAC vs PW Total Up Time), sem depender de relogio.
+    const timed = entries.map((e) => ({ e, d: sinceLastPwUp(e.ageSeconds) })).filter((x): x is { e: typeof x.e; d: number } => x.d !== null);
+    const atPwUp = timed.filter((x) => x.d >= -30 && x.d <= 60);
+    if (timed.length > 0 && atPwUp.length === timed.length)
+      add({ code: 'MAC_LEARNED_AT_PW_UP', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+        title: `Todos os ${timed.length} MAC(s) da VSI foram aprendidos ate ${Math.max(0, ...timed.map((x) => x.d))} s apos o ultimo up do PW ${pwUpRefs[0]!.peerAddress}`,
+        explanation: `Idade de cada MAC comparada ao PW Total Up Time lidos na mesma sessao: ${timed.map((x) => `${x.e.mac} (${x.e.learnedFrom}) ${x.d >= 0 ? '+' : ''}${x.d} s`).join('; ')}. Compativel com limpeza da tabela MAC na transicao do PW e reaprendizado imediato; MACs com essa idade so persistem se houver trafego continuo ou aging desabilitado.`,
+        caveat: 'Relacao temporal (tolerancia de alguns segundos entre comandos); nao identifica por onde cada MAC entrou.', evidence: [...macEv, ...vsiEv] });
 
     // MAC flapping: so o contador que o PROPRIO equipamento informa (campo `Mac Flapping` do PW).
     const flapping = vsi.pws.filter((p) => (p.macFlapping ?? 0) > 0);
@@ -378,9 +428,6 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
   let encapVerdict: DimensionVerdict = directEncap ? 'OK' : 'NOT_EVALUATED';
   let vlanEvidenceUsed = false;
 
-  const onlyAc = vsi.acs.length === 1 ? vsi.acs[0]! : null;
-  const vlanifMatch = onlyAc ? /^Vlanif(\d+)$/i.exec(onlyAc.interfaceName) : null;
-  const vlanifId = vlanifMatch ? Number(vlanifMatch[1]) : null;
   if (!directEncap && onlyAc && vlanifId !== null && f.vlan) {
     vlanEvidenceUsed = true;
     const acEv = f.evidenceIds.interfaces[onlyAc.interfaceName];
@@ -406,7 +453,7 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
         title: `VLAN ${vlanifId} esta desabilitada`, explanation: 'O status da VLAN e disable.', caveat: null, evidence: vlanEv });
     } else {
       // Portas pelas quais a VSI aprendeu MAC (diferentes do AC = porta fisica/trunk da VLAN).
-      const carriers = [...new Set((f.macs?.complete ? f.macs.entries : []).filter((e) => e.side === 'AC' && e.learnedFrom !== onlyAc.interfaceName).map((e) => e.learnedFrom))];
+      const carriers = macPorts;
       // Propriedades da VLAN que afetam o aprendizado/encaminhamento da VSI.
       if (v.macLearning === 'DISABLE')
         add({ code: 'VLAN_MAC_LEARNING_DISABLED', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
@@ -426,23 +473,27 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
         const cfg = f.carriers?.[port];
         const cfgEv = f.evidenceIds.carriers?.[port] ? [f.evidenceIds.carriers[port]!] : [];
         // O que a config da porta diz sobre a VLAN (independe de a porta constar na tabela da VLAN).
-        let carries: boolean | null = null;
-        if (cfg?.complete && cfg.portVlan) {
-          const pv = cfg.portVlan;
-          const tagged = vlanListIncludes(pv.hybridTagged, vlanifId);
-          const untagged = vlanListIncludes(pv.hybridUntagged, vlanifId);
-          carries =
-            pv.linkType === 'TRUNK' ? vlanListIncludes(pv.trunkAllow, vlanifId)
-            : pv.linkType === 'HYBRID' ? (tagged === true || untagged === true ? true : tagged === false && untagged === false ? false : null)
-            : pv.linkType === 'ACCESS' ? pv.defaultVlan === vlanifId
-            : null;
-        }
+        const carries = portCarriesVlan(port);
         if (!member) {
-          if (carries === false) {
+          if (carries === false && unresolvedOrigin.includes(port)) {
+            // PW up: a entrada pode ser o MAC remoto exibido com a interface de saida do tunel do PW
+            // (nao documentado para o YunShan; nunca observado com peer no Learned-From nesta familia)
+            // ou uma entrada residual. Os comandos desta sessao nao distinguem: INCONCLUSIVE, nao WARNING.
+            unresolved.push(port);
+            const portEntries = (f.macs?.complete ? f.macs.entries : []).filter((e) => e.learnedFrom === port);
+            const timing = portEntries.map((e) => ({ e, d: sinceLastPwUp(e.ageSeconds) })).filter((x) => x.d !== null)
+              .map((x) => `${x.e.mac} aprendido ${x.d! >= 0 ? `${x.d} s depois` : `${-x.d!} s antes`} do ultimo up do PW`);
+            notes.push(`${port}: origem indeterminada (fora da VLAN ${vlanifId}; pode ser a interface de saida do tunel do PW)`);
+            add({ code: 'MAC_ORIGIN_UNRESOLVED', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
+              title: `${port} aparece como origem de MAC da VSI, mas nao participa da VLAN ${vlanifId}: origem indeterminada`,
+              explanation: `A tabela MAC da VSI lista ${port}; ${port} nao consta em display vlan ${vlanifId} e sua config (${cfg!.portVlan!.linkType}) nao permite a VLAN. Com PW up, o campo Learned-From nao distingue porta de acesso de interface de saida do tunel do PW: a entrada pode ser o MAC remoto recebido pelo PW (exibido com a interface fisica de saida), uma entrada residual ou outro mecanismo nao refletido nestes comandos.${timing.length ? ` Relacao temporal: ${timing.join('; ')}.` : ''}`,
+              caveat: 'Nao e inconsistencia confirmada nem prova de transporte do servico por essa porta. Distinguir exige evidencia do caminho do PW (interface de saida do tunel/LSP ate o peer) ou documentacao do formato; nao e feito nesta sessao.',
+              evidence: [...vlanEv, ...cfgEv, ...(f.evidenceIds.macs ? [f.evidenceIds.macs] : [])] });
+          } else if (carries === false) {
             outside.push(port);
             add({ code: 'MAC_ON_PORT_OUTSIDE_VLAN', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
               title: `${port} tem MAC aprendido na VSI, mas nao participa da VLAN ${vlanifId}`,
-              explanation: `A tabela MAC da VSI lista ${port}; ${port} nao consta em display vlan ${vlanifId} e sua config (${cfg!.portVlan!.linkType}) nao permite a VLAN. Pelo estado atual a porta nao deveria aprender MAC desta VSI.`,
+              explanation: `A tabela MAC da VSI lista ${port}; ${port} nao consta em display vlan ${vlanifId} e sua config (${cfg!.portVlan!.linkType}) nao permite a VLAN. Sem PW up nao ha tunel que explique a entrada: pelo estado atual a porta nao deveria aprender MAC desta VSI.`,
               caveat: 'Hipoteses nao distinguidas: entrada residual (porta/VLAN reconfigurada apos o aprendizado), outro mecanismo de entrada nao refletido nestes comandos, ou leitura nao atomica. Nao prova falha do servico.',
               evidence: [...vlanEv, ...cfgEv, ...(f.evidenceIds.macs ? [f.evidenceIds.macs] : [])] });
           } else {
@@ -533,7 +584,13 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
       : hasGap
         ? 'INCONCLUSIVE'
         : 'OK';
-  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, coverage, dimensions, macSummary, notVerified: NOT_VERIFIED, findings, vlanPaths };
+  const notVerified = [
+    ...NOT_VERIFIED,
+    ...(unresolvedOrigin.length
+      ? [`Origem real (porta de acesso ou interface de saida do tunel do PW) dos MACs em ${unresolvedOrigin.join(', ')}: o campo Learned-From nao distingue; viaAc/viaPw excluem essas entradas`]
+      : []),
+  ];
+  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, coverage, dimensions, macSummary, notVerified, findings, vlanPaths };
 }
 
 /* ----------------------------- comparacao ----------------------------- */

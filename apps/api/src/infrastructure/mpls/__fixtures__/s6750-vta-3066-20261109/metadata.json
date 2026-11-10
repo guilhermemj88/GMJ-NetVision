@@ -6,7 +6,7 @@
   "vsi": "3066-BGP-FLASHTELECOM",
   "capturedAt": "2026-11-09T14:46Z",
   "path": "MCP(dev) -> API(dev) -> SSH, aprovacao one-shot vsi-name:3066-BGP-FLASHTELECOM",
-  "note": "Execucao 1 (14:46Z): sessao 1 de 2 (sessao 2 barrada por bug de intervalo, corrigido). Execucao 2 (18:24Z): sessao unica completa. Execucao 3 (21:16Z, aprovacao 5bcdf092): 8 comandos em 1 sessao; display vlan 3066 e config de Eth-Trunk1/6 reais.",
+  "note": "Execucao 1 (14:46Z): sessao 1 de 2 (sessao 2 barrada por bug de intervalo, corrigido). Execucao 2 (18:24Z): sessao unica completa. Execucao 3 (21:16Z, aprovacao 5bcdf092): 8 comandos em 1 sessao; display vlan 3066 e config de Eth-Trunk1/6 reais. Proveniencia dos fixtures: vsi-verbose = exec. 1 (PW Total Up Time 118059 s); mac-vsi = exec. 2 (Age 131161/131156; na exec. 3: 141470/141465). Relogio do equipamento ~ UTC+69 s. Eth-Trunk6 (fora da VLAN 3066) teve o MAC aprendido 5 s apos o ultimo up do PW: origem indeterminada (ver docs/HOMOLOGACAO_VSI_MCP_VLAN_MAC.md secao 6).",
   "sanitization": "sem segredos; enderecos MAC substituidos (OUI preservado, 16 bits finais trocados); IP de peer privado de loopback MPLS mantido; Eth-Trunk: description removida e allow-pass de Eth-Trunk1 reduzido a subconjunto representativo (VLANs de outros clientes omitidas); display vlan sem alteracao",
   "files": {
     "preparation.sanitized.txt": {

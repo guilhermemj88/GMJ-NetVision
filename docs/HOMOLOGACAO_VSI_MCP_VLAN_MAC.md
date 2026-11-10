@@ -78,7 +78,9 @@ Config de Eth-Trunk é compartilhada (descrições, membros, VLANs de outros cli
 | sem `display vlan` | NOT_EVALUATED (como hoje) |
 | formato não reconhecido / outra VLAN | `VLAN_OUTPUT_INCOMPLETE` / `VLAN_AC_NUMBER_MISMATCH` (INCONCLUSIVE) |
 | VLAN inexistente / desabilitada | ISSUE, WARNING confirmado |
-| porta com MAC fora da tabela da VLAN | NOT_EVALUATED |
+| porta com MAC fora da tabela da VLAN, config nao lida | NOT_EVALUATED |
+| porta com MAC fora da VLAN e config que nao a permite, **com PW up** | `MAC_ORIGIN_UNRESOLVED` (INFO, INCONCLUSIVE): Learned-From nao distingue porta de acesso de interface de saida do tunel do PW |
+| idem, **sem PW up** | `MAC_ON_PORT_OUTSIDE_VLAN` (WARNING, fato confirmado), ISSUE |
 | `vlan-stacking` / `vlan-mapping` na porta | `VLAN_TRANSFORM_ON_CARRIER`, NOT_EVALUATED |
 | config do trunk não permite a VLAN | `CARRIER_CONFIG_CONTRADICTS_VLAN`, ISSUE |
 | nenhum MAC aprendido | NOT_EVALUATED (relação porta–serviço não comprovável) |
@@ -101,5 +103,34 @@ Todos os 8 `display` aceitos e completos. `display vlan` e a config de Eth-Trunk
 - **Eth-Trunk1** (trunk LACP estático): `allow-pass` inclui 3066 (faixa `3061 to 3067`).
 - **Eth-Trunk6** (trunk LACP dinâmico): `allow-pass` **somente a VLAN 1602**; não consta em `display vlan 3066`.
 - **MAC**: 2 dinâmicos, um em Eth-Trunk1 e um em **Eth-Trunk6** (mesmos MACs/portas da captura das 18:24Z; `Age` avançou 10 309 s = tempo decorrido ⇒ `Age` = segundos desde o aprendizado, validado por duas capturas reais).
-- **Veredito corrigido do motor**: `ENCAPSULATION = ISSUE`, status `WARNING`: `CARRIER_PORT_VLAN_PROVEN` (Eth-Trunk1, tagged, up, config permite) + `MAC_ON_PORT_OUTSIDE_VLAN` (Eth-Trunk6: fato CONFIRMADO, efeito HYPOTHESIS — entrada residual, outro mecanismo de entrada não visível nestes comandos ou leitura não atômica; não prova falha do serviço).
+- **Veredito do motor em 14734e5**: `ENCAPSULATION = ISSUE`, status `WARNING`: `CARRIER_PORT_VLAN_PROVEN` (Eth-Trunk1, tagged, up, config permite) + `MAC_ON_PORT_OUTSIDE_VLAN` (Eth-Trunk6). **Revisto na seção 6: esse WARNING era um falso positivo de premissa**; o veredito atual é INCONCLUSIVE (`MAC_ORIGIN_UNRESOLVED`).
 - Nunca OK sem evidência: sem a config do Eth-Trunk6 a divergência não é afirmada (NOT_EVALUATED/INCONCLUSIVE).
+
+## 6. Investigação final do Eth-Trunk6 (2026-11-10, só capturas existentes, sem SSH)
+
+**Comando que produziu a entrada**: `display mac-address vsi 3066-BGP-FLASHTELECOM` (8º comando da execução 3, 21:16:28Z; também o 6º da execução 2, 18:24:39Z). O parser leu a linha corretamente (`f0a9-511e-… -/3066-BGP-FLASHTELECOM/- Eth-Trunk6 dynamic <Age>`): não há erro de interpretação de texto. O erro estava na **premissa do motor**: tratar todo `Learned-From` com nome de interface como porta de acesso local.
+
+Evidências reunidas (todas das capturas já existentes):
+
+| Evidência | Observado | Certeza |
+|---|---|---|
+| Eth-Trunk6 na VLAN 3066 | não consta em `display vlan 3066`; `allow-pass` só 1602; sem stacking/mapping | confirmado |
+| Função do Eth-Trunk6 | `description` (removida do fixture) nomeia um LACP para outro nó MPLS (S6730); trunk `lacp-dynamic` com uma única VLAN — padrão de enlace P2P de núcleo | confirmado (descrição) / provável (função) |
+| Relação temporal com o PW | relógio do equipamento ≈ UTC+69 s (derivado de `Last Up Time` + `Total Up Time` do AC vs. horário da captura). `PW Last Up Time` 2026/11/08 05:59:47 (equip.) = 05:58:38Z. MAC do Eth-Trunk1 aprendido em 05:58:38Z (Age 141470 às 21:16:28Z) e MAC do Eth-Trunk6 em 05:58:43Z (Age 141465): **0 s e +5 s após o último up do PW** | confirmado (aritmética) |
+| Persistência | mesmas 2 entradas nas execuções 2 e 3 (Δ Age = Δ relógio = 10 309 s): MACs com 36–39 h de idade só persistem com tráfego contínuo (aging padrão 300 s) ou aging desabilitado (não lido) | confirmado / causa não lida |
+| MACs "via PW" | nenhuma linha com peer IP em nenhuma execução, apesar de PW up há 39 h e MAC local sendo refrescado | confirmado |
+| Formato YunShan para MAC aprendido por PW | não documentado nas fontes acessíveis (páginas Huawei renderizadas em JS, não legíveis por fetch); nunca observado com peer no Learned-From nesta família | **não verificado** |
+
+Conclusão: a hipótese mais consistente com o conjunto é que a entrada do Eth-Trunk6 é o **MAC remoto recebido pelo PW**, exibido pelo YunShan com a **interface física de saída do túnel LDP** (Eth-Trunk6 → nó MPLS vizinho → peer 10.100.101.6) em vez do peer. Ela explica, de uma vez, a ausência de MAC "via PW", o aprendizado 5 s após o PW subir e o refresco contínuo. **Não está provada**: faltam a documentação do formato e a interface de saída do LSP até o peer. A hipótese de entrada residual é improvável (exigiria aging desabilitado ou tráfego da VLAN 3066 entrando por um trunk que não a permite), mas não foi excluída.
+
+Correção aplicada ao motor (branch DEV, testes de regressão em `vlan-mac.test.ts`):
+- `MAC_ORIGIN_UNRESOLVED` (INFO, INCONCLUSIVE) quando a porta está fora da VLAN, a config não a permite **e há PW up**; a entrada não conta como AC nem como PW (`macSummary.viaUnresolved`, `unresolvedOrigin`), `NO_MAC_FROM_PW` deixa de ser afirmado e `notVerified` declara a limitação. `ENCAPSULATION = NOT_EVALUATED`, status INCONCLUSIVE.
+- `MAC_ON_PORT_OUTSIDE_VLAN` (WARNING) permanece quando **não há PW up** (nenhum túnel explica a entrada).
+- `PW Total Up Time` passa a ser lido (`totalUpSeconds`, VRP clássico e YunShan) e `MAC_LEARNED_AT_PW_UP` (INFO) registra, na mesma sessão e sem depender de relógio, quando todos os MACs foram aprendidos até 60 s após o último up do PW. Com os fixtures locais (verbose da execução 1 e MAC da execução 2) o achado **não** é emitido; o teste usa os valores da execução 3.
+- Formatos VRP clássico e YunShan preservados (testes sintéticos + fixtures reais; fixture clássico `bhe-vta-local-full-20261022` usado para `totalUpSeconds`).
+
+Evidências que faltam (cada uma exige nova aprovação ADMIN one-shot; nenhuma foi executada):
+1. `display mpls lsp include 10.100.101.6 32 verbose` (ou `display mpls ldp lsp 10.100.101.6 32`): interface de saída do LSP até o peer — se for Vlanif1602/Eth-Trunk6, a hipótese de transporte fica PROVÁVEL.
+2. `display vlan 1602` e `display current-configuration interface Vlanif1602`: confirma o enlace de núcleo (IP, `mpls`/`mpls ldp`).
+3. `display mac-address aging-time`: exclui ou confirma a hipótese de entrada residual.
+4. Opcional: `display eth-trunk 6` (membros físicos; não altera a conclusão).

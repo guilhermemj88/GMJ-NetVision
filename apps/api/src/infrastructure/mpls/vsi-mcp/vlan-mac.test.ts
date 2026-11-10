@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { HostRecord } from '@gmj/shared';
 import { classifyHuaweiVersion, resolveCapability } from './platform';
 import {
-  parseInterfaceConfig, parseMacTable, parseVlanInfo, parseVsiVerbose, vlanListIncludes,
+  durationToSeconds, parseInterfaceConfig, parseMacTable, parseVlanInfo, parseVsiVerbose, vlanListIncludes,
 } from './parsers';
 import { diagnoseEndpoint, type EndpointFacts } from './correlator';
 import { assertVsiMcpReadOnly, buildVsiMcpCommand, safeVsiMcpCommand, VsiMcpPolicyError } from './command-policy';
@@ -14,9 +14,9 @@ import * as S from './__fixtures__/synthetic';
 
 /**
  * MAC: usa a CAPTURA REAL do S6750 (BHE-VTA-S6750-MPLS-01, VSI 3066-BGP-FLASHTELECOM, 2026-11-09).
- * VLAN e config de Eth-Trunk: textos SINTETICOS no formato padrao VRP (S-series). NAO sao capturas
- * reais: o formato exato do YunShan V600 ainda nao foi observado, por isso `display vlan` segue CANDIDATO
- * e estes testes provam a LOGICA do motor, nao a homologacao do comando.
+ * VLAN e config de Eth-Trunk nos primeiros blocos: textos SINTETICOS no formato VRP classico (S-series),
+ * que provam a LOGICA do motor e preservam esse formato. O bloco final usa as capturas REAIS do YunShan
+ * V600R024C00SPC500 (execucao 3, 2026-11-09 21:16Z), base da homologacao de `display vlan` e config de trunk.
  */
 const dir = join(__dirname, '..', '__fixtures__', 's6750-vta-3066-20261109');
 const read = (f: string) => readFileSync(join(dir, f), 'utf8');
@@ -77,7 +77,7 @@ describe('MAC real do S6750: o que o motor passa a consumir', () => {
   it('resumo: contagem por origem/tipo/idade e historico explicitamente indisponivel', () => {
     const d = diagnoseEndpoint(facts());
     expect(d.macSummary).toEqual({
-      total: 2, declaredTotal: 2, viaAc: 2, viaPw: 0,
+      total: 2, declaredTotal: 2, viaAc: 2, viaPw: 0, viaUnresolved: 0, unresolvedOrigin: [],
       byLearnedFrom: { 'Eth-Trunk1': 1, 'Eth-Trunk6': 1 }, byType: { dynamic: 2 },
       oldestAgeSeconds: 131161, newestAgeSeconds: 131156,
       pwMacFlapping: [{ peer: '10.100.101.6', counter: 0 }], history: 'NOT_AVAILABLE',
@@ -446,30 +446,84 @@ describe('S6750 real: display vlan 3066 + Eth-Trunk1/6', () => {
     expect(vlanListIncludes(t6.portVlan!.trunkAllow, 1602)).toBe(true);
   });
 
-  it('diagnostico real: Eth-Trunk1 comprovada; Eth-Trunk6 aprendeu MAC fora da VLAN => ENCAPSULATION=ISSUE (WARNING), nunca OK', () => {
+  // Regressao (investigacao Eth-Trunk6, 2026-11-10): a primeira versao do motor emitia WARNING
+  // `MAC_ON_PORT_OUTSIDE_VLAN` assumindo que Learned-From = porta de acesso local. Com PW up, o campo
+  // nao distingue porta de acesso de interface de saida do tunel do PW (Eth-Trunk6 = LACP para outro no
+  // MPLS, so VLAN 1602; MAC aprendido segundos apos o ultimo up do PW). Resultado correto: INCONCLUSIVE.
+  it('diagnostico real: Eth-Trunk1 comprovada; Eth-Trunk6 fora da VLAN com PW up => origem INDETERMINADA (INCONCLUSIVE), nao WARNING e nunca OK', () => {
     const d = diagnoseEndpoint(realFacts());
     expect(d.dimensions).toEqual({
-      VSI_STATE: 'OK', AC_STATE: 'OK', PW_STATE: 'OK', AC_BINDING: 'OK', MAC_LEARNING: 'OK', ENCAPSULATION: 'ISSUE',
+      VSI_STATE: 'OK', AC_STATE: 'OK', PW_STATE: 'OK', AC_BINDING: 'OK', MAC_LEARNING: 'OK', ENCAPSULATION: 'NOT_EVALUATED',
     });
-    expect(d.status).toBe('WARNING');
+    expect(d.status).toBe('INCONCLUSIVE');
+    expect(d.findings.some((f) => f.severity === 'WARNING' || f.severity === 'CRITICAL')).toBe(false);
     expect(d.findings.find((f) => f.code === 'CARRIER_PORT_VLAN_PROVEN')).toMatchObject({ severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS' });
-    const w = d.findings.find((f) => f.code === 'MAC_ON_PORT_OUTSIDE_VLAN')!;
-    expect(w).toMatchObject({ severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS' });
-    expect(w.title).toContain('Eth-Trunk6');
-    expect(w.caveat).toMatch(/residual/);
-    expect(w.evidence).toEqual(expect.arrayContaining(['ev:vlan', 'ev:t6', 'ev:mac']));
+    expect(d.findings.some((f) => f.code === 'MAC_ON_PORT_OUTSIDE_VLAN')).toBe(false);
+    const u = d.findings.find((f) => f.code === 'MAC_ORIGIN_UNRESOLVED')!;
+    expect(u).toMatchObject({ severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE' });
+    expect(u.title).toContain('Eth-Trunk6');
+    expect(u.explanation).toMatch(/interface de saida do tunel do PW/);
+    expect(u.caveat).toMatch(/Nao e inconsistencia confirmada nem prova de transporte/);
+    expect(u.evidence).toEqual(expect.arrayContaining(['ev:vlan', 'ev:t6', 'ev:mac']));
+    // A entrada indeterminada nao conta como AC nem como PW e "nenhum MAC via PW" deixa de ser afirmado.
+    expect(d.macSummary).toMatchObject({ viaAc: 1, viaPw: 0, viaUnresolved: 1, unresolvedOrigin: ['Eth-Trunk6'] });
+    expect(d.findings.some((f) => f.code === 'NO_MAC_FROM_PW')).toBe(false);
+    expect(d.notVerified.join(' ')).toMatch(/Eth-Trunk6/);
     expect(d.findings.some((f) => f.code === 'ENCAPSULATION_LOCAL_PROVEN')).toBe(false);
-    expect(d.findings.some((f) => f.severity === 'CRITICAL')).toBe(false);
     expect(d.findings.find((f) => f.code === 'PERSISTED_AC_OBSOLETE')).toBeTruthy();
   });
 
-  it('sem a config do Eth-Trunk6 a divergencia nao e afirmada: NOT_EVALUATED e INCONCLUSIVE (ausencia de evidencia nao vira OK)', () => {
+  it('mesma situacao SEM PW up: nao ha tunel que explique a entrada => WARNING MAC_ON_PORT_OUTSIDE_VLAN mantido (ENCAPSULATION=ISSUE)', () => {
+    const down = parseVsiVerbose(read('vsi-verbose.sanitized.txt').replace('PW State               : up', 'PW State               : down'), VSI);
+    const d = diagnoseEndpoint(realFacts({ vsi: down }));
+    expect(d.findings.find((f) => f.code === 'MAC_ON_PORT_OUTSIDE_VLAN')).toMatchObject({ severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS' });
+    expect(d.findings.some((f) => f.code === 'MAC_ORIGIN_UNRESOLVED')).toBe(false);
+    expect(d.dimensions.ENCAPSULATION).toBe('ISSUE');
+    expect(d.macSummary).toMatchObject({ viaAc: 2, viaUnresolved: 0, unresolvedOrigin: [] });
+
+    const noPw = parseVsiVerbose(read('vsi-verbose.sanitized.txt').replace(/^ {2}\*\*PW Information:[\s\S]*?(?=<BHE)/m, ''), VSI);
+    expect(noPw.pws).toEqual([]);
+    expect(diagnoseEndpoint(realFacts({ vsi: noPw })).findings.find((f) => f.code === 'MAC_ON_PORT_OUTSIDE_VLAN')).toBeTruthy();
+  });
+
+  it('PW Total Up Time e lido (YunShan e VRP classico) e vira totalUpSeconds', () => {
+    expect(durationToSeconds('1 days, 8 hours, 47 minutes, 39 seconds')).toBe(118059);
+    expect(durationToSeconds('15 days, 4 hours, 35 minutes, 54 seconds')).toBe(1312554);
+    expect(durationToSeconds('5 minutes, 2 seconds')).toBe(302);
+    expect(durationToSeconds('--')).toBeNull();
+    expect(durationToSeconds('1 fortnight')).toBeNull();
+    expect(parseVsiVerbose(read('vsi-verbose.sanitized.txt'), VSI).pws[0]!.totalUpSeconds).toBe(118059);
+    const classic = readFileSync(join(__dirname, '..', '__fixtures__', 'bhe-vta-local-full-20261022', 'vsi.sanitized.txt'), 'utf8');
+    const name = /VSI Name\s*:\s*(\S+)/.exec(classic)![1]!;
+    expect(parseVsiVerbose(classic, name).pws[0]!.totalUpSeconds).toBe(1312554);
+  });
+
+  it('relacao temporal MAC x PW na mesma sessao: ages da execucao 3 (141470/141465) x PW uptime coerente => MAC_LEARNED_AT_PW_UP', () => {
+    // Fixtures locais misturam execucoes (verbose da exec. 1, MAC da exec. 2): com elas a relacao NAO e afirmada.
+    expect(codes(diagnoseEndpoint(realFacts()))).not.toContain('MAC_LEARNED_AT_PW_UP');
+    // Valores da execucao 3 (21:16Z): PW Total Up Time no instante do verbose = 141469 s; Age = 141470 e 141465.
+    const vsi3 = parseVsiVerbose(read('vsi-verbose.sanitized.txt').replace('PW Total Up Time       : 1 days, 8 hours, 47 minutes, 39 seconds', 'PW Total Up Time       : 1 days, 15 hours, 17 minutes, 49 seconds'), VSI);
+    expect(vsi3.pws[0]!.totalUpSeconds).toBe(141469);
+    const mac3 = parseMacTable(read('mac-vsi.sanitized.txt').replace('131161', '141470').replace('131156', '141465'), VSI);
+    const d = diagnoseEndpoint(realFacts({ vsi: vsi3, macs: mac3 }));
+    const t = d.findings.find((f) => f.code === 'MAC_LEARNED_AT_PW_UP')!;
+    expect(t).toMatchObject({ severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS' });
+    expect(t.explanation).toMatch(/Eth-Trunk1\) -1 s/);
+    expect(t.explanation).toMatch(/Eth-Trunk6\) \+4 s/);
+    expect(d.findings.find((f) => f.code === 'MAC_ORIGIN_UNRESOLVED')!.explanation).toMatch(/4 s depois do ultimo up do PW/);
+    // MAC muito mais antigo que o PW (ou muito posterior) nao gera o achado.
+    const old = parseMacTable(read('mac-vsi.sanitized.txt').replace('131161', '141470').replace('131156', '999999'), VSI);
+    expect(codes(diagnoseEndpoint(realFacts({ vsi: vsi3, macs: old })))).not.toContain('MAC_LEARNED_AT_PW_UP');
+  });
+
+  it('sem a config do Eth-Trunk6 a origem tambem nao e afirmada: NOT_EVALUATED e INCONCLUSIVE (ausencia de evidencia nao vira OK)', () => {
     const f = realFacts();
     delete f.carriers!['Eth-Trunk6'];
     const d = diagnoseEndpoint(f);
     expect(d.dimensions.ENCAPSULATION).toBe('NOT_EVALUATED');
     expect(d.status).toBe('INCONCLUSIVE');
-    expect(d.findings.some((x) => x.code === 'MAC_ON_PORT_OUTSIDE_VLAN')).toBe(false);
+    expect(d.findings.some((x) => x.code === 'MAC_ON_PORT_OUTSIDE_VLAN' || x.code === 'MAC_ORIGIN_UNRESOLVED')).toBe(false);
+    expect(d.macSummary).toMatchObject({ viaAc: 2, viaUnresolved: 0 });
     expect(d.findings.find((x) => x.code === 'CARRIER_PORT_VLAN_PROVEN')).toBeTruthy();
   });
 

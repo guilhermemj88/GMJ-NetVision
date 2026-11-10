@@ -47,6 +47,29 @@ export interface ParsedVsiPw {
   outInterface: string | null;
   /** Contador `Mac Flapping` informado pelo equipamento para este PW (null = campo ausente). */
   macFlapping?: number | null;
+  /** `PW Total Up Time` em segundos (tempo desde o ultimo up, no relogio do equipamento; null = ausente). */
+  totalUpSeconds?: number | null;
+}
+
+/**
+ * "1 days, 8 hours, 47 minutes, 39 seconds" (VRP classico e YunShan) -> segundos.
+ * null se o texto nao for composto apenas de unidades conhecidas.
+ */
+export function durationToSeconds(v: string | null): number | null {
+  if (!v) return null;
+  const units: Record<string, number> = {
+    day: 86400, days: 86400, hour: 3600, hours: 3600, minute: 60, minutes: 60, second: 1, seconds: 1,
+  };
+  let total = 0;
+  let any = false;
+  for (const part of v.split(',').map((p) => p.trim()).filter(Boolean)) {
+    const m = /^(\d+)\s+([a-z]+)$/i.exec(part);
+    const mult = m ? units[m[2]!.toLowerCase()] : undefined;
+    if (!m || mult === undefined) return null;
+    total += Number(m[1]) * mult;
+    any = true;
+  }
+  return any && Number.isSafeInteger(total) ? total : null;
 }
 
 export interface ParsedVsiVerbose {
@@ -114,6 +137,7 @@ export function parseVsiVerbose(raw: string, expectedName: string): ParsedVsiVer
       tunnelType: field(block, 'Tnl Type'),
       outInterface: field(block, 'OutInterface'),
       macFlapping: toInt(field(block, 'Mac Flapping')),
+      totalUpSeconds: durationToSeconds(field(block, 'PW Total Up Time')),
     });
   });
 

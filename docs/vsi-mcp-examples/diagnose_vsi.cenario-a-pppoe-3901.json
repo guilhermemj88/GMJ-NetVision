@@ -41,6 +41,8 @@
           "declaredTotal": 2,
           "viaAc": 1,
           "viaPw": 1,
+          "viaUnresolved": 0,
+          "unresolvedOrigin": [],
           "byLearnedFrom": {
             "GE1/0/1.3901": 1,
             "10.0.0.2": 1
