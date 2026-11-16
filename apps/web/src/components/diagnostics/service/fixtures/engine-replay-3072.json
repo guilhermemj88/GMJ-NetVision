@@ -96,7 +96,7 @@
       "loopback": "10.100.101.3",
       "discoveredBy": "REQUESTED",
       "collection": "PARTIAL",
-      "accessRole": null,
+      "accessRole": "ROLE_UNKNOWN",
       "vsi": {
         "value": null,
         "basis": "COLLECTION_FAILED",
@@ -219,6 +219,7 @@
         "freshness": null
       },
       "missingEvidence": [
+        "display vsi name 3072-QinQ-CDB-MANTIQUEIRA verbose (sem ela o papel ativo/standby não é correlacionado)",
         "não avaliado pelo motor: estado da VSI, estado do AC, estado dos PWs, binding do AC, aprendizado MAC, encapsulamento"
       ],
       "serviceState": "NOT_CONFIRMED"
@@ -230,7 +231,7 @@
       "loopback": null,
       "discoveredBy": "REQUESTED",
       "collection": "PARTIAL",
-      "accessRole": null,
+      "accessRole": "ROLE_UNKNOWN",
       "vsi": {
         "value": null,
         "basis": "COLLECTION_FAILED",
@@ -366,6 +367,7 @@
         "freshness": null
       },
       "missingEvidence": [
+        "display vsi name 3072-QinQ-CDB-MANTIQUEIRA verbose (sem ela o papel ativo/standby não é correlacionado)",
         "não avaliado pelo motor: estado da VSI, estado do AC, estado dos PWs, binding do AC, aprendizado MAC, encapsulamento"
       ],
       "serviceState": "NOT_CONFIRMED"

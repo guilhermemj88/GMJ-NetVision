@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { adaptLegacyVsiDiagnostic, type VsiServiceDiagnosis } from '@gmj/shared';
 import { vsi1809Result } from '../result/vsi-1809.fixture';
 import engineReplay3072 from './fixtures/engine-replay-3072.json';
@@ -29,8 +30,19 @@ const SCENARIOS: Array<{ id: string; label: string; build: () => VsiServiceDiagn
   },
 ];
 
+/**
+ * Resultado de homologacao gerado fora do repositorio (ver apps/api/.../vsi-service/homolog-aggregate.test.ts).
+ * Lido do disco pelo SERVIDOR de desenvolvimento, so quando VSI_PREVIEW_RESULT_FILE aponta para ele.
+ */
+function homologScenario(): Array<{ id: string; label: string; build: () => VsiServiceDiagnosis }> {
+  const file = process.env.VSI_PREVIEW_RESULT_FILE;
+  if (!file || !existsSync(file)) return [];
+  return [{ id: 'homolog', label: 'Resultado de homologação (arquivo)', build: () => JSON.parse(readFileSync(file, 'utf8')) as VsiServiceDiagnosis }];
+}
+
 export function VsiServicePreview({ scenario, evidenceId }: { scenario: string; evidenceId: string | null }) {
-  const current = SCENARIOS.find((s) => s.id === scenario) ?? SCENARIOS[1]!;
+  const scenarios = [...SCENARIOS, ...homologScenario()];
+  const current = scenarios.find((s) => s.id === scenario) ?? SCENARIOS[1]!;
   return (
     <main className={styles.previewPage}>
       <header className={styles.previewBar}>
@@ -38,7 +50,7 @@ export function VsiServicePreview({ scenario, evidenceId }: { scenario: string; 
           Diagnóstico <span>/ VSI · VPLS · pré-visualização DEV</span>
         </h1>
         <nav aria-label="Cenário">
-          {SCENARIOS.map((s) => (
+          {scenarios.map((s) => (
             <a key={s.id} href={`?cenario=${s.id}`} aria-current={s.id === current.id ? 'page' : undefined}>
               {s.label}
             </a>

@@ -172,7 +172,10 @@ export function deriveVsiAxes(
   else if (down.length > 0 || failureOn(['ETH_TRUNK', 'E_TRUNK']))
     redundancy = { state: 'ISSUE', clause: clause('REDUNDANCY_PATH_DOWN', { hosts: names(down) || names(scoped) }) };
   else if (unknown.length > 0)
-    redundancy = { state: 'NOT_CONFIRMED', clause: clause('REDUNDANCY_ROLE_UNKNOWN', { hosts: names(unknown) }) };
+    // Papel desconhecido porque a VSI nao foi lida (o motor nao correlaciona) x desconhecido com a VSI lida.
+    redundancy = unknown.every((e) => !isLive(e.vsi) && redundancyObserved(e).some(isLive))
+      ? { state: 'NOT_CONFIRMED', clause: clause('REDUNDANCY_ROLE_NOT_ASSIGNED', { hosts: names(unknown) }) }
+      : { state: 'NOT_CONFIRMED', clause: clause('REDUNDANCY_ROLE_UNKNOWN', { hosts: names(unknown) }) };
   else if (active.length === 0)
     redundancy = { state: 'NOT_CONFIRMED', clause: clause('REDUNDANCY_NO_ACTIVE_PATH', { hosts: names(standby) }) };
   else if (worstIsStale(scoped.flatMap(redundancyObserved)))

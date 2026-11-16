@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
-import type { VsiDiagnosticEvidence, VsiEvidenceRef, VsiFindingView, VsiServiceDiagnosis } from '@gmj/shared';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { vsiFreshness, type VsiDiagnosticEvidence, type VsiEvidenceRef, type VsiFindingView, type VsiFreshness, type VsiServiceDiagnosis } from '@gmj/shared';
 import { EvidenceDrawer } from '../result/evidence-drawer';
 import { Badge, OriginBadge, ToneIcon, toneClass } from './badges';
 import { EndpointMatrix } from './endpoint-matrix';
@@ -89,15 +89,26 @@ function CopyButton({ text }: { text: string }) {
 export function VsiServiceDiagnosisView({
   diagnosis,
   initialEvidenceId = null,
+  now,
 }: {
   diagnosis: VsiServiceDiagnosis;
   /** Abre o painel ja nesta evidencia (links diretos e capturas de tela). */
   initialEvidenceId?: string | null;
+  /** Relogio de quem esta VENDO o resultado (ISO). Padrao: relogio do navegador, apos montar. */
+  now?: string | undefined;
 }) {
   const [selected, setSelected] = useState<VsiEvidenceRef | null>(
     () => diagnosis.evidence.find((e) => e.id === initialEvidenceId) ?? null,
   );
   const stepsRef = useRef<HTMLOListElement>(null);
+  // Um resultado guardado e aberto depois NAO e leitura atual: a idade e medida contra o relogio de quem ve.
+  const [viewedAt, setViewedAt] = useState<string | null>(now ?? null);
+  useEffect(() => {
+    setViewedAt(now ?? new Date().toISOString());
+  }, [now, diagnosis.runId]);
+  const resultAge: VsiFreshness | null = viewedAt ? vsiFreshness(diagnosis.completedAt, viewedAt) : null;
+  const ageHours = viewedAt ? Math.max(0, (Date.parse(viewedAt) - Date.parse(diagnosis.completedAt)) / 3_600_000) : 0;
+  const ageText = ageHours >= 48 ? `${Math.round(ageHours / 24)} dias` : ageHours >= 1 ? `${Math.round(ageHours)} h` : `${Math.round(ageHours * 60)} min`;
   const d = diagnosis;
   const verdict = VERDICT_META[d.verdict.status];
   const evidenceById = (id: string): VsiEvidenceRef | undefined => d.evidence.find((e) => e.id === id);
@@ -189,6 +200,13 @@ export function VsiServiceDiagnosisView({
         <div className={styles.demo} role="note">
           <strong>{d.demonstration.label.toUpperCase()} · NÃO É ESTADO ATUAL DA REDE</strong>
           <span>{d.demonstration.provenance}</span>
+        </div>
+      ) : null}
+
+      {resultAge && resultAge !== 'CURRENT' ? (
+        <div className={styles.aged} role="alert" data-result-age={resultAge}>
+          <strong>{resultAge === 'STALE' ? 'RESULTADO ANTIGO' : 'RESULTADO ENVELHECIDO'} · montado há {ageText}</strong>
+          <span>Este é o estado no momento da execução ({formatInstant(d.completedAt)}), não o estado atual. Faça nova coleta antes de concluir.</span>
         </div>
       ) : null}
 

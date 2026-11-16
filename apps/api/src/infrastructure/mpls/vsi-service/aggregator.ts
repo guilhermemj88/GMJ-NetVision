@@ -379,14 +379,23 @@ export function aggregateVsiService(input: AggregateInput): VsiServiceDiagnosis 
           : env.status === 'INCONCLUSIVE' || env.collectionIssues.length > 0 || !facts?.vsi
             ? 'PARTIAL'
             : 'READ',
-      accessRole: diagnosis?.operationalRole ?? null,
+      // O motor so correlaciona papel quando leu a VSI. Se E-Trunk/LACP foram lidos e ele nao atribuiu papel,
+      // o papel da ponta e DESCONHECIDO (nunca ativo/standby por inferencia desta camada).
+      accessRole: diagnosis?.operationalRole ?? (eTrunks.length > 0 || ethTrunks.length > 0 ? 'ROLE_UNKNOWN' : null),
       vsi,
       acs,
       pws: [...livePws, ...invPws],
       ethTrunks,
       eTrunks,
       mac,
-      missingEvidence: [...new Set([...(diagnosis?.pathRoles ?? []).flatMap((r) => r.missingEvidence), ...notEvaluated, ...(env ? [] : ['toda a leitura ao vivo desta ponta'])])],
+      missingEvidence: [
+        ...new Set([
+          ...(diagnosis?.pathRoles ?? []).flatMap((r) => r.missingEvidence),
+          ...(!diagnosis?.operationalRole && (eTrunks.length > 0 || ethTrunks.length > 0) ? [`display vsi name ${input.vsiName} verbose (sem ela o papel ativo/standby não é correlacionado)`] : []),
+          ...notEvaluated,
+          ...(env ? [] : ['toda a leitura ao vivo desta ponta']),
+        ]),
+      ],
     };
   });
 

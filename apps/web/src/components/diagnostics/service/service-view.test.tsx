@@ -24,8 +24,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let container: HTMLDivElement;
 let root: Root;
 
-async function render(diagnosis: VsiServiceDiagnosis): Promise<string> {
-  await act(async () => root.render(<VsiServiceDiagnosisView diagnosis={diagnosis} />));
+async function render(diagnosis: VsiServiceDiagnosis, now: string = diagnosis.completedAt): Promise<string> {
+  await act(async () => root.render(<VsiServiceDiagnosisView diagnosis={diagnosis} now={now} />));
   return container.textContent ?? '';
 }
 const q = (selector: string): HTMLElement[] => [...container.querySelectorAll<HTMLElement>(selector)];
@@ -362,6 +362,20 @@ describe('interface consumindo a resposta estruturada do motor (replay 3072)', (
     const evidence = engineReplay.evidence.find((e) => e.id === id)!;
     expect(evidence.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(engineReplay)).not.toMatch(/password|passwd|secret/i);
+  });
+});
+
+describe('resultado guardado aberto depois', () => {
+  it('aberto na hora nao tem aviso; depois de 15 min e ENVELHECIDO; depois de 24 h e ANTIGO', async () => {
+    const at = (ms: number) => new Date(Date.parse(engineReplay.completedAt) + ms).toISOString();
+    await render(engineReplay, at(10 * 60_000));
+    expect(container.querySelector('[data-result-age]')).toBeNull();
+    await render(engineReplay, at(16 * 60_000));
+    expect(one('[data-result-age]').getAttribute('data-result-age')).toBe('AGED');
+    const text = await render(engineReplay, at(3 * 24 * 3_600_000));
+    expect(one('[data-result-age]').getAttribute('data-result-age')).toBe('STALE');
+    expect(text).toContain('RESULTADO ANTIGO · montado há 3 dias');
+    expect(text).toContain('não o estado atual');
   });
 });
 

@@ -106,8 +106,39 @@ describe('VSI 3072 por servico — replay das capturas reais', () => {
     expect(vta.eTrunks[0]).toMatchObject({ state: { value: 'BACKUP' }, causation: 'PRI', priority: 30, peerPriority: 20 });
     expect(vta.ethTrunks[0]).toMatchObject({ name: 'Eth-Trunk26', operStatus: { value: 'DOWN' }, selected: 0, memberCausation: 'PEER_MEMBER_UP', remoteEthTrunkId: 17 });
     expect(d.findings.filter((f) => f.severity === 'CRITICAL' || f.kind === 'FAILURE')).toEqual([]);
-    expect(vta.accessRole).toBeNull();
+    expect(vta.accessRole).toBe('ROLE_UNKNOWN');
     expect(d.axes.redundancy).toMatchObject({ state: 'NOT_CONFIRMED', clause: { code: 'REDUNDANCY_ROLE_NOT_ASSIGNED' } });
+  });
+
+  it('os quatro estados coexistem: E-Trunk com evidencia, LACP, servico nao confirmado e papel ROLE_UNKNOWN', async () => {
+    const d = await cdbService().service.run(cdbRequest, ADMIN);
+    const [likee, vta, mqt] = d.endpoints;
+    const evidence = (id: string | null) => d.evidence.find((e) => e.id === id);
+    // 1. E-Trunk 4: Master no LIKEE, Backup no VTA, cada um apontando para a saida que o comprova
+    expect(likee!.eTrunks[0]).toMatchObject({ id: 4, state: { value: 'MASTER', basis: 'LIVE_SSH' } });
+    expect(vta!.eTrunks[0]).toMatchObject({ id: 4, state: { value: 'BACKUP', basis: 'LIVE_SSH' } });
+    expect(evidence(likee!.eTrunks[0]!.state.evidenceId)).toMatchObject({ command: 'display e-trunk brief', complete: true, hostName: 'BHE-LIKEE-6730-MPLS-01' });
+    expect(evidence(vta!.eTrunks[0]!.state.evidenceId)).toMatchObject({ command: 'display e-trunk 4', complete: true, hostName: 'BHE-VTA-6730-MPLS-01' });
+    // 2. LACP: Selected no LIKEE, Unselect no VTA
+    expect(likee!.ethTrunks[0]).toMatchObject({ workingMode: 'LACP', selected: 1, members: [{ port: 'XGigabitEthernet0/0/3', status: 'SELECTED' }] });
+    expect(vta!.ethTrunks[0]).toMatchObject({ workingMode: 'LACP', selected: 0, members: [{ port: 'XGigabitEthernet0/0/48', status: 'UNSELECTED' }] });
+    expect(evidence(likee!.ethTrunks[0]!.operStatus.evidenceId)!.command).toBe('display eth-trunk 17');
+    expect(evidence(vta!.ethTrunks[0]!.operStatus.evidenceId)!.command).toBe('display eth-trunk 26');
+    // 3. VSI, AC e PW: nao confirmados em nenhum PE (so dica do inventario)
+    for (const e of [likee!, vta!, mqt!]) {
+      expect(e.vsi.value).toBeNull();
+      expect(e.serviceState).toBe('NOT_CONFIRMED');
+      expect(e.acs.every((a) => a.state.value === null)).toBe(true);
+      expect(e.pws.every((p) => p.state.value === null)).toBe(true);
+    }
+    // 4. papel da ponta: ROLE_UNKNOWN ate a correlacao completa; trunks idem; MQT (nada lido) sem papel
+    expect([likee!.accessRole, vta!.accessRole, mqt!.accessRole]).toEqual(['ROLE_UNKNOWN', 'ROLE_UNKNOWN', null]);
+    expect([likee!.ethTrunks[0]!.role, vta!.ethTrunks[0]!.role]).toEqual(['ROLE_UNKNOWN', 'ROLE_UNKNOWN']);
+    expect(likee!.missingEvidence.join(' ')).toContain('display vsi name');
+    // e nada disso vira servico saudavel
+    expect(d.verdict.status).toBe('INCONCLUSIVE');
+    expect(d.axes.redundancy.state).toBe('NOT_CONFIRMED');
+    expect(d.axes.service.state).toBe('NOT_CONFIRMED');
   });
 
   it('falha de coleta e achado de COLETA, com a evidencia, e nunca falha da VSI', async () => {
@@ -180,6 +211,62 @@ describe('servico — autorizacao e limites', () => {
     await expect(service.run({ vsiName: CDB_VSI, endpoints: [{ hostId: 'nao-existe' }] }, ADMIN)).rejects.toMatchObject({ httpStatus: 404 });
     expect(() => service.get('44444444-4444-4444-8444-444444444444')).toThrow(VsiServiceError);
     expect(VsiMcpToolError).toBeDefined();
+  });
+});
+
+/* Caso combinado, vindo do MOTOR: um PE com E-Trunk Master e servico up, outro com VSI down sem evidencia de standby. */
+describe('servico — falha real nao e suprimida pela redundancia do outro PE', () => {
+  const vsiOut = (name: string, state: 'up' | 'down', ac: string) => `<${name}>display vsi name ${CDB_VSI} verbose
+
+ ***VSI Name               : ${CDB_VSI}
+    Administrator VSI      : no
+    PW Signaling           : bgp
+    Encapsulation Type     : vlan
+    MTU                    : 2000
+    VSI State              : ${state}
+
+    BGP RD                 : 268568:53072
+
+    Interface Name         : ${ac}
+    State                  : ${state}
+    Access Port            : false
+
+  **PW Information:
+
+   *Peer Ip Address        : 10.100.101.2
+    PW State               : ${state}
+    Local VC Label         : 36706
+    Remote VC Label        : 35842
+    PW Type                : label
+    Tunnel ID              : 0x1
+<${name}>`;
+
+  it('VSI down no VTA continua CRITICA e o veredito e FALHA, mesmo com o LIKEE em Master e servico up', async () => {
+    const recordings = {
+      [CDB.likee]: { ...CDB_RECORDINGS[CDB.likee]!, [`display vsi name ${CDB_VSI} verbose`]: vsiOut('BHE-LIKEE-6730-MPLS-01', 'up', 'Eth-Trunk17.3072') },
+      // VTA: VSI down lida, SEM pedir E-Trunk/LACP -> nada comprova que seja o lado reserva
+      [CDB.vta]: { [`display vsi name ${CDB_VSI} verbose`]: vsiOut('BHE-VTA-6730-MPLS-01', 'down', 'Eth-Trunk26.3072') },
+    };
+    const { collector } = replayCollector(recordings, { family: 'S6730_V200', completedAt: AT });
+    const deps = { hosts: { getHost: async (id: string) => cdbHost(id) }, mpls: { listVsis: async (id: string) => cdbInventory(id) } };
+    const tools = new VsiMcpTools({ ...deps, live: collector, consumeApproval: vi.fn(), audit: vi.fn(), now: () => new Date(AT) });
+    const service = new VsiServiceDiagnosticService({ ...deps, tools, engineVersion: 'test', now: () => new Date(AT) });
+    const d = await service.run(
+      { vsiName: CDB_VSI, includeMac: false, homologation: true, endpoints: [{ hostId: CDB.likee, approvalId: A, carrierInterfaces: ['Eth-Trunk17'], eTrunkIds: [4] }, { hostId: CDB.vta, approvalId: B }] },
+      ADMIN,
+    );
+    const [likee, vta] = d.endpoints;
+    expect(likee!.eTrunks[0]!.state.value).toBe('MASTER');
+    expect(likee!.vsi.value).toMatchObject({ state: 'UP' });
+    expect(vta!.vsi).toMatchObject({ value: { state: 'DOWN' }, basis: 'LIVE_SSH', freshness: 'CURRENT' });
+    expect(vta!.serviceState).toBe('ISSUE');
+    const critical = d.findings.filter((f) => f.hostId === CDB.vta && f.kind === 'FAILURE');
+    expect(critical.map((f) => f.code)).toEqual(expect.arrayContaining(['VSI_DOWN', 'AC_DOWN']));
+    expect(critical.every((f) => f.severity === 'CRITICAL' && f.origin === 'ENGINE' && f.evidenceIds.length > 0)).toBe(true);
+    expect(d.verdict.status).toBe('FAILED');
+    expect(d.axes.service.state).toBe('ISSUE');
+    // nenhum achado de standby foi criado para "explicar" a falha
+    expect(d.findings.filter((f) => f.hostId === CDB.vta && f.kind === 'STANDBY_EXPECTED')).toEqual([]);
   });
 });
 

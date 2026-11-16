@@ -91,6 +91,22 @@
   color: var(--amber);
 }
 
+.aged {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  align-items: center;
+  padding: 8px 12px;
+  border: 1px solid var(--vs-muted);
+  border-left: 4px solid var(--vs-muted);
+  border-radius: 8px;
+  background: rgba(138, 159, 176, 0.09);
+  font-size: 13.5px;
+}
+.aged strong {
+  letter-spacing: 0.05em;
+}
+
 .panel {
   background: var(--panel);
   border: 1px solid var(--line-soft);
