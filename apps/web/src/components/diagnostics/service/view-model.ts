@@ -1,3 +1,4 @@
+import { vsiEndpointEvidenceState } from '@gmj/shared';
 import type {
   VsiAxisState,
   VsiClause,
@@ -171,6 +172,66 @@ export function endpointBadges(e: VsiEndpointView, engine: VsiServiceDiagnosis['
   }
   return badges;
 }
+
+/* ------------------- coleta x evidencia x servico ------------------ */
+
+export interface StatusCell {
+  key: 'collection' | 'evidence' | 'service';
+  label: string;
+  tone: Tone;
+  lines: string[];
+  details: string[];
+}
+
+/**
+ * Tres perguntas diferentes por ponta, nunca fundidas:
+ *  coleta    = os comandos pedidos voltaram inteiros?
+ *  evidencia = o que foi lido basta para classificar esta ponta?
+ *  servico   = o que a leitura diz sobre VSI/AC/PW?
+ * Coleta completa com evidencia suficiente NAO pede nova leitura, mesmo com a VSI down (Backup).
+ */
+export function endpointStatusCells(e: VsiEndpointView, d: VsiServiceDiagnosis): StatusCell[] {
+  const live = d.evidence.filter((x) => x.hostName === e.hostName && x.source === 'LIVE_SSH');
+  const done = live.filter((x) => x.complete).length;
+  const count = live.length > 0 ? [`${done} de ${live.length} comando(s) com saída completa`] : [];
+  const COLLECTION: Record<VsiEndpointView['collection'], { label: string; tone: Tone; lines: string[] }> = {
+    READ: { label: 'COLETA COMPLETA', tone: 'ok', lines: count },
+    PARTIAL: { label: 'COLETA PARCIAL', tone: 'collect', lines: count },
+    FAILED: { label: 'COLETA FALHOU', tone: 'collect', lines: count },
+    NOT_AUTHORIZED: { label: 'COLETA NÃO AUTORIZADA', tone: 'collect', lines: [] },
+    NOT_READ: { label: 'NÃO LIDO NESTA EXECUÇÃO', tone: 'unk', lines: [] },
+  };
+  const state = vsiEndpointEvidenceState(e);
+  const evidence: StatusCell =
+    state === 'SUFFICIENT'
+      ? { key: 'evidence', label: 'EVIDÊNCIA SUFICIENTE', tone: 'ok', lines: ['Basta para classificar esta ponta. Nenhuma nova leitura é necessária aqui.'], details: [] }
+      : state === 'NONE'
+        ? { key: 'evidence', label: 'SEM EVIDÊNCIA AO VIVO', tone: 'unk', lines: e.missingEvidence.length > 0 ? [`Falta ler: ${e.missingEvidence.join(' · ')}`] : [], details: [] }
+        : {
+            key: 'evidence',
+            label: 'EVIDÊNCIA INSUFICIENTE',
+            tone: 'unk',
+            lines: e.missingEvidence.length > 0 ? [`Falta ler: ${e.missingEvidence.join(' · ')}`] : ['A leitura obtida não basta para classificar esta ponta.'],
+            details: [],
+          };
+  const service = serviceBadge(e);
+  return [
+    { key: 'collection', ...COLLECTION[e.collection], details: [] },
+    evidence,
+    {
+      key: 'service',
+      label: service.label,
+      tone: service.tone,
+      lines: e.serviceState === 'EXPECTED_DOWN' ? ['Estado esperado do lado Backup. O encaminhamento do serviço se comprova no PE Master.'] : [],
+      details: (e.notAssessed ?? []).map((n) => `Não avaliado (não é pendência de leitura): ${n}`),
+    },
+  ];
+}
+export const STATUS_ROWS: Array<{ key: StatusCell['key']; label: string }> = [
+  { key: 'collection', label: 'Coleta' },
+  { key: 'evidence', label: 'Evidência' },
+  { key: 'service', label: 'Estado do serviço' },
+];
 
 /* ------------------------------ celulas ---------------------------- */
 

@@ -396,7 +396,7 @@ export function VsiServiceDiagnosisView({
           {d.nextSteps.length === 0 ? <p className={styles.quiet}>Nenhum passo sugerido.</p> : null}
           <ol className={styles.steps} ref={stepsRef}>
             {d.nextSteps.map((step) => (
-              <li key={step.id} tabIndex={-1} data-step-id={step.id}>
+              <li key={step.id} tabIndex={-1} data-step-id={step.id} data-step-host={step.hostName ?? ""}>
                 <span>
                   {step.title}
                   {step.hostName ? <span className={styles.quiet}> · {step.hostName}</span> : null}

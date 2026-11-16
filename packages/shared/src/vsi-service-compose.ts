@@ -8,6 +8,7 @@ import {
   type VsiConnectivity,
   type VsiResultOrigin,
   type VsiEndpointInput,
+  type VsiEndpointEvidenceState,
   type VsiEndpointServiceState,
   type VsiEndpointView,
   type VsiEvidenceAgeLimits,
@@ -113,6 +114,17 @@ function redundancyObserved(e: VsiEndpointInput): Array<VsiObserved<unknown>> {
 }
 function allObserved(e: VsiEndpointInput): Array<VsiObserved<unknown>> {
   return [e.vsi, e.mac, ...e.acs.map((a) => a.state), ...e.pws.map((p) => p.state), ...redundancyObserved(e)];
+}
+
+/**
+ * Suficiencia da EVIDENCIA numa ponta (terceiro eixo, separado de coleta e de estado do servico):
+ * NONE = nada lido ao vivo; INSUFFICIENT = algo lido, mas a coleta nao fechou, a VSI nao foi lida, o papel
+ * ficou indeterminado ou ha leitura pendente; SUFFICIENT = a ponta esta classificada sem nova leitura.
+ */
+export function vsiEndpointEvidenceState(e: VsiEndpointInput): VsiEndpointEvidenceState {
+  if (!allObserved(e).some(isLive)) return 'NONE';
+  if (e.collection !== 'READ' || !isLive(e.vsi) || e.accessRole === 'ROLE_UNKNOWN' || e.missingEvidence.length > 0) return 'INSUFFICIENT';
+  return 'SUFFICIENT';
 }
 
 /** Estado do SERVICO numa ponta. Papel do acesso so entra para reconhecer o down esperado do Backup. */

@@ -153,7 +153,13 @@ export interface VsiEndpointInput {
   ethTrunks: VsiEthTrunkView[];
   eTrunks: VsiETrunkView[];
   mac: VsiObserved<VsiMacView>;
+  /** O que ainda PRECISA SER LIDO para classificar esta ponta. Vazio = nenhuma leitura pendente aqui. */
   missingEvidence: string[];
+  /**
+   * O que o motor nao avaliou nesta ponta SEM que falte leitura (ex.: ponta em standby comprovado, MAC nao
+   * solicitado). Nao e pendencia de coleta e nao pede nova leitura.
+   */
+  notAssessed?: string[];
   /**
    * Verificacoes em TEXTO do motor para esta ponta, quando ele nao devolve o componente estruturado
    * (legado). A tela as mostra como "verificacao do motor", nunca como estado lido do componente.
@@ -197,6 +203,11 @@ export type VsiResultOrigin = 'ENGINE_RUN' | 'LEGACY_JOB' | 'REPLAY' | 'FIXTURE'
 export interface VsiEndpointView extends VsiEndpointInput {
   serviceState: VsiEndpointServiceState;
 }
+/**
+ * A evidencia desta ponta basta para classifica-la? Independe de a COLETA ter terminado (`collection`) e de o
+ * SERVICO estar up (`serviceState`): um Backup lido por inteiro e SUFFICIENT com a VSI down.
+ */
+export type VsiEndpointEvidenceState = 'SUFFICIENT' | 'INSUFFICIENT' | 'NONE';
 
 export interface VsiPwLinkView {
   aHostId: string | null;

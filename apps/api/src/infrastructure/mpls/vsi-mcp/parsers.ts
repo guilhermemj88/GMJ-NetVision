@@ -364,6 +364,10 @@ export function parseInterfaceConfig(raw: string, expectedInterface: string): Pa
     else if ((m = /^(?:port )?(?:qinq|vlan)-stacking vlan (\S+) stack-vlan (\S+)/.exec(line)) ||
              (m = /^qinq stacking vlan (\S+) stack-vlan (\S+)/.exec(line)))
       directives.push({ kind: 'QINQ_STACKING', vlan: m[1]!, stackVlan: m[2]!, raw: line });
+    // Subinterface de stacking (serie S): `qinq stacking vid <ce> [to <ce-fim>] pe-vid <pe>`.
+    // Quadros com a tag <ce> (ou a faixa) recebem a tag externa <pe>. Pode haver varias linhas por subinterface.
+    else if ((m = /^qinq stacking vid (\d+)(?: to (\d+))? pe-vid (\d+)$/.exec(line)))
+      directives.push({ kind: 'QINQ_STACKING', vlan: m[2] !== undefined ? `${m[1]} to ${m[2]}` : m[1]!, stackVlan: m[3]!, raw: line });
     else if ((m = /^(?:port )?vlan-mapping vlan (\S+) map-vlan (\S+)/.exec(line)))
       directives.push({ kind: 'VLAN_MAPPING', vlan: m[1]!, mapVlan: m[2]!, raw: line });
     else if ((m = /^rewrite (.+)$/.exec(line))) directives.push({ kind: 'REWRITE', action: m[1]!, raw: line });

@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { VsiServiceDiagnosis } from '@gmj/shared';
 import { Badge, OriginBadge, ToneIcon, toneClass } from './badges';
-import { LAYERS, buildCell, endpointBadges } from './view-model';
+import { LAYERS, STATUS_ROWS, buildCell, endpointBadges, endpointStatusCells } from './view-model';
 import styles from './service-view.module.css';
 
 /**
@@ -74,14 +74,34 @@ export function EndpointMatrix({
             ];
           }),
         ])}
-        <div className={styles.mxGroup}>Evidência</div>
-        <div className={styles.mxLab}>Falta ler</div>
-        {endpoints.map((e, c) => (
-          <div key={`missing-${e.hostName}`} className={`${styles.mxCell} ${styles.mxMissing}`} style={order(c, 99)} data-layer="missing">
-            <span className={styles.mxCellLab}>Falta ler</span>
-            {e.missingEvidence.length > 0 ? e.missingEvidence.join(' · ') : 'nada pendente nesta ponta'}
-          </div>
-        ))}
+        <div className={styles.mxGroup}>Coleta, evidência e estado do serviço</div>
+        {STATUS_ROWS.map((statusRow, i) => [
+          <div key={`${statusRow.key}-label`} className={styles.mxLab}>
+            {statusRow.label}
+          </div>,
+          ...endpoints.map((e, c) => {
+            const status = endpointStatusCells(e, diagnosis).find((s) => s.key === statusRow.key)!;
+            return (
+              <div key={`${statusRow.key}-${e.hostName}`} className={styles.mxCell} style={order(c, 90 + i)} data-status={statusRow.key} data-endpoint={e.hostName}>
+                <span className={styles.mxCellLab}>{statusRow.label}</span>
+                <div className={`${styles.entry} ${toneClass(status.tone)}`} data-status-tone={status.tone}>
+                  <div className={styles.entryHead}>
+                    <span className={styles.entryState}>
+                      <ToneIcon tone={status.tone} />
+                      {status.label}
+                    </span>
+                  </div>
+                  {status.lines.map((line) => (
+                    <div key={line}>{line}</div>
+                  ))}
+                  {status.details.map((line) => (
+                    <small key={line}>{line}</small>
+                  ))}
+                </div>
+              </div>
+            );
+          }),
+        ])}
       </div>
     </div>
   );

@@ -360,8 +360,21 @@ export function aggregateVsiService(input: AggregateInput): VsiServiceDiagnosis 
       });
 
     const DIMENSION: Record<string, string> = { VSI_STATE: 'estado da VSI', AC_STATE: 'estado do AC', PW_STATE: 'estado dos PWs', AC_BINDING: 'binding do AC', MAC_LEARNING: 'aprendizado MAC', ENCAPSULATION: 'encapsulamento' };
-    const pending = diagnosis ? Object.entries(diagnosis.dimensions).filter(([, v]) => v === 'NOT_EVALUATED').map(([k]) => DIMENSION[k] ?? k) : [];
+    // Dimensao NOT_EVALUATED nem sempre e leitura pendente. Numa ponta em standby comprovado, estado de VSI/AC/PW
+    // e MAC nao sao avaliados porque o down e esperado; MAC nao solicitado e escolha da execucao. So o restante
+    // e evidencia que falta ler.
+    const dims = diagnosis ? Object.entries(diagnosis.dimensions).filter(([, v]) => v === 'NOT_EVALUATED').map(([k]) => k) : [];
+    const standby = diagnosis?.operationalRole === 'STANDBY_EXPECTED';
+    const byStandby = standby ? dims.filter((k) => ['VSI_STATE', 'AC_STATE', 'PW_STATE', 'MAC_LEARNING'].includes(k)) : [];
+    const macNotRequested = !standby && dims.includes('MAC_LEARNING') && diagnosis?.coverage.mac === 'NOT_REQUESTED';
+    const pending = dims.filter((k) => !byStandby.includes(k) && !(macNotRequested && k === 'MAC_LEARNING')).map((k) => DIMENSION[k] ?? k);
     const notEvaluated = pending.length > 0 ? [`não avaliado pelo motor: ${pending.join(', ')}`] : [];
+    const notAssessed = [
+      ...(byStandby.length > 0
+        ? [`${byStandby.map((k) => DIMENSION[k] ?? k).join(', ')}: ponta em standby comprovado; o down é esperado e o encaminhamento só se comprova no PE Master`]
+        : []),
+      ...(macNotRequested ? ['aprendizado MAC: não solicitado nesta execução'] : []),
+    ];
     return {
       hostId: p.hostId,
       hostName: p.hostName,
@@ -376,7 +389,9 @@ export function aggregateVsiService(input: AggregateInput): VsiServiceDiagnosis 
             : 'NOT_READ'
         : env.status === 'ERROR' || !diagnosis
           ? 'FAILED'
-          : env.status === 'INCONCLUSIVE' || env.collectionIssues.length > 0 || !facts?.vsi
+          : // COLETA, nao conclusao: so e parcial quando algum comando falhou/veio incompleto ou a VSI nao foi lida.
+            // O `status` INCONCLUSIVE do motor fala do diagnostico e nao rebaixa uma coleta que terminou inteira.
+            env.collectionIssues.length > 0 || !facts?.vsi
             ? 'PARTIAL'
             : 'READ',
       // O motor so correlaciona papel quando leu a VSI. Se E-Trunk/LACP foram lidos e ele nao atribuiu papel,
@@ -396,6 +411,7 @@ export function aggregateVsiService(input: AggregateInput): VsiServiceDiagnosis 
           ...(env ? [] : ['toda a leitura ao vivo desta ponta']),
         ]),
       ],
+      ...(notAssessed.length > 0 ? { notAssessed } : {}),
     };
   });
 

@@ -81,6 +81,24 @@ export const CDB_RECORDINGS: Record<string, Record<string, string>> = {
   },
 };
 
+/**
+ * Sessao REAL do fluxo MCP -> SSH no BHE-VTA-6730-MPLS-01 em 2026-11-16T19:37Z (uma sessao, 7 `display`,
+ * todos completos). E a primeira captura com `display vsi` da 3072 e com a subinterface de stacking.
+ */
+const mcpDir = join(__dirname, '..', '..', '__fixtures__', 'vta-3072-mcp-20261116');
+const mcp = (file: string): string => readFileSync(join(mcpDir, file), 'utf8').trimEnd();
+export const VTA_MCP_AT = '2026-11-16T19:37:10.446Z';
+export const VTA_MCP_RECORDINGS: Record<string, Record<string, string>> = {
+  [CDB.vta]: {
+    [`display vsi name ${CDB_VSI} verbose`]: mcp('vta-vsi-verbose.txt'),
+    'display current-configuration interface Eth-Trunk26.3072': mcp('vta-config-eth-trunk26.3072.txt'),
+    'display current-configuration interface Eth-Trunk26': mcp('vta-config-eth-trunk26.txt'),
+    'display eth-trunk 26': mcp('vta-eth-trunk-26.txt'),
+    'display e-trunk brief': mcp('vta-e-trunk-brief.txt'),
+    'display e-trunk 4': mcp('vta-e-trunk-4.txt'),
+  },
+};
+
 const stamp = (lastSeenAt: string) => ({ lastSeenAt, createdAt: lastSeenAt, updatedAt: lastSeenAt, source: 'SNMP' });
 
 /** Inventario SNMP de 16/11 (valores lidos do banco do NetVision em consulta somente leitura). */

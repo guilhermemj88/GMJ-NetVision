@@ -220,7 +220,10 @@
       },
       "missingEvidence": [
         "display vsi name 3072-QinQ-CDB-MANTIQUEIRA verbose (sem ela o papel ativo/standby não é correlacionado)",
-        "não avaliado pelo motor: estado da VSI, estado do AC, estado dos PWs, binding do AC, aprendizado MAC, encapsulamento"
+        "não avaliado pelo motor: estado da VSI, estado do AC, estado dos PWs, binding do AC, encapsulamento"
+      ],
+      "notAssessed": [
+        "aprendizado MAC: não solicitado nesta execução"
       ],
       "serviceState": "NOT_CONFIRMED"
     },
@@ -368,7 +371,10 @@
       },
       "missingEvidence": [
         "display vsi name 3072-QinQ-CDB-MANTIQUEIRA verbose (sem ela o papel ativo/standby não é correlacionado)",
-        "não avaliado pelo motor: estado da VSI, estado do AC, estado dos PWs, binding do AC, aprendizado MAC, encapsulamento"
+        "não avaliado pelo motor: estado da VSI, estado do AC, estado dos PWs, binding do AC, encapsulamento"
+      ],
+      "notAssessed": [
+        "aprendizado MAC: não solicitado nesta execução"
       ],
       "serviceState": "NOT_CONFIRMED"
     },

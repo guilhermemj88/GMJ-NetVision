@@ -15,6 +15,7 @@ import {
 } from '@gmj/shared';
 import { vsi1809Result } from '../result/vsi-1809.fixture';
 import engineReplayJson from './fixtures/engine-replay-3072.json';
+import engineReplayVtaJson from './fixtures/engine-replay-3072-vta-mcp.json';
 import { vsi3066Fixture, vsi3072Fixture, vsi3072Input } from './fixtures/vsi-fixtures';
 import { VsiServiceDiagnosisView } from './service-view';
 import { CLAUSE_TEMPLATES, renderClause } from './view-model';
@@ -362,6 +363,46 @@ describe('interface consumindo a resposta estruturada do motor (replay 3072)', (
     const evidence = engineReplay.evidence.find((e) => e.id === id)!;
     expect(evidence.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(engineReplay)).not.toMatch(/password|passwd|secret/i);
+  });
+});
+
+describe('coleta, evidencia e estado do servico sao tres respostas separadas', () => {
+  const vtaReal = engineReplayVtaJson as unknown as VsiServiceDiagnosis;
+  const status = (key: string, host: string): HTMLElement => one(`[role="table"] [data-status="${key}"][data-endpoint="${host}"]`);
+
+  it('Backup lido por inteiro: coleta COMPLETA, evidencia SUFICIENTE, VSI DOWN ESPERADO — e nenhuma nova leitura pedida', async () => {
+    const text = await render(vtaReal);
+    expect(status('collection', VTA).textContent).toContain('COLETA COMPLETA');
+    expect(status('collection', VTA).textContent).toContain('6 de 6 comando(s) com saída completa') // o replay nao grava o display version;
+    expect(status('evidence', VTA).textContent).toContain('EVIDÊNCIA SUFICIENTE');
+    expect(status('evidence', VTA).textContent).toContain('Nenhuma nova leitura é necessária aqui');
+    expect(status('service', VTA).textContent).toContain('VSI DOWN ESPERADO (BACKUP)');
+    expect(status('service', VTA).textContent).toContain('não é pendência de leitura');
+    for (const key of ['collection', 'evidence', 'service']) expect(status(key, VTA).textContent).not.toMatch(/Falta ler|parcial/i);
+    // nenhum proximo passo aponta para o PE ja lido; a sessao nao aparece como parcial
+    const stepHosts = q('[data-step-host]').map((el) => el.getAttribute('data-step-host'));
+    expect(stepHosts).toContain(LIKEE);
+    expect(stepHosts).not.toContain(VTA);
+    expect(text).not.toContain('· parcial');
+    // e mesmo assim o servico nao e declarado saudavel
+    expect(one('[data-verdict]').getAttribute('data-verdict')).toBe('INCONCLUSIVE');
+  });
+
+  it('PE nao lido: sem coleta, sem evidencia, e ai sim a leitura e pedida', async () => {
+    await render(vtaReal);
+    expect(status('collection', LIKEE).textContent).toContain('NÃO LIDO NESTA EXECUÇÃO');
+    expect(status('evidence', LIKEE).textContent).toContain('SEM EVIDÊNCIA AO VIVO');
+    expect(status('evidence', LIKEE).textContent).toContain('Falta ler: toda a leitura ao vivo desta ponta');
+    expect(status('service', LIKEE).textContent).toContain('NÃO LIDO');
+  });
+
+  it('coleta parcial e evidencia insuficiente continuam visiveis quando sao verdade (replay sem display vsi)', async () => {
+    await render(engineReplay);
+    expect(status('collection', LIKEE).textContent).toContain('COLETA PARCIAL');
+    expect(status('evidence', LIKEE).textContent).toContain('EVIDÊNCIA INSUFICIENTE');
+    expect(status('evidence', LIKEE).textContent).toContain('Falta ler: display vsi name');
+    expect(status('service', LIKEE).textContent).toContain('SERVIÇO NÃO CONFIRMADO');
+    for (const el of q('[data-status-tone]')) expect(el.querySelector('svg')).not.toBeNull();
   });
 });
 

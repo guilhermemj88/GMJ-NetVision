@@ -90,9 +90,12 @@ export function acVlanTransform(cfg: ParsedInterfaceConfig): AcVlanTransform {
   const find = <K extends EncapDirective['kind']>(kind: K) =>
     cfg.directives.find((d): d is Extract<EncapDirective, { kind: K }> => d.kind === kind);
 
-  const stack = find('QINQ_STACKING');
-  if (stack)
-    return { ...base, mode: 'QINQ_STACKING', ingress: [stack.vlan], transported: [stack.stackVlan, stack.vlan], tagCount: 2 };
+  // Uma subinterface pode trazer varias linhas de stacking (uma por VLAN/faixa de cliente): todas contam.
+  const stacks = cfg.directives.filter((d): d is Extract<EncapDirective, { kind: 'QINQ_STACKING' }> => d.kind === 'QINQ_STACKING');
+  if (stacks.length > 0) {
+    const ingress = [...new Set(stacks.map((s) => s.vlan))];
+    return { ...base, mode: 'QINQ_STACKING', ingress, transported: [...new Set(stacks.map((s) => s.stackVlan)), ...ingress], tagCount: 2 };
+  }
   const map = find('VLAN_MAPPING');
   if (map)
     return { ...base, mode: 'VLAN_MAPPING', ingress: [map.vlan], transported: [map.mapVlan], tagCount: 1 };

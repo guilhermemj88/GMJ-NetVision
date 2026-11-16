@@ -1,10 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { VSI_CLAUSE_CODES, type MplsVsi, type VsiServiceDiagnosis } from '@gmj/shared';
+import { VSI_CLAUSE_CODES, vsiEndpointEvidenceState, type MplsVsi, type VsiServiceDiagnosis } from '@gmj/shared';
 import { VsiMcpTools, VsiMcpToolError } from '../vsi-mcp/tools';
 import { fakeCollector, host } from '../vsi-mcp/__fixtures__/harness';
-import { CDB, CDB_RECORDINGS, CDB_VSI, cdbHost, cdbInventory, replayCollector } from './__fixtures__/replay';
+import { CDB, CDB_RECORDINGS, CDB_VSI, VTA_MCP_AT, VTA_MCP_RECORDINGS, cdbHost, cdbInventory, replayCollector } from './__fixtures__/replay';
+import { aggregateVsiService } from './aggregator';
 import { VsiServiceDiagnosticService, VsiServiceError } from './service';
 
 const ADMIN = { id: 'u1', username: 'admin', role: 'ADMIN' } as const;
@@ -342,5 +343,75 @@ ${pw ? `
     expect(d.findings.filter((f) => f.kind === 'FAILURE').map((f) => f.code)).toEqual(expect.arrayContaining(['VSI_DOWN', 'AC_DOWN']));
     expect(d.verdict.status).toBe('FAILED');
     expect(d.axes.service.state).toBe('ISSUE');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Sessao REAL do VTA-01 pelo fluxo MCP (2026-11-16T19:37Z), em replay  */
+/* ------------------------------------------------------------------ */
+describe('VSI 3072 — VTA-01 lido por inteiro (Backup): coleta, evidencia e servico sao tres coisas', () => {
+  const VTA_JSON = join(dirname(REPLAY_JSON), 'engine-replay-3072-vta-mcp.json');
+  const vtaService = () => {
+    const { collector, sessions } = replayCollector(VTA_MCP_RECORDINGS, { family: 'S6730_V200', completedAt: VTA_MCP_AT, release: 'V200R022C00SPC500' });
+    const deps = { hosts: { getHost: async (id: string) => cdbHost(id) }, mpls: { listVsis: async (id: string) => cdbInventory(id) } };
+    const tools = new VsiMcpTools({ ...deps, live: collector, consumeApproval: vi.fn(), audit: vi.fn(), now: () => new Date(VTA_MCP_AT) });
+    const service = new VsiServiceDiagnosticService({ ...deps, tools, engineVersion: 'replay', now: () => new Date(VTA_MCP_AT), newRunId: () => '44444444-4444-4444-8444-444444444444' });
+    return { service, sessions };
+  };
+  const request = { vsiName: CDB_VSI, includeMac: false, homologation: true, endpoints: [{ hostId: CDB.vta, approvalId: B, carrierInterfaces: ['Eth-Trunk26'], eTrunkIds: [4] }] };
+  const run = async () => (await vtaService().service.run(request, ADMIN)) as VsiServiceDiagnosis;
+
+  it('golden consumido pela pre-visualizacao', async () => {
+    const d: VsiServiceDiagnosis = {
+      ...(JSON.parse(JSON.stringify(await run())) as VsiServiceDiagnosis),
+      origin: 'REPLAY',
+      demonstration: {
+        label: 'Replay em DEV',
+        provenance:
+          'Resposta do motor VSI/MCP e do agregador sobre a sessão real do BHE-VTA-6730-MPLS-01 de 16/11/2026 19:37Z (7 comandos display, uma sessão), reproduzida em teste. Nenhum SSH foi aberto no replay. Os demais PEs não foram lidos.',
+      },
+    };
+    if (process.env.UPDATE_VSI_SERVICE_REPLAY === '1') writeFileSync(VTA_JSON, `${JSON.stringify(d, null, 2)}\n`);
+    expect(d).toEqual(JSON.parse(readFileSync(VTA_JSON, 'utf8')));
+  });
+
+  it('coleta COMPLETA, evidencia SUFICIENTE, servico DOWN ESPERADO — sem pedir nova leitura do VTA', async () => {
+    const d = await run();
+    const vta = d.endpoints.find((e) => e.hostName === 'BHE-VTA-6730-MPLS-01')!;
+    expect(vta.collection).toBe('READ');
+    expect(vsiEndpointEvidenceState(vta)).toBe('SUFFICIENT');
+    expect(vta.serviceState).toBe('EXPECTED_DOWN');
+    expect(vta.accessRole).toBe('STANDBY_EXPECTED');
+    expect(vta.missingEvidence).toEqual([]);
+    expect(vta.notAssessed?.join(' ')).toMatch(/estado da VSI.*standby comprovado/);
+    expect(d.nextSteps.some((s) => s.hostName === vta.hostName)).toBe(false);
+    expect(d.readings.find((r) => r.kind === 'SSH_SESSION')).toMatchObject({ hostName: vta.hostName, outcome: 'OK' });
+    expect(d.findings.filter((f) => f.kind === 'COLLECTION')).toEqual([]);
+    expect(d.findings.map((f) => f.code)).not.toContain('ENCAPSULATION_NOT_EVALUATED');
+  });
+
+  it('Backup lido por inteiro NAO torna o servico saudavel: veredito segue inconclusivo e pede o Master', async () => {
+    const d = await run();
+    expect(d.verdict.status).toBe('INCONCLUSIVE');
+    expect(d.axes.service.state).toBe('NOT_CONFIRMED');
+    expect(d.axes.redundancy.clause.code).toBe('REDUNDANCY_NO_ACTIVE_PATH');
+    const others = d.endpoints.filter((e) => e.hostName !== 'BHE-VTA-6730-MPLS-01');
+    expect(others.length).toBeGreaterThan(0);
+    for (const e of others) {
+      expect(e.collection).toBe('NOT_READ');
+      expect(vsiEndpointEvidenceState(e)).toBe('NONE');
+      expect(d.nextSteps.some((s) => s.hostName === e.hostName)).toBe(true);
+    }
+  });
+
+  it('status INCONCLUSIVE do motor nao rebaixa uma coleta inteira; comando incompleto rebaixa', async () => {
+    const base = { runId: 'r', engineVersion: 't', origin: 'REPLAY' as const, vsiName: CDB_VSI, operator: null, startedAt: VTA_MCP_AT, completedAt: VTA_MCP_AT };
+    const { collector } = replayCollector(VTA_MCP_RECORDINGS, { family: 'S6730_V200', completedAt: VTA_MCP_AT });
+    const tools = new VsiMcpTools({ hosts: { getHost: async (id) => cdbHost(id) }, mpls: { listVsis: async (id) => cdbInventory(id) }, live: collector, consumeApproval: vi.fn(), audit: vi.fn(), now: () => new Date(VTA_MCP_AT) });
+    const env = JSON.parse(JSON.stringify(await tools.call('diagnose_vsi', { hostId: CDB.vta, ...request.endpoints[0], vsiName: CDB_VSI, includeMac: false, homologation: true }, ADMIN)));
+    const participant = { hostId: CDB.vta, hostName: 'BHE-VTA-6730-MPLS-01', loopback: '10.100.101.0', discoveredBy: 'REQUESTED' as const, inventory: cdbInventory(CDB.vta)[0]! };
+    const collectionOf = (envelope: unknown) => aggregateVsiService({ ...base, participants: [{ ...participant, envelope: envelope as never }] }).endpoints[0]!.collection;
+    expect(collectionOf({ ...env, status: 'INCONCLUSIVE' })).toBe('READ');
+    expect(collectionOf({ ...env, collectionIssues: [{ code: 'OUTPUT_INCOMPLETE', command: 'display e-trunk 4', message: 'x' }] })).toBe('PARTIAL');
   });
 });

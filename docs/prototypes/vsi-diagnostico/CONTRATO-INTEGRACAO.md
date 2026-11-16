@@ -103,3 +103,17 @@ Corpo do `POST` (schema estrito; campo desconhecido é erro, nenhum texto vira c
 | `apps/web/src/lib/vsi-diagnostic-preview.test.ts` | rota de preview só em `next dev` |
 
 Regenerar o golden: `UPDATE_VSI_SERVICE_REPLAY=1 npx vitest run src/infrastructure/mpls/vsi-service` em `apps/api`.
+
+## Adendo (16/11/2026): coleta, evidência e estado do serviço por ponta
+
+Três respostas separadas por PE, nunca fundidas:
+
+| Pergunta | Campo | Valores |
+|---|---|---|
+| Os comandos voltaram inteiros? | `endpoints[].collection` | `READ`, `PARTIAL`, `FAILED`, `NOT_AUTHORIZED`, `NOT_READ` |
+| O que foi lido basta para classificar a ponta? | `vsiEndpointEvidenceState(endpoint)` | `SUFFICIENT`, `INSUFFICIENT`, `NONE` |
+| O que a leitura diz de VSI/AC/PW? | `endpoints[].serviceState` | inalterado |
+
+- `collection` só é `PARTIAL` quando há `collectionIssues` ou a VSI não foi lida. O `status` `INCONCLUSIVE` do motor fala do diagnóstico e não rebaixa a coleta.
+- `missingEvidence` lista somente o que ainda precisa ser lido. O que o motor não avalia sem faltar leitura (ponta em standby comprovado, MAC não solicitado) vai em `notAssessed` (opcional, aditivo).
+- Backup lido por inteiro = `READ` + `SUFFICIENT` + `EXPECTED_DOWN`, sem próximo passo para esse PE. O veredito do serviço continua dependendo do PE Master.
