@@ -1,7 +1,7 @@
 #!/bin/bash
 # ATO HUMANO (ADMIN): cria UMA aprovacao one-shot. Uso: approve.sh [NOME_DA_VSI]   (sem nome = escopo de descoberta do host)
 set -eu
-D="$HOME/vsi-dev"; B=http://127.0.0.1:43901
+D="${VSI_DEV_DIR:-$HOME/vsi-dev}"; B=http://127.0.0.1:${VSI_DEV_PORT:-43901}
 HOSTID=$(python3 -c "import json;print(json.load(open('$D/host.json'))['id'])")
 U=$(python3 -c "import json;print(json.load(open('$D/secrets.json'))['admin']['usernameOrEmail'])")
 P=$(python3 -c "import json;print(json.load(open('$D/secrets.json'))['admin']['password'])")

@@ -27,7 +27,7 @@ import {
 } from './live-collector';
 import { VsiMcpProfileError } from './access-profile';
 import { parseInterfaceConfig, parseMacTable, parseVlanInfo, parseVsiList, parseVsiVerbose } from './parsers';
-import { isPersistedPwStale, normalizeRd, parseETrunk, parseEthTrunk, type RedundancyFacts } from './redundancy';
+import { eTrunkFromBrief, isPersistedPwStale, normalizeRd, parseETrunk, parseETrunkBrief, parseEthTrunk, type RedundancyFacts } from './redundancy';
 import { VsiMcpPolicyError } from './command-policy';
 
 type Operator = Pick<AuthUser, 'id' | 'username' | 'role'>;
@@ -316,6 +316,8 @@ export class VsiMcpTools {
       const trunk = /^Eth-Trunk(\d+)$/i.exec(n);
       if (trunk && p.eTrunkIds) vlanOps.push({ kind: 'ETH_TRUNK_INFO', trunkId: Number(trunk[1]) });
     }
+    // O `brief` confirma o estado Master/Backup por outra saida e serve de reserva se o comando completo falhar.
+    if (p.eTrunkIds?.length) vlanOps.push({ kind: 'ETRUNK_BRIEF' });
     for (const id of p.eTrunkIds ?? []) vlanOps.push({ kind: 'ETRUNK_INFO', eTrunkId: id });
     // Perfil/escopo validados ANTES de consumir a aprovacao one-shot (nenhum SSH aqui).
     await collector.preflight?.(host, [...ops1, ...vlanOps, ...(p.wantMac ? [{ kind: 'VSI_MAC', vsiName: p.vsiName } as VsiMcpOperation] : [])]);
@@ -395,6 +397,31 @@ export class VsiMcpTools {
           if (id) redundancy.evidenceIds!.eTrunks![c.operation.eTrunkId] = id;
         } else warnings.push(`Saida de display e-trunk ${c.operation.eTrunkId} ausente, incompleta ou em formato nao reconhecido: papel Master/Backup nao sera presumido.`);
       }
+    }
+
+    // `display e-trunk brief`: conferencia cruzada do estado e reserva quando o comando completo nao foi lido.
+    const briefCap = captures.find((c) => c.operation.kind === 'ETRUNK_BRIEF');
+    if (briefCap) {
+      const brief = parseETrunkBrief(briefCap.stdout);
+      if (!briefCap.complete || !brief.complete)
+        warnings.push('Saida de display e-trunk brief ausente, incompleta ou em formato nao reconhecido: nao usada.');
+      else
+        for (const id of p.eTrunkIds ?? []) {
+          redundancy ??= { ethTrunks: {}, eTrunks: {}, evidenceIds: { ethTrunks: {}, eTrunks: {} } };
+          const detail = redundancy.eTrunks[id];
+          const fromBrief = eTrunkFromBrief(brief, id);
+          if (!fromBrief) warnings.push(`E-Trunk ${id} nao consta em display e-trunk brief.`);
+          else if (detail && detail.state !== fromBrief.state) {
+            // Duas leituras do mesmo equipamento que discordam: nenhuma e usada para decidir papel.
+            delete redundancy.eTrunks[id];
+            warnings.push(`display e-trunk ${id} (${detail.state}) e display e-trunk brief (${fromBrief.state}) divergem: estado do E-Trunk ${id} tratado como nao determinado.`);
+          } else if (!detail) {
+            redundancy.eTrunks[id] = fromBrief;
+            const evId = this.idOf(captures, evidence, briefCap.command);
+            if (evId) redundancy.evidenceIds!.eTrunks![id] = evId;
+            warnings.push(`E-Trunk ${id}: usado somente o estado do brief (${fromBrief.state}); tabela de membros e causa nao lidas.`);
+          }
+        }
     }
 
     const persistedVsi = (await this.deps.mpls.listVsis(host.id)).find((v) => v.name === p.vsiName);

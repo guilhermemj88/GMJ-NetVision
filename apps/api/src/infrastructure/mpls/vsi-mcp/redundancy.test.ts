@@ -434,3 +434,92 @@ describe('politica de comandos, matriz e escopo', () => {
     expect(vsiMcpProfileSchema.parse({ ...profile, eTrunks: undefined }).eTrunks).toEqual([]);
   });
 });
+
+/* ---------------------------------------------------------------------------------------------- */
+/* Ferramenta diagnose_vsi de ponta a ponta (coletor falso com a MESMA politica/matriz do real).   */
+/* E-Trunk/Eth-Trunk = capturas reais; `display vsi ... verbose` = texto SINTETICO no layout do    */
+/* S6730 V200 (a VSI 3072 ainda nao foi lida no equipamento).                                      */
+/* ---------------------------------------------------------------------------------------------- */
+import { vi } from 'vitest';
+import type { MplsVsi } from '@gmj/shared';
+import { VsiMcpTools } from './tools';
+import { fakeCollector, host } from './__fixtures__/harness';
+
+const VSI_DOWN_SYNTH = `<PE-A>display vsi name ${QINQ} verbose
+
+ ***VSI Name               : ${QINQ}
+    Administrator VSI      : no
+    PW Signaling           : bgp
+    Encapsulation Type     : vlan
+    MTU                    : 2000
+    VSI State              : down
+
+    BGP RD                 : 268568:53072
+
+    Interface Name         : Eth-Trunk26.3072
+    State                  : down
+    Access Port            : false
+<PE-A>`;
+
+describe('diagnose_vsi com eTrunkIds (fluxo da ferramenta)', () => {
+  const persisted = (): MplsVsi => ({
+    id: 'v', hostId: 'h-a', name: QINQ, lastSeenAt: '2026-11-16T13:51:10.253Z',
+    acs: [{ interface: { name: 'Eth-Trunk26.3072' } }],
+    pws: [{ remoteIp: '10.100.101.2', state: 'UP', lastSeenAt: '2026-10-27T01:24:40.900Z' }],
+  }) as unknown as MplsVsi;
+  const run = async (outputs: Record<string, string>) => {
+    const { collector, sessions } = fakeCollector({ 'h-a': outputs }, 'S6730_V200');
+    const tools = new VsiMcpTools({
+      hosts: { getHost: async (id) => (id === 'h-a' ? host('h-a', 'PE-A') : null) },
+      mpls: { listVsis: async () => [persisted()] }, live: collector, consumeApproval: vi.fn(), audit: vi.fn(),
+    });
+    const env = await tools.call('diagnose_vsi', {
+      hostId: 'h-a', vsiName: QINQ, approvalId: '11111111-1111-4111-8111-111111111111', includeMac: false,
+      carrierInterfaces: ['Eth-Trunk26'], eTrunkIds: [4], homologation: true,
+    }, { id: 'u', username: 'admin', role: 'ADMIN' });
+    return { env: JSON.parse(JSON.stringify(env)), sessions };
+  };
+  const real = {
+    [`display vsi name ${QINQ} verbose`]: VSI_DOWN_SYNTH,
+    'display eth-trunk 26': read('vta-eth-trunk-26.sanitized.txt').trimEnd(),
+    'display e-trunk brief': read('vta-e-trunk-brief.sanitized.txt').trimEnd(),
+    'display e-trunk 4': read('vta-e-trunk-4.sanitized.txt').trimEnd(),
+  };
+
+  it('uma sessao, comandos exatos em ordem, Backup classificado como STANDBY_EXPECTED e PW obsoleto apontado', async () => {
+    const { env, sessions } = await run(real);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.commands).toEqual([
+      'display version', `display vsi name ${QINQ} verbose`, 'display current-configuration interface Eth-Trunk26.3072',
+      'display current-configuration interface Eth-Trunk26', 'display eth-trunk 26', 'display e-trunk brief', 'display e-trunk 4',
+    ]);
+    const d = env.data.diagnosis;
+    expect(d.operationalRole).toBe('STANDBY_EXPECTED');
+    expect(d.findings.filter((x: { severity: string }) => x.severity === 'CRITICAL')).toEqual([]);
+    expect(d.findings.map((x: { code: string }) => x.code)).toEqual(expect.arrayContaining(['VSI_DOWN_STANDBY_EXPECTED', 'STANDBY_PATH_IDLE', 'PERSISTED_PW_STALE']));
+    expect(d.findings.some((x: { code: string }) => x.code === 'VSI_DOWN' || x.code === 'AC_DOWN')).toBe(false);
+  });
+
+  it('display e-trunk 4 recusado: cai no brief (so o estado), papel fica ROLE_UNKNOWN e o aviso diz o que falta', async () => {
+    const { env } = await run({ ...real, 'display e-trunk 4': '<PE-A>display e-trunk 4\nError: Unrecognized command\n<PE-A>' });
+    const d = env.data.diagnosis;
+    expect(d.operationalRole).toBe('ROLE_UNKNOWN');
+    expect(d.status).toBe('INCONCLUSIVE');
+    expect(env.warnings.join(' ')).toContain('usado somente o estado do brief (BACKUP)');
+    expect(d.findings.some((x: { severity: string }) => x.severity === 'CRITICAL')).toBe(false);
+  });
+
+  it('brief e comando completo divergentes: estado do E-Trunk nao e usado', async () => {
+    const { env } = await run({ ...real, 'display e-trunk brief': real['display e-trunk brief'].replace('4             Backup', '4             Master') });
+    expect(env.warnings.join(' ')).toContain('divergem');
+    expect(env.data.diagnosis.operationalRole).not.toBe('STANDBY_EXPECTED');
+  });
+
+  it('sem eTrunkIds nada de E-Trunk e enviado e o AC down continua CRITICAL', async () => {
+    const { collector, sessions } = fakeCollector({ 'h-a': real }, 'S6730_V200');
+    const tools = new VsiMcpTools({ hosts: { getHost: async () => host('h-a', 'PE-A') }, mpls: { listVsis: async () => [persisted()] }, live: collector, consumeApproval: vi.fn(), audit: vi.fn() });
+    const env = JSON.parse(JSON.stringify(await tools.call('diagnose_vsi', { hostId: 'h-a', vsiName: QINQ, approvalId: '11111111-1111-4111-8111-111111111111', includeMac: false, homologation: true }, { id: 'u', username: 'admin', role: 'ADMIN' })));
+    expect(sessions[0]!.commands.some((c) => c.includes('trunk 26') && !c.includes('configuration') || c.includes('e-trunk'))).toBe(false);
+    expect(env.data.diagnosis.findings.map((x: { code: string }) => x.code)).toEqual(expect.arrayContaining(['VSI_DOWN', 'AC_DOWN']));
+  });
+});
