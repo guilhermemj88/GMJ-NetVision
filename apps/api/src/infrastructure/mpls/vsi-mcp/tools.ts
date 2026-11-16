@@ -4,6 +4,7 @@ import type { MplsRepository } from '../mpls-repository';
 import {
   VSI_MCP_TOOLS,
   approvalScope,
+  type ToolCollectionIssue,
   type ToolEnvelope,
   type ToolInput,
   type ToolError,
@@ -114,7 +115,7 @@ export class VsiMcpTools {
   /* ----------------------------- persistidas ---------------------------- */
 
   private envelope<T>(tool: VsiMcpToolName, init: Partial<ToolEnvelope<T>> & { status: ToolStatus }): ToolEnvelope<T> {
-    return {
+    const env = {
       tool,
       generatedAt: this.now().toISOString(),
       hostId: null,
@@ -126,6 +127,15 @@ export class VsiMcpTools {
       errors: [],
       ...init,
     };
+    // Aditivo: so reorganiza o que ja esta em evidence/skipped/errors. Nao muda status nem achados.
+    const collectionIssues: ToolCollectionIssue[] = [
+      ...env.evidence
+        .filter((e) => e.source === 'LIVE_SSH' && !e.complete)
+        .map((e) => ({ code: 'OUTPUT_INCOMPLETE' as const, hostId: e.hostId, command: e.command, evidenceId: e.id, detail: 'Saida sem o prompt final (paginada, truncada ou recusada): nao foi usada pela metade.' })),
+      ...env.skipped.map((s) => ({ code: 'OPERATION_SKIPPED' as const, hostId: s.hostId, command: s.command, evidenceId: null, detail: `${s.reason}: ${s.note}` })),
+      ...env.errors.map((e) => ({ code: 'COLLECTION_ERROR' as const, hostId: e.hostId ?? env.hostId, command: null, evidenceId: null, detail: `${e.code}: ${e.message}` })),
+    ];
+    return { ...env, collectionIssues };
   }
 
   private async hostOrThrow(hostId: string): Promise<HostRecord> {
@@ -539,7 +549,15 @@ export class VsiMcpTools {
 
     // diagnose_vsi
     const diagnosis = diagnoseEndpoint(facts);
-    return this.envelope(tool, { ...base, status: incomplete ? 'INCONCLUSIVE' : diagnosis.status === 'FAILED' || diagnosis.status === 'WARNING' ? 'OK' : diagnosis.status, data: { diagnosis, platform: facts.platform, sessionsOpened: r.sessions } });
+    return this.envelope(tool, { ...base, status: incomplete ? 'INCONCLUSIVE' : diagnosis.status === 'FAILED' || diagnosis.status === 'WARNING' ? 'OK' : diagnosis.status, data: {
+      diagnosis, platform: facts.platform, sessionsOpened: r.sessions,
+      // Aditivo: os fatos JA analisados que sustentam `diagnosis` (sem as entradas da tabela MAC, resumidas em macSummary).
+      facts: {
+        vsi: facts.vsi, interfaces: facts.interfaces, carriers: facts.carriers ?? {}, vlan: facts.vlan ?? null,
+        redundancy: facts.redundancy ?? null, persistedAcs: facts.persistedAcs ?? null, persistedPws: facts.persistedPws ?? null,
+        evidenceIds: facts.evidenceIds,
+      },
+    } });
   }
 
   private async compare(input: ToolInput<'compare_vsi_endpoints'>, operator: Operator, signal: AbortSignal): Promise<ToolEnvelope> {

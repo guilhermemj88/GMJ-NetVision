@@ -42,6 +42,7 @@ export const VSI_CLAUSE_CODES = [
   'REDUNDANCY_ROLE_UNKNOWN',
   'REDUNDANCY_NO_ACTIVE_PATH',
   'REDUNDANCY_NOT_READ',
+  'REDUNDANCY_ROLE_NOT_ASSIGNED',
   'REDUNDANCY_STALE',
   'REDUNDANCY_NOT_EVALUATED_BY_ENGINE',
   'SERVICE_PROVEN',
@@ -159,11 +160,15 @@ export function deriveVsiAxes(
   const unknown = scoped.filter((e) => e.accessRole === 'ROLE_UNKNOWN');
   const active = scoped.filter((e) => e.accessRole === 'ACTIVE');
   const standby = scoped.filter((e) => e.accessRole === 'STANDBY_EXPECTED');
+  // E-Trunk/LACP lidos, mas sem papel: o motor so atribui ACTIVE/STANDBY quando tambem leu a VSI.
+  const readNoRole = endpoints.filter((e) => e.accessRole === null && redundancyObserved(e).some(isLive));
   if (scoped.length === 0)
     redundancy =
       engine === 'LEGACY'
         ? { state: 'NOT_APPLICABLE', clause: clause('REDUNDANCY_NOT_EVALUATED_BY_ENGINE') }
-        : { state: 'NOT_READ', clause: clause('REDUNDANCY_NOT_READ') };
+        : readNoRole.length > 0
+          ? { state: 'NOT_CONFIRMED', clause: clause('REDUNDANCY_ROLE_NOT_ASSIGNED', { hosts: names(readNoRole) }) }
+          : { state: 'NOT_READ', clause: clause('REDUNDANCY_NOT_READ') };
   else if (down.length > 0 || failureOn(['ETH_TRUNK', 'E_TRUNK']))
     redundancy = { state: 'ISSUE', clause: clause('REDUNDANCY_PATH_DOWN', { hosts: names(down) || names(scoped) }) };
   else if (unknown.length > 0)
@@ -298,7 +303,9 @@ function aggregatorFindings(endpoints: VsiEndpointInput[], given: Array<Omit<Vsi
   const out: Array<Omit<VsiFindingView, 'kind'>> = [];
   for (const e of endpoints) {
     const key = e.hostId ?? e.hostName;
-    if (!isLive(e.vsi) && !given.some((f) => f.code === 'ENDPOINT_SERVICE_NOT_READ' && f.hostName === e.hostName)) {
+    // Se o motor ja disse que a saida da VSI faltou neste PE, nao repetir o mesmo fato com outro codigo.
+    const alreadySaid = given.some((f) => (f.code === 'ENDPOINT_SERVICE_NOT_READ' || f.code === 'VSI_EVIDENCE_MISSING') && f.hostName === e.hostName);
+    if (!isLive(e.vsi) && !alreadySaid) {
       const inventory = e.vsi.inventoryHint;
       out.push({
         id: `agg-not-read-${key}`,

@@ -142,6 +142,19 @@ export interface ToolError {
   hostId?: string;
 }
 
+/**
+ * Problema de COLETA (nao e falha do servico): saida incompleta, operacao nao executada ou erro
+ * da sessao. Derivado de `evidence`/`skipped`/`errors`; nao altera `status` nem os achados.
+ */
+export interface ToolCollectionIssue {
+  code: 'OUTPUT_INCOMPLETE' | 'OPERATION_SKIPPED' | 'COLLECTION_ERROR';
+  hostId: string | null;
+  /** Comando enviado (OUTPUT_INCOMPLETE), tipo da operacao (OPERATION_SKIPPED) ou null. */
+  command: string | null;
+  evidenceId: string | null;
+  detail: string;
+}
+
 export interface ToolEnvelope<T = unknown> {
   tool: VsiMcpToolName;
   status: ToolStatus;
@@ -153,6 +166,8 @@ export interface ToolEnvelope<T = unknown> {
   skipped: Array<{ hostId: string; command: string; reason: string; note: string }>;
   warnings: string[];
   errors: ToolError[];
+  /** Aditivo: mesma informacao de `evidence[].complete`, `skipped` e `errors`, em forma estruturada. */
+  collectionIssues: ToolCollectionIssue[];
 }
 
 /** Escopo do aprovacao one-shot: distinto do escopo (vsiId) do diagnostico legado. */

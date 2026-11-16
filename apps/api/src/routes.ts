@@ -41,6 +41,8 @@ import { registerHostRoutes } from './host-routes';
 import { registerMplsRoutes } from './mpls-routes';
 import { registerVsiDiagnosticRoutes } from './vsi-diagnostic-routes';
 import { registerVsiMcpRoutes } from './vsi-mcp-routes';
+import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from './vsi-service-diagnostic-routes';
+import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiMcpEnabled } from './infrastructure/mpls/vsi-mcp/access-profile';
 import { SshVsiMcpLiveCollector } from './infrastructure/mpls/vsi-mcp/live-collector';
 import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
@@ -790,21 +792,37 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   app.addHook('onClose', () => vsiDiagnostics.close());
   // Diagnostico VSI/MPLS por MCP (extensao do diagnostico acima). Default desligado:
   // sem VSI_MCP_ENABLED=true nenhum coletor e criado e nenhum SSH e possivel.
+  const vsiMcpTools = vsiMcpEnabled()
+    ? new VsiMcpTools({
+        hosts,
+        mpls: mplsRepository,
+        live: new SshVsiMcpLiveCollector(hosts),
+        consumeApproval: (approvalId, hostId, scope) => {
+          vsiApprovals.consume(approvalId, hostId, scope);
+        },
+        audit: (event) => app.log.info(event, 'vsi-mcp: comando somente leitura'),
+      })
+    : null;
   registerVsiMcpRoutes(
     app,
-    vsiMcpEnabled()
-      ? new VsiMcpTools({
-          hosts,
-          mpls: mplsRepository,
-          live: new SshVsiMcpLiveCollector(hosts),
-          consumeApproval: (approvalId, hostId, scope) => {
-            vsiApprovals.consume(approvalId, hostId, scope);
-          },
-          audit: (event) => app.log.info(event, 'vsi-mcp: comando somente leitura'),
-        })
-      : null,
+    vsiMcpTools,
     (request) => auth.userForToken(request.cookies.netvision_session),
     vsiApprovals,
+  );
+  // Diagnostico VSI por SERVICO (varios PEs). Default desligado (VSI_SERVICE_DIAGNOSTIC_ENABLED);
+  // usa o MESMO VsiMcpTools acima: nenhum coletor, aprovacao ou comando novo.
+  registerVsiServiceDiagnosticRoutes(
+    app,
+    vsiServiceDiagnosticEnabled() && vsiMcpTools
+      ? new VsiServiceDiagnosticService({
+          hosts,
+          mpls: mplsRepository,
+          tools: vsiMcpTools,
+          engineVersion: process.env.NETVISION_RELEASE ?? 'dev',
+        })
+      : null,
+    vsiDiagnostics,
+    (request) => auth.userForToken(request.cookies.netvision_session),
   );
   registerAlarmRoutes(app, {
     alarms: alarmRepository,

@@ -275,6 +275,7 @@
     "skipped": [],
     "warnings": [],
     "errors": [],
-    "status": "OK"
+    "status": "OK",
+    "collectionIssues": []
   }
 }

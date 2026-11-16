@@ -38,6 +38,11 @@ function bucketsOf(list: VsiFindingView[]): VsiFindingView[][] {
   return out;
 }
 
+function groupCount(bucket: VsiFindingView[]): string {
+  const hosts = new Set(bucket.map((f) => f.hostName ?? '')).size;
+  return hosts === bucket.length ? `${hosts} PEs` : `${bucket.length} ocorrências em ${hosts} ${hosts === 1 ? 'PE' : 'PEs'}`;
+}
+
 const PROBE_TONE = { OK: 'ok', WARNING: 'warn', FAILED: 'crit', INSUFFICIENT_DATA: 'unk' } as const;
 const PROBE_LABEL = { OK: 'OK', WARNING: 'ATENÇÃO', FAILED: 'FALHA', INSUFFICIENT_DATA: 'DADO INSUFICIENTE' } as const;
 
@@ -277,10 +282,10 @@ export function VsiServiceDiagnosisView({
                             <ToneIcon tone={meta.tone} size={15} />
                           </span>
                           <span className={styles.issueWhat}>
-                            {GROUP_TITLE[bucket[0]!.code] ?? bucket[0]!.title} · {bucket.length} PEs
+                            {GROUP_TITLE[bucket[0]!.code] ?? bucket[0]!.title} · {groupCount(bucket)}
                           </span>
                           <span className={styles.chev} aria-hidden="true">▸</span>
-                          <span className={styles.issueWhere}>{bucket.map((f) => f.hostName ?? 'sem PE').join(' · ')}</span>
+                          <span className={styles.issueWhere}>{[...new Set(bucket.map((f) => f.hostName ?? 'sem PE'))].join(' · ')}</span>
                         </summary>
                         <div className={styles.issueGroupBody}>
                           {bucket.map((finding) => (

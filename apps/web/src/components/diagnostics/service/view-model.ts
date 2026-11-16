@@ -52,6 +52,8 @@ export const CLAUSE_TEMPLATES: Record<VsiClauseCode, (p: P) => string> = {
   REDUNDANCY_PATH_DOWN: (p) => `Caminho de acesso em falha inesperada em ${p.hosts}.`,
   REDUNDANCY_ROLE_UNKNOWN: (p) => `Papel do acesso não determinado em ${p.hosts}.`,
   REDUNDANCY_NO_ACTIVE_PATH: (p) => `Nenhum caminho ativo foi comprovado; standby lido em ${p.hosts}.`,
+  REDUNDANCY_ROLE_NOT_ASSIGNED: (p) =>
+    `E-Trunk/LACP lidos em ${p.hosts}, mas o papel ativo/standby não foi atribuído: o motor só o decide quando também lê a VSI.`,
   REDUNDANCY_NOT_READ: () => 'A redundância do acesso não foi lida; a ausência de proteção não está comprovada.',
   REDUNDANCY_STALE: () => 'A leitura da redundância é antiga e não comprova o papel atual.',
   REDUNDANCY_NOT_EVALUATED_BY_ENGINE: () => 'O motor legado não avalia redundância (E-Trunk/LACP).',
@@ -159,8 +161,14 @@ export function endpointBadges(e: VsiEndpointView, engine: VsiServiceDiagnosis['
   const badges: Array<{ label: string; tone: Tone }> = [];
   if (e.accessRole) badges.push(ROLE_META[e.accessRole]);
   badges.push(serviceBadge(e));
-  if (!e.accessRole && e.collection !== 'NOT_READ')
-    badges.push({ label: engine === 'LEGACY' ? 'REDUNDÂNCIA NÃO AVALIADA' : 'REDUNDÂNCIA NÃO LIDA', tone: engine === 'LEGACY' ? 'stale' : 'unk' });
+  if (!e.accessRole && e.collection !== 'NOT_READ') {
+    const read = e.eTrunks.length > 0 || e.ethTrunks.length > 0;
+    badges.push(
+      engine === 'LEGACY'
+        ? { label: 'REDUNDÂNCIA NÃO AVALIADA', tone: 'stale' }
+        : { label: read ? 'PAPEL DO ACESSO NÃO ATRIBUÍDO' : 'REDUNDÂNCIA NÃO LIDA', tone: 'unk' },
+    );
+  }
   return badges;
 }
 
@@ -201,13 +209,15 @@ function upDown(
   o: VsiObserved<VsiUpDown>,
   opts: { expectedDown?: boolean; stalePersisted?: boolean } = {},
 ): { tone: Tone; label: string } {
+  const live = o.basis === 'LIVE_SSH' && o.value !== null;
+  // Registro obsoleto do inventario e obsoleto qualquer que seja o resultado da coleta desta execucao.
+  if (!live && opts.stalePersisted) return { tone: 'stale', label: 'OBSOLETO' };
   if (o.basis === 'COLLECTION_FAILED') return { tone: 'collect', label: 'FALHA DE COLETA' };
-  if (o.basis === 'LIVE_SSH' && o.value !== null) {
+  if (live) {
     if (o.freshness === 'STALE') return { tone: 'stale', label: `${o.value} EM ${shortDay(o.observedAt)}` };
     if (o.value === 'UP') return { tone: 'ok', label: 'UP' };
     return opts.expectedDown ? { tone: 'standby', label: 'DOWN · ESPERADO' } : { tone: 'crit', label: 'DOWN' };
   }
-  if (opts.stalePersisted) return { tone: 'stale', label: 'OBSOLETO' };
   return { tone: 'unk', label: 'NÃO CONFIRMADO' };
 }
 const hintLine = (o: VsiObserved<VsiUpDown>, extra = ''): string[] =>
@@ -380,6 +390,9 @@ export const certaintyText = (f: VsiFindingView): string => `Fato: ${CERTAINTY[f
 export const GROUP_TITLE: Record<string, string> = {
   ENDPOINT_SERVICE_NOT_READ: 'VSI, AC e PW não foram lidos diretamente',
   PATH_DOWN_UNEXPECTED: 'Caminho de acesso em falha inesperada',
+  COLLECTION_OUTPUT_INCOMPLETE: 'Saída incompleta na coleta',
+  COLLECTION_OPERATION_SKIPPED: 'Operação não executada na coleta',
+  VSI_EVIDENCE_MISSING: 'Saída da VSI ausente ou incompleta',
 };
 export const ORIGIN_LABEL: Record<VsiServiceDiagnosis['origin'], string> = {
   ENGINE_RUN: 'execução real',

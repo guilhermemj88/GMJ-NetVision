@@ -14,6 +14,7 @@ import {
   type VsiServiceDiagnosis,
 } from '@gmj/shared';
 import { vsi1809Result } from '../result/vsi-1809.fixture';
+import engineReplayJson from './fixtures/engine-replay-3072.json';
 import { vsi3066Fixture, vsi3072Fixture, vsi3072Input } from './fixtures/vsi-fixtures';
 import { VsiServiceDiagnosisView } from './service-view';
 import { CLAUSE_TEMPLATES, renderClause } from './view-model';
@@ -286,7 +287,7 @@ describe('aceitacao — regras gerais', () => {
     await render(vsi3072Fixture);
     const groupEl = one('[data-finding-group="ENDPOINT_SERVICE_NOT_READ"]');
     expect(groupEl.getAttribute('data-group-size')).toBe('3');
-    expect(groupEl.querySelector('summary')!.textContent).toContain('3 PEs');
+    expect(groupEl.querySelector('summary')!.textContent).toContain('· 3 PEs');
     const inner = [...groupEl.querySelectorAll('[data-finding-code="ENDPOINT_SERVICE_NOT_READ"]')];
     expect(inner).toHaveLength(3);
     expect(inner.map((f) => f.querySelector('summary')!.textContent)).toEqual([
@@ -306,6 +307,61 @@ describe('aceitacao — regras gerais', () => {
     expect(() => vsiFindingKind('CODIGO_INEXISTENTE', 'CRITICAL')).toThrow(/sem categoria/);
     for (const d of [vsi3066Fixture, vsi3072Fixture, syntheticPathDown(), adaptLegacyVsiDiagnostic(vsi1809Result)])
       for (const c of [...d.verdict.clauses, ...Object.values(d.axes).map((a) => a.clause)]) expect(renderClause(c).length).toBeGreaterThan(5);
+  });
+});
+
+/** Resposta do motor VSI/MCP + agregador (golden gerado em apps/api a partir das capturas reais; sem SSH). */
+const engineReplay = engineReplayJson as unknown as VsiServiceDiagnosis;
+
+describe('interface consumindo a resposta estruturada do motor (replay 3072)', () => {
+  it('renderiza a resposta do motor sem adaptacao: motor, origem, execucao e os 3 PEs', async () => {
+    const text = await render(engineReplay);
+    expect(one('article').getAttribute('data-engine')).toBe('VSI_MCP');
+    expect(one('article').getAttribute('data-run-id')).toBe(engineReplay.runId);
+    expect(one('[data-testid="origin"]').textContent).toContain('replay');
+    expect(one('[role="note"]').textContent).toContain('Nenhum SSH foi aberto');
+    expect(q('[role="columnheader"]').map((h) => h.getAttribute('data-endpoint'))).toEqual([LIKEE, VTA, MQT]);
+    expect(text).toContain('admin · ADMIN');
+  });
+
+  it('MASTER lido pelo motor aparece na matriz e o servico continua NAO CONFIRMADO', async () => {
+    const text = await render(engineReplay);
+    expect(one('[data-verdict]').getAttribute('data-verdict')).toBe('INCONCLUSIVE');
+    expect(cell('etrunk', LIKEE).textContent).toContain('MASTER');
+    expect(cell('etrunk', VTA).textContent).toContain('BACKUP');
+    expect(cell('etrunk', VTA).querySelector('[data-origin="ssh"]')).not.toBeNull();
+    expect(axis('service')).toBe('NOT_CONFIRMED');
+    expect(axis('redundancy')).toBe('NOT_CONFIRMED');
+    expect(text).toContain('o papel ativo/standby não foi atribuído');
+    for (const host of [LIKEE, VTA, MQT]) expect(cell('vsi', host).querySelectorAll(GREEN)).toHaveLength(0);
+    expect(group('FAILURE')).toBeNull();
+  });
+
+  it('saida nao obtida aparece como FALHA DE COLETA na celula e no grupo de coleta, nunca como VSI down', async () => {
+    await render(engineReplay);
+    expect(cell('vsi', LIKEE).textContent).toContain('FALHA DE COLETA');
+    expect(cell('vsi', LIKEE).querySelector('[data-origin]')!.getAttribute('data-origin')).toBe('fail');
+    expect(cell('vsi', LIKEE).textContent).toContain('inventário: up');
+    expect(cell('vsi', LIKEE).querySelectorAll('[data-tone="crit"]')).toHaveLength(0);
+    expect(cell('vsi', VTA).querySelectorAll('[data-tone="crit"]')).toHaveLength(0);
+    const collect = one('[data-kind="COLLECTION"]');
+    const grouped = collect.querySelector('[data-finding-group="COLLECTION_OUTPUT_INCOMPLETE"]')!;
+    expect(grouped.querySelector('summary')!.textContent).toMatch(/ocorrências em 2 PEs/);
+    expect(grouped.querySelectorAll('[data-finding-code="COLLECTION_OUTPUT_INCOMPLETE"]').length).toBe(Number(grouped.getAttribute('data-group-size')));
+    expect(cell('vsi', MQT).textContent).toContain('NÃO CONFIRMADO');
+  });
+
+  it('PW antigo do inventario aparece OBSOLETO e a evidencia do motor abre com comando e sha256', async () => {
+    await render(engineReplay);
+    expect(cell('pw', VTA).textContent).toContain('OBSOLETO');
+    const link = cell('etrunk', VTA).querySelector<HTMLButtonElement>('[data-evidence-id]')!;
+    const id = link.getAttribute('data-evidence-id')!;
+    await act(async () => link.click());
+    const dialog = one('[role="dialog"]');
+    expect(dialog.textContent).toContain('display e-trunk 4');
+    const evidence = engineReplay.evidence.find((e) => e.id === id)!;
+    expect(evidence.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(engineReplay)).not.toMatch(/password|passwd|secret/i);
   });
 });
 

@@ -50,6 +50,29 @@
         "hostId": "h-a"
       }
     ],
-    "status": "NOT_SUPPORTED"
+    "status": "NOT_SUPPORTED",
+    "collectionIssues": [
+      {
+        "code": "OPERATION_SKIPPED",
+        "hostId": "h-a",
+        "command": "VSI_VERBOSE",
+        "evidenceId": null,
+        "detail": "CANDIDATE_NOT_HOMOLOGATED: campos AC/PW do NE8000 diferem; sem captura"
+      },
+      {
+        "code": "OPERATION_SKIPPED",
+        "hostId": "h-a",
+        "command": "VSI_MAC",
+        "evidenceId": null,
+        "detail": "CANDIDATE_NOT_HOMOLOGATED: sintaxe NE8000 a confirmar (display mac-address vsi?)"
+      },
+      {
+        "code": "COLLECTION_ERROR",
+        "hostId": "h-a",
+        "command": null,
+        "evidenceId": null,
+        "detail": "MAC_QUERY_NOT_HOMOLOGATED: Consulta de MAC por VSI ainda sem comprovacao nesta familia/versao."
+      }
+    ]
   }
 }

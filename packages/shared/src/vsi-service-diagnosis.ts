@@ -82,6 +82,8 @@ export interface VsiEvidenceRef {
   usedLines?: number[];
   /** Saida bruta embutida (legado e fixtures). No motor novo vira `outputUrl`. */
   output: string | null;
+  /** true = `output` e so o inicio da saida (o motor novo devolve trecho); `bytes` traz o tamanho real. */
+  outputTruncated?: boolean;
   outputUrl?: string | null;
   note?: string | null;
 }
@@ -393,6 +395,7 @@ export const VSI_FINDING_CLASS: Readonly<Record<string, VsiFindingClass>> = Obje
   COLLECTION_OUTPUT_INCOMPLETE: 'COLLECTION',
   COLLECTION_COMMAND_FAILED: 'COLLECTION',
   COLLECTION_NOT_AUTHORIZED: 'COLLECTION',
+  COLLECTION_OPERATION_SKIPPED: 'COLLECTION',
   INVENTORY_STATE_DIVERGES_FROM_DEVICE: 'STALE_DATA',
   PATH_DOWN_UNEXPECTED: 'OPERATIONAL',
   // adaptador do legado

@@ -141,7 +141,97 @@
         "release": "V800R022C10SPC500",
         "matchedLine": "NE8000 V800R022C10SPC500"
       },
-      "sessionsOpened": 2
+      "sessionsOpened": 2,
+      "facts": {
+        "vsi": {
+          "complete": true,
+          "name": "L2-PPPOE-3901",
+          "state": "UP",
+          "signaling": "ldp",
+          "encapsulationType": "vlan",
+          "mtu": 1500,
+          "vsiIndex": 7,
+          "rd": null,
+          "acs": [
+            {
+              "interfaceName": "GigabitEthernet1/0/1",
+              "state": "UP",
+              "acBlockState": "unblocked",
+              "accessPort": false
+            },
+            {
+              "interfaceName": "GigabitEthernet1/0/1.3901",
+              "state": "UP",
+              "acBlockState": "unblocked",
+              "accessPort": false
+            }
+          ],
+          "pws": [
+            {
+              "peerAddress": "10.0.0.2",
+              "vcId": null,
+              "state": "UP",
+              "localLabel": 1000,
+              "remoteLabel": 2000,
+              "pwType": "label",
+              "tunnelId": "0x0000000001004c4b81",
+              "tunnelType": "ldp",
+              "outInterface": null,
+              "macFlapping": null,
+              "totalUpSeconds": null
+            }
+          ]
+        },
+        "interfaces": {
+          "GigabitEthernet1/0/1": {
+            "complete": true,
+            "interfaceName": "GigabitEthernet1/0/1",
+            "l2BindingVsi": "L2-PPPOE-3901",
+            "mode": "UNKNOWN",
+            "shutdown": false,
+            "mtu": null,
+            "directives": [],
+            "parentInterface": null,
+            "portVlan": null
+          },
+          "GigabitEthernet1/0/1.3901": {
+            "complete": true,
+            "interfaceName": "GigabitEthernet1/0/1.3901",
+            "l2BindingVsi": "L2-PPPOE-3901",
+            "mode": "L2_PORT",
+            "shutdown": false,
+            "mtu": null,
+            "directives": [
+              {
+                "kind": "QINQ_TERMINATION",
+                "peVid": "3901",
+                "ceVid": "100 to 200",
+                "raw": "encapsulation qinq vid 3901 ce-vid 100 to 200"
+              },
+              {
+                "kind": "REWRITE",
+                "action": "pop double",
+                "raw": "rewrite pop double"
+              }
+            ],
+            "parentInterface": "GigabitEthernet1/0/1",
+            "portVlan": null
+          }
+        },
+        "carriers": {},
+        "vlan": null,
+        "redundancy": null,
+        "persistedAcs": null,
+        "persistedPws": null,
+        "evidenceIds": {
+          "vsi": "h-a:live:ec5b4c300d8c:1",
+          "macs": "h-a:live:f258e0750932:3",
+          "interfaces": {
+            "GigabitEthernet1/0/1": "h-a:live:009b5fb14e79:1",
+            "GigabitEthernet1/0/1.3901": "h-a:live:a14c749fac01:2"
+          }
+        }
+      }
     },
     "evidence": [
       {
@@ -213,6 +303,7 @@
     "skipped": [],
     "warnings": [],
     "errors": [],
-    "status": "OK"
+    "status": "OK",
+    "collectionIssues": []
   }
 }
