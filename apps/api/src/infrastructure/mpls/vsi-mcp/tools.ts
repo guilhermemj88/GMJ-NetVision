@@ -27,13 +27,14 @@ import {
 } from './live-collector';
 import { VsiMcpProfileError } from './access-profile';
 import { parseInterfaceConfig, parseMacTable, parseVlanInfo, parseVsiList, parseVsiVerbose } from './parsers';
+import { isPersistedPwStale, normalizeRd, parseETrunk, parseEthTrunk, type RedundancyFacts } from './redundancy';
 import { VsiMcpPolicyError } from './command-policy';
 
 type Operator = Pick<AuthUser, 'id' | 'username' | 'role'>;
 
 /** Entrada comum das ferramentas que leem uma VSI ao vivo (campos opcionais por ferramenta). */
 type LiveViewInput = ToolInput<'get_vsi_details'> &
-  Partial<Pick<ToolInput<'diagnose_vsi'>, 'includeMac' | 'interfaces' | 'homologation' | 'vlanId' | 'carrierInterfaces'>> &
+  Partial<Pick<ToolInput<'diagnose_vsi'>, 'includeMac' | 'interfaces' | 'homologation' | 'vlanId' | 'carrierInterfaces' | 'eTrunkIds'>> &
   Partial<Pick<ToolInput<'get_vsi_mac_table'>, 'maxEntries'>>;
 
 export interface VsiMcpDeps {
@@ -160,7 +161,10 @@ export class VsiMcpTools {
       .map((v) => ({
         name: v.name, operationalStatus: v.operationalStatus, adminStatus: v.adminStatus,
         signalingType: v.signalingType, vcType: v.vcType, mtu: v.mtu, vlanId: v.vlanId,
-        acCount: v.acs.length, pwCount: v.pws.length, pwUp: v.pws.filter((p) => p.state === 'UP').length,
+        acCount: v.acs.length, pwCount: v.pws.length,
+        // PW com leitura mais antiga que a da VSI nao foi visto no ciclo atual: nao conta como UP.
+        pwUp: v.pws.filter((p) => p.state === 'UP' && !isPersistedPwStale(p.lastSeenAt, v.lastSeenAt)).length,
+        pwStale: v.pws.filter((p) => isPersistedPwStale(p.lastSeenAt, v.lastSeenAt)).length,
         lastSeenAt: v.lastSeenAt,
       }));
     const warnings: string[] = [];
@@ -221,19 +225,30 @@ export class VsiMcpTools {
     if (tool === 'get_vsi_details')
       return this.envelope(tool, { status: 'OK', hostId: host.id, vsiName: vsi.name, evidence: ev, data: {
         name: vsi.name, operationalStatus: vsi.operationalStatus, adminStatus: vsi.adminStatus, signalingType: vsi.signalingType,
-        encapsulation: vsi.vcType, mtu: vsi.mtu, rd: vsi.rd, vsiIndex: vsi.vsiId, vlanId: vsi.vlanId, tunnelPolicy: vsi.tunnelPolicy,
+        encapsulation: vsi.vcType, mtu: vsi.mtu, rd: vsi.rd, rdNormalized: normalizeRd(vsi.rd), vsiIndex: vsi.vsiId, vlanId: vsi.vlanId, tunnelPolicy: vsi.tunnelPolicy,
         description: vsi.description, acCount: vsi.acs.length, pwCount: vsi.pws.length,
       } });
     if (tool === 'get_vsi_ac_bindings')
       return this.envelope(tool, { status: 'OK', hostId: host.id, vsiName: vsi.name, evidence: ev,
         warnings: ['Dados SNMP: lista de ACs sem configuracao de encapsulamento. Use diagnose_vsi/get_vsi_vlan_encapsulation para Dot1Q/QinQ.'],
         data: { acs: vsi.acs.map((a) => ({ interface: a.interface?.name ?? null, ifIndex: a.ifIndex, status: a.status, lastSeenAt: a.lastSeenAt })) } });
-    return this.envelope(tool, { status: 'OK', hostId: host.id, vsiName: vsi.name, evidence: ev, data: {
-      pws: vsi.pws.map((p) => ({
-        peerAddress: p.remoteIp, remoteHost: p.remoteHost?.name ?? null, pwId: p.pwId, state: p.state, status: p.status,
-        workingState: p.workingState, pwType: p.pwType, inboundLabel: p.inboundLabel, outboundLabel: p.outboundLabel, tunnelPolicy: p.tunnelPolicy,
-      })),
-    } });
+    const stalePws = vsi.pws.filter((p) => isPersistedPwStale(p.lastSeenAt, vsi.lastSeenAt));
+    return this.envelope(tool, { status: 'OK', hostId: host.id, vsiName: vsi.name, evidence: ev,
+      warnings: stalePws.length
+        ? [`${stalePws.length} PW(s) com registro OBSOLETO (ultima leitura anterior a da VSI em ${vsi.lastSeenAt}): ${stalePws.map((p) => `${p.remoteIp} @${p.lastSeenAt}`).join(', ')}. O estado gravado nao representa o atual (a coleta SNMP nao remove PWs que deixaram de existir).`]
+        : [],
+      data: {
+        pws: vsi.pws.map((p) => {
+          const stale = isPersistedPwStale(p.lastSeenAt, vsi.lastSeenAt);
+          return {
+            peerAddress: p.remoteIp, remoteHost: p.remoteHost?.name ?? null, pwId: p.pwId, state: p.state, status: p.status,
+            workingState: p.workingState, pwType: p.pwType, inboundLabel: p.inboundLabel, outboundLabel: p.outboundLabel, tunnelPolicy: p.tunnelPolicy,
+            lastSeenAt: p.lastSeenAt, stale,
+            /** Estado utilizavel: um registro obsoleto nunca e apresentado como UP. */
+            effectiveState: stale ? 'STALE' : p.state,
+          };
+        }),
+      } });
   }
 
   /* -------------------------------- ao vivo ------------------------------ */
@@ -273,7 +288,7 @@ export class VsiMcpTools {
   private async collectEndpoint(
     tool: VsiMcpToolName,
     host: HostRecord,
-    p: { vsiName: string; approvalId: string | undefined; wantMac: boolean; wantConfigs: boolean; interfaces?: string[]; homologation?: boolean; vlanId?: number; carrierInterfaces?: string[] },
+    p: { vsiName: string; approvalId: string | undefined; wantMac: boolean; wantConfigs: boolean; interfaces?: string[]; homologation?: boolean; vlanId?: number; carrierInterfaces?: string[]; eTrunkIds?: number[] },
     operator: Operator,
     signal: AbortSignal,
   ): Promise<{ facts: EndpointFacts; evidence: ToolEvidence[]; skipped: SkippedOperation[]; sessions: number; warnings: string[] }> {
@@ -296,6 +311,12 @@ export class VsiMcpTools {
     const vlanOps: VsiMcpOperation[] = [];
     if (p.vlanId !== undefined) vlanOps.push({ kind: 'VLAN_INFO', vlanId: p.vlanId });
     for (const n of p.carrierInterfaces ?? []) vlanOps.push({ kind: 'INTERFACE_CONFIG', interfaceName: n, role: 'CARRIER' });
+    // Redundancia de acesso: LACP de cada Eth-Trunk transportador e os E-Trunks pedidos (escopo fechado no perfil).
+    for (const n of p.carrierInterfaces ?? []) {
+      const trunk = /^Eth-Trunk(\d+)$/i.exec(n);
+      if (trunk && p.eTrunkIds) vlanOps.push({ kind: 'ETH_TRUNK_INFO', trunkId: Number(trunk[1]) });
+    }
+    for (const id of p.eTrunkIds ?? []) vlanOps.push({ kind: 'ETRUNK_INFO', eTrunkId: id });
     // Perfil/escopo validados ANTES de consumir a aprovacao one-shot (nenhum SSH aqui).
     await collector.preflight?.(host, [...ops1, ...vlanOps, ...(p.wantMac ? [{ kind: 'VSI_MAC', vsiName: p.vsiName } as VsiMcpOperation] : [])]);
     this.deps.consumeApproval(p.approvalId, host.id, approvalScope(p.vsiName));
@@ -355,9 +376,35 @@ export class VsiMcpTools {
     const macCap = captures.find((c) => c.operation.kind === 'VSI_MAC');
     const macs = macCap ? parseMacTable(macCap.stdout, p.vsiName) : null;
 
-    const persistedAcs = this.persistedAcNames(await this.deps.mpls.listVsis(host.id), p.vsiName) ?? undefined;
+    let redundancy: RedundancyFacts | null = null;
+    for (const c of captures) {
+      if (c.operation.kind !== 'ETH_TRUNK_INFO' && c.operation.kind !== 'ETRUNK_INFO') continue;
+      redundancy ??= { ethTrunks: {}, eTrunks: {}, evidenceIds: { ethTrunks: {}, eTrunks: {} } };
+      const id = this.idOf(captures, evidence, c.command);
+      if (c.operation.kind === 'ETH_TRUNK_INFO') {
+        const name = `Eth-Trunk${c.operation.trunkId}`;
+        const parsed = parseEthTrunk(c.stdout, c.operation.trunkId);
+        if (c.complete && parsed.complete) {
+          redundancy.ethTrunks[name] = parsed;
+          if (id) redundancy.evidenceIds!.ethTrunks![name] = id;
+        } else warnings.push(`Saida de display eth-trunk ${c.operation.trunkId} ausente, incompleta ou em formato nao reconhecido: papel do trunk nao sera presumido.`);
+      } else {
+        const parsed = parseETrunk(c.stdout, c.operation.eTrunkId);
+        if (c.complete && parsed.complete) {
+          redundancy.eTrunks[c.operation.eTrunkId] = parsed;
+          if (id) redundancy.evidenceIds!.eTrunks![c.operation.eTrunkId] = id;
+        } else warnings.push(`Saida de display e-trunk ${c.operation.eTrunkId} ausente, incompleta ou em formato nao reconhecido: papel Master/Backup nao sera presumido.`);
+      }
+    }
+
+    const persistedVsi = (await this.deps.mpls.listVsis(host.id)).find((v) => v.name === p.vsiName);
+    const persistedAcs = this.persistedAcNames(persistedVsi ? [persistedVsi] : [], p.vsiName) ?? undefined;
     const facts: EndpointFacts = {
       ...(persistedAcs ? { persistedAcs } : {}),
+      ...(persistedVsi && persistedVsi.pws.length
+        ? { persistedPws: { vsiLastSeenAt: persistedVsi.lastSeenAt, pws: persistedVsi.pws.map((x) => ({ peerAddress: x.remoteIp, state: x.state, lastSeenAt: x.lastSeenAt })) } }
+        : {}),
+      ...(redundancy ? { redundancy } : {}),
       requested: { mac: p.wantMac },
       hostId: host.id,
       hostName: host.name,
@@ -415,6 +462,7 @@ export class VsiMcpTools {
         ...(input.interfaces ? { interfaces: input.interfaces } : {}), homologation: input.homologation === true,
         ...(input.vlanId !== undefined ? { vlanId: input.vlanId } : {}),
         ...(input.carrierInterfaces ? { carrierInterfaces: input.carrierInterfaces } : {}),
+        ...(input.eTrunkIds ? { eTrunkIds: input.eTrunkIds } : {}),
       }, operator, signal);
     } catch (e) {
       return this.liveError(tool, host.id, input.vsiName, e);
@@ -441,7 +489,7 @@ export class VsiMcpTools {
       const v = facts.vsi;
       if (tool === 'get_vsi_details')
         return this.envelope(tool, { ...base, status: 'OK', data: {
-          name: v.name, state: v.state, signaling: v.signaling, encapsulationType: v.encapsulationType, mtu: v.mtu, rd: v.rd,
+          name: v.name, state: v.state, signaling: v.signaling, encapsulationType: v.encapsulationType, mtu: v.mtu, rd: v.rd, rdNormalized: normalizeRd(v.rd),
           vsiIndex: v.vsiIndex, acCount: v.acs.length, pwCount: v.pws.length, platform: facts.platform,
         } });
       if (tool === 'get_vsi_pseudowires') return this.envelope(tool, { ...base, status: 'OK', data: { pws: v.pws } });

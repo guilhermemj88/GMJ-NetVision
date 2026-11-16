@@ -97,14 +97,19 @@ describe('command policy: somente consulta, sem texto livre', () => {
     ].filter((o) => o.kind !== 'INTERFACE_STATE') as VsiMcpOperation[];
     expect(new Set(ops.map((o) => o.kind)).size).toBeGreaterThan(3);
     for (const op of ops) expect(() => safeVsiMcpCommand(op)).not.toThrow();
-    expect(VSI_MCP_OPERATIONS.length).toBe(7);
+    // 7 originais + ETRUNK_BRIEF, ETRUNK_INFO, ETH_TRUNK_INFO (redundancia de acesso).
+    expect(VSI_MCP_OPERATIONS.length).toBe(10);
   });
 
   it('nenhum comando permitido contem verbo de escrita', () => {
     for (const kind of VSI_MCP_OPERATIONS) {
       const op =
-        kind === 'VERSION' || kind === 'VSI_LIST'
+        kind === 'VERSION' || kind === 'VSI_LIST' || kind === 'ETRUNK_BRIEF'
           ? ({ kind } as VsiMcpOperation)
+          : kind === 'ETRUNK_INFO'
+            ? ({ kind, eTrunkId: 4 } as VsiMcpOperation)
+            : kind === 'ETH_TRUNK_INFO'
+              ? ({ kind, trunkId: 26 } as VsiMcpOperation)
           : kind === 'VSI_VERBOSE' || kind === 'VSI_MAC'
             ? ({ kind, vsiName: 'X' } as VsiMcpOperation)
             : kind === 'VLAN_INFO'

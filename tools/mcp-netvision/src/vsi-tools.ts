@@ -45,6 +45,12 @@ const carrierInterfaces = z
   .max(4)
   .optional()
   .describe("Opcional: portas transportadoras (ex.: Eth-Trunk1) cuja config sera lida. Precisam constar na lista fechada do perfil do host.");
+const eTrunkIds = z
+  .array(z.number().int().min(1).max(16))
+  .min(1)
+  .max(4)
+  .optional()
+  .describe("Opcional: E-Trunks a consultar (display e-trunk <id>); para cada Eth-Trunk em carrierInterfaces tambem le display eth-trunk <N>. Ids precisam constar na lista fechada do perfil do host. Habilita a classificacao ACTIVE/STANDBY_EXPECTED/DOWN_UNEXPECTED/ROLE_UNKNOWN.");
 const endpoint = z.object({ hostId, vsiName, approvalId, peerAddress, interfaces }).strict();
 
 export interface VsiToolDefinition {
@@ -109,7 +115,7 @@ export const VSI_TOOL_DEFINITIONS: readonly VsiToolDefinition[] = [
     title: "Diagnose VSI",
     persistedOnly: false,
     description: "Correlaciona VSI, ACs, PWs, encapsulamento e MAC de UMA ponta e aponta inconsistencias provaveis. Cada achado separa FATO (certainty) de EFEITO (impactCertainty: CONFIRMED/PROBABLE/HYPOTHESIS); nunca declara causa raiz confirmada." + READ_NOTE + LIVE_NOTE,
-    inputSchema: z.object({ hostId, vsiName, approvalId, includeMac: z.boolean().default(true), interfaces, vlanId, carrierInterfaces, homologation }).strict(),
+    inputSchema: z.object({ hostId, vsiName, approvalId, includeMac: z.boolean().default(true), interfaces, vlanId, carrierInterfaces, eTrunkIds, homologation }).strict(),
   },
   {
     name: "compare_vsi_endpoints",

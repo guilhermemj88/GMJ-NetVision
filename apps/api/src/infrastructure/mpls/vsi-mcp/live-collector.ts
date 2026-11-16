@@ -68,6 +68,11 @@ export function checkVsiMcpScope(profile: VsiMcpAccessProfile, operations: reado
       throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `VLAN ${operation.vlanId} fora do escopo do perfil`);
     if (operation.kind === 'INTERFACE_CONFIG' && operation.role === 'CARRIER' && !profile.carrierInterfaces.includes(operation.interfaceName))
       throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `Interface ${operation.interfaceName} fora do escopo do perfil`);
+    // `display eth-trunk N` so para Eth-Trunk listado como transportadora; `display e-trunk N` so para id listado.
+    if (operation.kind === 'ETH_TRUNK_INFO' && !profile.carrierInterfaces.includes(`Eth-Trunk${operation.trunkId}`))
+      throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `Eth-Trunk${operation.trunkId} fora do escopo do perfil`);
+    if (operation.kind === 'ETRUNK_INFO' && !profile.eTrunks.includes(operation.eTrunkId))
+      throw new VsiMcpProfileError('OPERATION_NOT_AUTHORIZED', `E-Trunk ${operation.eTrunkId} fora do escopo do perfil`);
   }
 }
 

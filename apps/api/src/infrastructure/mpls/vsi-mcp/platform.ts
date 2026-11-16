@@ -75,6 +75,9 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     INTERFACE_CONFIG: { status: 'CANDIDATE', note: 'display current-configuration interface <if>' },
     INTERFACE_STATE: { status: 'HOMOLOGATED', note: 'display interface <if> (fixture bhe-vta)' },
     VLAN_INFO: { status: 'CANDIDATE', note: 'display vlan <id>: sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    ETRUNK_BRIEF: { status: 'HOMOLOGATED', note: 'S6730 V200 (BHE-VTA-6730-MPLS-01 e BHE-LIKEE-6730-MPLS-01, 2026-11-16): display e-trunk brief; colunas E-TRUNK-ID/State/Peer-IP/Source-IP + rodape Total/Master/Backup/Init. Captura real coletada manualmente pelo operador (fluxo MCP->API->SSH ainda nao exercitado para este comando)' },
+    ETRUNK_INFO: { status: 'HOMOLOGATED', note: 'S6730 V200 (BHE-VTA-6730-MPLS-01, 2026-11-16): display e-trunk <1-16>; cabecalho em duas colunas (State/Causation/Priority/Peer-IP/BFD-Session/Revert-Delay-Time) + tabela de membros Type/ID/LocalPhyState/Work-Mode/State/Causation/Remote-ID. Captura real manual do operador; so o estado Backup foi observado no comando completo' },
+    ETH_TRUNK_INFO: { status: 'HOMOLOGATED', note: 'S6730 V200 (BHE-VTA-6730-MPLS-01 e BHE-LIKEE-6730-MPLS-01, 2026-11-16): display eth-trunk <id> em modo LACP; Operate status, Number Of Up Port In Trunk, membros Selected/Unselect e secao Partner. Captura real manual do operador; modo manual (NORMAL) nunca observado' },
   },
   S6750_YUNSHAN_V600: {
     VERSION: { status: 'HOMOLOGATED', note: 'captura real r2-version' },
@@ -84,6 +87,9 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     INTERFACE_CONFIG: { status: 'HOMOLOGATED', note: 'S6750-H36C V600R024C00SPC500 (2026-11-09): Vlanif com "l2 binding vsi"; Vlanif (l2 binding vsi) e Eth-Trunk em modo trunk (port link-type trunk, port trunk allow-pass vlan, multiplas linhas); dot1q/qinq/vlan-mapping/stacking NUNCA observados' },
     INTERFACE_STATE: { status: 'HOMOLOGATED', note: 'fixture r4-retest-interface' },
     VLAN_INFO: { status: 'HOMOLOGATED', note: 'S6750-H36C V600R024C00SPC500 (2026-11-09): display vlan <id>; tabelas "VID Ports" (TG:/UT:/ST:/MP: + (U|D)) e "VID Type Status Property MAC-LRN STAT BC MC UC Description"' },
+    ETRUNK_BRIEF: { status: 'CANDIDATE', note: 'sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    ETRUNK_INFO: { status: 'CANDIDATE', note: 'sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    ETH_TRUNK_INFO: { status: 'CANDIDATE', note: 'sintaxe VRP padrao, sem captura real nesta familia/versao' },
   },
   NE8000_V800: {
     VERSION: { status: 'HOMOLOGATED', note: 'captura real MCP->API->SSH em F1A-8H20Q V800R022C00SPC600 (2026-11-09)' },
@@ -93,6 +99,9 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     INTERFACE_CONFIG: { status: 'CANDIDATE', note: 'sem captura real NE8000' },
     INTERFACE_STATE: { status: 'CANDIDATE', note: 'sem captura real NE8000' },
     VLAN_INFO: { status: 'CANDIDATE', note: 'display vlan <id>: sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    ETRUNK_BRIEF: { status: 'CANDIDATE', note: 'sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    ETRUNK_INFO: { status: 'CANDIDATE', note: 'sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    ETH_TRUNK_INFO: { status: 'CANDIDATE', note: 'sintaxe VRP padrao, sem captura real nesta familia/versao' },
   },
   NE40E_V800: {
     VERSION: { status: 'HOMOLOGATED', note: 'comando universal VRP, ja usado em producao; necessario para identificar a plataforma' },
@@ -102,6 +111,9 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     INTERFACE_CONFIG: { status: 'CANDIDATE', note: 'sem captura real NE40E' },
     INTERFACE_STATE: { status: 'CANDIDATE', note: 'sem captura real NE40E' },
     VLAN_INFO: { status: 'CANDIDATE', note: 'display vlan <id>: sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    ETRUNK_BRIEF: { status: 'CANDIDATE', note: 'sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    ETRUNK_INFO: { status: 'CANDIDATE', note: 'sintaxe VRP padrao, sem captura real nesta familia/versao' },
+    ETH_TRUNK_INFO: { status: 'CANDIDATE', note: 'sintaxe VRP padrao, sem captura real nesta familia/versao' },
   },
   UNKNOWN: {
     VERSION: { status: 'HOMOLOGATED', note: 'comando universal VRP, ja usado em producao; necessario para identificar a plataforma' },
@@ -111,6 +123,9 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
     INTERFACE_CONFIG: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
     INTERFACE_STATE: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
     VLAN_INFO: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
+    ETRUNK_BRIEF: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
+    ETRUNK_INFO: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
+    ETH_TRUNK_INFO: { status: 'NOT_SUPPORTED', note: 'plataforma nao identificada' },
   },
 };
 

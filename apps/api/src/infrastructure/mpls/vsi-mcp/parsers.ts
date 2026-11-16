@@ -262,6 +262,11 @@ export interface ParsedInterfaceConfig {
   parentInterface: string | null;
   /** Interface de camada 2 de porta/trunk: como a porta trata VLANs (null = nao e porta L2 ou nao informado). */
   portVlan?: PortVlanConfig | null;
+  /** `e-trunk <id> [remote-eth-trunk <n>]` no Eth-Trunk: associacao a um E-Trunk (campo ausente = sem a diretiva). */
+  eTrunkId?: number;
+  remoteEthTrunkId?: number;
+  /** `mode lacp-static|lacp-dynamic|lacp` no Eth-Trunk (campo ausente = sem a diretiva). */
+  lacpMode?: 'STATIC' | 'DYNAMIC';
 }
 
 export interface PortVlanConfig {
@@ -321,6 +326,9 @@ export function parseInterfaceConfig(raw: string, expectedInterface: string): Pa
   let l2BindingVsi: string | null = null;
   let shutdown = false;
   let mtu: number | null = null;
+  let eTrunkId: number | undefined;
+  let remoteEthTrunkId: number | undefined;
+  let lacpMode: 'STATIC' | 'DYNAMIC' | undefined;
   const portVlan: PortVlanConfig = { linkType: null, trunkAllow: [], hybridTagged: [], hybridUntagged: [], pvid: null, defaultVlan: null };
   let mode: ParsedInterfaceConfig['mode'] = /\bmode l2\b/i.test(headerTail) ? 'L2_PORT' : 'UNKNOWN';
 
@@ -331,6 +339,10 @@ export function parseInterfaceConfig(raw: string, expectedInterface: string): Pa
     if ((m = /^l2 binding vsi (\S+)/.exec(line))) l2BindingVsi = m[1]!;
     else if (line === 'shutdown') shutdown = true;
     else if ((m = /^mtu (\d+)$/.exec(line))) mtu = Number(m[1]);
+    else if ((m = /^e-trunk (\d+)(?: remote-eth-trunk (\d+))?$/.exec(line))) {
+      eTrunkId = Number(m[1]);
+      if (m[2] !== undefined) remoteEthTrunkId = Number(m[2]);
+    } else if ((m = /^mode (lacp-static|lacp-dynamic|lacp)$/.exec(line))) lacpMode = m[1] === 'lacp-dynamic' ? 'DYNAMIC' : 'STATIC';
     else if ((m = /^port link-type (access|trunk|hybrid)$/.exec(line))) {
       mode = 'L2_PORT';
       portVlan.linkType = m[1]!.toUpperCase() as 'ACCESS' | 'TRUNK' | 'HYBRID';
@@ -375,6 +387,9 @@ export function parseInterfaceConfig(raw: string, expectedInterface: string): Pa
     parentInterface: dot > 0 ? expectedInterface.slice(0, dot) : null,
     portVlan: portVlan.linkType !== null || portVlan.trunkAllow.length || portVlan.hybridTagged.length ||
       portVlan.hybridUntagged.length || portVlan.pvid !== null || portVlan.defaultVlan !== null ? portVlan : null,
+    ...(eTrunkId !== undefined ? { eTrunkId } : {}),
+    ...(remoteEthTrunkId !== undefined ? { remoteEthTrunkId } : {}),
+    ...(lacpMode !== undefined ? { lacpMode } : {}),
   };
 }
 

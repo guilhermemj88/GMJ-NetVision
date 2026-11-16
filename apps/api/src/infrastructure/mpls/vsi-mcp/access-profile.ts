@@ -48,6 +48,8 @@ export const vsiMcpProfileSchema = z
     vlans: z.array(z.number().int().min(1).max(4094)).max(8).default([]),
     /** Interfaces NAO-AC (ex.: Eth-Trunk) cuja config pode ser lida como "transportadora" (lista fechada). */
     carrierInterfaces: z.array(z.string().refine(isInterfaceName)).max(8).default([]),
+    /** E-Trunks que `display e-trunk <id>` pode consultar neste host (lista fechada; vazio = bloqueado). */
+    eTrunks: z.array(z.number().int().min(1).max(16)).max(8).default([]),
   })
   .strict();
 

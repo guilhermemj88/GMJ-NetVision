@@ -7,6 +7,15 @@ import type {
   ParsedVsiVerbose,
 } from './parsers';
 import { vlanListIncludes } from './parsers';
+import {
+  classifyTrunkRole,
+  isPersistedPwStale,
+  normalizeRd,
+  type PathRole,
+  type PersistedPwRef,
+  type RedundancyFacts,
+  type TrunkRole,
+} from './redundancy';
 
 /**
  * Correlacionador de evidencias de VSI/VPLS.
@@ -52,6 +61,10 @@ export interface EndpointFacts {
   persistedAcs?: string[];
   /** O que o chamador pediu. MAC ausente so e lacuna se foi solicitado (padrao: solicitado). */
   requested?: { mac?: boolean };
+  /** `display eth-trunk N` / `display e-trunk N` lidos (so quando solicitados e autorizados no perfil). */
+  redundancy?: RedundancyFacts;
+  /** PWs PERSISTIDOS (SNMP) desta VSI e a ultima leitura da VSI, para apontar registros obsoletos. */
+  persistedPws?: { vsiLastSeenAt: string; pws: PersistedPwRef[] };
   /** ids de evidencia por origem, para referenciar nos findings. */
   evidenceIds: { vsi?: string; macs?: string; vlan?: string; interfaces: Record<string, string>; carriers?: Record<string, string> };
 }
@@ -148,6 +161,23 @@ export interface EndpointDiagnosis {
   notVerified: string[];
   findings: Finding[];
   vlanPaths: AcVlanTransform[];
+  /**
+   * Papel operacional de cada AC e dos Eth-Trunks que o transportam. Presente SOMENTE quando ha
+   * evidencia de redundancia no escopo (E-Trunk/Eth-Trunk lidos ou config com `e-trunk N`).
+   */
+  pathRoles?: PathRoleEntry[];
+  /** Papel desta ponta para a VSI (mesma condicao de presenca de `pathRoles`). */
+  operationalRole?: PathRole;
+}
+
+export interface PathRoleEntry {
+  kind: 'AC' | 'ETH_TRUNK';
+  name: string;
+  role: PathRole;
+  mechanism: TrunkRole['mechanism'] | null;
+  eTrunkId: number | null;
+  reasons: string[];
+  missingEvidence: string[];
 }
 
 const NOT_VERIFIED: string[] = [
@@ -179,15 +209,144 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
   const vsi = f.vsi;
   const vsiEv = f.evidenceIds.vsi ? [f.evidenceIds.vsi] : [];
 
-  if (vsi.state === 'DOWN')
-    add({ code: 'VSI_DOWN', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
-      title: 'VSI em estado down', explanation: 'O equipamento reporta VSI State: down.', caveat: null, evidence: vsiEv });
+  /* ---- Topologia de acesso e papel operacional (so com evidencia de redundancia no escopo) ---- */
+  const cfgOf = (name: string): ParsedInterfaceConfig | undefined => f.carriers?.[name] ?? f.interfaces[name];
+  const redundancyInScope = !!f.redundancy ||
+    [...Object.values(f.carriers ?? {}), ...Object.values(f.interfaces)].some((c) => c.complete && c.eTrunkId !== undefined);
+  const trunkRoles = new Map<string, TrunkRole>();
+  const trunkRole = (name: string): TrunkRole => {
+    let r = trunkRoles.get(name);
+    if (!r) trunkRoles.set(name, (r = classifyTrunkRole(name, cfgOf(name), f.redundancy)));
+    return r;
+  };
+  const redundancyEv = (name: string, eTrunkId: number | null): string[] => [
+    ...(f.redundancy?.evidenceIds?.ethTrunks?.[name] ? [f.redundancy.evidenceIds.ethTrunks[name]!] : []),
+    ...(eTrunkId !== null && f.redundancy?.evidenceIds?.eTrunks?.[eTrunkId] ? [f.redundancy.evidenceIds.eTrunks[eTrunkId]!] : []),
+    ...(f.evidenceIds.carriers?.[name] ? [f.evidenceIds.carriers[name]!] : []),
+  ];
+  /** O que a config de uma porta L2 diz sobre uma VLAN: true/false/null (nao lida ou nao interpretavel). */
+  const carriesVlan = (port: string, vlan: number): boolean | null => {
+    const pv = f.carriers?.[port]?.complete ? f.carriers[port]!.portVlan : null;
+    if (!pv) return null;
+    const tagged = vlanListIncludes(pv.hybridTagged, vlan);
+    const untagged = vlanListIncludes(pv.hybridUntagged, vlan);
+    return pv.linkType === 'TRUNK' ? vlanListIncludes(pv.trunkAllow, vlan)
+      : pv.linkType === 'HYBRID' ? (tagged === true || untagged === true ? true : tagged === false && untagged === false ? false : null)
+      : pv.linkType === 'ACCESS' ? pv.defaultVlan === vlan
+      : null;
+  };
+  const isEthTrunk = (name: string): boolean => /^Eth-Trunk\d+$/i.test(name);
+  interface AcRole { role: PathRole; trunks: TrunkRole[]; reasons: string[]; missing: string[] }
+  const acRoles = new Map<string, AcRole>();
+  if (redundancyInScope)
+    for (const ac of vsi.acs) {
+      const reasons: string[] = [];
+      const missing: string[] = [];
+      let trunks: TrunkRole[] = [];
+      const otherPorts: string[] = [];
+      let resolved = false;
+      const onTrunk = /^(Eth-Trunk\d+)(?:\.\d+)?$/i.exec(ac.interfaceName);
+      const vlanif = /^Vlanif(\d+)$/i.exec(ac.interfaceName);
+      if (onTrunk) {
+        trunks = [trunkRole(onTrunk[1]!)];
+        resolved = true;
+      } else if (vlanif) {
+        const vid = Number(vlanif[1]);
+        if (f.vlan?.complete && f.vlan.vlanId === vid && f.vlan.exists !== false) {
+          // Membership completa da VLAN: todas as portas por onde o AC pode receber trafego.
+          for (const port of f.vlan.ports) {
+            if (isEthTrunk(port.name)) trunks.push(trunkRole(port.name));
+            else otherPorts.push(port.name);
+          }
+          resolved = true;
+        } else {
+          // Sem `display vlan`: so se conhecem os trunks cuja config permite a VLAN; pode haver outras portas.
+          trunks = Object.keys(f.carriers ?? {}).filter((n) => isEthTrunk(n) && carriesVlan(n, vid) === true).map(trunkRole);
+          if (trunks.length) missing.push(`display vlan ${vid} (todas as portas da VLAN do AC; sem isso nao se exclui outro caminho de acesso)`);
+        }
+      }
+      for (const t of trunks) {
+        reasons.push(...t.reasons);
+        missing.push(...t.missingEvidence);
+      }
+      let role: PathRole;
+      if (ac.state === 'UP') role = 'ACTIVE';
+      else if (ac.state !== 'DOWN') role = 'ROLE_UNKNOWN';
+      else if (trunks.length === 0) role = 'DOWN_UNEXPECTED';
+      else if (resolved && otherPorts.length === 0 && trunks.every((t) => t.role === 'STANDBY_EXPECTED')) role = 'STANDBY_EXPECTED';
+      else if (otherPorts.length === 0 && trunks.every((t) => t.role === 'DOWN_UNEXPECTED')) role = 'DOWN_UNEXPECTED';
+      else if (trunks.some((t) => t.role === 'STANDBY_EXPECTED' || t.role === 'ROLE_UNKNOWN' || t.mechanism === 'E_TRUNK')) {
+        role = 'ROLE_UNKNOWN';
+        if (otherPorts.length) missing.push(`papel das portas ${otherPorts.join(', ')} na VLAN do AC (nao sao Eth-Trunk com protecao lida)`);
+      } else role = 'DOWN_UNEXPECTED';
+      acRoles.set(ac.interfaceName, { role, trunks, reasons: [...new Set(reasons)], missing: [...new Set(missing)] });
+    }
+  const roleOf = (name: string): PathRole | null => acRoles.get(name)?.role ?? null;
+  const acRoleList = vsi.acs.map((a) => roleOf(a.interfaceName));
+  /** Todos os ACs em standby comprovado: a VSI down e o comportamento esperado da redundancia. */
+  const allStandby = redundancyInScope && vsi.acs.length > 0 && acRoleList.every((r) => r === 'STANDBY_EXPECTED');
+  /** Nenhum AC com falha comprovada nem ativo: standby e/ou papel indeterminado. */
+  const inactiveNotFailed = redundancyInScope && vsi.acs.length > 0 && acRoleList.every((r) => r === 'STANDBY_EXPECTED' || r === 'ROLE_UNKNOWN');
+
+  if (vsi.state === 'DOWN') {
+    if (allStandby)
+      add({ code: 'VSI_DOWN_STANDBY_EXPECTED', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
+        title: 'VSI down neste equipamento: lado BACKUP da redundancia de acesso',
+        explanation: `O equipamento reporta VSI State: down e todos os ACs (${vsi.acs.map((a) => a.interfaceName).join(', ')}) estao em standby comprovado pelo mecanismo de protecao. Sem AC ativo a VSI nao sobe: e o estado esperado do lado Backup.`,
+        caveat: 'Vale somente para ESTA ponta. Que o servico esteja encaminhando depende do lado ativo, que deve ser diagnosticado a parte.', evidence: vsiEv });
+    else if (inactiveNotFailed)
+      add({ code: 'VSI_DOWN_ROLE_UNKNOWN', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'INCONCLUSIVE',
+        title: 'VSI down com papel de redundancia nao determinado',
+        explanation: 'O equipamento reporta VSI State: down. Ha indicio de redundancia de acesso, mas o papel dos ACs nao foi comprovado: nao e possivel afirmar standby esperado nem falha.',
+        caveat: 'Nao tratar como normal: ver PATH_ROLE_UNKNOWN para a evidencia que falta.', evidence: vsiEv });
+    else
+      add({ code: 'VSI_DOWN', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
+        title: 'VSI em estado down', explanation: 'O equipamento reporta VSI State: down.', caveat: null, evidence: vsiEv });
+  }
 
   for (const ac of vsi.acs) {
-    if (ac.state === 'DOWN')
-      add({ code: 'AC_DOWN', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
-        title: `AC ${ac.interfaceName} down`, explanation: `A interface ${ac.interfaceName} esta vinculada a VSI mas reporta State: down.`,
-        caveat: null, evidence: vsiEv });
+    const r = acRoles.get(ac.interfaceName);
+    const rEv = [...vsiEv, ...(r?.trunks.flatMap((t) => redundancyEv(t.interfaceName, t.eTrunkId)) ?? [])];
+    if (ac.state === 'DOWN') {
+      if (r?.role === 'STANDBY_EXPECTED')
+        add({ code: 'STANDBY_PATH_IDLE', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
+          title: `AC ${ac.interfaceName} inativo: caminho BACKUP da redundancia`,
+          explanation: `${ac.interfaceName} reporta State: down porque o caminho esta em standby: ${r.reasons.join('; ')}. Nao se espera encaminhamento nem aprendizado de MAC por este caminho neste estado.`,
+          caveat: 'O papel foi lido do equipamento nesta sessao; apos um failover o papel muda e o diagnostico deve ser refeito.', evidence: rEv });
+      else if (r?.role === 'ROLE_UNKNOWN')
+        add({ code: 'PATH_ROLE_UNKNOWN', severity: 'INFO', certainty: 'INCONCLUSIVE', impactCertainty: 'INCONCLUSIVE',
+          title: `AC ${ac.interfaceName} down: papel na redundancia nao determinado`,
+          explanation: `${ac.interfaceName} reporta State: down e ha indicio de redundancia${r.reasons.length ? ` (${r.reasons.join('; ')})` : ''}, mas falta evidencia para classificar como standby esperado ou falha: ${r.missing.join('; ') || 'mecanismo de protecao nao lido'}.`,
+          caveat: 'Nao e declaracao de normalidade: sem a evidencia listada o AC down pode ser falha real.', evidence: rEv });
+      else
+        add({ code: 'AC_DOWN', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
+          title: `AC ${ac.interfaceName} down`,
+          explanation: `A interface ${ac.interfaceName} esta vinculada a VSI mas reporta State: down.${r?.reasons.length ? ` O caminho deveria estar ativo: ${r.reasons.join('; ')}.` : ''}`,
+          caveat: null, evidence: rEv });
+    }
+    // Estado da protecao no caminho (ativo ou nao): perda de redundancia e riscos lidos do E-Trunk/LACP.
+    for (const t of r?.trunks ?? []) {
+      const tEv = redundancyEv(t.interfaceName, t.eTrunkId);
+      if (t.alerts.includes('PEER_MEMBER_DOWN'))
+        add({ code: 'REDUNDANCY_PEER_MEMBER_DOWN', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+          title: `${t.interfaceName} e Master porque o membro do par esta down (E-Trunk ${t.eTrunkId})`,
+          explanation: `${t.reasons.join('; ')}. Este lado assumiu ou mantem o encaminhamento sem caminho de reserva disponivel: failover em curso ou par fora de servico.`,
+          caveat: 'O servico pode estar integro por este lado; o alerta e de perda de redundancia.', evidence: tEv });
+      if (t.alerts.includes('ETRUNK_PEER_UNREACHABLE'))
+        add({ code: 'ETRUNK_PEER_UNREACHABLE', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+          title: `E-Trunk ${t.eTrunkId} em Master sem comunicacao valida com o par`,
+          explanation: `${t.reasons.join('; ')}. Sem o protocolo com o par, os dois lados podem assumir Master ao mesmo tempo.`,
+          caveat: 'Confirmar o estado no outro equipamento.', evidence: tEv });
+      if (t.alerts.includes('MEMBER_NOT_SELECTED'))
+        add({ code: 'TRUNK_MEMBER_NOT_SELECTED', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+          title: `${t.interfaceName} ativo com ${t.selectedMembers}/${t.totalMembers} membro(s) em uso`,
+          explanation: `${t.reasons.join('; ')}. Membro fora do agregado reduz capacidade; o aprendizado de MAC continua sendo na interface logica.`,
+          caveat: 'Pode ser intencional (max active-linknumber / membro de reserva).', evidence: tEv });
+      if (t.alerts.includes('FORCED_STATE'))
+        add({ code: 'ETRUNK_FORCED_STATE', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
+          title: `${t.interfaceName} com estado E-Trunk forcado por configuracao`,
+          explanation: `${t.reasons.join('; ')}.`, caveat: 'Estado forcado nao acompanha falhas: confirmar se e intencional.', evidence: tEv });
+    }
   }
   if (vsi.acs.length === 0)
     add({ code: 'NO_AC', severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
@@ -225,7 +384,23 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
         evidence: [...vsiEv, ...(f.evidenceIds.interfaces[ac.interfaceName] ? [f.evidenceIds.interfaces[ac.interfaceName]!] : [])] });
   }
 
-  if (vsi.pws.length > 0 && vsi.pws.every((p) => p.state === 'DOWN'))
+  // Conferencia persistido x equipamento: PW gravado como UP que a coleta nao ve mais.
+  for (const pw of f.persistedPws?.pws ?? []) {
+    if (pw.state !== 'UP' || !isPersistedPwStale(pw.lastSeenAt, f.persistedPws!.vsiLastSeenAt)) continue;
+    const live = vsi.pws.find((p) => p.peerAddress === pw.peerAddress);
+    if (live?.state === 'UP') continue;
+    add({ code: 'PERSISTED_PW_STALE', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+      title: `Registro do PW para ${pw.peerAddress} no NetVision esta obsoleto`,
+      explanation: `O banco guarda o PW como UP, com ultima leitura em ${pw.lastSeenAt} (a VSI foi lida em ${f.persistedPws!.vsiLastSeenAt}); o equipamento ${live ? 'reporta o PW down' : 'nao lista esse PW'}. O registro nao representa o estado atual.`,
+      caveat: 'A coleta SNMP so faz upsert e nao remove PWs que deixaram de existir; nao indica falha do circuito.', evidence: vsiEv });
+  }
+
+  if (vsi.state === 'DOWN' && inactiveNotFailed && vsi.pws.some((p) => p.state === 'DOWN'))
+    add({ code: 'PW_DOWN_ON_INACTIVE_PATH', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: allStandby ? 'CONFIRMED' : 'INCONCLUSIVE',
+      title: 'Pseudowires down em ponta sem AC ativo',
+      explanation: `PW(s) ${vsi.pws.filter((p) => p.state === 'DOWN').map((p) => p.peerAddress).join(', ')} down com a VSI down. ${allStandby ? 'Esperado no lado Backup: sem AC ativo a VSI nao sinaliza PW.' : 'O papel desta ponta na redundancia nao foi determinado.'}`,
+      caveat: null, evidence: vsiEv });
+  else if (vsi.pws.length > 0 && vsi.pws.every((p) => p.state === 'DOWN'))
     add({ code: 'ALL_PW_DOWN', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
       title: 'Todos os pseudowires down', explanation: 'Todos os PWs listados reportam PW State: down.', caveat: null, evidence: vsiEv });
   else
@@ -290,17 +465,7 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
   const vlanifId = vlanifMatch ? Number(vlanifMatch[1]) : null;
   const pwUp = vsi.pws.some((p) => p.state === 'UP');
   /** O que a config de uma porta L2 diz sobre a VLAN do AC: true/false/null (nao lida ou nao interpretavel). */
-  const portCarriesVlan = (port: string): boolean | null => {
-    const cfg = f.carriers?.[port];
-    if (!cfg?.complete || !cfg.portVlan || vlanifId === null) return null;
-    const pv = cfg.portVlan;
-    const tagged = vlanListIncludes(pv.hybridTagged, vlanifId);
-    const untagged = vlanListIncludes(pv.hybridUntagged, vlanifId);
-    return pv.linkType === 'TRUNK' ? vlanListIncludes(pv.trunkAllow, vlanifId)
-      : pv.linkType === 'HYBRID' ? (tagged === true || untagged === true ? true : tagged === false && untagged === false ? false : null)
-      : pv.linkType === 'ACCESS' ? pv.defaultVlan === vlanifId
-      : null;
-  };
+  const portCarriesVlan = (port: string): boolean | null => (vlanifId === null ? null : carriesVlan(port, vlanifId));
   // Portas (Learned-From com nome de interface, diferente do AC) pelas quais a VSI aprendeu MAC.
   const macPorts = onlyAc
     ? [...new Set((f.macs?.complete ? f.macs.entries : []).filter((e) => e.side === 'AC' && e.learnedFrom !== onlyAc.interfaceName).map((e) => e.learnedFrom))]
@@ -561,9 +726,16 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
 
   const has = (code: string) => findings.some((x) => x.code === code);
   const dimensions: DiagnosisDimensions = {
-    VSI_STATE: vsi.state === 'UP' ? 'OK' : vsi.state === 'DOWN' ? 'ISSUE' : 'NOT_EVALUATED',
-    AC_STATE: vsi.acs.length === 0 ? 'NOT_EVALUATED' : vsi.acs.some((a) => a.state === 'DOWN') ? 'ISSUE' : vsi.acs.every((a) => a.state === 'UP') ? 'OK' : 'NOT_EVALUATED',
-    PW_STATE: vsi.pws.length === 0 ? 'NOT_EVALUATED' : vsi.pws.some((p) => p.state === 'DOWN') ? 'ISSUE' : vsi.pws.every((p) => p.state === 'UP') ? 'OK' : 'NOT_EVALUATED',
+    // Ponta em standby comprovado ou de papel indeterminado: o estado down nao e avaliado como defeito.
+    VSI_STATE: vsi.state === 'UP' ? 'OK' : vsi.state === 'DOWN' ? (inactiveNotFailed ? 'NOT_EVALUATED' : 'ISSUE') : 'NOT_EVALUATED',
+    AC_STATE: vsi.acs.length === 0 ? 'NOT_EVALUATED'
+      : vsi.acs.some((a) => a.state === 'DOWN' && (roleOf(a.interfaceName) ?? 'DOWN_UNEXPECTED') === 'DOWN_UNEXPECTED') ? 'ISSUE'
+      : vsi.acs.every((a) => a.state === 'UP') ? 'OK'
+      : vsi.acs.some((a) => a.state === 'UP') && vsi.acs.every((a) => a.state === 'UP' || roleOf(a.interfaceName) === 'STANDBY_EXPECTED') ? 'OK'
+      : 'NOT_EVALUATED',
+    PW_STATE: vsi.pws.length === 0 ? 'NOT_EVALUATED'
+      : vsi.state === 'DOWN' && inactiveNotFailed ? 'NOT_EVALUATED'
+      : vsi.pws.some((p) => p.state === 'DOWN') ? 'ISSUE' : vsi.pws.every((p) => p.state === 'UP') ? 'OK' : 'NOT_EVALUATED',
     AC_BINDING: has('AC_BINDING_MISMATCH') || has('DUPLICATE_BINDING_PARENT_AND_SUBINTERFACE') ? 'ISSUE' : vsi.acs.length > 0 && acsWithConfig.length === vsi.acs.length ? 'OK' : 'NOT_EVALUATED',
     MAC_LEARNING: has('MAC_FLAPPING_REPORTED') || has('MAC_BLACKHOLE_PRESENT') ? 'ISSUE' : f.macs?.complete && f.macs.entries.length > 0 ? 'OK' : 'NOT_EVALUATED',
     ENCAPSULATION: has('ENCAPSULATION_TYPE_MISMATCH') ? 'ISSUE' : encapVerdict,
@@ -590,7 +762,23 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
       ? [`Origem real (porta de acesso ou interface de saida do tunel do PW) dos MACs em ${unresolvedOrigin.join(', ')}: o campo Learned-From nao distingue; viaAc/viaPw excluem essas entradas`]
       : []),
   ];
-  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, coverage, dimensions, macSummary, notVerified, findings, vlanPaths };
+  let roles: Pick<EndpointDiagnosis, 'pathRoles' | 'operationalRole'> = {};
+  if (redundancyInScope) {
+    const pathRoles: PathRoleEntry[] = [];
+    for (const ac of vsi.acs) {
+      const r = acRoles.get(ac.interfaceName)!;
+      pathRoles.push({ kind: 'AC', name: ac.interfaceName, role: r.role, mechanism: r.trunks[0]?.mechanism ?? null, eTrunkId: r.trunks[0]?.eTrunkId ?? null, reasons: r.reasons, missingEvidence: r.missing });
+    }
+    for (const t of trunkRoles.values())
+      pathRoles.push({ kind: 'ETH_TRUNK', name: t.interfaceName, role: t.role, mechanism: t.mechanism, eTrunkId: t.eTrunkId, reasons: t.reasons, missingEvidence: t.missingEvidence });
+    const operationalRole: PathRole = vsi.state === 'UP' && acRoleList.some((r) => r === 'ACTIVE') ? 'ACTIVE'
+      : allStandby ? 'STANDBY_EXPECTED'
+      : acRoleList.some((r) => r === 'DOWN_UNEXPECTED') || (vsi.state === 'DOWN' && !inactiveNotFailed) ? 'DOWN_UNEXPECTED'
+      : 'ROLE_UNKNOWN';
+    roles = { pathRoles, operationalRole };
+  }
+  if (allStandby) notVerified.push('Lado ATIVO da redundancia: esta ponta esta em standby; o encaminhamento do servico so se comprova no equipamento Master');
+  return { hostId: f.hostId, hostName: f.hostName, vsiName: f.vsiName, status, coverage, dimensions, macSummary, notVerified, findings, vlanPaths, ...roles };
 }
 
 /* ----------------------------- comparacao ----------------------------- */
@@ -648,6 +836,13 @@ export function compareEndpoints(
         explanation: 'MTU de VSI distinta entre as pontas pode derrubar o PW (LDP) ou causar descarte de quadros grandes (PPPoE/QinQ).',
         caveat: null, evidence: evs });
 
+    // RD: o mesmo valor pode ser exibido em asplain ou asdot conforme a versao; compara-se a forma canonica.
+    if (va.rd && vb.rd && va.rd !== vb.rd && normalizeRd(va.rd) !== null && normalizeRd(va.rd) === normalizeRd(vb.rd))
+      add({ code: 'RD_SAME_VALUE_DIFFERENT_NOTATION', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'CONFIRMED',
+        title: `RD igual em notacoes diferentes: ${va.rd} x ${vb.rd}`,
+        explanation: `As duas pontas usam o mesmo RD (${normalizeRd(va.rd)}); uma exibe o ASN de 4 bytes em asdot e a outra em asplain.`,
+        caveat: 'Nao e divergencia de configuracao.', evidence: evs });
+
     const pwA = pickPw(va, options.peerAddressOnA);
     const pwB = pickPw(vb, options.peerAddressOnB);
     if (!pwA || !pwB) {
@@ -656,10 +851,19 @@ export function compareEndpoints(
         explanation: 'Mais de um PW (ou nenhum) em uma das pontas; informe peerAddressOnA/peerAddressOnB para comparar labels.',
         caveat: null, evidence: evs });
     } else {
-      if (pwA.state !== pwB.state)
-        add({ code: 'PW_STATE_ASYMMETRIC', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
-          title: `Estado do PW assimetrico: ${pwA.state} x ${pwB.state}`,
-          explanation: 'Um lado ve o PW up e o outro down; a sinalizacao ou o underlay e unidirecional.', caveat: null, evidence: evs });
+      if (pwA.state !== pwB.state) {
+        const inactive = [da, db].filter((d) => d.operationalRole === 'STANDBY_EXPECTED' || d.operationalRole === 'ROLE_UNKNOWN');
+        const standbyOnly = inactive.length > 0 && inactive.every((d) => d.operationalRole === 'STANDBY_EXPECTED');
+        if (inactive.length)
+          add({ code: 'PW_STATE_ASYMMETRIC_INACTIVE_PATH', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: standbyOnly ? 'CONFIRMED' : 'INCONCLUSIVE',
+            title: `Estado do PW difere (${pwA.state} x ${pwB.state}) com uma ponta fora do caminho ativo`,
+            explanation: `${inactive.map((d) => `${d.hostName}: ${d.operationalRole}`).join('; ')}. ${standbyOnly ? 'Com a ponta em standby comprovado a diferenca e esperada.' : 'O papel da ponta nao foi determinado: nao se afirma falha nem normalidade.'}`,
+            caveat: 'As capturas nao sao simultaneas.', evidence: evs });
+        else
+          add({ code: 'PW_STATE_ASYMMETRIC', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',
+            title: `Estado do PW assimetrico: ${pwA.state} x ${pwB.state}`,
+            explanation: 'Um lado ve o PW up e o outro down; a sinalizacao ou o underlay e unidirecional.', caveat: null, evidence: evs });
+      }
       if (pwA.localLabel !== null && pwA.remoteLabel !== null && pwB.localLabel !== null && pwB.remoteLabel !== null &&
           (pwA.remoteLabel !== pwB.localLabel || pwB.remoteLabel !== pwA.localLabel))
         add({ code: 'PW_LABEL_MISMATCH', severity: 'CRITICAL', certainty: 'CONFIRMED', impactCertainty: 'PROBABLE',

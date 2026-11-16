@@ -21,11 +21,16 @@ export const VSI_MCP_OPERATIONS = [
   'INTERFACE_CONFIG',
   'INTERFACE_STATE',
   'VLAN_INFO',
+  'ETRUNK_BRIEF',
+  'ETRUNK_INFO',
+  'ETH_TRUNK_INFO',
 ] as const;
 export type VsiMcpOperationKind = (typeof VSI_MCP_OPERATIONS)[number];
 
 export type VsiMcpOperation =
-  | { kind: 'VERSION' | 'VSI_LIST' }
+  | { kind: 'VERSION' | 'VSI_LIST' | 'ETRUNK_BRIEF' }
+  | { kind: 'ETRUNK_INFO'; eTrunkId: number }
+  | { kind: 'ETH_TRUNK_INFO'; trunkId: number }
   | { kind: 'VSI_VERBOSE' | 'VSI_MAC'; vsiName: string }
   | { kind: 'INTERFACE_CONFIG'; interfaceName: string; role?: 'AC' | 'CARRIER' }
   | { kind: 'INTERFACE_STATE'; interfaceName: string }
@@ -39,6 +44,7 @@ export class VsiMcpPolicyError extends Error {
       | 'UNSAFE_VSI_NAME'
       | 'UNSAFE_INTERFACE'
       | 'UNSAFE_VLAN'
+      | 'UNSAFE_TRUNK_ID'
       | 'COMMAND_NOT_ALLOWED'
       | 'WRITE_VERB_BLOCKED'
       | 'METACHARACTER_BLOCKED',
@@ -66,6 +72,12 @@ export function buildVsiMcpCommand(operation: VsiMcpOperation): string {
       return `display interface ${interfaceOrThrow(operation.interfaceName)}`;
     case 'VLAN_INFO':
       return `display vlan ${vlanOrThrow(operation.vlanId)}`;
+    case 'ETRUNK_BRIEF':
+      return 'display e-trunk brief';
+    case 'ETRUNK_INFO':
+      return `display e-trunk ${idOrThrow(operation.eTrunkId, 1, 16)}`;
+    case 'ETH_TRUNK_INFO':
+      return `display eth-trunk ${idOrThrow(operation.trunkId, 0, 255)}`;
   }
 }
 
@@ -76,6 +88,12 @@ function vsiNameOrThrow(value: string): string {
 
 function vlanOrThrow(value: number): number {
   if (!Number.isInteger(value) || value < 1 || value > 4094) throw new VsiMcpPolicyError('UNSAFE_VLAN', 'VLAN invalida');
+  return value;
+}
+
+/** Id numerico em faixa fechada (E-Trunk 1..16, faixa exibida pelo S6730 V200 em `display e-trunk ?`; Eth-Trunk 0..255): nunca texto livre. */
+function idOrThrow(value: number, min: number, max: number): number {
+  if (!Number.isInteger(value) || value < min || value > max) throw new VsiMcpPolicyError('UNSAFE_TRUNK_ID', 'Id de trunk invalido');
   return value;
 }
 
@@ -101,6 +119,9 @@ const ALLOWED: ReadonlyArray<RegExp> = [
   /^display current-configuration interface [A-Za-z][A-Za-z0-9-]{0,32}\d(?:[\d/]*\d)?(?:\.\d+)?$/,
   /^display vlan (?:[1-9]\d{0,2}|[1-3]\d{3}|40[0-8]\d|409[0-4])$/,
   /^display interface [A-Za-z][A-Za-z0-9-]{0,32}\d(?:[\d/]*\d)?(?:\.\d+)?$/,
+  /^display e-trunk brief$/,
+  /^display e-trunk (?:[1-9]|1[0-6])$/,
+  /^display eth-trunk (?:\d|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])$/,
 ];
 
 /**

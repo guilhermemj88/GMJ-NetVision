@@ -69,6 +69,8 @@ export const diagnoseVsiInput = z
     vlanId: z.number().int().min(1).max(4094).optional(),
     /** Opcional: portas transportadoras (ex.: Eth-Trunk1) cuja config sera lida; lista fechada no perfil do host. */
     carrierInterfaces: z.array(interfaceNameSchema).min(1).max(4).optional(),
+    /** Opcional: E-Trunks a consultar (`display e-trunk <id>`); lista fechada no perfil do host. Para cada Eth-Trunk em `carrierInterfaces` tambem e lido `display eth-trunk <N>`. */
+    eTrunkIds: z.array(z.number().int().min(1).max(16)).min(1).max(4).optional(),
     homologation: z.boolean().default(false),
   })
   .strict();
