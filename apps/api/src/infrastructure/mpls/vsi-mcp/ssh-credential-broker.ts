@@ -19,8 +19,12 @@ import type { VsiMcpAccessProfile } from './access-profile';
 export const SSH_CREDENTIAL_PURPOSES = ['VSI_DIAGNOSTIC_LIVE'] as const;
 export type SshCredentialPurpose = (typeof SSH_CREDENTIAL_PURPOSES)[number];
 
-/** Uma aprovacao one-shot autoriza no maximo 2 sessoes (a coleta de um endpoint usa 1 ou 2). */
+/**
+ * Uma aprovacao one-shot autoriza no maximo 2 sessoes, em SEQUENCIA (1 e depois 2), nunca em paralelo e nunca apos falha.
+ * A 2a existe porque a coleta de um endpoint le primeiro a VSI e so entao sabe quais ACs consultar (ver tools.ts).
+ */
 export const SSH_GRANT_MAX_SESSIONS = 2;
+export type SshSessionSequence = 1 | 2;
 /** Validade do grant apos o consumo da aprovacao (nunca alem da validade da propria aprovacao). */
 export const SSH_GRANT_TTL_MS = 120_000;
 
@@ -35,6 +39,7 @@ const MESSAGES = {
   GRANT_MISMATCH: 'Autorizacao nao corresponde a este equipamento',
   GRANT_EXPIRED: 'Autorizacao expirada',
   GRANT_EXHAUSTED: 'Autorizacao ja utilizada',
+  GRANT_SEQUENCE: 'Sessao fora da sequencia autorizada',
 } as const;
 
 export type SshCredentialBrokerErrorCode = keyof typeof MESSAGES;
@@ -62,6 +67,8 @@ export interface SshCredentialRequest {
 export interface SshSessionRequest extends SshCredentialRequest {
   /** Aprovacao ja consumida por `consumeApproval`; sem ela nao ha descriptografia. */
   approvalId: string | undefined;
+  /** 1 = primeira sessao da aprovacao; 2 = continuacao, aceita so depois de a 1 terminar com sucesso. */
+  sequence: SshSessionSequence;
 }
 
 /** Entregue somente ao callback. `password` nao e enumeravel e `toJSON` nao a revela. */
@@ -87,7 +94,11 @@ interface Grant {
   hostId: string;
   purpose: SshCredentialPurpose;
   expiresAt: number;
-  sessionsLeft: number;
+  /** Proxima sessao aceita (1, 2 e depois nenhuma). */
+  next: number;
+  inFlight: boolean;
+  /** Uma sessao falhou: a aprovacao esta encerrada (sem repeticao automatica). */
+  closed: boolean;
 }
 
 export interface SshCredentialBrokerDeps {
@@ -145,7 +156,9 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
       hostId,
       purpose,
       expiresAt: Math.min(now + SSH_GRANT_TTL_MS, Number.isFinite(approvalExpiry) ? approvalExpiry : now),
-      sessionsLeft: SSH_GRANT_MAX_SESSIONS,
+      next: 1,
+      inFlight: false,
+      closed: false,
     });
     this.audit({ action: 'GRANT_ISSUED', purpose, hostId, approvalId: approvalId as string });
   }
@@ -167,14 +180,20 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
   async withCredential<T>(request: SshSessionRequest, use: (secret: SshSecret) => Promise<T>): Promise<T> {
     const base = { purpose: String(request.purpose), hostId: request.hostId, ...(request.approvalId ? { approvalId: request.approvalId } : {}) };
     let password: string;
+    let grant: Grant;
     try {
       await this.verify(request);
-      this.useGrant(request);
+      grant = this.useGrant(request);
       const credentials = await this.deps.hosts.getDecryptedSshCredentials(request.hostId);
       if (typeof credentials?.password !== 'string' || credentials.password.length === 0)
         throw new SshCredentialBrokerError('CREDENTIAL_UNAVAILABLE');
       password = credentials.password;
     } catch (error) {
+      // Falha depois de reservar a vaga (ex.: cofre nao decifra) encerra a aprovacao: nenhuma tentativa automatica.
+      if (grant! !== undefined && grant.inFlight) {
+        grant.inFlight = false;
+        grant.closed = true;
+      }
       this.audit({ action: 'LEASE_DENIED', ...base, ...codeOf(error) });
       throw error instanceof SshCredentialBrokerError ? error : new SshCredentialBrokerError('CREDENTIAL_UNAVAILABLE');
     }
@@ -184,8 +203,13 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
     Object.defineProperty(secret, 'password', { value: password, enumerable: false });
     Object.defineProperty(secret, 'toJSON', { value: () => '[REDACTED]', enumerable: false });
     try {
-      return await use(Object.freeze(secret));
+      const result = await use(Object.freeze(secret));
+      grant.inFlight = false;
+      grant.next += 1; // so uma sessao concluida com sucesso libera a continuacao
+      return result;
     } catch (error) {
+      grant.inFlight = false;
+      grant.closed = true;
       throw redact(error, password);
     }
   }
@@ -216,7 +240,7 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
     if (!ssh.credentialConfigured) throw new SshCredentialBrokerError('CREDENTIAL_UNAVAILABLE');
   }
 
-  private useGrant(request: SshSessionRequest): void {
+  private useGrant(request: SshSessionRequest): Grant {
     const now = this.now();
     const grant = request.approvalId ? this.grants.get(request.approvalId) : undefined;
     if (!grant) throw new SshCredentialBrokerError('GRANT_REQUIRED');
@@ -226,8 +250,10 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
       this.grants.delete(request.approvalId as string);
       throw new SshCredentialBrokerError('GRANT_EXPIRED');
     }
-    if (grant.sessionsLeft <= 0) throw new SshCredentialBrokerError('GRANT_EXHAUSTED');
-    grant.sessionsLeft -= 1;
+    if (grant.closed || grant.next > SSH_GRANT_MAX_SESSIONS) throw new SshCredentialBrokerError('GRANT_EXHAUSTED');
+    if (grant.inFlight || request.sequence !== grant.next) throw new SshCredentialBrokerError('GRANT_SEQUENCE');
+    grant.inFlight = true;
+    return grant;
   }
 
   private purge(now: number): void {

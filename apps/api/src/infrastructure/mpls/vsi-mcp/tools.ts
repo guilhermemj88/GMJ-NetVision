@@ -364,7 +364,7 @@ export class VsiMcpTools {
       ops2.push(...vlanOps);
       if (p.wantMac) ops2.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
       const s2 = await collector.collect(host, ops2, {
-        signal, audit, homologation: p.homologation === true, pace: true, approvalId: p.approvalId,
+        signal, audit, homologation: p.homologation === true, pace: true, approvalId: p.approvalId, sequence: 2,
       });
       sessions = 2;
       captures.push(...s2.captures.filter((c) => c.operation.kind !== 'VERSION'));

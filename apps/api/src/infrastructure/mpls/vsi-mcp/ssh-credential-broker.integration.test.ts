@@ -26,7 +26,7 @@ const profile = vsiMcpProfileSchema.parse({
   fingerprint: 'SHA256:' + 'A'.repeat(43), initialPrompt: '<PE-A>', expectedPrompt: '<PE-A>', vendor: 'HUAWEI',
   family: 'NE8000_V800', disablePagingTemporary: true,
   validFrom: '2026-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z',
-  operations: ['VERSION', 'VSI_LIST', 'VSI_VERBOSE'],
+  operations: ['VERSION', 'VSI_LIST', 'VSI_VERBOSE', 'INTERFACE_CONFIG', 'VSI_MAC'],
 });
 
 let dir: string;
@@ -40,7 +40,7 @@ afterEach(() => {
   rmSync(archiveDir, { recursive: true, force: true });
 });
 
-async function build(opts: { clientFails?: Error; allowedPurposes?: never; current?: AuthUser | null } = {}) {
+async function build(opts: { outputs?: Record<string, string>; clientFails?: Error; allowedPurposes?: never; current?: AuthUser | null } = {}) {
   const store = new VsiDiagnosticApprovalStore(dir);
   const brokerEvents: unknown[] = [];
   const toolEvents: unknown[] = [];
@@ -66,7 +66,7 @@ async function build(opts: { clientFails?: Error; allowedPurposes?: never; curre
         const d = o.diagnostic!;
         for (const c of [d.sessionPreparation!, ...commands]) {
           d.onCommand(c);
-          d.onCommandComplete?.({ command: c, stdout: c === 'display version' ? S.NE_VERSION : `<PE-A>${c}\n<PE-A>`, completedAt: '2026-11-09T12:00:00.000Z' });
+          d.onCommandComplete?.({ command: c, stdout: c === 'display version' ? S.NE_VERSION : (opts.outputs?.[c] ?? `<PE-A>${c}\n<PE-A>`), completedAt: '2026-11-09T12:00:00.000Z' });
         }
         return [{ stdout: '', stderr: '', exitCode: 0 }];
       },
@@ -89,7 +89,7 @@ async function build(opts: { clientFails?: Error; allowedPurposes?: never; curre
   const approve = () => store.create({ hostId: 'h-a', vsiId: approvalScope(), createdBy: 'admin' }).approvalId;
   const callList = (payload: Record<string, unknown>) =>
     server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/list_vsi', payload: { hostId: 'h-a', source: 'LIVE', probe: 'VERSION', ...payload } });
-  return { server, store, broker, spies, decrypt, hosts, clientFactory, passwordsSeenByClient, brokerEvents, toolEvents, approve, callList };
+  return { server, store, broker, collector, spies, decrypt, hosts, clientFactory, passwordsSeenByClient, brokerEvents, toolEvents, approve, callList };
 }
 
 describe('broker no coletor ao vivo (cliente SSH falso)', () => {
@@ -207,6 +207,40 @@ describe('broker no coletor ao vivo (cliente SSH falso)', () => {
     expect(response.json().status).toBe('ERROR');
     expect(t.decrypt).not.toHaveBeenCalled();
     expect(t.clientFactory).not.toHaveBeenCalled();
+  });
+});
+
+describe('duas sessoes da mesma aprovacao (diagnose_vsi sem ACs persistidos)', () => {
+  const VERBOSE = S.SCEN_A_VSI.replace(/L2-PPPOE-3901/g, 'X');
+  const diagnose = (t: Awaited<ReturnType<typeof build>>, approvalId: string | undefined) =>
+    t.server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/diagnose_vsi', payload: { hostId: 'h-a', vsiName: 'X', includeMac: true, homologation: true, approvalId } });
+
+  it('a coleta abre a 2a sessao com a MESMA aprovacao (consumida uma vez); depois a aprovacao esta encerrada', async () => {
+    const t = await build({ outputs: { 'display vsi name X verbose': VERBOSE } });
+    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin' }).approvalId;
+    const response = await diagnose(t, id);
+    expect(response.statusCode).toBe(200);
+    expect(t.clientFactory).toHaveBeenCalledTimes(2);
+    expect(t.decrypt).toHaveBeenCalledTimes(2);
+    expect(t.spies.consumeApproval).toHaveBeenCalledTimes(1);
+    const sequences = t.spies.withCredential.mock.calls.map((c) => [(c[0] as { sequence: number }).sequence, (c[0] as { approvalId: string }).approvalId]);
+    expect(sequences).toEqual([[1, id], [2, id]]);
+    expect(response.body).not.toContain(PASSWORD);
+    expect((await diagnose(t, id)).statusCode).toBe(423); // aprovacao esgotada: nem cofre nem SSH
+    expect(t.decrypt).toHaveBeenCalledTimes(2);
+    expect(t.clientFactory).toHaveBeenCalledTimes(2);
+  });
+
+  it('chamador que tente uma 3a sessao direto no coletor, com a aprovacao esgotada, e recusado antes do cofre', async () => {
+    const t = await build({ outputs: { 'display vsi name X verbose': VERBOSE } });
+    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin' }).approvalId;
+    await diagnose(t, id);
+    for (const sequence of [1, 2] as const) {
+      const error = await t.collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {}, approvalId: id, sequence }).catch((e: Error) => e);
+      expect((error as Error).message).toBe('Autorizacao ja utilizada');
+    }
+    expect(t.decrypt).toHaveBeenCalledTimes(2);
+    expect(t.clientFactory).toHaveBeenCalledTimes(2);
   });
 });
 

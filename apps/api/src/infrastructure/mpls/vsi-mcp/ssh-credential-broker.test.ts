@@ -52,8 +52,8 @@ function setup(opts: { host?: HostRecord | null; password?: string | null; allow
   });
   const approve = (over: { hostId?: string; vsiId?: string; at?: number } = {}) =>
     store.create({ hostId: over.hostId ?? 'h1', vsiId: over.vsiId ?? SCOPE, createdBy: 'admin', now: over.at ?? clock }).approvalId;
-  const session = (approvalId: string | undefined, over: Partial<SshCredentialTarget> = {}, hostId = 'h1') =>
-    ({ purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId, approvalId, profile: target(over) });
+  const session = (approvalId: string | undefined, over: Partial<SshCredentialTarget> = {}, hostId = 'h1', sequence: 1 | 2 = 1) =>
+    ({ purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId, approvalId, sequence, profile: target(over) });
   return { broker, getHost, getDecrypted, events, approve, session };
 }
 
@@ -97,7 +97,7 @@ describe('SshCredentialBroker: caminho feliz', () => {
     const { broker, getDecrypted, approve, session } = setup();
     const id = approve();
     broker.consumeApproval(id, 'h1', SCOPE);
-    for (let i = 0; i < SSH_GRANT_MAX_SESSIONS; i++) await broker.withCredential(session(id), async () => undefined);
+    for (let i = 0; i < SSH_GRANT_MAX_SESSIONS; i++) await broker.withCredential(session(id, {}, 'h1', (i + 1) as 1 | 2), async () => undefined);
     expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('GRANT_EXHAUSTED');
     expect(getDecrypted).toHaveBeenCalledTimes(SSH_GRANT_MAX_SESSIONS);
   });
@@ -132,7 +132,7 @@ describe('HostId inexistente ou divergente', () => {
     const { broker, getDecrypted, approve } = setup({ host: inventoryHost({ id: 'h2' }, {}) });
     const id = approve();
     broker.consumeApproval(id, 'h1', SCOPE);
-    const other = { purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId: 'h2', approvalId: id, profile: target({ hostId: 'h2' }) };
+    const other = { purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId: 'h2', approvalId: id, sequence: 1 as const, profile: target({ hostId: 'h2' }) };
     expect(await codeOf(broker.withCredential(other, async () => undefined))).toBe('GRANT_MISMATCH');
     expect(getDecrypted).not.toHaveBeenCalled();
   });
@@ -272,7 +272,7 @@ describe('aprovacao ADMIN one-shot', () => {
     const { broker, getDecrypted, approve, session } = setup();
     const id = approve();
     broker.consumeApproval(id, 'h1', SCOPE);
-    for (let i = 0; i < SSH_GRANT_MAX_SESSIONS; i++) await broker.withCredential(session(id), async () => undefined);
+    for (let i = 0; i < SSH_GRANT_MAX_SESSIONS; i++) await broker.withCredential(session(id, {}, 'h1', (i + 1) as 1 | 2), async () => undefined);
     expect(() => broker.consumeApproval(id, 'h1', SCOPE)).toThrow(/ja utilizada/i);
     expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('GRANT_EXHAUSTED');
     expect(getDecrypted).toHaveBeenCalledTimes(SSH_GRANT_MAX_SESSIONS);
@@ -317,7 +317,7 @@ describe('finalidade (purpose)', () => {
     const id = approve();
     broker.consumeApproval(id, 'h1', SCOPE);
     for (const purpose of ['BGP_MITIGATION', 'LLDP_DISCOVERY', '', undefined]) {
-      const request = { purpose: purpose as never, hostId: 'h1', approvalId: id, profile: target() };
+      const request = { purpose: purpose as never, hostId: 'h1', approvalId: id, sequence: 1 as const, profile: target() };
       expect(await codeOf(broker.withCredential(request, async () => undefined)), String(purpose)).toBe('PURPOSE_NOT_AUTHORIZED');
       expect(await codeOf(broker.preflight(request)), String(purpose)).toBe('PURPOSE_NOT_AUTHORIZED');
     }
@@ -359,7 +359,7 @@ describe('segredos fora de erros, auditoria e logs', () => {
     });
     const id = store.create({ hostId: 'h1', vsiId: SCOPE, createdBy: 'admin', now: clock }).approvalId;
     expect(() => broker.consumeApproval(id, 'h1', SCOPE)).not.toThrow();
-    await expect(broker.withCredential({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', approvalId: id, profile: target() }, async () => 'ok')).resolves.toBe('ok');
+    await expect(broker.withCredential({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', approvalId: id, sequence: 1, profile: target() }, async () => 'ok')).resolves.toBe('ok');
   });
 
   it('erro inesperado do cofre ao ler vira CREDENTIAL_UNAVAILABLE sem repassar a mensagem original', async () => {
@@ -370,8 +370,87 @@ describe('segredos fora de erros, auditoria e logs', () => {
     });
     const id = store.create({ hostId: 'h1', vsiId: SCOPE, createdBy: 'admin', now: clock }).approvalId;
     broker.consumeApproval(id, 'h1', SCOPE);
-    const error = await broker.withCredential({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', approvalId: id, profile: target() }, async () => 1).catch((e: Error) => e);
+    const error = await broker.withCredential({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', approvalId: id, sequence: 1, profile: target() }, async () => 1).catch((e: Error) => e);
     expect(error).toBeInstanceOf(SshCredentialBrokerError);
     expect((error as Error).message).not.toContain(PASSWORD);
+  });
+});
+
+describe('aprovacao com duas sessoes: sequencia, vinculo e fechamento', () => {
+  const ok = async () => undefined;
+
+  it('as duas sessoes usam a MESMA aprovacao, em ordem 1 -> 2; a 3a e recusada', async () => {
+    const { broker, getDecrypted, approve, session } = setup();
+    const id = approve();
+    broker.consumeApproval(id, 'h1', SCOPE);
+    await broker.withCredential(session(id, {}, 'h1', 1), ok);
+    await broker.withCredential(session(id, {}, 'h1', 2), ok);
+    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 2), ok))).toBe('GRANT_EXHAUSTED');
+    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 1), ok))).toBe('GRANT_EXHAUSTED');
+    expect(getDecrypted).toHaveBeenCalledTimes(2);
+  });
+
+  it('a sessao 2 nao pode vir antes da 1 nem substitui a 1', async () => {
+    const { broker, getDecrypted, approve, session } = setup();
+    const id = approve();
+    broker.consumeApproval(id, 'h1', SCOPE);
+    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 2), ok))).toBe('GRANT_SEQUENCE');
+    expect(getDecrypted).not.toHaveBeenCalled();
+    await broker.withCredential(session(id, {}, 'h1', 1), ok);
+    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 1), ok))).toBe('GRANT_SEQUENCE'); // repetir a 1 nao vale como 2
+    await broker.withCredential(session(id, {}, 'h1', 2), ok);
+  });
+
+  it('nunca em paralelo: a 2a enquanto a 1a ainda esta aberta e recusada', async () => {
+    const { broker, approve, session, getDecrypted } = setup();
+    const id = approve();
+    broker.consumeApproval(id, 'h1', SCOPE);
+    let second: string | undefined;
+    await broker.withCredential(session(id, {}, 'h1', 1), async () => {
+      second = await codeOf(broker.withCredential(session(id, {}, 'h1', 2), ok));
+    });
+    expect(second).toBe('GRANT_SEQUENCE');
+    expect(getDecrypted).toHaveBeenCalledTimes(1);
+  });
+
+  it('se a 1a falha, a aprovacao fecha: a 2a nao e liberada (sem repeticao automatica)', async () => {
+    const { broker, getDecrypted, approve, session } = setup();
+    const id = approve();
+    broker.consumeApproval(id, 'h1', SCOPE);
+    await broker.withCredential(session(id, {}, 'h1', 1), async () => { throw new Error('recusada'); }).catch(() => undefined);
+    for (const seq of [1, 2] as const)
+      expect(await codeOf(broker.withCredential(session(id, {}, 'h1', seq), ok)), `seq ${seq}`).toBe('GRANT_EXHAUSTED');
+    expect(getDecrypted).toHaveBeenCalledTimes(1);
+  });
+
+  it('cofre que nao decifra na 1a tambem fecha a aprovacao', async () => {
+    const { broker, approve, session } = setup({ password: null });
+    const id = approve();
+    broker.consumeApproval(id, 'h1', SCOPE);
+    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 1), ok))).toBe('CREDENTIAL_UNAVAILABLE');
+    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 1), ok))).toBe('GRANT_EXHAUSTED');
+  });
+
+  it('validacao que falha antes do grant NAO gasta a vaga: depois de corrigida a mesma aprovacao ainda serve', async () => {
+    const { broker, approve, session } = setup();
+    const id = approve();
+    broker.consumeApproval(id, 'h1', SCOPE);
+    expect(await codeOf(broker.withCredential(session(id, { username: 'errado' }, 'h1', 1), ok))).toBe('IDENTITY_MISMATCH');
+    await expect(broker.withCredential(session(id, {}, 'h1', 1), ok)).resolves.toBeUndefined();
+  });
+
+  it('ordem: autorizacao e identidade ANTES da liberacao da credencial', async () => {
+    const order: string[] = [];
+    const getHost = vi.fn(async () => { order.push('inventario'); return inventoryHost(); });
+    const getDecrypted = vi.fn(async () => { order.push('decifra'); return { password: PASSWORD }; });
+    const b = new SshCredentialBroker({
+      hosts: { getHost, getDecryptedSshCredentials: getDecrypted } as never,
+      consumeApproval: (a, h, s) => { order.push('aprovacao'); return store.consume(a, h, s, clock); },
+      now: () => clock,
+    });
+    const id = store.create({ hostId: 'h1', vsiId: SCOPE, createdBy: 'admin', now: clock }).approvalId;
+    b.consumeApproval(id, 'h1', SCOPE);
+    await b.withCredential({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', approvalId: id, sequence: 1, profile: target() }, async () => { order.push('sessao'); });
+    expect(order).toEqual(['aprovacao', 'inventario', 'decifra', 'sessao']);
   });
 });

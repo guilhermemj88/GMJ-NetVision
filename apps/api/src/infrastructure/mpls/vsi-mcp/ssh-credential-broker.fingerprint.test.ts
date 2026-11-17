@@ -63,7 +63,7 @@ function collectorWith(fingerprint: string) {
   const collector = new SshVsiMcpLiveCollector(hosts as never, broker, async () => [profile], undefined, 0);
   const approvalId = store.create({ hostId: 'h-fp', vsiId: approvalScope(), createdBy: 'admin' }).approvalId;
   broker.consumeApproval(approvalId, 'h-fp', approvalScope());
-  return { collector, approvalId };
+  return { collector, approvalId, decrypt };
 }
 
 describe('fingerprint SSH fixada x chave apresentada (servidor local sintetico)', () => {
@@ -71,13 +71,15 @@ describe('fingerprint SSH fixada x chave apresentada (servidor local sintetico)'
     attempts.length = 0;
     const wrong = 'SHA256:' + 'B'.repeat(43);
     expect(wrong).not.toBe(pinned);
-    const { collector, approvalId } = collectorWith(wrong);
+    const { collector, approvalId, decrypt } = collectorWith(wrong);
     const error = await collector
       .collect(inventory(), [], { signal: new AbortController().signal, audit: () => {}, approvalId })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(VsiMcpLiveError);
     expect((error as VsiMcpLiveError).code).toBe('SSH_FAILED');
     expect(attempts).toEqual([]); // nem sequer o metodo "none": a chave foi rejeitada antes
+    // A senha ja estava na memoria do cliente (liberada depois de autorizacao e identidade), mas NAO foi transmitida:
+    expect(decrypt).toHaveBeenCalledTimes(1);
     expect(String((error as Error).message)).not.toContain(PASSWORD);
   });
 
