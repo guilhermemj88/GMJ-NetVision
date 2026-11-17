@@ -78,7 +78,7 @@ export interface VsiMcpLiveCollector {
   /** Teto de interfaces (`profile.maxInterfaces`) do perfil AUTORITATIVO do host. */
   maxInterfaces?(host: HostRecord, scope: string): Promise<number>;
   /** ACs vistos na sessao 1 (evidencia): a sessao 2 so poderá ler estes. */
-  observeAcs?(host: HostRecord, scope: string, approvalId: string | undefined, names: readonly string[]): void;
+  observeAcs?(host: HostRecord, scope: string, approvalId: string | undefined, names: readonly string[], operatorId?: string): void;
   /**
    * UMA sessao SSH por chamada, comandos executados em sequencia. `display version`
    * e sempre o primeiro e confirma a familia declarada no perfil.
@@ -92,6 +92,8 @@ export interface VsiMcpLiveCollector {
       audit: (command: string) => void;
       /** Aprovacao one-shot ja consumida (via broker): sem ela a credencial nao e descriptografada. */
       approvalId?: string | undefined;
+      /** Identidade autenticada de quem executa (vinculada ao grant). */
+      operatorId?: string | undefined;
       /** Escopo da aprovacao consumida (`vsi-name:<VSI>` | `vsi-host:discovery`): obrigatorio no coletor real. */
       scope?: string | undefined;
       /** 1 (padrao) ou 2: a continuacao da MESMA aprovacao (ver SshCredentialBroker). */
@@ -191,9 +193,9 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     }
   }
 
-  observeAcs(host: HostRecord, scope: string, approvalId: string | undefined, names: readonly string[]): void {
+  observeAcs(host: HostRecord, scope: string, approvalId: string | undefined, names: readonly string[], operatorId?: string): void {
     try {
-      this.broker.observeAcs?.({ approvalId, hostId: host.id, scope, names });
+      this.broker.observeAcs?.({ approvalId, hostId: host.id, scope, names, operatorId });
     } catch (error) {
       throw mapBrokerError(error);
     }
@@ -211,7 +213,7 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
   async collect(
     host: HostRecord,
     operations: readonly VsiMcpOperation[],
-    options: { signal: AbortSignal; homologation?: boolean; audit: (command: string) => void; pace?: boolean; approvalId?: string | undefined; scope?: string | undefined; sequence?: 1 | 2 },
+    options: { signal: AbortSignal; homologation?: boolean; audit: (command: string) => void; pace?: boolean; approvalId?: string | undefined; operatorId?: string | undefined; scope?: string | undefined; sequence?: 1 | 2 },
   ): Promise<LiveSessionResult> {
     if (operations.length + 1 > VSI_MCP_LIMITS.maxOperationsPerSession)
       throw new VsiMcpLiveError('TOO_MANY_OPERATIONS', 'Operacoes demais para uma sessao');
@@ -277,7 +279,8 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
       // O grant e vinculado ao que sera EXECUTADO de fato (planned), nao ao que foi pedido.
       await this.broker.withCredential(
         {
-          purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: fresh.id, approvalId: options.approvalId,
+          purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: fresh.id, approvalId: options.approvalId, operatorId: options.operatorId,
+          homologation: options.homologation === true,
           plan: { scope: options.scope as string, sequence, operations: planned.map((p) => p.operation) },
         },
         async (secret, connection) => {

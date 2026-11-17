@@ -823,6 +823,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
         live: new SshVsiMcpLiveCollector(hosts, vsiCredentialBroker),
         // A aprovacao one-shot so e consumida pelo broker, que registra o grant exigido para descriptografar.
         consumeApproval: (approvalId, hostId, scope, operator) => vsiCredentialBroker.consumeApproval(approvalId, hostId, scope, operator),
+        peekApproval: (approvalId, hostId, scope, operator) => void vsiApprovals.peek(approvalId, hostId, scope, Date.now(), operator.username),
         audit: (event) => app.log.info(event, 'vsi-mcp: comando somente leitura'),
       })
     : null;

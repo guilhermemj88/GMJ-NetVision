@@ -80,7 +80,7 @@ function setup(opts: SetupOpts = {}) {
   const session = (
     approvalId: string | undefined, ops: VsiMcpOperation[] = [verbose()], sequence: SshSessionSequence = 1,
     scope: string = SCOPE, hostId = 'h1',
-  ) => ({ purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId, approvalId, plan: { scope, sequence, operations: [V, ...ops] } });
+  ) => ({ purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId, approvalId, operatorId: OP.id, plan: { scope, sequence, operations: [V, ...ops] } });
   const preflight = (ops: VsiMcpOperation[] = [verbose()], sequence: SshSessionSequence = 1, scope: string = SCOPE) =>
     ({ purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId: 'h1', plan: { scope, sequence, operations: [V, ...ops] } });
   return { broker, make, state, getHost, getDecrypted, events, approve, session, preflight };
@@ -316,7 +316,7 @@ describe('F-01: comandos delimitados por sessao e profile.maxInterfaces', () => 
     const id2 = u.approve();
     await u.broker.consumeApproval(id2, 'h1', SCOPE, OP);
     await u.broker.withCredential(u.session(id2, [verbose()], 1), ok);
-    u.broker.observeAcs({ approvalId: id2, hostId: 'h1', scope: SCOPE, names: ['GigabitEthernet0/0/1'] });
+    u.broker.observeAcs({ approvalId: id2, hostId: 'h1', scope: SCOPE, operatorId: OP.id, names: ['GigabitEthernet0/0/1'] });
     expect(await codeOf(u.broker.withCredential(u.session(id2, [verbose()], 2), ok))).toBe('PLAN_NOT_AUTHORIZED');
     expect(await codeOf(u.broker.withCredential(u.session(id2, [{ kind: 'VSI_LIST' }], 2), ok))).toBe('PLAN_NOT_AUTHORIZED');
     await expect(u.broker.withCredential(u.session(id2, [cfg('GigabitEthernet0/0/1'), mac()], 2), ok)).resolves.toBeUndefined();
@@ -329,7 +329,7 @@ describe('F-01: comandos delimitados por sessao e profile.maxInterfaces', () => 
     const id = t.approve();
     await t.broker.consumeApproval(id, 'h1', SCOPE, OP);
     await t.broker.withCredential(t.session(id, [verbose(), mac()], 1), ok);
-    t.broker.observeAcs({ approvalId: id, hostId: 'h1', scope: SCOPE, names: ['GigabitEthernet0/0/1'] });
+    t.broker.observeAcs({ approvalId: id, hostId: 'h1', scope: SCOPE, operatorId: OP.id, names: ['GigabitEthernet0/0/1'] });
     expect(await codeOf(t.broker.withCredential(t.session(id, [mac()], 2), ok))).toBe('PLAN_NOT_AUTHORIZED'); // MAC repetido
     await expect(t.broker.withCredential(t.session(id, [cfg('GigabitEthernet0/0/1')], 2), ok)).resolves.toBeUndefined(); // VERSION repete, ok
   });
@@ -600,11 +600,15 @@ describe('F-06: separacao aprovador x executor, conta de servico e auditoria com
     expect(JSON.stringify(t.events)).not.toContain(PASSWORD);
   });
 
-  it('o operador do evento vem do GRANT (identidade autenticada), nao do pedido da sessao', async () => {
+  it('o executor e VINCULADO ao grant: outra identidade (ou nenhuma) no pedido da sessao e recusada, sem cofre e sem gastar a vaga', async () => {
     const t = setup();
     const id = t.approve();
     await t.broker.consumeApproval(id, 'h1', SCOPE, OP);
-    await t.broker.withCredential({ ...t.session(id), operatorId: 'forjado' } as never, ok);
+    for (const operatorId of ['forjado', undefined, 'admin'])
+      expect(await codeOf(t.broker.withCredential({ ...t.session(id), operatorId } as never, ok))).toBe('GRANT_MISMATCH');
+    expect(t.getDecrypted).not.toHaveBeenCalled();
+    // a identidade correta ainda usa a sessao 1 (a vaga nao foi gasta)
+    expect(await codeOf(t.broker.withCredential(t.session(id), ok))).toBe('NO_ERROR');
     expect(t.events.filter((e) => e.action === 'LEASE_GRANTED').every((e) => e.operatorId === 'exec-1')).toBe(true);
   });
 });
@@ -619,7 +623,7 @@ describe('segunda sessao: ACs vinculados as evidencias da sessao 1', () => {
     return id;
   };
   const observe = (t: ReturnType<typeof setup>, id: string, names: string[], scope = SCOPE, hostId = 'h1') =>
-    t.broker.observeAcs({ approvalId: id, hostId, scope, names });
+    t.broker.observeAcs({ approvalId: id, hostId, scope, operatorId: OP.id, names });
 
   it('a sessao 2 so le ACs OBSERVADOS na sessao 1; qualquer outro e recusado sem tocar o cofre', async () => {
     const t = setup();
@@ -648,7 +652,7 @@ describe('segunda sessao: ACs vinculados as evidencias da sessao 1', () => {
     expect(() => observe(t, id, [GI1], SCOPE, 'h2')).toThrow(/equipamento ou escopo/i);
     observe(t, id, [GI1]);
     expect(() => observe(t, id, [GI2])).toThrow(/sequencia/i); // so uma vez: nao da para ampliar depois
-    expect(() => t.broker.observeAcs({ approvalId: undefined, hostId: 'h1', scope: SCOPE, names: [GI1] })).toThrow(/obrigatoria/i);
+    expect(() => t.broker.observeAcs({ approvalId: undefined, hostId: 'h1', scope: SCOPE, operatorId: OP.id, names: [GI1] })).toThrow(/obrigatoria/i);
     // sessao 1 falhou: fechada, nada a observar
     const u = setup();
     const id2 = u.approve();

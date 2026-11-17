@@ -40,7 +40,7 @@ afterEach(() => {
   rmSync(archiveDir, { recursive: true, force: true });
 });
 
-async function build(opts: { serviceAccounts?: string; persistedAcs?: string[]; profileOver?: Record<string, unknown>; outputs?: Record<string, string>; clientFails?: Error; allowedPurposes?: never; current?: AuthUser | null } = {}) {
+async function build(opts: { noPeek?: boolean; serviceAccounts?: string; persistedAcs?: string[]; profileOver?: Record<string, unknown>; outputs?: Record<string, string>; clientFails?: Error; allowedPurposes?: never; current?: AuthUser | null } = {}) {
   const store = new VsiDiagnosticApprovalStore(dir);
   const brokerEvents: unknown[] = [];
   const toolEvents: unknown[] = [];
@@ -82,6 +82,7 @@ async function build(opts: { serviceAccounts?: string; persistedAcs?: string[]; 
     hosts: hosts as never, live: collector,
     mpls: { listVsis: async () => (opts.persistedAcs ? [{ id: 'v', hostId: 'h-a', name: 'X', signalingType: 'BGP', status: 'UP', acs: opts.persistedAcs.map((n, i) => ({ ifIndex: i + 1, status: 'UP', lastSeenAt: '2026-11-16T00:00:00.000Z', interface: { name: n } })), pws: [] }] as never : []) },
     consumeApproval: (a, h, s, op) => broker.consumeApproval(a, h, s, op),
+    ...(opts.noPeek ? {} : { peekApproval: (a: string | undefined, h: string, sc: string, op: { username: string }) => void store.peek(a, h, sc, Date.now(), op.username) }),
     audit: (e) => toolEvents.push(e),
   });
   const current = opts.current === undefined ? ADMIN : opts.current;
@@ -248,7 +249,7 @@ describe('duas sessoes da mesma aprovacao (diagnose_vsi sem ACs persistidos)', (
     const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'aprovador' }).approvalId;
     await diagnose(t, id);
     for (const sequence of [1, 2] as const) {
-      const error = await t.collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {}, approvalId: id, scope: approvalScope('X'), sequence }).catch((e: Error) => e);
+      const error = await t.collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {}, approvalId: id, operatorId: 'u-admin', scope: approvalScope('X'), sequence }).catch((e: Error) => e);
       expect((error as Error).message).toBe('Autorizacao ja utilizada');
     }
     expect(t.decrypt).toHaveBeenCalledTimes(2);
@@ -393,5 +394,119 @@ describe('guarda estrutural: o motor VSI so chega a senha pelo broker', () => {
     expect(routes).toMatch(/new SshVsiMcpLiveCollector\(hosts, vsiCredentialBroker\)/);
     expect(routes).toMatch(/vsiCredentialBroker\.consumeApproval\(/);
     expect(routes).toMatch(/vsiCredentialBroker = vsiMcpEnabled\(\)/); // sem a flag, o broker nem existe
+  });
+});
+
+describe('homologacao por OPERATOR: so com aprovacao ADMIN one-shot valida, especifica e previamente consumivel', () => {
+  const MCP = user('OPERATOR', 'mcp');
+  const VERBOSE = S.SCEN_A_VSI.replace(/L2-PPPOE-3901/g, 'X');
+  const diag = (t: Awaited<ReturnType<typeof build>>, approvalId: string | undefined, over: Record<string, unknown> = {}) =>
+    t.server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/diagnose_vsi', payload: { hostId: 'h-a', vsiName: 'X', includeMac: true, homologation: true, approvalId, ...over } });
+  const nothingHappened = (t: Awaited<ReturnType<typeof build>>) => {
+    expect(t.spies.consumeApproval).not.toHaveBeenCalled();
+    expect(t.decrypt).not.toHaveBeenCalled();
+    expect(t.clientFactory).not.toHaveBeenCalled();
+  };
+
+  it('OPERATOR + aprovacao do ADMIN (outra identidade): executa, a senha vai ao SSH e a auditoria traz aprovador e executor', async () => {
+    const t = await build({ current: MCP, outputs: { 'display vsi name X verbose': VERBOSE } });
+    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin-humano' }).approvalId;
+    const response = await diag(t, id);
+    expect(response.statusCode).toBe(200);
+    expect(t.decrypt).toHaveBeenCalledTimes(2); // 2 sessoes sequenciais, uma aprovacao
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(true);
+    const granted = t.brokerEvents.filter((e) => (e as { action: string }).action === 'LEASE_GRANTED');
+    expect(granted.length).toBe(2);
+    for (const e of granted) expect(e).toMatchObject({ operatorId: 'u-mcp', approvedBy: 'admin-humano', approvalId: id, hostId: 'h-a', scope: approvalScope('X'), homologation: true });
+    expect(JSON.stringify([t.brokerEvents, t.toolEvents, response.body])).not.toContain(PASSWORD);
+  });
+
+  it('OPERATOR sem approvalId: 403, nada consumido, sem cofre, sem SSH', async () => {
+    const t = await build({ current: MCP });
+    // list_vsi tem approvalId opcional: a politica recusa. Nas demais ferramentas o proprio schema (uuid obrigatorio) devolve 400.
+    const response = await t.callList({ homologation: true });
+    expect(response.statusCode).toBe(403);
+    expect(response.json().code).toBe('HOMOLOGATION_REQUIRES_APPROVAL');
+    expect((await diag(t, undefined)).statusCode).toBe(400);
+    nothingHappened(t);
+  });
+
+  it('aprovacao criada pelo PROPRIO executor (OPERATOR nunca aprova): 423 e a aprovacao nao e gasta', async () => {
+    const t = await build({ current: MCP });
+    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'mcp' }).approvalId;
+    expect((await diag(t, id)).statusCode).toBe(423);
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+    nothingHappened(t);
+  });
+
+  it('OPERATOR nao consegue criar aprovacao nem pela rota (403)', async () => {
+    const t = await build({ current: MCP });
+    expect((await t.server.inject({ method: 'POST', url: '/api/vsi-mcp/approvals', payload: { hostId: 'h-a' } })).statusCode).toBe(403);
+  });
+
+  it('aprovacao de OUTRO host, de OUTRA VSI, de descoberta, expirada, inexistente ou forjada: 423 antes de qualquer consumo', async () => {
+    const t = await build({ current: MCP });
+    const other = t.store.create({ hostId: 'h-b', vsiId: approvalScope('X'), createdBy: 'admin-humano' }).approvalId;
+    const otherVsi = t.store.create({ hostId: 'h-a', vsiId: approvalScope('Y'), createdBy: 'admin-humano' }).approvalId;
+    const discovery = t.store.create({ hostId: 'h-a', vsiId: approvalScope(), createdBy: 'admin-humano' }).approvalId;
+    const expired = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin-humano', now: Date.now() - 3_600_000, ttlSeconds: 60 }).approvalId;
+    const unknown = '00000000-0000-4000-8000-000000000000';
+    for (const id of [other, otherVsi, discovery, expired, unknown])
+      expect((await diag(t, id)).statusCode, id.slice(0, 20)).toBe(423);
+    // formatos forjados nem passam do schema
+    for (const id of ['nao-existe', '../../etc/passwd', 'a'.repeat(300)]) expect((await diag(t, id)).statusCode).toBe(400);
+    for (const id of [other, otherVsi, discovery, expired]) expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+    nothingHappened(t);
+  });
+
+  it('REUSO: depois de usada, a mesma aprovacao e barrada ANTES do broker (423), sem nova conexao', async () => {
+    const t = await build({ current: MCP, outputs: { 'display vsi name X verbose': VERBOSE } });
+    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin-humano' }).approvalId;
+    expect((await diag(t, id)).statusCode).toBe(200);
+    const connections = t.clientFactory.mock.calls.length;
+    const consumed = t.spies.consumeApproval.mock.calls.length;
+    expect((await diag(t, id)).statusCode).toBe(423);
+    expect(t.clientFactory.mock.calls.length).toBe(connections);
+    expect(t.spies.consumeApproval.mock.calls.length).toBe(consumed);
+  });
+
+  it('sem a verificacao previa ligada (peekApproval ausente): homologacao por OPERATOR falha fechada', async () => {
+    const t = await build({ current: MCP, noPeek: true });
+    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin-humano' }).approvalId;
+    expect((await diag(t, id)).statusCode).toBe(403);
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+    nothingHappened(t);
+  });
+
+  it('VIEWER e sessao ausente nunca homologam; consulta persistida com homologation tambem e recusada para OPERATOR', async () => {
+    for (const current of [user('VIEWER'), null]) {
+      const t = await build({ current });
+      const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin-humano' }).approvalId;
+      expect([401, 403]).toContain((await diag(t, id)).statusCode);
+      nothingHappened(t);
+    }
+    const t = await build({ current: MCP });
+    const persisted = await t.server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/list_vsi', payload: { hostId: 'h-a', homologation: true } });
+    expect(persisted.statusCode).toBe(403);
+    nothingHappened(t);
+  });
+
+  it('compare: cada ponta exige a SUA aprovacao; a mesma nas duas pontas e recusada sem consumir', async () => {
+    const t = await build({ current: MCP });
+    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin-humano' }).approvalId;
+    const response = await t.server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/compare_vsi_endpoints', payload: {
+      a: { hostId: 'h-a', vsiName: 'X', approvalId: id }, b: { hostId: 'h-b', vsiName: 'X', approvalId: id }, homologation: true } });
+    expect(response.statusCode).toBe(423);
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+    nothingHappened(t);
+  });
+
+  it('ADMIN humano continua podendo homologar, e OPERATOR sem homologacao segue o fluxo normal', async () => {
+    const admin = await build({ outputs: { 'display vsi name X verbose': VERBOSE } });
+    const id = admin.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'outro-admin' }).approvalId;
+    expect((await diag(admin, id)).statusCode).toBe(200);
+    const op = await build({ current: MCP, outputs: { 'display vsi name X verbose': VERBOSE } });
+    const id2 = op.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin-humano' }).approvalId;
+    expect((await diag(op, id2, { homologation: false })).statusCode).not.toBe(403);
   });
 });

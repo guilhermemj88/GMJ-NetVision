@@ -103,6 +103,10 @@ export interface SshCredentialRequest {
 export interface SshSessionRequest extends SshCredentialRequest {
   /** Aprovacao ja consumida por `consumeApproval`; sem ela nao ha descriptografia. */
   approvalId: string | undefined;
+  /** Identidade autenticada de quem EXECUTA; tem de ser a mesma que consumiu a aprovacao (vinculada ao grant). */
+  operatorId?: string | undefined;
+  /** So para auditoria: a sessao e de homologacao. */
+  homologation?: boolean | undefined;
 }
 
 /** Entregue somente ao callback. `password` nao e enumeravel e `toJSON` nao a revela. */
@@ -129,6 +133,7 @@ export interface SshCredentialBrokerAuditEvent {
   /** Quem CRIOU a aprovacao (o aprovador), quando conhecido. */
   approvedBy?: string;
   sequence?: number;
+  homologation?: boolean;
   /** Numero de ACs registrados (ACS_OBSERVED); nunca valores sensiveis. */
   count?: number;
   code?: SshCredentialBrokerErrorCode;
@@ -140,7 +145,7 @@ export interface SshCredentialBrokerPort {
   preflight(request: SshCredentialRequest): Promise<SshConnection>;
   withCredential<T>(request: SshSessionRequest, use: (secret: SshSecret, connection: SshConnection) => Promise<T>): Promise<T>;
   /** Registra os ACs vistos na sessao 1 (so restringe a sessao 2). Opcional nos dubles de teste. */
-  observeAcs?(request: { approvalId: string | undefined; hostId: string; scope: string; names: readonly string[] }): void;
+  observeAcs?(request: { approvalId: string | undefined; hostId: string; scope: string; names: readonly string[]; operatorId?: string | undefined }): void;
 }
 
 interface Grant {
@@ -296,10 +301,11 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
    * Registra os ACs que a SESSAO 1 mostrou (evidencia). So vale depois de a sessao 1 CONCLUIR com sucesso, uma unica
    * vez, para o mesmo host/escopo/aprovacao. Nao amplia nenhum comando: so RESTRINGE o que a sessao 2 pode ler.
    */
-  observeAcs(request: { approvalId: string | undefined; hostId: string; scope: string; names: readonly string[] }): void {
+  observeAcs(request: { approvalId: string | undefined; hostId: string; scope: string; names: readonly string[]; operatorId?: string | undefined }): void {
     const grant = request.approvalId ? this.grants.get(request.approvalId) : undefined;
     if (!grant) throw new SshCredentialBrokerError('GRANT_REQUIRED');
-    if (grant.hostId !== request.hostId || grant.scope !== request.scope) throw new SshCredentialBrokerError('GRANT_MISMATCH');
+    if (grant.hostId !== request.hostId || grant.scope !== request.scope || grant.operatorId !== request.operatorId)
+      throw new SshCredentialBrokerError('GRANT_MISMATCH');
     if (grant.expiresAt <= this.now()) throw new SshCredentialBrokerError('GRANT_EXPIRED');
     // so apos a sessao 1 terminar bem (next === 2), sem sessao aberta, sem falha e sem observacao anterior
     if (grant.closed || grant.inFlight || grant.next !== 2 || grant.observedAcs !== null || grant.parsedScope.kind !== 'VSI')
@@ -336,6 +342,7 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
     const base = {
       purpose: String(request.purpose), hostId: request.hostId, sequence: request.plan.sequence, scope: request.plan.scope,
       ...(request.approvalId ? { approvalId: request.approvalId } : {}),
+      ...(request.homologation ? { homologation: true } : {}),
     };
     const who = (g: Grant | undefined) => (g ? { operatorId: g.operatorId, approvedBy: g.approvedBy } : {});
     let password: string;
@@ -433,7 +440,9 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
     const now = this.now();
     const grant = request.approvalId ? this.grants.get(request.approvalId) : undefined;
     if (!grant) throw new SshCredentialBrokerError('GRANT_REQUIRED');
-    if (grant.hostId !== request.hostId || grant.scope !== request.plan.scope) throw new SshCredentialBrokerError('GRANT_MISMATCH');
+    // host + escopo (VSI) + EXECUTOR: a identidade que consumiu a aprovacao e a unica que a usa nas sessoes
+    if (grant.hostId !== request.hostId || grant.scope !== request.plan.scope || grant.operatorId !== request.operatorId)
+      throw new SshCredentialBrokerError('GRANT_MISMATCH');
     if (grant.purpose !== request.purpose) throw new SshCredentialBrokerError('PURPOSE_NOT_AUTHORIZED');
     if (grant.expiresAt <= now) {
       this.grants.delete(request.approvalId as string);

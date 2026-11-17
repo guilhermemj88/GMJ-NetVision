@@ -212,20 +212,7 @@ function apiErrorText(result: ApiRequestResult): string {
 
 let roleCache: { at: number; decision: RoleDecision } | null = null;
 
-/** Somente DEV: harness em 127.0.0.1 nas portas 43900-43999. Nunca vale para a API de producao. */
-function devRoleBypassAllowed(): boolean {
-  if (process.env.NETVISION_MCP_ROLE_GUARD_DEV_BYPASS !== "1") return false;
-  try {
-    const url = new URL(API_BASE_URL);
-    const port = Number(url.port);
-    return url.hostname === "127.0.0.1" && port >= 43900 && port <= 43999;
-  } catch {
-    return false;
-  }
-}
-
 async function vsiOperationalRoleGuard(): Promise<RoleDecision> {
-  if (devRoleBypassAllowed()) return { allowed: true, reason: "bypass DEV (harness em 127.0.0.1:439xx)" };
   const now = Date.now();
   // positivo: 60 s; negativo: 10 s (volta a conferir logo, mas nao martela a API)
   if (roleCache && now - roleCache.at < (roleCache.decision.allowed ? 60_000 : 10_000)) return roleCache.decision;

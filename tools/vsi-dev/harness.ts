@@ -52,7 +52,8 @@ const secrets = {
 writeFileSync(join(ROOT, 'secrets.json'), JSON.stringify(secrets), { mode: 0o600 });
 const users: Record<string, AuthUser> = {
   'dev-admin': { id: 'dev-admin', username: 'dev-admin', role: 'ADMIN' } as AuthUser,
-  'dev-mcp': { id: 'dev-mcp', username: 'dev-mcp', role: 'ADMIN' } as AuthUser,
+  // Mesmo papel da producao: o MCP executa como OPERATOR e homologa so com aprovacao do ADMIN (sem bypass).
+  'dev-mcp': { id: 'dev-mcp', username: 'dev-mcp', role: 'OPERATOR' } as AuthUser,
 };
 const sessions = new Map<string, AuthUser>();
 
@@ -119,6 +120,7 @@ const live = new SshVsiMcpLiveCollector(hosts as never, broker, teeFactory);
 const tools = new VsiMcpTools({
   hosts, mpls: { listVsis: async () => persistedVsis() }, live,
   consumeApproval: (approvalId, hostId, scope, operator) => broker.consumeApproval(approvalId, hostId, scope, operator),
+  peekApproval: (approvalId, hostId, scope, operator) => void approvals.peek(approvalId, hostId, scope, Date.now(), operator.username),
   audit: (event) => log({ type: 'ssh-command', ...event }),
   deadlineMs: 90_000,
 });
