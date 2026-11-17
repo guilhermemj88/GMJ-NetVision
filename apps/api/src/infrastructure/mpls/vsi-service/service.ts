@@ -79,6 +79,11 @@ export class VsiServiceDiagnosticService {
     return run;
   }
 
+  /** Execucoes guardadas em memoria, da mais recente para a mais antiga. Nao executa nada. */
+  list(): VsiServiceDiagnosis[] {
+    return [...this.runs.values()].reverse();
+  }
+
   /**
    * Participantes = PEs pedidos + peers dos PWs do inventario (seguindo `remoteHostId`), ate o
    * limite. Peer sem host correspondente entra assim mesmo, identificado pelo IP: nenhum

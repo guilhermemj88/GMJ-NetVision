@@ -21,6 +21,7 @@ import {
   type VsiReading,
   type VsiServiceDiagnosis,
   type VsiServiceEngine,
+  type VsiServiceRunSummary,
   type VsiVerdictStatus,
 } from './vsi-service-diagnosis';
 
@@ -114,6 +115,21 @@ function redundancyObserved(e: VsiEndpointInput): Array<VsiObserved<unknown>> {
 }
 function allObserved(e: VsiEndpointInput): Array<VsiObserved<unknown>> {
   return [e.vsi, e.mac, ...e.acs.map((a) => a.state), ...e.pws.map((p) => p.state), ...redundancyObserved(e)];
+}
+
+export function summarizeVsiServiceRun(d: VsiServiceDiagnosis, storedIn: VsiServiceRunSummary['storedIn']): VsiServiceRunSummary {
+  return {
+    runId: d.runId,
+    vsiName: d.vsiName,
+    origin: d.origin,
+    label: d.demonstration?.label ?? null,
+    engine: d.engine,
+    startedAt: d.startedAt,
+    completedAt: d.completedAt,
+    verdict: d.verdict.status,
+    endpoints: d.endpoints.map((e) => ({ hostId: e.hostId, hostName: e.hostName, collection: e.collection, accessRole: e.accessRole })),
+    storedIn,
+  };
 }
 
 /**

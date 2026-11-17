@@ -5,6 +5,10 @@ import type { AuthUser, VsiDiagnosticResult } from '@gmj/shared';
 import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
 import { CDB, CDB_RECORDINGS, CDB_VSI, cdbHost, cdbInventory, replayCollector } from './infrastructure/mpls/vsi-service/__fixtures__/replay';
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
+import { VsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { registerVsiServiceDiagnosticRoutes } from './vsi-service-diagnostic-routes';
 
 const user = (role: AuthUser['role']): AuthUser => ({ id: 'u', username: role.toLowerCase(), role }) as AuthUser;
@@ -24,7 +28,7 @@ const LEGACY: VsiDiagnosticResult = {
   warnings: [], nextTests: [],
 };
 
-async function app(current: AuthUser | null, flags: { service?: boolean; mcp?: boolean } = {}) {
+async function app(current: AuthUser | null, flags: { service?: boolean; mcp?: boolean; archiveDir?: string } = {}) {
   const enabled = flags.service ?? true;
   const { collector, sessions } = replayCollector(CDB_RECORDINGS, { family: 'S6730_V200', completedAt: AT });
   const deps = { hosts: { getHost: async (id: string) => cdbHost(id) }, mpls: { listVsis: async (id: string) => cdbInventory(id) } };
@@ -38,7 +42,7 @@ async function app(current: AuthUser | null, flags: { service?: boolean; mcp?: b
   server.setErrorHandler((error, _req, reply) =>
     error instanceof ZodError ? reply.code(400).send({ message: 'Invalid request' }) : reply.code((error as { statusCode?: number }).statusCode ?? 500).send({ message: String(error) }),
   );
-  registerVsiServiceDiagnosticRoutes(server, service, { get: legacyGet }, async () => current, { VSI_SERVICE_DIAGNOSTIC_ENABLED: enabled ? 'true' : 'false' });
+  registerVsiServiceDiagnosticRoutes(server, service, { get: legacyGet }, async () => current, { VSI_SERVICE_DIAGNOSTIC_ENABLED: enabled ? 'true' : 'false' }, flags.archiveDir ? new VsiServiceResultArchive(flags.archiveDir) : null);
   await server.ready();
   return { server, sessions, legacyGet };
 }
@@ -46,7 +50,8 @@ async function app(current: AuthUser | null, flags: { service?: boolean; mcp?: b
 describe('vsi-service-diagnostics routes', () => {
   it('desligado por padrao: tudo responde 503 e nenhuma coleta acontece', async () => {
     const { server, sessions, legacyGet } = await app(user('ADMIN'), { service: false });
-    expect((await server.inject({ method: 'GET', url: `${URL}/status` })).json()).toEqual({ enabled: false, engineAvailable: false, legacyAvailable: false });
+    expect((await server.inject({ method: 'GET', url: `${URL}/status` })).json()).toEqual({ enabled: false, engineAvailable: false, legacyAvailable: false, archiveAvailable: false });
+    expect((await server.inject({ method: 'GET', url: URL })).statusCode).toBe(503);
     expect((await server.inject({ method: 'POST', url: URL, payload: body })).statusCode).toBe(503);
     expect((await server.inject({ method: 'GET', url: `${URL}/${A}` })).statusCode).toBe(503);
     expect((await server.inject({ method: 'GET', url: `${URL}/legacy/h-a/v1/${LEGACY.diagnosticId}` })).statusCode).toBe(503);
@@ -98,7 +103,9 @@ describe('vsi-service-diagnostics routes', () => {
     expect(sessions.map((s) => s.hostId)).toEqual([CDB.likee]);
     expect((await server.inject({ method: 'GET', url: `${URL}/${d.runId}` })).json()).toEqual(d);
     expect((await server.inject({ method: 'GET', url: `${URL}/66666666-6666-4666-8666-666666666666` })).statusCode).toBe(404);
-    expect((await server.inject({ method: 'GET', url: `${URL}/nao-e-uuid` })).statusCode).toBe(400);
+    // o id deixou de ser so UUID (resultados de arquivo tem id proprio), mas continua restrito a um formato fechado
+    expect((await server.inject({ method: 'GET', url: `${URL}/nao-existe` })).statusCode).toBe(404);
+    expect((await server.inject({ method: 'GET', url: `${URL}/id%20com%20espaco` })).statusCode).toBe(400);
   });
 
   it('homologation=true exige ADMIN (regra do motor preservada)', async () => {
@@ -115,5 +122,54 @@ describe('vsi-service-diagnostics routes', () => {
     expect(d).toMatchObject({ engine: 'LEGACY', origin: 'LEGACY_JOB', runId: LEGACY.diagnosticId, verdict: { status: 'OK' } });
     expect(d.evidence[0]).toMatchObject({ id: 'ev-1', command: 'ping -a 10.0.0.1 -c 3 10.0.0.2', output: '3 packet(s) received' });
     expect(d.connectivity).toMatchObject({ evaluated: true, underlayClassification: 'UNDERLAY_REACHABLE', probes: [{ lossPercent: 0, rttMs: { min: 1, avg: 2, max: 3 }, transmitted: 3, received: 3, status: 'OK' }] });
+  });
+
+  describe('resultados guardados: listar e abrir e SOMENTE LEITURA', () => {
+    const golden = JSON.parse(readFileSync(join(__dirname, '..', '..', 'web', 'src', 'components', 'diagnostics', 'service', 'fixtures', 'engine-replay-3072-vta-mcp.json'), 'utf8'));
+    const archiveDir = () => {
+      const dir = mkdtempSync(join(tmpdir(), 'vsi-archive-'));
+      writeFileSync(join(dir, 'a.json'), JSON.stringify({ ...golden, runId: 'homolog-3072', completedAt: '2026-11-17T00:15:30.000Z' }));
+      writeFileSync(join(dir, 'b.json'), JSON.stringify({ ...golden, runId: 'outra-vsi', vsiName: 'VSI-OUTRA', completedAt: '2026-11-10T00:00:00.000Z' }));
+      writeFileSync(join(dir, 'lixo.json'), '{ nao e json');
+      writeFileSync(join(dir, 'outro-formato.json'), JSON.stringify({ schemaVersion: 2, runId: 'x' }));
+      writeFileSync(join(dir, 'manifest.txt'), 'ignorado');
+      try {
+        symlinkSync(join(dir, 'a.json'), join(dir, 'link.json'));
+      } catch {
+        // sem permissao para symlink neste sistema: o caso fica coberto onde houver
+      }
+      return dir;
+    };
+
+    it('lista memoria + arquivo, filtra por VSI, ignora arquivo invalido e nao abre nenhuma sessao', async () => {
+      const { server, sessions } = await app(user('VIEWER'), { archiveDir: archiveDir() });
+      expect((await server.inject({ method: 'GET', url: `${URL}/status` })).json()).toMatchObject({ enabled: true, archiveAvailable: true });
+      const all = (await server.inject({ method: 'GET', url: URL })).json().runs;
+      expect(all.map((r: { runId: string }) => r.runId)).toEqual(['homolog-3072', 'outra-vsi']);
+      expect(all[0]).toMatchObject({ vsiName: CDB_VSI, storedIn: 'ARCHIVE', origin: 'REPLAY', label: 'Replay em DEV', verdict: 'INCONCLUSIVE' });
+      expect(all[0].endpoints[0]).toMatchObject({ hostName: 'BHE-VTA-6730-MPLS-01', collection: 'READ', accessRole: 'STANDBY_EXPECTED' });
+      const one = (await server.inject({ method: 'GET', url: `${URL}?vsiName=${encodeURIComponent(CDB_VSI)}` })).json().runs;
+      expect(one.map((r: { runId: string }) => r.runId)).toEqual(['homolog-3072']);
+      expect(sessions).toEqual([]);
+    });
+
+    it('abre o resultado do arquivo por inteiro; id inexistente => 404; id malformado => 400; nada e executado', async () => {
+      const { server, sessions } = await app(user('VIEWER'), { archiveDir: archiveDir(), mcp: false });
+      const got = await server.inject({ method: 'GET', url: `${URL}/homolog-3072` });
+      expect(got.statusCode).toBe(200);
+      expect(got.json()).toMatchObject({ runId: 'homolog-3072', vsiName: CDB_VSI, schemaVersion: 1 });
+      expect(got.json().evidence.length).toBeGreaterThan(0);
+      expect((await server.inject({ method: 'GET', url: `${URL}/nao-existe` })).statusCode).toBe(404);
+      expect((await server.inject({ method: 'GET', url: `${URL}/..%2F..%2Fetc%2Fpasswd` })).statusCode).toBe(400);
+      expect(sessions).toEqual([]);
+    });
+
+    it('execucao em memoria aparece na lista como MEMORY; sem sessao a lista responde 401', async () => {
+      const { server } = await app(user('ADMIN'));
+      const d = (await server.inject({ method: 'POST', url: URL, payload: body })).json();
+      const runs = (await server.inject({ method: 'GET', url: URL })).json().runs;
+      expect(runs).toEqual([expect.objectContaining({ runId: d.runId, storedIn: 'MEMORY', origin: 'ENGINE_RUN' })]);
+      expect((await (await app(null)).server.inject({ method: 'GET', url: URL })).statusCode).toBe(401);
+    });
   });
 });

@@ -43,6 +43,7 @@ import { registerVsiDiagnosticRoutes } from './vsi-diagnostic-routes';
 import { registerVsiMcpRoutes } from './vsi-mcp-routes';
 import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from './vsi-service-diagnostic-routes';
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
+import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
 import { vsiMcpEnabled } from './infrastructure/mpls/vsi-mcp/access-profile';
 import { SshVsiMcpLiveCollector } from './infrastructure/mpls/vsi-mcp/live-collector';
 import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
@@ -823,6 +824,9 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       : null,
     vsiDiagnostics,
     (request) => auth.userForToken(request.cookies.netvision_session),
+    process.env,
+    // Pasta de resultados guardados (somente leitura). So e consultada com VSI_SERVICE_DIAGNOSTIC_ENABLED=true.
+    vsiServiceDiagnosticEnabled() ? vsiServiceResultArchive() : null,
   );
   registerAlarmRoutes(app, {
     alarms: alarmRepository,

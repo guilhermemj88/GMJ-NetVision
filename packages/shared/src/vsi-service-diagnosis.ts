@@ -203,6 +203,22 @@ export type VsiResultOrigin = 'ENGINE_RUN' | 'LEGACY_JOB' | 'REPLAY' | 'FIXTURE'
 export interface VsiEndpointView extends VsiEndpointInput {
   serviceState: VsiEndpointServiceState;
 }
+/** Linha da lista de resultados guardados: o suficiente para escolher qual abrir, sem carregar o resultado. */
+export interface VsiServiceRunSummary {
+  runId: string;
+  vsiName: string;
+  origin: VsiResultOrigin;
+  /** Rotulo de demonstracao/homologacao, quando o resultado nao e uma execucao operacional comum. */
+  label: string | null;
+  engine: VsiServiceDiagnosis['engine'];
+  startedAt: string;
+  completedAt: string;
+  verdict: VsiVerdictStatus;
+  endpoints: Array<{ hostId: string | null; hostName: string; collection: VsiEndpointInput['collection']; accessRole: VsiPathRole | null }>;
+  /** MEMORY = execucao desta instancia da API; ARCHIVE = arquivo guardado, somente leitura. */
+  storedIn: 'MEMORY' | 'ARCHIVE';
+}
+
 /**
  * A evidencia desta ponta basta para classifica-la? Independe de a COLETA ter terminado (`collection`) e de o
  * SERVICO estar up (`serviceState`): um Backup lido por inteiro e SUFFICIENT com a VSI down.
