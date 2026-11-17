@@ -1,9 +1,11 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
 import { Server, utils } from 'ssh2';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -20,6 +22,7 @@ const NAME = 'BHE-MQT-SINTETICO';
 const fp = (blob: Buffer) => 'SHA256:' + createHash('sha256').update(blob).digest('base64').replace(/=+$/, '');
 
 let work = '';
+let harnessBundle = '';
 let harness: ChildProcess | undefined;
 let sshServer: Server;
 let sshPort = 0;
@@ -54,7 +57,7 @@ async function startHarness(fingerprint: string): Promise<void> {
     { mode: 0o600 },
   );
   apiPort = await freePort();
-  harness = spawn(process.execPath, [join(ROOT, 'tools', 'vsi-dev', 'dist', 'harness.mjs')], {
+  harness = spawn(process.execPath, [harnessBundle], {
     env: { PATH: process.env.PATH ?? '', VSI_DEV_DIR: work, VSI_DEV_PORT: String(apiPort) }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   harnessOut = '';
@@ -90,7 +93,12 @@ const post = async (cookie: string, path: string, body: unknown) => {
 };
 
 beforeAll(async () => {
-  execFileSync(process.execPath, ['tools/vsi-dev/build.mjs'], { cwd: ROOT, stdio: 'ignore' });
+  // So o harness (o MCP nao e necessario aqui nem esta instalado na integracao de producao).
+  const { harnessOptions } = (await import(pathToFileURL(join(ROOT, 'tools', 'vsi-dev', 'options.mjs')).href)) as {
+    harnessOptions: (outfile: string) => Parameters<typeof build>[0];
+  };
+  harnessBundle = join(tmpdir(), `vsi-harness-bundle-${process.pid}.mjs`);
+  await build({ ...harnessOptions(harnessBundle), absWorkingDir: ROOT, logLevel: 'silent' });
   const key = utils.generateKeyPairSync('ed25519');
   const parsed = utils.parseKey(key.private);
   if (parsed instanceof Error) throw parsed;
@@ -108,6 +116,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopHarness();
+  rmSync(harnessBundle, { force: true });
   sshServer?.close();
 });
 
