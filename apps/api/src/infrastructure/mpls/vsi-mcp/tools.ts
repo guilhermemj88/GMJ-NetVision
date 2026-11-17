@@ -195,11 +195,17 @@ export class VsiMcpTools {
    */
   private async listLive(input: ToolInput<'list_vsi'>, operator: Operator, signal: AbortSignal): Promise<ToolEnvelope> {
     const host = await this.hostOrThrow(input.hostId);
+    // Identidade/perfil/fingerprint validados ANTES de consumir a aprovacao one-shot (nenhum SSH aqui).
+    try {
+      await this.deps.live!.preflight?.(host, input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }]);
+    } catch (e) {
+      return this.liveError('list_vsi', host.id, null, e);
+    }
     this.deps.consumeApproval(input.approvalId, host.id, approvalScope());
     const audit = (command: string) => this.deps.audit({ tool: 'list_vsi', operatorId: operator.id, hostId: host.id, command });
     try {
       const ops: VsiMcpOperation[] = input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }];
-      const session = await this.deps.live!.collect(host, ops, { signal, audit, homologation: input.homologation === true });
+      const session = await this.deps.live!.collect(host, ops, { signal, audit, homologation: input.homologation === true, approvalId: input.approvalId });
       const evidence = this.toEvidence(host, session);
       const skipped = this.mapSkipped(host, session.skipped);
       if (input.probe === 'VERSION')
@@ -339,7 +345,7 @@ export class VsiMcpTools {
     if (!macDeferred) ops1.push(...vlanOps);
     if (p.wantMac && !macDeferred) ops1.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
 
-    const s1 = await collector.collect(host, ops1, { signal, audit, homologation: p.homologation === true });
+    const s1 = await collector.collect(host, ops1, { signal, audit, homologation: p.homologation === true, approvalId: p.approvalId });
     let sessions = 1;
     const captures = [...s1.captures];
     const skipped = [...s1.skipped];
@@ -358,7 +364,7 @@ export class VsiMcpTools {
       ops2.push(...vlanOps);
       if (p.wantMac) ops2.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
       const s2 = await collector.collect(host, ops2, {
-        signal, audit, homologation: p.homologation === true, pace: true,
+        signal, audit, homologation: p.homologation === true, pace: true, approvalId: p.approvalId,
       });
       sessions = 2;
       captures.push(...s2.captures.filter((c) => c.operation.kind !== 'VERSION'));

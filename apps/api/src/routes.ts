@@ -46,6 +46,7 @@ import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/s
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
 import { vsiMcpEnabled } from './infrastructure/mpls/vsi-mcp/access-profile';
 import { SshVsiMcpLiveCollector } from './infrastructure/mpls/vsi-mcp/live-collector';
+import { SshCredentialBroker } from './infrastructure/mpls/vsi-mcp/ssh-credential-broker';
 import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
 import { VsiDiagnosticService } from './infrastructure/mpls/vsi-diagnostic-service';
 import { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagnostic-approval';
@@ -793,13 +794,22 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   app.addHook('onClose', () => vsiDiagnostics.close());
   // Diagnostico VSI/MPLS por MCP (extensao do diagnostico acima). Default desligado:
   // sem VSI_MCP_ENABLED=true nenhum coletor e criado e nenhum SSH e possivel.
-  const vsiMcpTools = vsiMcpEnabled()
+  // Unico caminho do motor ate a senha SSH: reutiliza o cofre do inventario; so existe com a flag ligada.
+  const vsiCredentialBroker = vsiMcpEnabled()
+    ? new SshCredentialBroker({
+        hosts,
+        consumeApproval: (approvalId, hostId, scope) => vsiApprovals.consume(approvalId, hostId, scope),
+        audit: (event) => app.log.info(event, 'ssh-credential-broker'),
+      })
+    : null;
+  const vsiMcpTools = vsiCredentialBroker
     ? new VsiMcpTools({
         hosts,
         mpls: mplsRepository,
-        live: new SshVsiMcpLiveCollector(hosts),
+        live: new SshVsiMcpLiveCollector(hosts, vsiCredentialBroker),
+        // A aprovacao one-shot so e consumida pelo broker, que registra o grant exigido para descriptografar.
         consumeApproval: (approvalId, hostId, scope) => {
-          vsiApprovals.consume(approvalId, hostId, scope);
+          vsiCredentialBroker.consumeApproval(approvalId, hostId, scope);
         },
         audit: (event) => app.log.info(event, 'vsi-mcp: comando somente leitura'),
       })

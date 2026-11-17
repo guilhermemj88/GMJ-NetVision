@@ -8,6 +8,7 @@ import { safeVsiOutput } from '../vsi-diagnostic-policy';
 import { safeVsiMcpCommand, type VsiMcpOperation, type VsiMcpOperationKind } from './command-policy';
 import { classifyHuaweiVersion, resolveCapability, type HuaweiPlatform } from './platform';
 import { matchVsiMcpProfile, readVsiMcpProfiles, VsiMcpProfileError, type VsiMcpAccessProfile } from './access-profile';
+import { SshCredentialBrokerError, type SshCredentialBrokerPort } from './ssh-credential-broker';
 
 export const VSI_MCP_LIMITS = Object.freeze({
   commandMs: 12_000,
@@ -47,6 +48,7 @@ export class VsiMcpLiveError extends Error {
   constructor(
     readonly code:
       | 'SSH_CREDENTIAL_UNAVAILABLE'
+      | 'CREDENTIAL_ACCESS_DENIED'
       | 'PLATFORM_MISMATCH'
       | 'PROFILE_EXPIRED'
       | 'TOO_MANY_OPERATIONS'
@@ -93,6 +95,8 @@ export interface VsiMcpLiveCollector {
       signal: AbortSignal;
       homologation?: boolean;
       audit: (command: string) => void;
+      /** Aprovacao one-shot ja consumida (via broker): sem ela a credencial nao e descriptografada. */
+      approvalId?: string | undefined;
       /** Segunda sessao da MESMA chamada: aguarda o intervalo minimo em vez de falhar com BUSY. */
       pace?: boolean;
     },
@@ -151,7 +155,9 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
   private readonly gate: SessionGate;
 
   constructor(
-    private readonly hosts: Pick<HostRepository, 'getHost' | 'getDecryptedSshCredentials'>,
+    private readonly hosts: Pick<HostRepository, 'getHost'>,
+    /** UNICO caminho ate a senha SSH. Obrigatorio: o coletor nao le o cofre diretamente. */
+    private readonly broker: SshCredentialBrokerPort,
     private readonly profiles: () => Promise<VsiMcpAccessProfile[]> = () =>
       readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE),
     private readonly clientFactory: (opts: ConstructorParameters<typeof SshClientImpl>[0]) => Pick<SshClientImpl, 'execute'> = (
@@ -168,12 +174,18 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
       throw new VsiMcpLiveError('SSH_FAILED', 'Inventario do host mudou durante a operacao');
     const profile = matchVsiMcpProfile(await this.profiles(), fresh, ['VERSION', ...operations.map((o) => o.kind)]);
     checkVsiMcpScope(profile, operations);
+    // Identidade, fingerprint fixada e validade conferidas ANTES de a aprovacao ser consumida (sem tocar na credencial).
+    try {
+      await this.broker.preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: fresh.id, profile });
+    } catch (error) {
+      throw mapBrokerError(error);
+    }
   }
 
   async collect(
     host: HostRecord,
     operations: readonly VsiMcpOperation[],
-    options: { signal: AbortSignal; homologation?: boolean; audit: (command: string) => void; pace?: boolean },
+    options: { signal: AbortSignal; homologation?: boolean; audit: (command: string) => void; pace?: boolean; approvalId?: string | undefined },
   ): Promise<LiveSessionResult> {
     if (operations.length + 1 > VSI_MCP_LIMITS.maxOperationsPerSession)
       throw new VsiMcpLiveError('TOO_MANY_OPERATIONS', 'Operacoes demais para uma sessao');
@@ -209,9 +221,6 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     if (!planned.some((p) => p.operation.kind === 'VERSION'))
       throw new VsiMcpLiveError('PLATFORM_MISMATCH', 'Versao nao pode ser confirmada');
 
-    const credentials = await this.hosts.getDecryptedSshCredentials(fresh.id);
-    if (!credentials?.password) throw new VsiMcpLiveError('SSH_CREDENTIAL_UNAVAILABLE', 'Credencial SSH indisponivel');
-
     if (options.pace) await this.gate.waitCooldown(fresh.id, options.signal);
     const release = this.gate.acquire(fresh.id);
     const controller = new AbortController();
@@ -232,13 +241,17 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     const prefix: string[] = profile.context ? [preparation, profile.context] : [preparation];
     const expected = [...prefix, ...commands];
     let seen = 0;
-    const sanitize = (v: string) => safeVsiOutput(v).split(credentials.password!).join('[REMOVIDO]');
 
     try {
+      // A senha so existe dentro deste callback: descriptografada pelo broker, apos grant e validacoes, e descartada ao fim.
+      await this.broker.withCredential(
+        { purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: fresh.id, approvalId: options.approvalId, profile },
+        async (secret) => {
+      const sanitize = (v: string) => safeVsiOutput(v).split(secret.password).join('[REMOVIDO]');
       const client = this.clientFactory({
         port: profile.port,
         username: profile.username,
-        password: credentials.password,
+        password: secret.password,
         contextCommand: profile.context,
         readyTimeout: 8000,
         shellTimeoutMs: VSI_MCP_LIMITS.commandMs,
@@ -289,7 +302,10 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
         },
       });
       await client.execute(profile.endpoint, commands);
+        },
+      );
     } catch (error) {
+      if (error instanceof SshCredentialBrokerError) throw mapBrokerError(error);
       if (mismatch) throw new VsiMcpLiveError('PLATFORM_MISMATCH', `Familia declarada ${profile.family} difere da detectada ${platform.family}`);
       if (controller.signal.aborted) {
         const reason = String(controller.signal.reason ?? '');
@@ -306,4 +322,12 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
       throw new VsiMcpLiveError('INCOMPLETE_CAPTURE', 'Sessao terminou sem todas as capturas planejadas');
     return { platform, prompt: profile.expectedPrompt, captures, skipped };
   }
+}
+
+/** Traduz erro do broker para o erro do coletor; so codigos e mensagens fixas, nunca dados do equipamento. */
+function mapBrokerError(error: unknown): unknown {
+  if (!(error instanceof SshCredentialBrokerError)) return error;
+  if (error.code === 'CREDENTIAL_UNAVAILABLE') return new VsiMcpLiveError('SSH_CREDENTIAL_UNAVAILABLE', 'Credencial SSH indisponivel');
+  if (error.code === 'PROFILE_INVALID') return new VsiMcpLiveError('PROFILE_EXPIRED', error.message);
+  return new VsiMcpLiveError('CREDENTIAL_ACCESS_DENIED', error.message);
 }

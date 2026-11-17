@@ -5,6 +5,7 @@ import { classifyHuaweiVersion } from './platform';
 import { parseInterfaceConfig, parseMacTable, parseVsiVerbose, type ParsedVsiVerbose } from './parsers';
 import { compareEndpoints, diagnoseEndpoint, type EndpointFacts } from './correlator';
 import { SshVsiMcpLiveCollector, VsiMcpLiveError } from './live-collector';
+import { testBroker } from './__fixtures__/test-broker';
 import { vsiMcpProfileSchema } from './access-profile';
 import type { HostRecord } from '@gmj/shared';
 import * as S from './__fixtures__/synthetic';
@@ -139,6 +140,7 @@ describe('intervalo minimo entre sessoes: espera na mesma chamada (pace), falha 
   const make = (cooldownMs: number) =>
     new SshVsiMcpLiveCollector(
       { getHost: async () => host(), getDecryptedSshCredentials: async () => ({ username: 'u', password: 'pw' }) } as never,
+      testBroker({ getDecryptedSshCredentials: async () => ({ password: 'pw' }) }),
       async () => [profile],
       (opts) => ({
         async execute(_h: string, commands: string[]) {
