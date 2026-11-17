@@ -356,7 +356,7 @@ describe('leituras da interface nunca acionam o broker', () => {
 
   it('status, listar e abrir resultado guardado: zero chamadas ao broker, ao cofre e ao cliente SSH', async () => {
     writeFileSync(join(archiveDir, 'a.json'), JSON.stringify({ ...golden(), runId: 'homolog-3072', completedAt: '2026-11-17T00:15:30.000Z' }));
-    const t = await build({ current: user('VIEWER') });
+    const t = await build({ current: user('OPERATOR') });
     const urls = [
       '/api/vsi-mcp/status',
       '/api/vsi-service-diagnostics/status',

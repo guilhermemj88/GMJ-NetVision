@@ -92,7 +92,7 @@ const get = (s: Setup, url: string, who: Role | null) =>
   s.app.inject({ method: 'GET', url, ...(who ? { headers: { cookie: s.cookie[who] } } : {}) });
 
 describe('leitura da central: sem sessao nada e exposto; com sessao, VIEWER/OPERATOR/ADMIN leem', () => {
-  it('resultados guardados + inventario: 401 sem sessao (sem nome real de equipamento no corpo); 200 para os tres papeis', async () => {
+  it('inventario/estado: 200 para os tres papeis; resultados detalhados: 200 so OPERATOR/ADMIN, 403 VIEWER, 401 sem sessao (sem nome real no corpo)', async () => {
     const s = await setup({ VSI_SERVICE_DIAGNOSTIC_ENABLED: 'true', VSI_MCP_ENABLED: 'false', VSI_DIAGNOSTIC_ENABLED: 'false' });
     const hosts = (await get(s, '/api/hosts', 'ADMIN')).json() as Array<{ id: string; name: string }>;
     expect(hosts.length).toBeGreaterThan(0);
@@ -105,27 +105,49 @@ describe('leitura da central: sem sessao nada e exposto; com sessao, VIEWER/OPER
       '/api/vsi-service-diagnostics',
       `/api/vsi-service-diagnostics/${RUN_ID}`,
     ];
+    const restricted = new Set(['/api/vsi-service-diagnostics', `/api/vsi-service-diagnostics/${RUN_ID}`]);
     for (const url of urls) {
       const anon = await get(s, url, null);
       expect(anon.statusCode, `${url} sem sessao`).toBe(401);
       expect(anon.body, url).not.toContain(HOST_NAME_IN_RESULTS);
       for (const host of hosts) expect(anon.body, url).not.toContain(host.name);
-      for (const role of ['VIEWER', 'OPERATOR', 'ADMIN'] as const) expect((await get(s, url, role)).statusCode, `${url} como ${role}`).toBe(200);
+      for (const role of ['VIEWER', 'OPERATOR', 'ADMIN'] as const) {
+        const res = await get(s, url, role);
+        expect(res.statusCode, `${url} como ${role}`).toBe(restricted.has(url) && role === 'VIEWER' ? 403 : 200);
+        // VIEWER nunca recebe nome de equipamento do RESULTADO nem o runId
+        if (restricted.has(url) && role === 'VIEWER') {
+          expect(res.body, `${url} VIEWER`).not.toContain(HOST_NAME_IN_RESULTS);
+          expect(res.body, `${url} VIEWER`).not.toContain(RUN_ID);
+        }
+      }
     }
-    // o corpo autenticado traz os nomes reais; o anonimo nunca
-    const list = await get(s, '/api/vsi-service-diagnostics', 'VIEWER');
-    expect(list.body).toContain(HOST_NAME_IN_RESULTS);
+    // o corpo para OPERATOR/ADMIN traz os nomes reais; VIEWER e anonimo nunca
+    for (const role of ['OPERATOR', 'ADMIN'] as const) expect((await get(s, '/api/vsi-service-diagnostics', role)).body).toContain(HOST_NAME_IN_RESULTS);
+    // o status informa ao VIEWER (sem nomes) que nao tem acesso aos resultados
+    expect((await get(s, '/api/vsi-service-diagnostics/status', 'VIEWER')).json()).toMatchObject({ enabled: true, resultsAccess: false });
+    expect((await get(s, '/api/vsi-service-diagnostics/status', 'OPERATOR')).json()).toMatchObject({ enabled: true, resultsAccess: true });
     expect(s.sockets).toEqual({ tcp: 0, udp: 0 });
   });
 
-  it('com a flag de visualizacao desligada: sem sessao continua 401 (estado nao revelado); com sessao 503 na lista', async () => {
+  it('com a flag de visualizacao desligada: sem sessao 401; VIEWER 403 (estado nao revelado); OPERATOR/ADMIN 503 na lista', async () => {
     const s = await setup({ VSI_SERVICE_DIAGNOSTIC_ENABLED: 'false' });
     expect((await get(s, '/api/vsi-service-diagnostics', null)).statusCode).toBe(401);
     expect((await get(s, '/api/vsi-service-diagnostics/status', null)).statusCode).toBe(401);
-    for (const role of ['VIEWER', 'OPERATOR', 'ADMIN'] as const) {
-      expect((await get(s, '/api/vsi-service-diagnostics', role)).statusCode).toBe(503);
-      expect((await get(s, '/api/vsi-service-diagnostics/status', role)).json()).toMatchObject({ enabled: false });
+    expect((await get(s, '/api/vsi-service-diagnostics', 'VIEWER')).statusCode).toBe(403);
+    for (const role of ['OPERATOR', 'ADMIN'] as const) expect((await get(s, '/api/vsi-service-diagnostics', role)).statusCode).toBe(503);
+    for (const role of ['VIEWER', 'OPERATOR', 'ADMIN'] as const) expect((await get(s, '/api/vsi-service-diagnostics/status', role)).json()).toMatchObject({ enabled: false });
+  });
+
+  it('cookie de sessao de VIEWER nao abre resultado por identificador, nem por variacao de URL, nem por HEAD', async () => {
+    const s = await setup({ VSI_SERVICE_DIAGNOSTIC_ENABLED: 'true' });
+    for (const url of [`/api/vsi-service-diagnostics/${RUN_ID}`, `/api/vsi-service-diagnostics/${RUN_ID}?x=1`, `/api/vsi-service-diagnostics/${RUN_ID}/`, `/api/vsi-service-diagnostics//${RUN_ID}`, `/api/vsi-service-diagnostics/legacy/h/v/00000000-0000-4000-8000-000000000000`]) {
+      const res = await s.app.inject({ method: 'GET', url, headers: { cookie: s.cookie.VIEWER } });
+      expect([403, 404], url).toContain(res.statusCode);
+      expect(res.body, url).not.toContain(HOST_NAME_IN_RESULTS);
     }
+    const head = await s.app.inject({ method: 'HEAD', url: `/api/vsi-service-diagnostics/${RUN_ID}`, headers: { cookie: s.cookie.VIEWER } });
+    expect(head.statusCode).toBe(403);
+    expect(s.sockets).toEqual({ tcp: 0, udp: 0 });
   });
 
   it('o detector de sockets funciona: uma tentativa de conexao TCP/UDP seria contada (validade da evidencia de "zero")', async () => {

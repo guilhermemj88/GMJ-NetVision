@@ -50,7 +50,7 @@ async function app(current: AuthUser | null, flags: { service?: boolean; mcp?: b
 describe('vsi-service-diagnostics routes', () => {
   it('desligado por padrao: tudo responde 503 e nenhuma coleta acontece', async () => {
     const { server, sessions, legacyGet } = await app(user('ADMIN'), { service: false });
-    expect((await server.inject({ method: 'GET', url: `${URL}/status` })).json()).toEqual({ enabled: false, engineAvailable: false, legacyAvailable: false, archiveAvailable: false });
+    expect((await server.inject({ method: 'GET', url: `${URL}/status` })).json()).toEqual({ enabled: false, resultsAccess: true, engineAvailable: false, legacyAvailable: false, archiveAvailable: false });
     expect((await server.inject({ method: 'GET', url: URL })).statusCode).toBe(503);
     expect((await server.inject({ method: 'POST', url: URL, payload: body })).statusCode).toBe(503);
     expect((await server.inject({ method: 'GET', url: `${URL}/${A}` })).statusCode).toBe(503);
@@ -121,7 +121,7 @@ describe('vsi-service-diagnostics routes', () => {
   });
 
   it('legado: converte o job sem perder evidencia nem conectividade', async () => {
-    const { server } = await app(user('VIEWER'));
+    const { server } = await app(user('OPERATOR'));
     const res = await server.inject({ method: 'GET', url: `${URL}/legacy/h-a/v1/${LEGACY.diagnosticId}` });
     expect(res.statusCode).toBe(200);
     const d = res.json();
@@ -148,7 +148,7 @@ describe('vsi-service-diagnostics routes', () => {
     };
 
     it('lista memoria + arquivo, filtra por VSI, ignora arquivo invalido e nao abre nenhuma sessao', async () => {
-      const { server, sessions } = await app(user('VIEWER'), { archiveDir: archiveDir() });
+      const { server, sessions } = await app(user('OPERATOR'), { archiveDir: archiveDir() });
       expect((await server.inject({ method: 'GET', url: `${URL}/status` })).json()).toMatchObject({ enabled: true, archiveAvailable: true });
       const all = (await server.inject({ method: 'GET', url: URL })).json().runs;
       expect(all.map((r: { runId: string }) => r.runId)).toEqual(['homolog-3072', 'outra-vsi']);
@@ -160,7 +160,7 @@ describe('vsi-service-diagnostics routes', () => {
     });
 
     it('abre o resultado do arquivo por inteiro; id inexistente => 404; id malformado => 400; nada e executado', async () => {
-      const { server, sessions } = await app(user('VIEWER'), { archiveDir: archiveDir(), mcp: false });
+      const { server, sessions } = await app(user('OPERATOR'), { archiveDir: archiveDir(), mcp: false });
       const got = await server.inject({ method: 'GET', url: `${URL}/homolog-3072` });
       expect(got.statusCode).toBe(200);
       expect(got.json()).toMatchObject({ runId: 'homolog-3072', vsiName: CDB_VSI, schemaVersion: 1 });
@@ -177,5 +177,101 @@ describe('vsi-service-diagnostics routes', () => {
       expect(runs).toEqual([expect.objectContaining({ runId: d.runId, storedIn: 'MEMORY', origin: 'ENGINE_RUN' })]);
       expect((await (await app(null)).server.inject({ method: 'GET', url: URL })).statusCode).toBe(401);
     });
+  });
+});
+
+describe('resultados detalhados restritos a OPERATOR e ADMIN (VIEWER, sem sessao e cookie invalido nao leem nada)', () => {
+  const golden = JSON.parse(readFileSync(join(__dirname, '..', '..', 'web', 'src', 'components', 'diagnostics', 'service', 'fixtures', 'engine-replay-3072-vta-mcp.json'), 'utf8'));
+  const withArchive = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vsi-restrito-'));
+    writeFileSync(join(dir, 'a.json'), JSON.stringify({ ...golden, runId: 'replay-restrito', completedAt: '2026-11-17T00:15:30.000Z' }));
+    return dir;
+  };
+  const SECRET_NAME = 'BHE-VTA-6730-MPLS-01';
+  const ROUTES: Array<['GET' | 'HEAD', string]> = [
+    ['GET', URL],
+    ['GET', `${URL}?vsiName=${encodeURIComponent(CDB_VSI)}`],
+    ['GET', `${URL}/replay-restrito`],
+    ['GET', `${URL}/nao-existe`],
+    ['GET', `${URL}/id%20invalido`],
+    ['GET', `${URL}/..%2F..%2Fetc%2Fpasswd`],
+    ['GET', `${URL}/legacy/h-a/v1/${LEGACY.diagnosticId}`],
+    ['GET', `${URL}/legacy/h-a/v1/nao-e-uuid`],
+    ['HEAD', URL],
+    ['HEAD', `${URL}/replay-restrito`],
+  ];
+
+  it('VIEWER: 403 em TODAS as rotas restritas (inclusive por identificador, inexistente ou malformado), sem nome nem conteudo, sem sessao aberta', async () => {
+    const { server, sessions, legacyGet } = await app(user('VIEWER'), { archiveDir: withArchive() });
+    for (const [method, url] of ROUTES) {
+      const res = await server.inject({ method, url });
+      expect(res.statusCode, `${method} ${url}`).toBe(403);
+      expect(res.body, url).not.toContain(SECRET_NAME);
+      expect(res.body, url).not.toContain('replay-restrito');
+      if (method === 'GET') expect(res.json(), url).toMatchObject({ code: 'RESULTS_RESTRICTED' });
+    }
+    expect(legacyGet).not.toHaveBeenCalled(); // nem chega a consultar o job legado
+    expect(sessions).toEqual([]);
+  });
+
+  it('o 403 do VIEWER nao distingue existente de inexistente (nenhum oraculo de existencia por identificador)', async () => {
+    const { server } = await app(user('VIEWER'), { archiveDir: withArchive() });
+    const a = await server.inject({ method: 'GET', url: `${URL}/replay-restrito` });
+    const b = await server.inject({ method: 'GET', url: `${URL}/nao-existe` });
+    const c = await server.inject({ method: 'GET', url: `${URL}/id%20invalido` });
+    expect([a.statusCode, b.statusCode, c.statusCode]).toEqual([403, 403, 403]);
+    expect(a.body).toBe(b.body);
+    expect(b.body).toBe(c.body);
+  });
+
+  it('sem sessao: 401 em todas, sem nome nem conteudo', async () => {
+    const { server } = await app(null, { archiveDir: withArchive() });
+    for (const [method, url] of ROUTES) {
+      const res = await server.inject({ method, url });
+      expect(res.statusCode, `${method} ${url}`).toBe(401);
+      expect(res.body).not.toContain(SECRET_NAME);
+    }
+  });
+
+  it('OPERATOR e ADMIN leem (lista, abrir por id, legado convertido); inexistente 404; malformado 400', async () => {
+    for (const role of ['OPERATOR', 'ADMIN'] as const) {
+      const { server, sessions } = await app(user(role), { archiveDir: withArchive() });
+      expect((await server.inject({ method: 'GET', url: URL })).json().runs.length).toBe(1);
+      expect((await server.inject({ method: 'GET', url: `${URL}/replay-restrito` })).statusCode).toBe(200);
+      expect((await server.inject({ method: 'GET', url: `${URL}/legacy/h-a/v1/${LEGACY.diagnosticId}` })).statusCode).toBe(200);
+      expect((await server.inject({ method: 'GET', url: `${URL}/nao-existe` })).statusCode).toBe(404);
+      expect((await server.inject({ method: 'GET', url: `${URL}/id%20invalido` })).statusCode).toBe(400);
+      expect(sessions).toEqual([]);
+    }
+  });
+
+  it('flag desligada: sem sessao 401; VIEWER 403 (nao revela o estado); OPERATOR/ADMIN 503', async () => {
+    expect((await (await app(null, { service: false })).server.inject({ method: 'GET', url: URL })).statusCode).toBe(401);
+    expect((await (await app(user('VIEWER'), { service: false })).server.inject({ method: 'GET', url: URL })).statusCode).toBe(403);
+    for (const role of ['OPERATOR', 'ADMIN'] as const) expect((await (await app(user(role), { service: false })).server.inject({ method: 'GET', url: `${URL}/qualquer` })).statusCode).toBe(503);
+  });
+
+  it('status: qualquer sessao le, mas informa resultsAccess so para OPERATOR/ADMIN (a tela reflete o estado)', async () => {
+    for (const [role, expected] of [['VIEWER', false], ['OPERATOR', true], ['ADMIN', true]] as const) {
+      const body = (await (await app(user(role))).server.inject({ method: 'GET', url: `${URL}/status` })).json();
+      expect(body.resultsAccess, role).toBe(expected);
+      expect(JSON.stringify(body)).not.toContain(SECRET_NAME);
+    }
+  });
+
+  it('papel desconhecido ou ausente nunca passa (lista de permitidos, nao de bloqueados)', async () => {
+    for (const role of ['GUEST', '', 'admin', 'Operator'] as const) {
+      const { server } = await app({ id: 'u', username: 'x', role } as unknown as AuthUser);
+      expect((await server.inject({ method: 'GET', url: URL })).statusCode, `role=${role}`).toBe(403);
+    }
+  });
+
+  it('variacoes de caminho nao contornam: barra final, barra dupla, ponto-e-virgula, caixa e query extra nao viram rota liberada', async () => {
+    const { server } = await app(user('VIEWER'), { archiveDir: withArchive() });
+    for (const url of [`${URL}/`, `${URL}//replay-restrito`, `${URL};x=1`, URL.toUpperCase(), `${URL}/replay-restrito?x=1`, `${URL}/status/../replay-restrito`]) {
+      const res = await server.inject({ method: 'GET', url });
+      expect([403, 404, 400], url).toContain(res.statusCode);
+      expect(res.body, url).not.toContain(SECRET_NAME);
+    }
   });
 });
