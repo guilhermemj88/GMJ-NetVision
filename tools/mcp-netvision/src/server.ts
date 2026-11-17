@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { registerVsiMcpTools } from "./vsi-tools.js";
+import { decideMcpRole, registerVsiMcpTools, type RoleDecision } from "./vsi-tools.js";
 
 const execFileAsync = promisify(execFile);
 const currentFile = fileURLToPath(import.meta.url);
@@ -208,6 +208,37 @@ async function apiRequestJson(method: "GET" | "POST" | "PATCH", route: string, r
 
 function apiErrorText(result: ApiRequestResult): string {
   return JSON.stringify({ status: result.status, ok: false, body: sanitize(result.body) }, null, 2);
+}
+
+let roleCache: { at: number; decision: RoleDecision } | null = null;
+
+/** Somente DEV: harness em 127.0.0.1 nas portas 43900-43999. Nunca vale para a API de producao. */
+function devRoleBypassAllowed(): boolean {
+  if (process.env.NETVISION_MCP_ROLE_GUARD_DEV_BYPASS !== "1") return false;
+  try {
+    const url = new URL(API_BASE_URL);
+    const port = Number(url.port);
+    return url.hostname === "127.0.0.1" && port >= 43900 && port <= 43999;
+  } catch {
+    return false;
+  }
+}
+
+async function vsiOperationalRoleGuard(): Promise<RoleDecision> {
+  if (devRoleBypassAllowed()) return { allowed: true, reason: "bypass DEV (harness em 127.0.0.1:439xx)" };
+  const now = Date.now();
+  // positivo: 60 s; negativo: 10 s (volta a conferir logo, mas nao martela a API)
+  if (roleCache && now - roleCache.at < (roleCache.decision.allowed ? 60_000 : 10_000)) return roleCache.decision;
+  let decision: RoleDecision;
+  try {
+    const result = await apiRequestJson("GET", "/api/auth/me", undefined, 10_000);
+    const role = result.ok ? ((result.body as { user?: { role?: unknown } } | null)?.user?.role) : undefined;
+    decision = decideMcpRole(role);
+  } catch {
+    decision = decideMcpRole(undefined);
+  }
+  roleCache = { at: now, decision };
+  return decision;
 }
 
 async function apiRequest(method: "GET" | "POST" | "PATCH", route: string, requestBody?: unknown, timeoutMs?: number): Promise<string> {
@@ -499,8 +530,9 @@ export function createNetVisionMcpServer() {
   });
 
   // Diagnostico VSI/MPLS somente-consulta. As 8 ferramentas apenas repassam a /api/vsi-mcp/tools/:tool,
-  // onde ficam autorizacao, aprovacao one-shot, politica de comandos e limites.
-  registerVsiMcpTools(server, (tool, args) => apiRequest("POST", `/api/vsi-mcp/tools/${tool}`, args, VSI_TOOL_TIMEOUT_MS));
+  // onde ficam autorizacao, aprovacao one-shot, politica de comandos e limites. A execucao OPERACIONAL (SSH) so e habilitada
+  // se a conta de servico do MCP tiver papel OPERATOR (verificado em /api/auth/me).
+  registerVsiMcpTools(server, (tool, args) => apiRequest("POST", `/api/vsi-mcp/tools/${tool}`, args, VSI_TOOL_TIMEOUT_MS), vsiOperationalRoleGuard);
 
   return server;
 }

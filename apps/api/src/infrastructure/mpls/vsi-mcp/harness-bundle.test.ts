@@ -81,9 +81,10 @@ async function stopHarness(): Promise<void> {
   work = '';
 }
 
-async function login(): Promise<string> {
-  const secrets = JSON.parse(readFileSync(join(work, 'secrets.json'), 'utf8')) as { admin: { usernameOrEmail: string; password: string } };
-  const res = await fetch(`http://127.0.0.1:${apiPort}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(secrets.admin) });
+/** `admin` APROVA (cria a aprovacao); `mcp` EXECUTA: a API recusa aprovador = executor. */
+async function login(who: 'admin' | 'mcp' = 'mcp'): Promise<string> {
+  const secrets = JSON.parse(readFileSync(join(work, 'secrets.json'), 'utf8')) as Record<'admin' | 'mcp', { usernameOrEmail: string; password: string }>;
+  const res = await fetch(`http://127.0.0.1:${apiPort}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(secrets[who]) });
   return (res.headers.get('set-cookie') ?? '').split(';')[0]!;
 }
 
@@ -124,7 +125,8 @@ describe('bundle do harness DEV (MQT) com o broker, credencial e servidor SSH si
   it('fingerprint correta: a senha sintetica so chega ao servidor apos a verificacao; sem aprovacao nada acontece; sem vazamento', async () => {
     attempts.length = 0;
     await startHarness(pinned);
-    const cookie = await login();
+    const cookie = await login('mcp');
+    const adminCookie = await login('admin');
 
     // 1) sem aprovacao: recusado, nenhuma conexao SSH
     const noApproval = await post(cookie, '/api/vsi-mcp/tools/list_vsi', { hostId: HOST_ID, source: 'LIVE', probe: 'VERSION' });
@@ -132,7 +134,7 @@ describe('bundle do harness DEV (MQT) com o broker, credencial e servidor SSH si
     expect(attempts).toEqual([]);
 
     // 2) aprovacao ADMIN one-shot: a sessao e aberta (o servidor sintetico recusa a autenticacao)
-    const approval = JSON.parse((await post(cookie, '/api/vsi-mcp/approvals', { hostId: HOST_ID, ttlSeconds: 600 })).text) as { approvalId: string };
+    const approval = JSON.parse((await post(adminCookie, '/api/vsi-mcp/approvals', { hostId: HOST_ID, ttlSeconds: 600 })).text) as { approvalId: string };
     const first = await post(cookie, '/api/vsi-mcp/tools/list_vsi', { hostId: HOST_ID, source: 'LIVE', probe: 'VERSION', approvalId: approval.approvalId, homologation: true });
     expect(first.status).toBe(200);
     expect(JSON.parse(first.text).status).toBe('ERROR');
@@ -148,7 +150,8 @@ describe('bundle do harness DEV (MQT) com o broker, credencial e servidor SSH si
     const audit = readFileSync(join(work, 'audit.log'), 'utf8');
     const events = audit.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { type?: string; action?: string });
     const broker = events.filter((e) => e.type === 'ssh-credential-broker').map((e) => e.action);
-    expect(broker).toEqual(['GRANT_ISSUED', 'LEASE_GRANTED']);
+    // sem aprovacao (negado), emissao, sessao liberada e reuso (negado): resultado de cada tentativa fica na auditoria
+    expect(broker).toEqual(['LEASE_DENIED', 'GRANT_ISSUED', 'LEASE_GRANTED', 'LEASE_DENIED']);
     for (const text of [audit, harnessOut, noApproval.text, first.text, reuse.text]) expect(text).not.toContain(PASSWORD);
     await stopHarness();
   }, 90_000);
@@ -156,8 +159,8 @@ describe('bundle do harness DEV (MQT) com o broker, credencial e servidor SSH si
   it('fingerprint divergente: o servidor nunca recebe a senha', async () => {
     attempts.length = 0;
     await startHarness('SHA256:' + 'B'.repeat(43));
-    const cookie = await login();
-    const approval = JSON.parse((await post(cookie, '/api/vsi-mcp/approvals', { hostId: HOST_ID, ttlSeconds: 600 })).text) as { approvalId: string };
+    const cookie = await login('mcp');
+    const approval = JSON.parse((await post(await login('admin'), '/api/vsi-mcp/approvals', { hostId: HOST_ID, ttlSeconds: 600 })).text) as { approvalId: string };
     const res = await post(cookie, '/api/vsi-mcp/tools/list_vsi', { hostId: HOST_ID, source: 'LIVE', probe: 'VERSION', approvalId: approval.approvalId, homologation: true });
     expect(JSON.parse(res.text).status).toBe('ERROR');
     expect(attempts).toEqual([]);

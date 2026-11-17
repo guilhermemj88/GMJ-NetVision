@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { HostRepository } from '../../persistence/host-repository';
 import { checkVsiMcpScope, matchVsiMcpProfile, type VsiMcpAccessProfile } from './access-profile';
 import { buildVsiMcpCommand, type VsiMcpOperation, type VsiMcpOperationKind } from './command-policy';
+import { interfaceName as interfaceNameValid } from '../vsi-diagnostic-policy';
 
 /**
  * SshCredentialBroker: UNICO caminho do motor VSI/MCP ate a senha SSH cadastrada.
@@ -35,6 +36,8 @@ export const SSH_GRANT_TTL_MS = 120_000;
 const MESSAGES = {
   PURPOSE_NOT_AUTHORIZED: 'Finalidade nao autorizada para uso da credencial SSH',
   SCOPE_NOT_AUTHORIZED: 'Escopo de aprovacao desconhecido',
+  SERVICE_ACCOUNT_ROLE: 'Conta de servico com papel ADMIN nao pode executar diagnostico operacional',
+  OPERATOR_REQUIRED: 'Operador executor nao identificado',
   PLAN_NOT_AUTHORIZED: 'Operacao fora do escopo autorizado pela aprovacao',
   PROFILE_INVALID: 'Perfil de acesso invalido ou fora da validade',
   FINGERPRINT_NOT_PINNED: 'Fingerprint SSH nao fixada no perfil',
@@ -107,12 +110,27 @@ export interface SshSecret {
   readonly password: string;
 }
 
+/** Quem executa: identidade autenticada da requisicao (nunca um texto do chamador de ferramenta). */
+export interface SshOperator {
+  id: string;
+  username: string;
+  role: string;
+}
+
 export interface SshCredentialBrokerAuditEvent {
-  action: 'GRANT_ISSUED' | 'PREFLIGHT_DENIED' | 'LEASE_GRANTED' | 'LEASE_DENIED';
+  action: 'GRANT_ISSUED' | 'PREFLIGHT_DENIED' | 'LEASE_GRANTED' | 'LEASE_DENIED' | 'ACS_OBSERVED';
   purpose: string;
   hostId: string;
   approvalId?: string;
+  /** Escopo da aprovacao (inclui a VSI exata): `vsi-name:<VSI>` ou `vsi-host:discovery`. */
+  scope?: string;
+  /** Operador que EXECUTA (o grant o guarda: vale para todas as sessoes da aprovacao). */
+  operatorId?: string;
+  /** Quem CRIOU a aprovacao (o aprovador), quando conhecido. */
+  approvedBy?: string;
   sequence?: number;
+  /** Numero de ACs registrados (ACS_OBSERVED); nunca valores sensiveis. */
+  count?: number;
   code?: SshCredentialBrokerErrorCode;
 }
 
@@ -121,6 +139,8 @@ export interface SshCredentialBrokerPort {
   /** Valida identidade e teto do plano SEM grant e SEM tocar no cofre; devolve os parametros de conexao autoritativos. */
   preflight(request: SshCredentialRequest): Promise<SshConnection>;
   withCredential<T>(request: SshSessionRequest, use: (secret: SshSecret, connection: SshConnection) => Promise<T>): Promise<T>;
+  /** Registra os ACs vistos na sessao 1 (so restringe a sessao 2). Opcional nos dubles de teste. */
+  observeAcs?(request: { approvalId: string | undefined; hostId: string; scope: string; names: readonly string[] }): void;
 }
 
 interface Grant {
@@ -140,14 +160,23 @@ interface Grant {
   executed: Set<string>;
   /** Total de `INTERFACE_CONFIG` de AC reservadas (teto: profile.maxInterfaces). */
   interfaces: number;
+  operatorId: string;
+  approvedBy: string;
+  /** ACs vistos na SESSAO 1 (evidencia); a sessao 2 so pode ler ACs desta lista. null = nada observado ainda. */
+  observedAcs: Set<string> | null;
 }
 
 export interface SshCredentialBrokerDeps {
   hosts: Pick<HostRepository, 'getHost' | 'getDecryptedSshCredentials'>;
   /** Fonte AUTORITATIVA dos perfis de acesso (o broker a le; o chamador nao entrega perfil). */
   profiles: () => Promise<VsiMcpAccessProfile[]>;
-  /** Consome a aprovacao ADMIN one-shot (lanca se ausente/expirada/usada/de outro escopo). Devolve a validade dela. */
-  consumeApproval: (approvalId: string | undefined, hostId: string, scope: string) => { expiresAt: string };
+  /**
+   * Consome a aprovacao ADMIN one-shot (lanca se ausente/expirada/usada/de outro escopo/criada pelo proprio executor).
+   * Devolve a validade e quem a criou.
+   */
+  consumeApproval: (approvalId: string | undefined, hostId: string, scope: string, executor: string) => { expiresAt: string; createdBy: string };
+  /** Usernames de contas de SERVICO (ex.: a do MCP). Uma conta de servico com papel ADMIN nunca executa. */
+  serviceAccounts?: () => ReadonlySet<string>;
   audit?: (event: SshCredentialBrokerAuditEvent) => void;
   now?: () => number;
   allowedPurposes?: readonly SshCredentialPurpose[];
@@ -165,6 +194,7 @@ const VSI_CONTINUATION_KINDS: ReadonlySet<VsiMcpOperationKind> = new Set([
 const VERSION_COMMAND = 'display version';
 
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}=?$/;
+const MAX_OBSERVED_ACS = 64;
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -211,13 +241,18 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
     approvalId: string | undefined,
     hostId: string,
     scope: string,
+    operator: SshOperator,
     purpose: SshCredentialPurpose = 'VSI_DIAGNOSTIC_LIVE',
   ): Promise<void> {
-    const base = { purpose: String(purpose), hostId };
+    const base = { purpose: String(purpose), hostId, scope, ...(operator?.id ? { operatorId: operator.id } : {}) };
     let parsed: ParsedApprovalScope;
     let connection: SshConnection;
     try {
       if (!this.allowed(purpose)) throw new SshCredentialBrokerError('PURPOSE_NOT_AUTHORIZED');
+      if (!operator || !operator.id || !operator.username) throw new SshCredentialBrokerError('OPERATOR_REQUIRED');
+      // Conta de servico (ex.: MCP) com papel ADMIN nao executa: ADMIN pode criar aprovacao, e executor nao aprova.
+      if (operator.role === 'ADMIN' && this.deps.serviceAccounts?.().has(operator.username))
+        throw new SshCredentialBrokerError('SERVICE_ACCOUNT_ROLE');
       const scoped = parseApprovalScope(scope);
       if (!scoped) throw new SshCredentialBrokerError('SCOPE_NOT_AUTHORIZED');
       parsed = scoped;
@@ -226,7 +261,14 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
       this.audit({ action: 'LEASE_DENIED', ...base, ...codeOf(error) });
       throw error;
     }
-    const approval = this.deps.consumeApproval(approvalId, hostId, scope);
+    // Separacao de funcoes: a aprovacao e recusada ANTES de ser marcada como usada se o executor for quem a criou.
+    let approval: { expiresAt: string; createdBy: string };
+    try {
+      approval = this.deps.consumeApproval(approvalId, hostId, scope, operator.username);
+    } catch (error) {
+      this.audit({ action: 'LEASE_DENIED', ...base, ...(approvalId ? { approvalId } : {}) });
+      throw error;
+    }
     const now = this.now();
     this.purge(now);
     const approvalExpiry = Date.parse(approval.expiresAt);
@@ -243,8 +285,31 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
       closed: false,
       executed: new Set(),
       interfaces: 0,
+      operatorId: operator.id,
+      approvedBy: approval.createdBy,
+      observedAcs: null,
     });
-    this.audit({ action: 'GRANT_ISSUED', ...base, approvalId: approvalId as string });
+    this.audit({ action: 'GRANT_ISSUED', ...base, approvalId: approvalId as string, approvedBy: approval.createdBy });
+  }
+
+  /**
+   * Registra os ACs que a SESSAO 1 mostrou (evidencia). So vale depois de a sessao 1 CONCLUIR com sucesso, uma unica
+   * vez, para o mesmo host/escopo/aprovacao. Nao amplia nenhum comando: so RESTRINGE o que a sessao 2 pode ler.
+   */
+  observeAcs(request: { approvalId: string | undefined; hostId: string; scope: string; names: readonly string[] }): void {
+    const grant = request.approvalId ? this.grants.get(request.approvalId) : undefined;
+    if (!grant) throw new SshCredentialBrokerError('GRANT_REQUIRED');
+    if (grant.hostId !== request.hostId || grant.scope !== request.scope) throw new SshCredentialBrokerError('GRANT_MISMATCH');
+    if (grant.expiresAt <= this.now()) throw new SshCredentialBrokerError('GRANT_EXPIRED');
+    // so apos a sessao 1 terminar bem (next === 2), sem sessao aberta, sem falha e sem observacao anterior
+    if (grant.closed || grant.inFlight || grant.next !== 2 || grant.observedAcs !== null || grant.parsedScope.kind !== 'VSI')
+      throw new SshCredentialBrokerError('GRANT_SEQUENCE');
+    const valid = request.names.filter((n) => typeof n === 'string' && interfaceNameValid(n)).slice(0, MAX_OBSERVED_ACS);
+    grant.observedAcs = new Set(valid);
+    this.audit({
+      action: 'ACS_OBSERVED', purpose: grant.purpose, hostId: grant.hostId, scope: grant.scope, approvalId: request.approvalId as string,
+      operatorId: grant.operatorId, approvedBy: grant.approvedBy, count: valid.length,
+    });
   }
 
   /** Identidade + teto do plano, sem grant e sem cofre: o chamador roda ANTES de consumir a aprovacao. */
@@ -269,9 +334,10 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
     use: (secret: SshSecret, connection: SshConnection) => Promise<T>,
   ): Promise<T> {
     const base = {
-      purpose: String(request.purpose), hostId: request.hostId, sequence: request.plan.sequence,
+      purpose: String(request.purpose), hostId: request.hostId, sequence: request.plan.sequence, scope: request.plan.scope,
       ...(request.approvalId ? { approvalId: request.approvalId } : {}),
     };
+    const who = (g: Grant | undefined) => (g ? { operatorId: g.operatorId, approvedBy: g.approvedBy } : {});
     let password: string;
     let connection: SshConnection;
     let grant: Grant | undefined;
@@ -290,12 +356,12 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
         grant.inFlight = false;
         grant.closed = true;
       }
-      this.audit({ action: 'LEASE_DENIED', ...base, ...codeOf(error) });
+      this.audit({ action: 'LEASE_DENIED', ...base, ...who(grant ?? (request.approvalId ? this.grants.get(request.approvalId) : undefined)), ...codeOf(error) });
       if (error instanceof SshCredentialBrokerError || isPassThrough(error)) throw error;
       throw new SshCredentialBrokerError('CREDENTIAL_UNAVAILABLE');
     }
-    this.audit({ action: 'LEASE_GRANTED', ...base });
     const reserved = grant as Grant;
+    this.audit({ action: 'LEASE_GRANTED', ...base, ...who(reserved) });
 
     const secret = {} as { password: string };
     Object.defineProperty(secret, 'password', { value: password, enumerable: false });
@@ -387,6 +453,15 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
     }
     if (grant.interfaces + acCommands.length > connection.profile.maxInterfaces)
       throw new SshCredentialBrokerError('PLAN_NOT_AUTHORIZED');
+
+    if (request.plan.sequence === 2) {
+      // Reforco: os ACs lidos na sessao 2 tem de ter sido VISTOS na sessao 1 (evidencia), nao apenas passar no regex.
+      const names = request.plan.operations
+        .filter((o): o is Extract<VsiMcpOperation, { kind: 'INTERFACE_CONFIG' }> => o.kind === 'INTERFACE_CONFIG' && o.role !== 'CARRIER')
+        .map((o) => o.interfaceName);
+      if (names.length > 0 && (!grant.observedAcs || names.some((n) => !grant.observedAcs!.has(n))))
+        throw new SshCredentialBrokerError('PLAN_NOT_AUTHORIZED');
+    }
 
     grant.inFlight = true;
     for (const c of fresh) grant.executed.add(c);

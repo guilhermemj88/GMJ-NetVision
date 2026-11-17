@@ -40,7 +40,7 @@ afterEach(() => {
   rmSync(archiveDir, { recursive: true, force: true });
 });
 
-async function build(opts: { persistedAcs?: string[]; profileOver?: Record<string, unknown>; outputs?: Record<string, string>; clientFails?: Error; allowedPurposes?: never; current?: AuthUser | null } = {}) {
+async function build(opts: { serviceAccounts?: string; persistedAcs?: string[]; profileOver?: Record<string, unknown>; outputs?: Record<string, string>; clientFails?: Error; allowedPurposes?: never; current?: AuthUser | null } = {}) {
   const store = new VsiDiagnosticApprovalStore(dir);
   const brokerEvents: unknown[] = [];
   const toolEvents: unknown[] = [];
@@ -52,8 +52,9 @@ async function build(opts: { persistedAcs?: string[]; profileOver?: Record<strin
   const broker = new SshCredentialBroker({
     hosts: hosts as never,
     profiles: async () => state.profiles,
-    consumeApproval: (a, h, s) => store.consume(a, h, s),
+    consumeApproval: (a, h, s, e) => store.consume(a, h, s, Date.now(), e),
     audit: (e) => brokerEvents.push(e),
+    serviceAccounts: () => new Set((opts.serviceAccounts ?? '').split(',').filter(Boolean)),
     ...(opts.allowedPurposes ? { allowedPurposes: opts.allowedPurposes } : {}),
   });
   const spies = {
@@ -80,7 +81,7 @@ async function build(opts: { persistedAcs?: string[]; profileOver?: Record<strin
   const tools = new VsiMcpTools({
     hosts: hosts as never, live: collector,
     mpls: { listVsis: async () => (opts.persistedAcs ? [{ id: 'v', hostId: 'h-a', name: 'X', signalingType: 'BGP', status: 'UP', acs: opts.persistedAcs.map((n, i) => ({ ifIndex: i + 1, status: 'UP', lastSeenAt: '2026-11-16T00:00:00.000Z', interface: { name: n } })), pws: [] }] as never : []) },
-    consumeApproval: (a, h, s) => broker.consumeApproval(a, h, s),
+    consumeApproval: (a, h, s, op) => broker.consumeApproval(a, h, s, op),
     audit: (e) => toolEvents.push(e),
   });
   const current = opts.current === undefined ? ADMIN : opts.current;
@@ -88,10 +89,10 @@ async function build(opts: { persistedAcs?: string[]; profileOver?: Record<strin
   server.setErrorHandler((error, _req, reply) =>
     error instanceof ZodError ? reply.code(400).send({ message: 'Invalid request' }) : reply.code((error as { statusCode?: number }).statusCode ?? 500).send({ message: 'erro' }),
   );
-  registerVsiMcpRoutes(server, tools, async () => current, store, { VSI_MCP_ENABLED: 'true' });
+  registerVsiMcpRoutes(server, tools, async () => current, store, { VSI_MCP_ENABLED: 'true', ...(opts.serviceAccounts ? { VSI_MCP_SERVICE_ACCOUNTS: opts.serviceAccounts } : {}) });
   registerVsiServiceDiagnosticRoutes(server, null, { get: () => { throw new Error('legado nao usado'); } } as never, async () => current, { VSI_SERVICE_DIAGNOSTIC_ENABLED: 'true' }, new VsiServiceResultArchive(archiveDir));
   await server.ready();
-  const approve = () => store.create({ hostId: 'h-a', vsiId: approvalScope(), createdBy: 'admin' }).approvalId;
+  const approve = () => store.create({ hostId: 'h-a', vsiId: approvalScope(), createdBy: 'aprovador' }).approvalId;
   const callList = (payload: Record<string, unknown>) =>
     server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/list_vsi', payload: { hostId: 'h-a', source: 'LIVE', probe: 'VERSION', ...payload } });
   return { state, connections, server, store, broker, collector, spies, decrypt, hosts, clientFactory, passwordsSeenByClient, brokerEvents, toolEvents, approve, callList };
@@ -132,8 +133,8 @@ describe('broker no coletor ao vivo (cliente SSH falso)', () => {
 
   it('aprovacao inexistente, de outro host ou expirada: 423 e nada e descriptografado', async () => {
     const t = await build();
-    const other = t.store.create({ hostId: 'h-b', vsiId: approvalScope(), createdBy: 'admin' }).approvalId;
-    const expired = t.store.create({ hostId: 'h-a', vsiId: approvalScope(), createdBy: 'admin', now: Date.now() - 3_600_000 }).approvalId;
+    const other = t.store.create({ hostId: 'h-b', vsiId: approvalScope(), createdBy: 'aprovador' }).approvalId;
+    const expired = t.store.create({ hostId: 'h-a', vsiId: approvalScope(), createdBy: 'aprovador', now: Date.now() - 3_600_000 }).approvalId;
     for (const approvalId of ['11111111-1111-4111-8111-111111111111', other, expired])
       expect((await t.callList({ approvalId })).statusCode, approvalId).toBe(423);
     expect(t.decrypt).not.toHaveBeenCalled();
@@ -142,7 +143,7 @@ describe('broker no coletor ao vivo (cliente SSH falso)', () => {
 
   it('aprovacao de escopo errado (VSI especifica) nao abre a descoberta do host', async () => {
     const t = await build();
-    const wrong = t.store.create({ hostId: 'h-a', vsiId: approvalScope('VSI-X'), createdBy: 'admin' }).approvalId;
+    const wrong = t.store.create({ hostId: 'h-a', vsiId: approvalScope('VSI-X'), createdBy: 'aprovador' }).approvalId;
     expect((await t.callList({ approvalId: wrong })).statusCode).toBe(423);
     expect(t.decrypt).not.toHaveBeenCalled();
   });
@@ -220,7 +221,7 @@ describe('duas sessoes da mesma aprovacao (diagnose_vsi sem ACs persistidos)', (
 
   it('a coleta abre a 2a sessao com a MESMA aprovacao (consumida uma vez); depois a aprovacao esta encerrada', async () => {
     const t = await build({ outputs: { 'display vsi name X verbose': VERBOSE } });
-    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin' }).approvalId;
+    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'aprovador' }).approvalId;
     const response = await diagnose(t, id);
     expect(response.statusCode).toBe(200);
     expect(t.clientFactory).toHaveBeenCalledTimes(2);
@@ -232,6 +233,10 @@ describe('duas sessoes da mesma aprovacao (diagnose_vsi sem ACs persistidos)', (
     const kinds = calls.map((c) => c.plan.operations.map((o) => o.kind));
     expect(kinds[0]).toContain('VSI_VERBOSE');
     expect(kinds[1]).not.toContain('VSI_VERBOSE');
+    // evidencia da sessao 1 -> restricao da sessao 2: os 2 ACs vistos foram registrados e SO eles foram lidos
+    expect(t.brokerEvents.find((e) => (e as { action: string }).action === 'ACS_OBSERVED')).toMatchObject({ count: 2, scope: approvalScope('X') });
+    const read = calls[1]!.plan.operations.filter((o) => o.kind === 'INTERFACE_CONFIG').map((o) => (o as { interfaceName: string }).interfaceName).sort();
+    expect(read).toEqual(['GigabitEthernet1/0/1', 'GigabitEthernet1/0/1.3901']);
     expect(response.body).not.toContain(PASSWORD);
     expect((await diagnose(t, id)).statusCode).toBe(423); // aprovacao esgotada: nem cofre nem SSH
     expect(t.decrypt).toHaveBeenCalledTimes(2);
@@ -240,7 +245,7 @@ describe('duas sessoes da mesma aprovacao (diagnose_vsi sem ACs persistidos)', (
 
   it('chamador que tente uma 3a sessao direto no coletor, com a aprovacao esgotada, e recusado antes do cofre', async () => {
     const t = await build({ outputs: { 'display vsi name X verbose': VERBOSE } });
-    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin' }).approvalId;
+    const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'aprovador' }).approvalId;
     await diagnose(t, id);
     for (const sequence of [1, 2] as const) {
       const error = await t.collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {}, approvalId: id, scope: approvalScope('X'), sequence }).catch((e: Error) => e);
@@ -255,7 +260,7 @@ describe('F-01/F-02 pela pilha real: teto de interfaces, endpoint efetivo e perf
   const VERBOSE = S.SCEN_A_VSI.replace(/L2-PPPOE-3901/g, 'X'); // 2 ACs
   const diagnose = (t: Awaited<ReturnType<typeof build>>, approvalId: string) =>
     t.server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/diagnose_vsi', payload: { hostId: 'h-a', vsiName: 'X', includeMac: true, homologation: true, approvalId } });
-  const approveX = (t: Awaited<ReturnType<typeof build>>) => t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin' }).approvalId;
+  const approveX = (t: Awaited<ReturnType<typeof build>>) => t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'aprovador' }).approvalId;
 
   it('profile.maxInterfaces e aplicado pelo perfil autoritativo: VSI com 2 ACs e teto 1 le so 1 e avisa', async () => {
     const t = await build({ profileOver: { maxInterfaces: 1 }, outputs: { 'display vsi name X verbose': VERBOSE } });
@@ -302,6 +307,45 @@ describe('F-01/F-02 pela pilha real: teto de interfaces, endpoint efetivo e perf
     expect((await diagnose(t, t.approve())).statusCode).toBe(423);
     expect((await t.callList({ approvalId: approveX(t) })).statusCode).toBe(423);
     expect(t.decrypt).not.toHaveBeenCalled();
+  });
+});
+
+describe('F-06 pela pilha real: separacao aprovador x executor e conta de servico', () => {
+  it('a mesma conta cria a aprovacao e tenta executar: 423, aprovacao NAO gasta, nada de cofre ou SSH', async () => {
+    const t = await build(); // usuario autenticado = ADMIN 'admin'
+    const created = await t.server.inject({ method: 'POST', url: '/api/vsi-mcp/approvals', payload: { hostId: 'h-a' } });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().approvalId as string;
+    expect((await t.callList({ approvalId: id })).statusCode).toBe(423);
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+    expect(t.decrypt).not.toHaveBeenCalled();
+    expect(t.clientFactory).not.toHaveBeenCalled();
+  });
+
+  it('conta de SERVICO nao cria aprovacao nem sendo ADMIN; ADMIN humano cria', async () => {
+    const svc = await build({ serviceAccounts: 'admin' }); // 'admin' marcada como conta de servico
+    expect((await svc.server.inject({ method: 'POST', url: '/api/vsi-mcp/approvals', payload: { hostId: 'h-a' } })).statusCode).toBe(403);
+    const human = await build({ serviceAccounts: 'svc-mcp' });
+    expect((await human.server.inject({ method: 'POST', url: '/api/vsi-mcp/approvals', payload: { hostId: 'h-a' } })).statusCode).toBe(201);
+  });
+
+  it('conta de servico ADMIN que tenta executar com aprovacao de outro: recusada pelo broker, aprovacao preservada', async () => {
+    const t = await build({ serviceAccounts: 'admin' });
+    const id = t.approve(); // criada por 'aprovador'
+    const response = await t.callList({ approvalId: id });
+    expect(response.statusCode).toBe(403);
+    expect(response.json().code).toBe('SERVICE_ACCOUNT_ROLE');
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+    expect(t.decrypt).not.toHaveBeenCalled();
+  });
+
+  it('a auditoria da execucao real traz operador, aprovador, aprovacao, host, escopo e resultado', async () => {
+    const t = await build();
+    const id = t.approve();
+    await t.callList({ approvalId: id });
+    const granted = t.brokerEvents.find((e) => (e as { action: string }).action === 'LEASE_GRANTED');
+    expect(granted).toMatchObject({ operatorId: 'u-admin', approvedBy: 'aprovador', approvalId: id, hostId: 'h-a', scope: approvalScope(), purpose: 'VSI_DIAGNOSTIC_LIVE' });
+    expect(JSON.stringify(t.brokerEvents)).not.toContain(PASSWORD);
   });
 });
 

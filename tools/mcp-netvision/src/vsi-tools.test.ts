@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { VSI_TOOL_DEFINITIONS, registerVsiMcpTools } from "./vsi-tools.js";
+import { VSI_TOOL_DEFINITIONS, decideMcpRole, isOperationalCall, registerVsiMcpTools, type RoleGuard } from "./vsi-tools.js";
 
 const UUID = "11111111-1111-4111-8111-111111111111";
 
@@ -72,4 +72,73 @@ test("anotacoes: todas podem consumir aprovacao e abrir SSH => nao somente-leitu
 
 test("descricoes declaram somente consulta", () => {
   for (const tool of VSI_TOOL_DEFINITIONS) assert.match(tool.description, /Somente consulta/, tool.name);
+});
+
+// ---- F-06: governanca da conta de servico do MCP ----
+function guarded(guard: RoleGuard) {
+  type Handler = (a: unknown) => Promise<{ content: Array<{ type: string; text: string }> }>;
+  const registered = new Map<string, Handler>();
+  const server = { registerTool: (name: string, _config: unknown, handler: Handler) => void registered.set(name, handler) };
+  const calls: string[] = [];
+  registerVsiMcpTools(server, async (tool) => (calls.push(tool), JSON.stringify({ ok: true })), guard);
+  return { registered, calls };
+}
+
+test("decideMcpRole: so OPERATOR executa; ADMIN, VIEWER, vazio e desconhecido sao recusados (falha fechada)", () => {
+  assert.equal(decideMcpRole("OPERATOR").allowed, true);
+  for (const role of ["ADMIN", "VIEWER", "", undefined, null, 42, "operator"]) assert.equal(decideMcpRole(role).allowed, false, String(role));
+  assert.match(decideMcpRole("ADMIN").reason, /ADMIN/);
+});
+
+test("conta ADMIN: toda execucao OPERACIONAL e recusada ANTES de chamar a API; nenhuma chamada sai", async () => {
+  const { registered, calls } = guarded(async () => decideMcpRole("ADMIN"));
+  const live = [
+    ["list_vsi", { hostId: "h", source: "LIVE" }],
+    ["get_vsi_details", { hostId: "h", vsiName: "X", source: "LIVE", approvalId: UUID }],
+    ["get_vsi_mac_table", { hostId: "h", vsiName: "X", approvalId: UUID }],
+    ["get_vsi_vlan_encapsulation", { hostId: "h", vsiName: "X", approvalId: UUID }],
+    ["diagnose_vsi", { hostId: "h", vsiName: "X", approvalId: UUID }],
+  ] as const;
+  for (const [tool, args] of live) {
+    const out = JSON.parse((await registered.get(tool)!(args)).content[0].text);
+    assert.equal(out.code, "MCP_ROLE_NOT_ALLOWED", tool);
+    assert.equal(out.status, "ERROR", tool);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("conta ADMIN: consultas PERSISTIDAS (sem SSH) continuam funcionando", async () => {
+  const { registered, calls } = guarded(async () => decideMcpRole("ADMIN"));
+  await registered.get("list_vsi")!({ hostId: "h" });
+  await registered.get("get_vsi_details")!({ hostId: "h", vsiName: "X", source: "PERSISTED" });
+  assert.deepEqual(calls, ["list_vsi", "get_vsi_details"]);
+});
+
+test("conta OPERATOR: a execucao operacional segue para a API", async () => {
+  const { registered, calls } = guarded(async () => decideMcpRole("OPERATOR"));
+  await registered.get("diagnose_vsi")!({ hostId: "h", vsiName: "X", approvalId: UUID });
+  assert.deepEqual(calls, ["diagnose_vsi"]);
+});
+
+test("papel nao verificavel (erro, 401, vazio): recusa", async () => {
+  const { registered, calls } = guarded(async () => decideMcpRole(undefined));
+  const out = JSON.parse((await registered.get("diagnose_vsi")!({ hostId: "h", vsiName: "X", approvalId: UUID })).content[0].text);
+  assert.equal(out.code, "MCP_ROLE_NOT_ALLOWED");
+  assert.match(out.message, /nao verificavel/);
+  assert.deepEqual(calls, []);
+});
+
+test("isOperationalCall: ferramentas sempre ao vivo, source=LIVE ou approvalId; persistido puro nao", () => {
+  assert.equal(isOperationalCall("diagnose_vsi", {}), true);
+  assert.equal(isOperationalCall("compare_vsi_endpoints", {}), true);
+  assert.equal(isOperationalCall("list_vsi", { source: "LIVE" }), true);
+  assert.equal(isOperationalCall("get_vsi_details", { approvalId: UUID }), true);
+  assert.equal(isOperationalCall("list_vsi", {}), false);
+  assert.equal(isOperationalCall("get_vsi_pseudowires", { source: "PERSISTED" }), false);
+});
+
+test("a mensagem de recusa nao carrega segredo nem dados do equipamento", async () => {
+  const { registered } = guarded(async () => decideMcpRole("ADMIN"));
+  const text = (await registered.get("diagnose_vsi")!({ hostId: "host-secreto", vsiName: "VSI-SECRETA", approvalId: UUID })).content[0].text;
+  assert.equal(/host-secreto|VSI-SECRETA|senha|password/i.test(text), false);
 });

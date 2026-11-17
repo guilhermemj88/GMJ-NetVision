@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagnostic-approval';
 import { VSI_MCP_TOOLS, approvalScope, hostIdSchema, vsiNameSchema, type VsiMcpToolName } from './infrastructure/mpls/vsi-mcp/contracts';
 import { VsiMcpToolError, type VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
-import { vsiMcpEnabled } from './infrastructure/mpls/vsi-mcp/access-profile';
+import { vsiMcpEnabled, vsiMcpServiceAccounts } from './infrastructure/mpls/vsi-mcp/access-profile';
 
 /**
  * Rotas do diagnostico VSI/MPLS para MCP.
@@ -43,6 +43,9 @@ export function registerVsiMcpRoutes(
     const user = await currentUser(request);
     if (!user) return reply.code(401).send({ message: 'Sessão operacional obrigatória' });
     if (user.role !== 'ADMIN') return reply.code(403).send({ message: 'Criação de aprovação exige ADMIN' });
+    // Conta de SERVICO (ex.: MCP) nunca aprova: aprovar e executar sao funcoes separadas.
+    if (vsiMcpServiceAccounts(env).has(user.username))
+      return reply.code(403).send({ message: 'Conta de servico nao pode criar aprovacao' });
     const body = z
       .object({ hostId: hostIdSchema, vsiName: vsiNameSchema.optional(), ttlSeconds: z.number().int().min(30).max(900).optional() })
       .strict()

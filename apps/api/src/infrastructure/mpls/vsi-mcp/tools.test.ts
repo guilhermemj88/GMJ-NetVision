@@ -159,7 +159,7 @@ describe('CENARIO A ponta a ponta (coletor falso, mesma politica)', () => {
     const { tools, audit, consumeApproval } = build({ live: collector });
     const r = await tools.call('diagnose_vsi', { hostId: 'h-a', vsiName: 'L2-PPPOE-3901', approvalId: APPROVAL_A, homologation: true }, ADMIN);
     expect(consumeApproval).toHaveBeenCalledTimes(1);
-    expect(consumeApproval).toHaveBeenCalledWith(APPROVAL_A, 'h-a', approvalScope('L2-PPPOE-3901'));
+    expect(consumeApproval).toHaveBeenCalledWith(APPROVAL_A, 'h-a', approvalScope('L2-PPPOE-3901'), expect.objectContaining({ id: expect.any(String) }));
     expect(sessions).toHaveLength(2);
     expect(j(r.data).sessionsOpened).toBe(2);
     const diag = j(r.data).diagnosis;
