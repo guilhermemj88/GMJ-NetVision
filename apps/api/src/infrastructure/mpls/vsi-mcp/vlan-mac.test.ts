@@ -9,6 +9,7 @@ import {
 import { diagnoseEndpoint, type EndpointFacts } from './correlator';
 import { assertVsiMcpReadOnly, buildVsiMcpCommand, safeVsiMcpCommand, VsiMcpPolicyError } from './command-policy';
 import { SshVsiMcpLiveCollector } from './live-collector';
+import { testBroker } from './__fixtures__/test-broker';
 import { vsiMcpProfileSchema, VsiMcpProfileError } from './access-profile';
 import * as S from './__fixtures__/synthetic';
 
@@ -347,6 +348,7 @@ describe('escopo fechado no perfil do host: VLAN e interfaces aprovadas', () => 
   const make = (p: ReturnType<typeof profile>) =>
     new SshVsiMcpLiveCollector(
       { getHost: async () => host(), getDecryptedSshCredentials: async () => ({ username: 'u', password: 'pw' }) } as never,
+      testBroker({ getDecryptedSshCredentials: async () => ({ password: 'pw' }) }),
       async () => [p],
       (opts) => ({
         async execute(_h: string, commands: string[]) {

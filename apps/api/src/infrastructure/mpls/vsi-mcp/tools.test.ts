@@ -6,6 +6,7 @@ import { VsiMcpTools, type VsiMcpDeps } from './tools';
 import { VSI_MCP_TOOLS, approvalScope } from './contracts';
 import type { VsiMcpOperation } from './command-policy';
 import { SshVsiMcpLiveCollector, VsiMcpLiveError, type VsiMcpLiveCollector } from './live-collector';
+import { testBroker } from './__fixtures__/test-broker';
 import { matchVsiMcpProfile, vsiMcpProfileSchema, VsiMcpProfileError, type VsiMcpAccessProfile } from './access-profile';
 import * as S from './__fixtures__/synthetic';
 import { fakeCollector, host } from './__fixtures__/harness';
@@ -286,7 +287,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
   function make(outputs: Record<string, string>, p = profile()) {
     const executed: string[][] = [];
     const hosts = { getHost: async () => host('h-a', 'PE-A'), getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'S3cr3t!' }) };
-    const collector = new SshVsiMcpLiveCollector(hosts as unknown as Hosts, async () => [p], (opts) => ({
+    const collector = new SshVsiMcpLiveCollector(hosts as unknown as Hosts, testBroker(hosts), async () => [p], (opts) => ({
       async execute(_h: string, commands: string[]) {
         const d = opts.diagnostic!;
         executed.push([...commands]);
@@ -348,7 +349,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
     const p = profile({ context: 'switch virtual-system IMPLANTAR-IXBR' });
     const h = { ...host('h-a', 'PE-A'), ssh: { ...host('h-a', 'PE-A').ssh!, contextCommand: 'switch virtual-system IMPLANTAR-IXBR' } } as HostRecord;
     const executed: string[][] = [];
-    const collector = new SshVsiMcpLiveCollector({ getHost: async () => h, getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as unknown as Hosts, async () => [p], (opts) => ({
+    const collector = new SshVsiMcpLiveCollector({ getHost: async () => h, getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as unknown as Hosts, testBroker({ getDecryptedSshCredentials: async () => ({ password: 'pw' }) }), async () => [p], (opts) => ({
       async execute(_x: string, commands: string[]) {
         executed.push([...commands]);
         const d = opts.diagnostic!;
@@ -367,7 +368,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const p = profile();
-    const collector = new SshVsiMcpLiveCollector({ getHost: async () => host('h-a', 'PE-A'), getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as unknown as Hosts, async () => [p], (opts) => ({
+    const collector = new SshVsiMcpLiveCollector({ getHost: async () => host('h-a', 'PE-A'), getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as unknown as Hosts, testBroker({ getDecryptedSshCredentials: async () => ({ password: 'pw' }) }), async () => [p], (opts) => ({
       async execute(_x: string, commands: string[]) {
         const d = opts.diagnostic!;
         for (const c of [d.sessionPreparation!, ...commands]) { d.onCommand(c); if (c === 'display version') await gate; d.onCommandComplete?.({ command: c, stdout: c === 'display version' ? S.NE_VERSION : `<PE-A>${c}\n<PE-A>`, completedAt: '2026-11-09T12:00:00.000Z' }); }

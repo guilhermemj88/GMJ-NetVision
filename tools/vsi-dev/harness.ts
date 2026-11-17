@@ -20,6 +20,7 @@ import type { AuthUser, HostRecord } from '@gmj/shared';
 import { VsiDiagnosticApprovalStore } from '../../apps/api/src/infrastructure/mpls/vsi-diagnostic-approval';
 import { SshClientImpl } from '../../apps/api/src/infrastructure/ssh/ssh-client-impl';
 import { SshVsiMcpLiveCollector } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/live-collector';
+import { SshCredentialBroker } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/ssh-credential-broker';
 import { readVsiMcpProfiles } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/access-profile';
 import { VsiMcpTools } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/tools';
 import { registerVsiMcpRoutes } from '../../apps/api/src/vsi-mcp-routes';
@@ -101,10 +102,16 @@ const hosts = {
   getHost: async (id: string) => (id === host.id ? host : null),
   getDecryptedSshCredentials: async () => ({ username: cfg.username, password: readFileSync(PASS_FILE, 'utf8').trim() }),
 };
-const live = new SshVsiMcpLiveCollector(hosts as never, () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE), teeFactory);
+// Mesmo caminho de producao: a senha so passa pelo broker (grant da aprovacao one-shot + validacoes). Aqui o "cofre" e o ssh.pass DEV.
+const broker = new SshCredentialBroker({
+  hosts: hosts as never,
+  consumeApproval: (approvalId, hostId, scope) => approvals.consume(approvalId, hostId, scope),
+  audit: (event) => log({ type: 'ssh-credential-broker', ...event }),
+});
+const live = new SshVsiMcpLiveCollector(hosts as never, broker, () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE), teeFactory);
 const tools = new VsiMcpTools({
   hosts, mpls: { listVsis: async () => persistedVsis() }, live,
-  consumeApproval: (approvalId, hostId, scope) => void approvals.consume(approvalId, hostId, scope),
+  consumeApproval: (approvalId, hostId, scope) => broker.consumeApproval(approvalId, hostId, scope),
   audit: (event) => log({ type: 'ssh-command', ...event }),
   deadlineMs: 90_000,
 });
