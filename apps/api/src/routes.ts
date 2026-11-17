@@ -44,7 +44,7 @@ import { registerVsiMcpRoutes } from './vsi-mcp-routes';
 import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from './vsi-service-diagnostic-routes';
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
-import { readVsiMcpProfiles, vsiMcpEnabled } from './infrastructure/mpls/vsi-mcp/access-profile';
+import { readVsiMcpProfiles, vsiMcpEnabled, vsiMcpServiceAccounts } from './infrastructure/mpls/vsi-mcp/access-profile';
 import { SshVsiMcpLiveCollector } from './infrastructure/mpls/vsi-mcp/live-collector';
 import { SshCredentialBroker } from './infrastructure/mpls/vsi-mcp/ssh-credential-broker';
 import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
@@ -811,7 +811,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
         hosts,
         // Fonte AUTORITATIVA dos perfis: o broker le o arquivo; o coletor nao entrega nem escolhe perfil.
         profiles: () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE),
-        consumeApproval: (approvalId, hostId, scope) => vsiApprovals.consume(approvalId, hostId, scope),
+        consumeApproval: (approvalId, hostId, scope, executor) => vsiApprovals.consume(approvalId, hostId, scope, Date.now(), executor),
+        serviceAccounts: () => vsiMcpServiceAccounts(process.env),
         audit: (event) => app.log.info(event, 'ssh-credential-broker'),
       })
     : null;
@@ -821,7 +822,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
         mpls: mplsRepository,
         live: new SshVsiMcpLiveCollector(hosts, vsiCredentialBroker),
         // A aprovacao one-shot so e consumida pelo broker, que registra o grant exigido para descriptografar.
-        consumeApproval: (approvalId, hostId, scope) => vsiCredentialBroker.consumeApproval(approvalId, hostId, scope),
+        consumeApproval: (approvalId, hostId, scope, operator) => vsiCredentialBroker.consumeApproval(approvalId, hostId, scope, operator),
         audit: (event) => app.log.info(event, 'vsi-mcp: comando somente leitura'),
       })
     : null;

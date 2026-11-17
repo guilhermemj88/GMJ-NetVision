@@ -43,7 +43,8 @@ export interface VsiMcpDeps {
   mpls: Pick<MplsRepository, 'listVsis'>;
   live: VsiMcpLiveCollector | null;
   /** Consome a aprovacao one-shot (lanca se ausente/expirada/usada/de outro escopo). */
-  consumeApproval: (approvalId: string | undefined, hostId: string, scope: string) => void | Promise<void>;
+  /** `operator` e a identidade AUTENTICADA de quem executa: a aprovacao nao pode ter sido criada por ele. */
+  consumeApproval: (approvalId: string | undefined, hostId: string, scope: string, operator: Operator) => void | Promise<void>;
   audit: (event: { tool: VsiMcpToolName; operatorId: string; hostId: string; command: string }) => void;
   now?: () => Date;
   /** Prazo total por chamada de ferramenta. */
@@ -138,6 +139,17 @@ export class VsiMcpTools {
     return { ...env, collectionIssues };
   }
 
+  /** Consumo da aprovacao com a identidade do executor; recusas do broker (ex.: conta de servico ADMIN) viram 403 com codigo fixo. */
+  private async consume(approvalId: string | undefined, hostId: string, scope: string, operator: Operator): Promise<void> {
+    try {
+      await this.deps.consumeApproval(approvalId, hostId, scope, operator);
+    } catch (error) {
+      const e = error as { name?: string; code?: string; message?: string };
+      if (e?.name === 'SshCredentialBrokerError') throw new VsiMcpToolError(403, String(e.code ?? 'FORBIDDEN'), String(e.message ?? 'Recusado'));
+      throw error;
+    }
+  }
+
   private async hostOrThrow(hostId: string): Promise<HostRecord> {
     const host = await this.deps.hosts.getHost(hostId);
     if (!host) throw new VsiMcpToolError(404, 'HOST_NOT_FOUND', 'Host inexistente');
@@ -201,7 +213,7 @@ export class VsiMcpTools {
     } catch (e) {
       return this.liveError('list_vsi', host.id, null, e);
     }
-    await this.deps.consumeApproval(input.approvalId, host.id, approvalScope());
+    await this.consume(input.approvalId, host.id, approvalScope(), operator);
     const audit = (command: string) => this.deps.audit({ tool: 'list_vsi', operatorId: operator.id, hostId: host.id, command });
     try {
       const ops: VsiMcpOperation[] = input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }];
@@ -345,7 +357,7 @@ export class VsiMcpTools {
     for (const id of p.eTrunkIds ?? []) vlanOps.push({ kind: 'ETRUNK_INFO', eTrunkId: id });
     // Perfil/escopo validados ANTES de consumir a aprovacao one-shot (nenhum SSH aqui).
     await collector.preflight?.(host, [...ops1, ...vlanOps, ...(p.wantMac ? [{ kind: 'VSI_MAC', vsiName: p.vsiName } as VsiMcpOperation] : [])], approvalScope(p.vsiName));
-    await this.deps.consumeApproval(p.approvalId, host.id, approvalScope(p.vsiName));
+    await this.consume(p.approvalId, host.id, approvalScope(p.vsiName), operator);
 
     // O MAC (consulta mais pesada e, em varias familias, ainda candidata) sempre vai POR ULTIMO na
     // sessao final: se a sintaxe falhar, nada anterior se perde.
@@ -366,6 +378,8 @@ export class VsiMcpTools {
     if (macDeferred && p.wantMac && !vsi?.complete)
       warnings.push('MAC nao consultado: a saida da VSI esta ausente/incompleta.');
     if (macDeferred && vsi?.complete && (vsi.acs.length > 0 || p.wantMac)) {
+      // Evidencia da sessao 1: so estes ACs poderao ser lidos na sessao 2 (o broker recusa qualquer outro).
+      collector.observeAcs?.(host, approvalScope(p.vsiName), p.approvalId, vsi.acs.map((a) => a.interfaceName));
       const names = vsi.acs.map((a) => a.interfaceName).slice(0, limit);
       if (vsi.acs.length > limit) warnings.push(`VSI com ${vsi.acs.length} ACs; lidas as configuracoes de apenas ${limit}.`);
       const ops2: VsiMcpOperation[] = names.map((n) => ({ kind: 'INTERFACE_CONFIG', interfaceName: n }) as VsiMcpOperation);

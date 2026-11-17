@@ -127,6 +127,31 @@ export const VSI_TOOL_DEFINITIONS: readonly VsiToolDefinition[] = [
 ];
 
 type ToolCaller = (tool: string, args: unknown) => Promise<string>;
+
+/**
+ * Governanca da conta de servico do MCP (F-06). O MCP so executa diagnostico OPERACIONAL (SSH sob demanda) se a propria
+ * conta tiver o papel OPERATOR. ADMIN e recusado (ADMIN cria aprovacao: quem aprova nao pode ser quem executa), VIEWER nao
+ * executa, e papel nao verificavel tambem e recusado (falha fechada). A API repete a separacao (aprovador != executor).
+ */
+export type RoleDecision = { allowed: boolean; reason: string };
+export type RoleGuard = () => Promise<RoleDecision>;
+
+export function decideMcpRole(role: unknown): RoleDecision {
+  if (role === "OPERATOR") return { allowed: true, reason: "papel OPERATOR" };
+  if (role === "ADMIN")
+    return { allowed: false, reason: "a conta de servico do MCP tem papel ADMIN: execucao operacional recusada (aprovar e executar sao funcoes separadas)" };
+  if (typeof role === "string" && role) return { allowed: false, reason: `papel ${role} nao autorizado a executar diagnostico operacional` };
+  return { allowed: false, reason: "papel da conta de servico nao verificavel: execucao operacional recusada" };
+}
+
+/** Ferramentas que SEMPRE abrem SSH; as demais so quando `source=LIVE` ou quando recebem `approvalId`. */
+const ALWAYS_LIVE = new Set(["get_vsi_mac_table", "get_vsi_vlan_encapsulation", "diagnose_vsi", "compare_vsi_endpoints"]);
+
+export function isOperationalCall(tool: string, args: unknown): boolean {
+  if (ALWAYS_LIVE.has(tool)) return true;
+  const a = (args ?? {}) as { source?: unknown; approvalId?: unknown };
+  return a.source === "LIVE" || a.approvalId !== undefined;
+}
 type McpRegistrar = {
   registerTool: (
     name: string,
@@ -135,7 +160,7 @@ type McpRegistrar = {
   ) => unknown;
 };
 
-export function registerVsiMcpTools(server: unknown, call: ToolCaller): string[] {
+export function registerVsiMcpTools(server: unknown, call: ToolCaller, guard?: RoleGuard): string[] {
   const registrar = server as McpRegistrar;
   for (const tool of VSI_TOOL_DEFINITIONS) {
     registrar.registerTool(
@@ -149,7 +174,14 @@ export function registerVsiMcpTools(server: unknown, call: ToolCaller): string[]
           : // Consome uma aprovacao one-shot e abre SSH ao equipamento: nao e idempotente.
             { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       },
-      async (args) => ({ content: [{ type: "text" as const, text: await call(tool.name, args) }] }),
+      async (args) => {
+        if (guard && isOperationalCall(tool.name, args)) {
+          const decision = await guard();
+          if (!decision.allowed)
+            return { content: [{ type: "text" as const, text: JSON.stringify({ status: "ERROR", code: "MCP_ROLE_NOT_ALLOWED", message: decision.reason }) }] };
+        }
+        return { content: [{ type: "text" as const, text: await call(tool.name, args) }] };
+      },
     );
   }
   return VSI_TOOL_DEFINITIONS.map((t) => t.name);

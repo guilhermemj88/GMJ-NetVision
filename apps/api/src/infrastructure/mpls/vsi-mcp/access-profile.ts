@@ -55,6 +55,15 @@ export const vsiMcpProfileSchema = z
 
 export type VsiMcpAccessProfile = z.infer<typeof vsiMcpProfileSchema>;
 
+/**
+ * Contas de SERVICO do diagnostico VSI (ex.: a do MCP), por username, em `VSI_MCP_SERVICE_ACCOUNTS` (separadas por virgula).
+ * Uma conta listada nunca cria aprovacao e, se tiver papel ADMIN, nunca executa. Vazio = nenhuma conta marcada
+ * (a separacao entre quem aprova e quem executa continua valendo para qualquer conta).
+ */
+export function vsiMcpServiceAccounts(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> {
+  return new Set((env.VSI_MCP_SERVICE_ACCOUNTS ?? '').split(',').map((s) => s.trim()).filter(Boolean));
+}
+
 export function vsiMcpEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env.VSI_MCP_ENABLED ?? '').trim().toLowerCase() === 'true';
 }

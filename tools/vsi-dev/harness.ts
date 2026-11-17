@@ -88,6 +88,12 @@ app.post('/api/auth/login', async (req, reply) => {
   return reply.header('set-cookie', `netvision_session=${token}; Path=/; HttpOnly`).send({ ok: true });
 });
 
+// Identidade da sessao (o MCP confere o proprio papel aqui antes de habilitar o diagnostico operacional).
+app.get('/api/auth/me', async (req, reply) => {
+  const user = sessions.get((req.cookies as Record<string, string | undefined>).netvision_session ?? '');
+  return user ? { user } : reply.code(401).send({ message: 'Nao autenticado' });
+});
+
 // Dados SNMP ja persistidos (extraidos do banco em modo somente leitura) para conferir contra o equipamento.
 const persistedVsis = (): never[] => {
   try {
@@ -106,13 +112,13 @@ const hosts = {
 const broker = new SshCredentialBroker({
   hosts: hosts as never,
   profiles: () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE),
-  consumeApproval: (approvalId, hostId, scope) => approvals.consume(approvalId, hostId, scope),
+  consumeApproval: (approvalId, hostId, scope, executor) => approvals.consume(approvalId, hostId, scope, Date.now(), executor),
   audit: (event) => log({ type: 'ssh-credential-broker', ...event }),
 });
 const live = new SshVsiMcpLiveCollector(hosts as never, broker, teeFactory);
 const tools = new VsiMcpTools({
   hosts, mpls: { listVsis: async () => persistedVsis() }, live,
-  consumeApproval: (approvalId, hostId, scope) => broker.consumeApproval(approvalId, hostId, scope),
+  consumeApproval: (approvalId, hostId, scope, operator) => broker.consumeApproval(approvalId, hostId, scope, operator),
   audit: (event) => log({ type: 'ssh-command', ...event }),
   deadlineMs: 90_000,
 });

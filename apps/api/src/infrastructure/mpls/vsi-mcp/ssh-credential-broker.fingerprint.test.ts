@@ -17,6 +17,7 @@ import { SshCredentialBroker } from './ssh-credential-broker';
  * com fingerprint divergente a senha NUNCA chega ao servidor; com a fixada correta ela so e enviada depois.
  * Nenhum equipamento real e contatado.
  */
+const OP = { id: 'exec-1', username: 'executor', role: 'OPERATOR' } as const; // quem EXECUTA (diferente de quem aprova)
 const PASSWORD = 'Sint3tica-Senha-Fingerprint-0003';
 const fp = (blob: Buffer) => 'SHA256:' + createHash('sha256').update(blob).digest('base64').replace(/=+$/, '');
 
@@ -59,10 +60,10 @@ async function collectorWith(fingerprint: string) {
   const store = new VsiDiagnosticApprovalStore(dir);
   const decrypt = vi.fn(async () => ({ password: PASSWORD }));
   const hosts = { getHost: async () => inventory(), getDecryptedSshCredentials: decrypt };
-  const broker = new SshCredentialBroker({ hosts: hosts as never, profiles: async () => [profile], consumeApproval: (a, h, s) => store.consume(a, h, s) });
+  const broker = new SshCredentialBroker({ hosts: hosts as never, profiles: async () => [profile], consumeApproval: (a, h, s, e) => store.consume(a, h, s, Date.now(), e) });
   const collector = new SshVsiMcpLiveCollector(hosts as never, broker, undefined, 0);
   const approvalId = store.create({ hostId: 'h-fp', vsiId: approvalScope(), createdBy: 'admin' }).approvalId;
-  await broker.consumeApproval(approvalId, 'h-fp', approvalScope());
+  await broker.consumeApproval(approvalId, 'h-fp', approvalScope(), OP);
   return { collector, approvalId, decrypt };
 }
 

@@ -77,6 +77,8 @@ export interface VsiMcpLiveCollector {
   preflight?(host: HostRecord, operations: readonly VsiMcpOperation[], scope?: string): Promise<void>;
   /** Teto de interfaces (`profile.maxInterfaces`) do perfil AUTORITATIVO do host. */
   maxInterfaces?(host: HostRecord, scope: string): Promise<number>;
+  /** ACs vistos na sessao 1 (evidencia): a sessao 2 so poderá ler estes. */
+  observeAcs?(host: HostRecord, scope: string, approvalId: string | undefined, names: readonly string[]): void;
   /**
    * UMA sessao SSH por chamada, comandos executados em sequencia. `display version`
    * e sempre o primeiro e confirma a familia declarada no perfil.
@@ -184,6 +186,14 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     // Identidade, fingerprint fixada, validade e TETO do escopo conferidos ANTES de a aprovacao ser consumida.
     try {
       await this.broker.preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: fresh.id, plan: this.plan(scope, 1, operations) });
+    } catch (error) {
+      throw mapBrokerError(error);
+    }
+  }
+
+  observeAcs(host: HostRecord, scope: string, approvalId: string | undefined, names: readonly string[]): void {
+    try {
+      this.broker.observeAcs?.({ approvalId, hostId: host.id, scope, names });
     } catch (error) {
       throw mapBrokerError(error);
     }
