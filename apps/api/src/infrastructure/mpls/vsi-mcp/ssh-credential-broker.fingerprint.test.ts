@@ -50,7 +50,7 @@ afterAll(() => {
 const inventory = () =>
   ({ id: 'h-fp', name: 'PE-FP', vendor: 'Huawei', sshEnabled: true, ssh: { host: '127.0.0.1', port, username: 'svc', contextCommand: null, credentialConfigured: true } }) as unknown as HostRecord;
 
-function collectorWith(fingerprint: string) {
+async function collectorWith(fingerprint: string) {
   const profile = vsiMcpProfileSchema.parse({
     hostId: 'h-fp', endpoint: '127.0.0.1', port, username: 'svc', context: null, fingerprint,
     initialPrompt: '<PE-FP>', expectedPrompt: '<PE-FP>', vendor: 'HUAWEI', family: 'NE8000_V800', disablePagingTemporary: true,
@@ -59,10 +59,10 @@ function collectorWith(fingerprint: string) {
   const store = new VsiDiagnosticApprovalStore(dir);
   const decrypt = vi.fn(async () => ({ password: PASSWORD }));
   const hosts = { getHost: async () => inventory(), getDecryptedSshCredentials: decrypt };
-  const broker = new SshCredentialBroker({ hosts: hosts as never, consumeApproval: (a, h, s) => store.consume(a, h, s) });
-  const collector = new SshVsiMcpLiveCollector(hosts as never, broker, async () => [profile], undefined, 0);
+  const broker = new SshCredentialBroker({ hosts: hosts as never, profiles: async () => [profile], consumeApproval: (a, h, s) => store.consume(a, h, s) });
+  const collector = new SshVsiMcpLiveCollector(hosts as never, broker, undefined, 0);
   const approvalId = store.create({ hostId: 'h-fp', vsiId: approvalScope(), createdBy: 'admin' }).approvalId;
-  broker.consumeApproval(approvalId, 'h-fp', approvalScope());
+  await broker.consumeApproval(approvalId, 'h-fp', approvalScope());
   return { collector, approvalId, decrypt };
 }
 
@@ -71,9 +71,9 @@ describe('fingerprint SSH fixada x chave apresentada (servidor local sintetico)'
     attempts.length = 0;
     const wrong = 'SHA256:' + 'B'.repeat(43);
     expect(wrong).not.toBe(pinned);
-    const { collector, approvalId, decrypt } = collectorWith(wrong);
+    const { collector, approvalId, decrypt } = await collectorWith(wrong);
     const error = await collector
-      .collect(inventory(), [], { signal: new AbortController().signal, audit: () => {}, approvalId })
+      .collect(inventory(), [], { signal: new AbortController().signal, audit: () => {}, approvalId, scope: approvalScope() })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(VsiMcpLiveError);
     expect((error as VsiMcpLiveError).code).toBe('SSH_FAILED');
@@ -85,9 +85,9 @@ describe('fingerprint SSH fixada x chave apresentada (servidor local sintetico)'
 
   it('fingerprint correta: so entao a senha e enviada (servidor sintetico recusa a autenticacao)', async () => {
     attempts.length = 0;
-    const { collector, approvalId } = collectorWith(pinned);
+    const { collector, approvalId } = await collectorWith(pinned);
     const error = await collector
-      .collect(inventory(), [], { signal: new AbortController().signal, audit: () => {}, approvalId })
+      .collect(inventory(), [], { signal: new AbortController().signal, audit: () => {}, approvalId, scope: approvalScope() })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(VsiMcpLiveError);
     expect(attempts.some((a) => a.method === 'password' && a.password === PASSWORD)).toBe(true);

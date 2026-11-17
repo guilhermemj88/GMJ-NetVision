@@ -3,9 +3,10 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { vsiMcpProfileSchema } from '../infrastructure/mpls/vsi-mcp/access-profile';
 import { evaluateHost, type CredentialMetadata, type DeviceMetadata } from './conformity';
-import { forbiddenEnvNames, parsePreviewConfig, validatePreviewDatabaseUrl } from './config';
+import { ALLOWED_ENV_NAMES, forbiddenEnvNames, parsePreviewConfig, validatePreviewDatabaseUrl } from './config';
+import { installLifecycle, WATCHDOG_GRACE_SECONDS } from './lifecycle';
 import {
-  CREDENTIAL_SELECT, DEVICE_SELECT, PREVIEW_MAX_HOSTS, PrismaConformityReader, PreviewReaderError, SyntheticConformityReader,
+  CREDENTIAL_SELECT, DEVICE_SELECT, narrowPreviewDb, PREVIEW_MAX_HOSTS, PrismaConformityReader, PreviewReaderError, SyntheticConformityReader,
   sanitizeDbError, type ConformityReader, type PreviewDb,
 } from './reader';
 import { SYNTHETIC_CREDENTIALS, SYNTHETIC_DEVICES } from './synthetic';
@@ -154,22 +155,33 @@ describe('ambiente e configuracao: fail-closed', () => {
   });
 
   it('ambiente limpo passa', () => {
-    expect(forbiddenEnvNames({ PATH: '/usr/bin', NETVISION_PREVIEW_SOURCE: 'synthetic', VSI_MCP_ACCESS_FILE: '/x' })).toEqual([]);
+    expect(forbiddenEnvNames({ PATH: '/usr/bin', NETVISION_PREVIEW_SOURCE: 'synthetic', VSI_MCP_ACCESS_FILE: '/x', LC_ALL: 'C', INVOCATION_ID: 'abc', JOURNAL_STREAM: '8:1', NODE_ENV: 'production' })).toEqual([]);
   });
 
-  it('padrao: sintetico, 60 s; limite de tempo entre 5 e 300 s', () => {
+  it.each([
+    'JWT_SECRET', 'SESSION_SECRET', 'N8N_API_TOKEN', 'INBOUND_TOKEN', 'DEFAULT_ADMIN_PASSWORD', 'REDIS_URL', 'API_KEY', 'PGPASSWORD',
+    'NODE_OPTIONS', 'NODE_PATH', 'HTTP_PROXY', 'NETVISION_INSTALLATION_ID', 'GMJFLOW_DB_PATH', 'NETVISION_READ_ONLY', 'ZZ_QUALQUER',
+  ])('F-09: variavel desconhecida %s (qualquer nome) recusa a execucao, mesmo sem padrao conhecido', (name) => {
+    expect(forbiddenEnvNames({ PATH: '/usr/bin', [name]: SECRET })).toEqual([name]);
+  });
+
+  it('a lista de permitidos e fechada e nao contem nada sensivel', () => {
+    expect([...ALLOWED_ENV_NAMES].filter((n) => /KEY|SECRET|TOKEN|PASS|URL|CREDENTIAL|DATABASE/i.test(n))).toEqual([]);
+    expect(ALLOWED_ENV_NAMES.has('NODE_OPTIONS')).toBe(false);
+  });
+
+  it('padrao: sintetico, 60 s; limite de tempo entre 5 e 80 s', () => {
     expect(parsePreviewConfig({})).toMatchObject({ source: 'synthetic', maxSeconds: 60 });
     expect(parsePreviewConfig({ NETVISION_PREVIEW_MAX_SECONDS: '1' }).maxSeconds).toBe(5);
-    expect(parsePreviewConfig({ NETVISION_PREVIEW_MAX_SECONDS: '99999' }).maxSeconds).toBe(300);
+    expect(parsePreviewConfig({ NETVISION_PREVIEW_MAX_SECONDS: '99999' }).maxSeconds).toBe(80); // abaixo do TimeoutStartSec=90 da unidade
     expect(() => parsePreviewConfig({ NETVISION_PREVIEW_MAX_SECONDS: 'abc' })).toThrow();
     expect(() => parsePreviewConfig({ NETVISION_PREVIEW_SOURCE: 'producao' })).toThrow();
   });
 
   describe('URL do banco: so a conta dedicada somente leitura, so local', () => {
     const ok = [
-      `postgresql://nvvsipreview@localhost/netvision?host=/var/run/postgresql`,
-      `postgresql://nvvsipreview:${SECRET}@127.0.0.1:5432/netvision`,
-      `postgresql://nvvsipreview_ro@localhost/netvision?host=/var/run/postgresql&schema=public`,
+      `postgresql://nvvsipreview@localhost/netvision?host=/var/run/postgresql&schema=vsi_preview`,
+      `postgresql://nvvsipreview:${SECRET}@127.0.0.1:5432/netvision?schema=vsi_preview`,
     ];
     it.each(ok)('aceita %#', (url) => {
       const hardened = validatePreviewDatabaseUrl(url);
@@ -178,12 +190,16 @@ describe('ambiente e configuracao: fail-closed', () => {
     });
 
     const bad: Array<[string, string | undefined]> = [
-      ['conta dona/de producao', `postgresql://netvision:${SECRET}@127.0.0.1/netvision`],
-      ['conta postgres', `postgresql://postgres@localhost/netvision?host=/var/run/postgresql`],
-      ['host remoto', `postgresql://nvvsipreview:${SECRET}@10.1.2.3:5432/netvision`],
-      ['host= que nao e socket', `postgresql://nvvsipreview@localhost/netvision?host=10.1.2.3`],
-      ['parametro options (poderia desligar o somente leitura)', `postgresql://nvvsipreview@localhost/netvision?host=/var/run/postgresql&options=-c%20default_transaction_read_only%3Doff`],
-      ['protocolo errado', `mysql://nvvsipreview@localhost/netvision`],
+      ['conta dona/de producao', `postgresql://netvision:${SECRET}@127.0.0.1/netvision?schema=vsi_preview`],
+      ['conta postgres', `postgresql://postgres@localhost/netvision?host=/var/run/postgresql&schema=vsi_preview`],
+      ['sufixo no nome da conta', `postgresql://nvvsipreview_rw@localhost/netvision?host=/var/run/postgresql&schema=vsi_preview`],
+      ['host remoto', `postgresql://nvvsipreview:${SECRET}@10.1.2.3:5432/netvision?schema=vsi_preview`],
+      ['F-08: hostname remoto escondido atras de host=/socket', `postgresql://nvvsipreview@10.1.2.3/netvision?host=/var/run/postgresql&schema=vsi_preview`],
+      ['host= que nao e socket', `postgresql://nvvsipreview@localhost/netvision?host=10.1.2.3&schema=vsi_preview`],
+      ['F-08: sem schema (leria public)', `postgresql://nvvsipreview@localhost/netvision?host=/var/run/postgresql`],
+      ['F-08: schema public', `postgresql://nvvsipreview@localhost/netvision?host=/var/run/postgresql&schema=public`],
+      ['parametro options (poderia desligar o somente leitura)', `postgresql://nvvsipreview@localhost/netvision?host=/var/run/postgresql&schema=vsi_preview&options=-c%20default_transaction_read_only%3Doff`],
+      ['protocolo errado', `mysql://nvvsipreview@localhost/netvision?schema=vsi_preview`],
       ['texto qualquer', 'nao-e-url'],
       ['ausente', undefined],
     ];
@@ -227,7 +243,7 @@ describe('execucao do preview', () => {
     for (const forbidden of ['svc-a', '10.255.0.1', 'AAAAAAAAAA', 'outro-usuario']) expect(json).not.toContain(forbidden);
   });
 
-  it('ambiente com a chave do cofre (ou qualquer variavel proibida): recusa ANTES de ler dados', async () => {
+  it('ambiente com a chave do cofre (ou qualquer variavel nao permitida): recusa ANTES de ler dados', async () => {
     const createReader = vi.fn();
     const { outcome, lines } = await run({ CREDENTIAL_ENCRYPTION_KEY: SECRET, TELEGRAM_BOT_TOKEN: SECRET }, { createReader });
     expect(outcome.code).toBe(2);
@@ -238,7 +254,7 @@ describe('execucao do preview', () => {
 
   it('modo database com a URL de producao e recusado sem conectar', async () => {
     const createReader = vi.fn();
-    const { outcome, lines } = await run({ NETVISION_PREVIEW_SOURCE: 'database', NETVISION_PREVIEW_DATABASE_URL: `postgresql://netvision:${SECRET}@127.0.0.1/netvision`, VSI_MCP_ACCESS_FILE: '/x' }, { createReader });
+    const { outcome, lines } = await run({ NETVISION_PREVIEW_SOURCE: 'database', NETVISION_PREVIEW_DATABASE_URL: `postgresql://netvision:${SECRET}@127.0.0.1/netvision?schema=vsi_preview`, VSI_MCP_ACCESS_FILE: '/x' }, { createReader });
     expect(outcome).toEqual({ code: 2, reason: 'INVALID_CONFIGURATION' });
     expect(createReader).not.toHaveBeenCalled();
     expect(JSON.stringify(lines)).not.toContain(SECRET);
@@ -302,5 +318,82 @@ describe('guardas estruturais do codigo do preview', () => {
     for (const { code } of sources) for (const m of code.matchAll(/env\.([A-Z_]+)/g)) envNames.add(m[1]!);
     expect([...envNames].sort()).toEqual(['NETVISION_PREVIEW_DATABASE_URL', 'NETVISION_PREVIEW_MAX_SECONDS', 'NETVISION_PREVIEW_SOURCE', 'VSI_MCP_ACCESS_FILE']);
     for (const { f, code } of sources) expect(code, f).not.toMatch(/readFileSync|writeFileSync|appendFile|createWriteStream/);
+  });
+});
+
+describe('F-10: ciclo de vida verificavel', () => {
+  function fake() {
+    const handlers = new Map<string, () => void>();
+    const timers: Array<{ fn: () => void; ms: number; unref: ReturnType<typeof vi.fn> }> = [];
+    const emitted: Array<Record<string, unknown>> = [];
+    const exits: number[] = [];
+    const life = installLifecycle(
+      {
+        host: { pid: 4242, once: (event, fn) => { handlers.set(event, fn); } },
+        emit: (l) => emitted.push(l),
+        exit: (c) => exits.push(c),
+        now: () => NOW,
+        setTimer: (fn, ms) => { const t = { fn, ms, unref: vi.fn() }; timers.push(t); return t; },
+      },
+      60,
+    );
+    return { handlers, timers, emitted, exits, life };
+  }
+
+  it('o watchdog NAO e desreferenciado e dispara em limite + folga com 124', () => {
+    const f = fake();
+    expect(f.timers).toHaveLength(1);
+    expect(f.timers[0]!.unref).not.toHaveBeenCalled();
+    expect(f.timers[0]!.ms).toBe((60 + WATCHDOG_GRACE_SECONDS) * 1000);
+    f.timers[0]!.fn();
+    expect(f.exits).toEqual([124]);
+    expect(f.emitted[0]).toMatchObject({ preview: 'EXIT', code: 124, reason: 'WATCHDOG', pid: 4242 });
+  });
+
+  it('laco de eventos vazio com promessa pendente: beforeExit anuncia EVENT_LOOP_DRAINED e sai com 125 (nunca 0 em silencio)', () => {
+    const f = fake();
+    f.handlers.get('beforeExit')!();
+    expect(f.exits).toEqual([125]);
+    expect(f.emitted).toHaveLength(1);
+    expect(f.emitted[0]).toMatchObject({ preview: 'EXIT', code: 125, reason: 'EVENT_LOOP_DRAINED' });
+  });
+
+  it('SIGTERM e SIGINT; a saida e unica (so a primeira vale)', () => {
+    const f = fake();
+    f.handlers.get('SIGTERM')!();
+    f.handlers.get('SIGINT')!();
+    f.timers[0]!.fn();
+    f.life.finish(0, 'DONE');
+    expect(f.exits).toEqual([143]);
+    expect(f.emitted).toHaveLength(1);
+    expect(f.emitted[0]).toMatchObject({ code: 143, reason: 'SIGTERM' });
+  });
+});
+
+describe('F-15: fachada estreita do banco', () => {
+  it('o leitor nao alcanca nada alem dos tres metodos, mesmo que o cliente real tenha SQL cru e escrita', async () => {
+    const calls: string[] = [];
+    const wide = {
+      device: {
+        findMany: async () => { calls.push('findMany'); return []; },
+        count: async () => 0,
+        create: async () => { calls.push('create'); },
+        deleteMany: async () => { calls.push('deleteMany'); },
+      },
+      sshCredential: { findMany: async () => [], update: async () => { calls.push('update'); } },
+      $queryRaw: async () => { calls.push('$queryRaw'); },
+      $executeRaw: async () => { calls.push('$executeRaw'); },
+      $transaction: async () => { calls.push('$transaction'); },
+      $disconnect: async () => undefined,
+    };
+    const narrow = narrowPreviewDb(wide as never);
+    expect(Object.keys(narrow)).toEqual(['device', 'sshCredential', '$disconnect']);
+    expect(Object.keys(narrow.device).sort()).toEqual(['count', 'findMany']);
+    expect(Object.keys(narrow.sshCredential)).toEqual(['findMany']);
+    for (const key of ['$queryRaw', '$executeRaw', '$transaction']) expect((narrow as never as Record<string, unknown>)[key]).toBeUndefined();
+    expect((narrow.device as never as Record<string, unknown>).create).toBeUndefined();
+    expect(Object.isFrozen(narrow)).toBe(true);
+    await new PrismaConformityReader(narrow).readDevices(['h1']);
+    expect(calls).toEqual(['findMany']);
   });
 });

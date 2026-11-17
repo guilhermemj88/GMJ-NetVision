@@ -74,6 +74,7 @@ describe('bundle do preview (processo real, sem banco real)', () => {
       'apps/api/src/infrastructure/ssh/ssh-context.ts',
       'apps/api/src/vsi-preview/config.ts',
       'apps/api/src/vsi-preview/conformity.ts',
+      'apps/api/src/vsi-preview/lifecycle.ts',
       'apps/api/src/vsi-preview/reader.ts',
       'apps/api/src/vsi-preview/synthetic.ts',
       'apps/api/src/vsi-preview/vsi-preview-main.ts',
@@ -118,7 +119,7 @@ describe('bundle do preview (processo real, sem banco real)', () => {
     writeFileSync(profiles, JSON.stringify({ profiles: [profileJson()] }), { mode: 0o600 });
     const r = await run({
       NETVISION_PREVIEW_SOURCE: 'database', NETVISION_PREVIEW_MAX_SECONDS: '20',
-      NETVISION_PREVIEW_DATABASE_URL: `postgresql://nvvsipreview:${SECRET}@127.0.0.1:1/netvision`, VSI_MCP_ACCESS_FILE: profiles,
+      NETVISION_PREVIEW_DATABASE_URL: `postgresql://nvvsipreview:${SECRET}@127.0.0.1:1/netvision?schema=vsi_preview`, VSI_MCP_ACCESS_FILE: profiles,
     });
     expect(r.code).toBe(4);
     expect(r.lines[0]).toMatchObject({ preview: 'FAILED' });
@@ -133,7 +134,7 @@ describe('bundle do preview (processo real, sem banco real)', () => {
     writeFileSync(profiles, JSON.stringify({ profiles: [profileJson()] }), { mode: 0o600 });
     const r = await run({
       NETVISION_PREVIEW_SOURCE: 'database', NETVISION_PREVIEW_MAX_SECONDS: '5',
-      NETVISION_PREVIEW_DATABASE_URL: `postgresql://nvvsipreview:${SECRET}@127.0.0.1:${sinkPort}/netvision`, VSI_MCP_ACCESS_FILE: profiles,
+      NETVISION_PREVIEW_DATABASE_URL: `postgresql://nvvsipreview:${SECRET}@127.0.0.1:${sinkPort}/netvision?schema=vsi_preview`, VSI_MCP_ACCESS_FILE: profiles,
     });
     expect([124, 4]).toContain(r.code);
     expect(r.lines.at(-1)).toMatchObject({ preview: 'EXIT' });

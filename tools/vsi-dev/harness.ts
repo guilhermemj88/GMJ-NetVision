@@ -105,10 +105,11 @@ const hosts = {
 // Mesmo caminho de producao: a senha so passa pelo broker (grant da aprovacao one-shot + validacoes). Aqui o "cofre" e o ssh.pass DEV.
 const broker = new SshCredentialBroker({
   hosts: hosts as never,
+  profiles: () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE),
   consumeApproval: (approvalId, hostId, scope) => approvals.consume(approvalId, hostId, scope),
   audit: (event) => log({ type: 'ssh-credential-broker', ...event }),
 });
-const live = new SshVsiMcpLiveCollector(hosts as never, broker, () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE), teeFactory);
+const live = new SshVsiMcpLiveCollector(hosts as never, broker, teeFactory);
 const tools = new VsiMcpTools({
   hosts, mpls: { listVsis: async () => persistedVsis() }, live,
   consumeApproval: (approvalId, hostId, scope) => broker.consumeApproval(approvalId, hostId, scope),

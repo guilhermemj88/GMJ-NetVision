@@ -43,7 +43,7 @@ export interface VsiMcpDeps {
   mpls: Pick<MplsRepository, 'listVsis'>;
   live: VsiMcpLiveCollector | null;
   /** Consome a aprovacao one-shot (lanca se ausente/expirada/usada/de outro escopo). */
-  consumeApproval: (approvalId: string | undefined, hostId: string, scope: string) => void;
+  consumeApproval: (approvalId: string | undefined, hostId: string, scope: string) => void | Promise<void>;
   audit: (event: { tool: VsiMcpToolName; operatorId: string; hostId: string; command: string }) => void;
   now?: () => Date;
   /** Prazo total por chamada de ferramenta. */
@@ -197,15 +197,15 @@ export class VsiMcpTools {
     const host = await this.hostOrThrow(input.hostId);
     // Identidade/perfil/fingerprint validados ANTES de consumir a aprovacao one-shot (nenhum SSH aqui).
     try {
-      await this.deps.live!.preflight?.(host, input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }]);
+      await this.deps.live!.preflight?.(host, input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }], approvalScope());
     } catch (e) {
       return this.liveError('list_vsi', host.id, null, e);
     }
-    this.deps.consumeApproval(input.approvalId, host.id, approvalScope());
+    await this.deps.consumeApproval(input.approvalId, host.id, approvalScope());
     const audit = (command: string) => this.deps.audit({ tool: 'list_vsi', operatorId: operator.id, hostId: host.id, command });
     try {
       const ops: VsiMcpOperation[] = input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }];
-      const session = await this.deps.live!.collect(host, ops, { signal, audit, homologation: input.homologation === true, approvalId: input.approvalId });
+      const session = await this.deps.live!.collect(host, ops, { signal, audit, homologation: input.homologation === true, approvalId: input.approvalId, scope: approvalScope() });
       const evidence = this.toEvidence(host, session);
       const skipped = this.mapSkipped(host, session.skipped);
       if (input.probe === 'VERSION')
@@ -320,7 +320,15 @@ export class VsiMcpTools {
       if (outside.length)
         throw new VsiMcpToolError(400, 'INTERFACE_NOT_AN_AC', `Interface(s) fora dos ACs conhecidos da VSI: ${outside.join(', ')}`);
     }
-    const known = p.interfaces ?? (p.wantConfigs ? persistedNames : null);
+    // Teto `profile.maxInterfaces` do perfil AUTORITATIVO (resolvido pelo broker), nunca uma constante do chamador.
+    const limit = (await collector.maxInterfaces?.(host, approvalScope(p.vsiName))) ?? 8;
+    if (p.interfaces && p.interfaces.length > limit)
+      throw new VsiMcpToolError(400, 'TOO_MANY_INTERFACES', `O perfil deste host permite ler ${limit} interface(s) por execucao`);
+    let known = p.interfaces ?? (p.wantConfigs ? persistedNames : null);
+    if (known && known.length > limit) {
+      warnings.push(`VSI com ${known.length} ACs conhecidos; lidas as configuracoes de apenas ${limit}.`);
+      known = known.slice(0, limit);
+    }
     const ops1: VsiMcpOperation[] = [{ kind: 'VSI_VERBOSE', vsiName: p.vsiName }];
     if (p.wantConfigs && known) for (const n of known) ops1.push({ kind: 'INTERFACE_CONFIG', interfaceName: n });
     // VLAN e portas transportadoras (escopo fechado no perfil do host) vao antes do MAC.
@@ -336,8 +344,8 @@ export class VsiMcpTools {
     if (p.eTrunkIds?.length) vlanOps.push({ kind: 'ETRUNK_BRIEF' });
     for (const id of p.eTrunkIds ?? []) vlanOps.push({ kind: 'ETRUNK_INFO', eTrunkId: id });
     // Perfil/escopo validados ANTES de consumir a aprovacao one-shot (nenhum SSH aqui).
-    await collector.preflight?.(host, [...ops1, ...vlanOps, ...(p.wantMac ? [{ kind: 'VSI_MAC', vsiName: p.vsiName } as VsiMcpOperation] : [])]);
-    this.deps.consumeApproval(p.approvalId, host.id, approvalScope(p.vsiName));
+    await collector.preflight?.(host, [...ops1, ...vlanOps, ...(p.wantMac ? [{ kind: 'VSI_MAC', vsiName: p.vsiName } as VsiMcpOperation] : [])], approvalScope(p.vsiName));
+    await this.deps.consumeApproval(p.approvalId, host.id, approvalScope(p.vsiName));
 
     // O MAC (consulta mais pesada e, em varias familias, ainda candidata) sempre vai POR ULTIMO na
     // sessao final: se a sintaxe falhar, nada anterior se perde.
@@ -345,7 +353,7 @@ export class VsiMcpTools {
     if (!macDeferred) ops1.push(...vlanOps);
     if (p.wantMac && !macDeferred) ops1.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
 
-    const s1 = await collector.collect(host, ops1, { signal, audit, homologation: p.homologation === true, approvalId: p.approvalId });
+    const s1 = await collector.collect(host, ops1, { signal, audit, homologation: p.homologation === true, approvalId: p.approvalId, scope: approvalScope(p.vsiName), sequence: 1 });
     let sessions = 1;
     const captures = [...s1.captures];
     const skipped = [...s1.skipped];
@@ -358,13 +366,13 @@ export class VsiMcpTools {
     if (macDeferred && p.wantMac && !vsi?.complete)
       warnings.push('MAC nao consultado: a saida da VSI esta ausente/incompleta.');
     if (macDeferred && vsi?.complete && (vsi.acs.length > 0 || p.wantMac)) {
-      const names = vsi.acs.map((a) => a.interfaceName).slice(0, 8);
-      if (vsi.acs.length > 8) warnings.push(`VSI com ${vsi.acs.length} ACs; lidas as configuracoes de apenas 8.`);
+      const names = vsi.acs.map((a) => a.interfaceName).slice(0, limit);
+      if (vsi.acs.length > limit) warnings.push(`VSI com ${vsi.acs.length} ACs; lidas as configuracoes de apenas ${limit}.`);
       const ops2: VsiMcpOperation[] = names.map((n) => ({ kind: 'INTERFACE_CONFIG', interfaceName: n }) as VsiMcpOperation);
       ops2.push(...vlanOps);
       if (p.wantMac) ops2.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
       const s2 = await collector.collect(host, ops2, {
-        signal, audit, homologation: p.homologation === true, pace: true, approvalId: p.approvalId, sequence: 2,
+        signal, audit, homologation: p.homologation === true, pace: true, approvalId: p.approvalId, scope: approvalScope(p.vsiName), sequence: 2,
       });
       sessions = 2;
       captures.push(...s2.captures.filter((c) => c.operation.kind !== 'VERSION'));

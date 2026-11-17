@@ -5,29 +5,40 @@ import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostRecord } from '@gmj/shared';
 import { VsiDiagnosticApprovalStore } from '../vsi-diagnostic-approval';
+import { VsiMcpProfileError, vsiMcpProfileSchema, type VsiMcpAccessProfile } from './access-profile';
+import { VsiMcpPolicyError, type VsiMcpOperation } from './command-policy';
 import { approvalScope } from './contracts';
 import {
-  SSH_GRANT_MAX_SESSIONS,
-  SSH_GRANT_TTL_MS,
-  SshCredentialBroker,
-  SshCredentialBrokerError,
-  type SshCredentialBrokerAuditEvent,
-  type SshCredentialBrokerErrorCode,
-  type SshCredentialTarget,
+  parseApprovalScope, redactSecret, scrubSshMessage, secretVariants, SSH_GRANT_MAX_SESSIONS, SSH_GRANT_TTL_MS,
+  SshCredentialBroker, SshCredentialBrokerError, type SshCredentialBrokerAuditEvent, type SshCredentialBrokerErrorCode,
+  type SshSessionSequence,
 } from './ssh-credential-broker';
 
 // Somente valores SINTETICOS: nenhuma credencial real existe neste arquivo.
 const PASSWORD = 'Sint3tica-Senha-Teste-0001';
 const NOW = Date.parse('2026-11-17T12:00:00.000Z');
-const SCOPE = approvalScope('VSI-TESTE');
+const VSI = 'VSI-TESTE';
+const SCOPE = approvalScope(VSI);
+const DISCOVERY = approvalScope();
+const FP = 'SHA256:' + 'A'.repeat(43);
 
-const target = (over: Partial<SshCredentialTarget> = {}): SshCredentialTarget => ({
-  hostId: 'h1', endpoint: '10.0.0.1', port: 2222, username: 'svc', context: null,
-  fingerprint: 'SHA256:' + 'A'.repeat(43), validFrom: '2026-11-01T00:00:00.000Z', expiresAt: '2026-12-01T00:00:00.000Z', ...over,
-});
+const profile = (over: Record<string, unknown> = {}): VsiMcpAccessProfile =>
+  vsiMcpProfileSchema.parse({
+    hostId: 'h1', endpoint: '10.0.0.1', port: 2222, username: 'svc', context: null, fingerprint: FP,
+    initialPrompt: '<H>', expectedPrompt: '<H>', vendor: 'HUAWEI', family: 'S6730_V200', disablePagingTemporary: true,
+    validFrom: '2026-11-01T00:00:00.000Z', expiresAt: '2026-12-01T00:00:00.000Z',
+    operations: ['VERSION', 'VSI_LIST', 'VSI_VERBOSE', 'VSI_MAC', 'INTERFACE_CONFIG', 'INTERFACE_STATE', 'VLAN_INFO', 'ETH_TRUNK_INFO', 'ETRUNK_BRIEF', 'ETRUNK_INFO'],
+    maxInterfaces: 2, vlans: [3066], carrierInterfaces: ['Eth-Trunk1'], eTrunks: [4], ...over,
+  });
 const inventoryHost = (over: Record<string, unknown> = {}, ssh: Record<string, unknown> = {}): HostRecord =>
   ({ id: 'h1', name: 'PE-SINTETICO', vendor: 'Huawei', sshEnabled: true,
     ssh: { host: '10.0.0.1', port: 2222, username: 'svc', contextCommand: null, credentialConfigured: true, ...ssh }, ...over }) as unknown as HostRecord;
+
+const V = { kind: 'VERSION' } as VsiMcpOperation;
+const verbose = (vsi = VSI) => ({ kind: 'VSI_VERBOSE', vsiName: vsi }) as VsiMcpOperation;
+const mac = (vsi = VSI) => ({ kind: 'VSI_MAC', vsiName: vsi }) as VsiMcpOperation;
+const cfg = (name: string) => ({ kind: 'INTERFACE_CONFIG', interfaceName: name }) as VsiMcpOperation;
+const carrier = (name: string) => ({ kind: 'INTERFACE_CONFIG', interfaceName: name, role: 'CARRIER' }) as VsiMcpOperation;
 
 let dir: string;
 let clock: number;
@@ -39,22 +50,37 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function setup(opts: { host?: HostRecord | null; password?: string | null; allowedPurposes?: never } = {}) {
+interface SetupOpts {
+  host?: HostRecord | null;
+  password?: string | null;
+  profiles?: VsiMcpAccessProfile[];
+  allowedPurposes?: never;
+}
+
+function setup(opts: SetupOpts = {}) {
   const events: SshCredentialBrokerAuditEvent[] = [];
-  const getHost = vi.fn(async (id: string) => (opts.host === undefined ? inventoryHost() : opts.host && id ? opts.host : null));
+  const state = { profiles: opts.profiles ?? [profile()], host: opts.host === undefined ? inventoryHost() : opts.host };
+  const getHost = vi.fn(async () => state.host);
   const getDecrypted = vi.fn(async () => (opts.password === null ? null : { password: opts.password ?? PASSWORD }));
-  const broker = new SshCredentialBroker({
-    hosts: { getHost, getDecryptedSshCredentials: getDecrypted } as never,
-    consumeApproval: (approvalId, hostId, scope) => store.consume(approvalId, hostId, scope, clock),
-    audit: (e) => events.push(e),
-    now: () => clock,
-    ...(opts.allowedPurposes ? { allowedPurposes: opts.allowedPurposes } : {}),
-  });
-  const approve = (over: { hostId?: string; vsiId?: string; at?: number } = {}) =>
-    store.create({ hostId: over.hostId ?? 'h1', vsiId: over.vsiId ?? SCOPE, createdBy: 'admin', now: over.at ?? clock }).approvalId;
-  const session = (approvalId: string | undefined, over: Partial<SshCredentialTarget> = {}, hostId = 'h1', sequence: 1 | 2 = 1) =>
-    ({ purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId, approvalId, sequence, profile: target(over) });
-  return { broker, getHost, getDecrypted, events, approve, session };
+  const make = () =>
+    new SshCredentialBroker({
+      hosts: { getHost, getDecryptedSshCredentials: getDecrypted } as never,
+      profiles: async () => state.profiles,
+      consumeApproval: (approvalId, hostId, scope) => store.consume(approvalId, hostId, scope, clock),
+      audit: (e) => events.push(e),
+      now: () => clock,
+      ...(opts.allowedPurposes ? { allowedPurposes: opts.allowedPurposes } : {}),
+    });
+  const broker = make();
+  const approve = (over: { hostId?: string; scope?: string; at?: number } = {}) =>
+    store.create({ hostId: over.hostId ?? 'h1', vsiId: over.scope ?? SCOPE, createdBy: 'admin', now: over.at ?? clock }).approvalId;
+  const session = (
+    approvalId: string | undefined, ops: VsiMcpOperation[] = [verbose()], sequence: SshSessionSequence = 1,
+    scope: string = SCOPE, hostId = 'h1',
+  ) => ({ purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId, approvalId, plan: { scope, sequence, operations: [V, ...ops] } });
+  const preflight = (ops: VsiMcpOperation[] = [verbose()], sequence: SshSessionSequence = 1, scope: string = SCOPE) =>
+    ({ purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId: 'h1', plan: { scope, sequence, operations: [V, ...ops] } });
+  return { broker, make, state, getHost, getDecrypted, events, approve, session, preflight };
 }
 
 async function codeOf(promise: Promise<unknown>): Promise<SshCredentialBrokerErrorCode | string> {
@@ -62,30 +88,48 @@ async function codeOf(promise: Promise<unknown>): Promise<SshCredentialBrokerErr
     await promise;
     return 'NO_ERROR';
   } catch (error) {
-    return error instanceof SshCredentialBrokerError ? error.code : `OTHER:${(error as Error).message}`;
+    if (error instanceof SshCredentialBrokerError) return error.code;
+    if (error instanceof VsiMcpProfileError) return `PROFILE:${error.code}`;
+    if (error instanceof VsiMcpPolicyError) return `POLICY:${error.code}`;
+    return `OTHER:${(error as Error).message}`;
   }
 }
+const ok = async () => undefined;
 
-describe('SshCredentialBroker: caminho feliz', () => {
-  it('descriptografa so depois das validacoes e do grant, entrega ao callback e nao guarda nada', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(getDecrypted).not.toHaveBeenCalled(); // consumir a aprovacao nao toca o cofre
-    await broker.preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', profile: target() });
-    expect(getDecrypted).not.toHaveBeenCalled(); // preflight tambem nao
-    const seen = await broker.withCredential(session(id), async (secret) => {
-      expect(getDecrypted).toHaveBeenCalledTimes(1);
-      return secret.password;
+describe('escopo da aprovacao', () => {
+  it('so existem dois escopos: descoberta de host e VSI exata', () => {
+    expect(parseApprovalScope('vsi-host:discovery')).toEqual({ kind: 'DISCOVERY' });
+    expect(parseApprovalScope('vsi-name:VSI-TESTE')).toEqual({ kind: 'VSI', vsiName: 'VSI-TESTE' });
+    for (const bad of ['', 'vsi-name:', 'vsi-name:a b', 'vsi-name:a;b', 'vsi-host:other', 'vsi-name:' + 'x'.repeat(65), undefined, 7])
+      expect(parseApprovalScope(bad), String(bad)).toBeNull();
+  });
+});
+
+describe('caminho feliz e ordem', () => {
+  it('cofre so depois de aprovacao, identidade e teto; entrega a senha e a conexao AUTORITATIVA ao callback', async () => {
+    const order: string[] = [];
+    const t = setup();
+    t.getHost.mockImplementation(async () => { order.push('inventario'); return t.state.host; });
+    t.getDecrypted.mockImplementation(async () => { order.push('decifra'); return { password: PASSWORD }; });
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    expect(t.getDecrypted).not.toHaveBeenCalled();
+    await t.broker.preflight(t.preflight());
+    expect(t.getDecrypted).not.toHaveBeenCalled();
+    const seen = await t.broker.withCredential(t.session(id), async (secret, connection) => {
+      order.push('sessao');
+      return { password: secret.password, endpoint: connection.endpoint, port: connection.port, username: connection.username, fingerprint: connection.fingerprint };
     });
-    expect(seen).toBe(PASSWORD);
+    expect(seen).toEqual({ password: PASSWORD, endpoint: '10.0.0.1', port: 2222, username: 'svc', fingerprint: FP });
+    expect(order.filter((o) => o !== 'inventario')).toEqual(['decifra', 'sessao']);
+    expect(order.lastIndexOf('inventario')).toBeLessThan(order.indexOf('decifra'));
   });
 
   it('o segredo entregue nao aparece em JSON, inspect nem Object.keys', async () => {
-    const { broker, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    await broker.withCredential(session(id), async (secret) => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    await t.broker.withCredential(t.session(id), async (secret) => {
       expect(JSON.stringify(secret)).not.toContain(PASSWORD);
       expect(inspect(secret, { showHidden: false })).not.toContain(PASSWORD);
       expect(Object.keys(secret)).toEqual([]);
@@ -93,364 +137,414 @@ describe('SshCredentialBroker: caminho feliz', () => {
     });
   });
 
-  it('uma aprovacao habilita no maximo duas sessoes; a terceira e recusada sem descriptografar', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    for (let i = 0; i < SSH_GRANT_MAX_SESSIONS; i++) await broker.withCredential(session(id, {}, 'h1', (i + 1) as 1 | 2), async () => undefined);
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('GRANT_EXHAUSTED');
-    expect(getDecrypted).toHaveBeenCalledTimes(SSH_GRANT_MAX_SESSIONS);
+  it('a conexao devolvida e congelada: o chamador nao consegue trocar endpoint, porta, usuario nem fingerprint', async () => {
+    const t = setup();
+    const connection = await t.broker.preflight(t.preflight());
+    expect(Object.isFrozen(connection)).toBe(true);
+    expect(Object.isFrozen(connection.profile)).toBe(true);
+    expect(() => { (connection as { endpoint: string }).endpoint = '10.9.9.9'; }).toThrow();
+    expect(() => { (connection.profile as { endpoint: string }).endpoint = '10.9.9.9'; }).toThrow();
   });
 });
 
-describe('HostId inexistente ou divergente', () => {
-  it('equipamento nao cadastrado: HOST_NOT_FOUND, sem descriptografar', async () => {
-    const { broker, getDecrypted, approve, session } = setup({ host: null });
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('HOST_NOT_FOUND');
-    expect(getDecrypted).not.toHaveBeenCalled();
+describe('F-02: identidade resolvida pelo broker, nao pelo chamador', () => {
+  it('o pedido nao carrega perfil: mesmo um campo extra com outra fingerprint/endpoint e ignorado', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    const forged = { ...t.session(id), profile: { endpoint: '10.9.9.9', port: 22, username: 'root', fingerprint: 'SHA256:' + 'Z'.repeat(43) } };
+    const used = await t.broker.withCredential(forged as never, async (_s, c) => ({ e: c.endpoint, p: c.port, u: c.username, f: c.fingerprint }));
+    expect(used).toEqual({ e: '10.0.0.1', p: 2222, u: 'svc', f: FP });
   });
 
-  it('inventario devolve outro id: IDENTITY_MISMATCH', async () => {
-    const { broker, getDecrypted, approve, session } = setup({ host: inventoryHost({ id: 'outro' }) });
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('IDENTITY_MISMATCH');
-    expect(getDecrypted).not.toHaveBeenCalled();
+  it('perfil alterado entre o consumo da aprovacao e a sessao 1: IDENTITY_CHANGED, cofre intacto', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    t.state.profiles = [profile({ fingerprint: 'SHA256:' + 'B'.repeat(43) })];
+    expect(await codeOf(t.broker.withCredential(t.session(id), ok))).toBe('IDENTITY_CHANGED');
+    expect(t.getDecrypted).not.toHaveBeenCalled();
   });
 
-  it('perfil de outro equipamento: IDENTITY_MISMATCH', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id, { hostId: 'h2' }), async () => undefined))).toBe('IDENTITY_MISMATCH');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it('aprovacao de um equipamento nao serve a outro (GRANT_MISMATCH)', async () => {
-    const { broker, getDecrypted, approve } = setup({ host: inventoryHost({ id: 'h2' }, {}) });
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    const other = { purpose: 'VSI_DIAGNOSTIC_LIVE' as const, hostId: 'h2', approvalId: id, sequence: 1 as const, profile: target({ hostId: 'h2' }) };
-    expect(await codeOf(broker.withCredential(other, async () => undefined))).toBe('GRANT_MISMATCH');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-});
-
-describe('credencial ausente ou desatualizada', () => {
-  it('cadastro sem credencial configurada: CREDENTIAL_UNAVAILABLE', async () => {
-    const { broker, getDecrypted, approve, session } = setup({ host: inventoryHost({}, { credentialConfigured: false }) });
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('CREDENTIAL_UNAVAILABLE');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it('cofre nao decifra (chave trocada/payload invalido -> null): CREDENTIAL_UNAVAILABLE', async () => {
-    const { broker, approve, session } = setup({ password: null });
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('CREDENTIAL_UNAVAILABLE');
-  });
-
-  it('senha vazia: CREDENTIAL_UNAVAILABLE', async () => {
-    const { broker, approve, session } = setup({ password: '' });
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('CREDENTIAL_UNAVAILABLE');
-  });
-
-  it('credencial desatualizada (equipamento recusa a senha): erro redigido, sem nova tentativa e sem vazar a senha', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    const use = vi.fn(async () => {
-      throw Object.assign(new Error(`All configured authentication methods failed (password=${PASSWORD})`), { code: 'EAUTH' });
-    });
-    const error = await broker.withCredential(session(id), use).catch((e: Error) => e);
-    expect((error as Error).message).not.toContain(PASSWORD);
-    expect((error as Error).message).toContain('[REMOVIDO]');
-    expect(String((error as Error).stack)).not.toContain(PASSWORD);
-    expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(PASSWORD);
-    expect(use).toHaveBeenCalledTimes(1); // o broker nunca repete sozinho
-    expect(getDecrypted).toHaveBeenCalledTimes(1);
-  });
-
-  it('erro que nao e Error vira mensagem generica', async () => {
-    const { broker, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    const error = await broker.withCredential(session(id), async () => { throw PASSWORD; }).catch((e: Error) => e);
-    expect((error as Error).message).toBe('Falha SSH');
-  });
-});
-
-describe('perfil, fingerprint, usuario, porta e endpoint', () => {
-  it.each([
-    ['expirado', { expiresAt: '2026-11-17T11:59:59.000Z' }],
-    ['expira exatamente agora', { expiresAt: '2026-11-17T12:00:00.000Z' }],
-    ['ainda nao valido', { validFrom: '2026-11-17T12:00:01.000Z' }],
-    ['datas invalidas', { validFrom: 'nao-e-data' }],
-  ] as const)('perfil %s: PROFILE_INVALID', async (_n, over) => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id, over), async () => undefined))).toBe('PROFILE_INVALID');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['vazia', ''],
-    ['sem prefixo', 'A'.repeat(43)],
-    ['curta', 'SHA256:abc'],
-    ['MD5', 'MD5:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff'],
-    ['curinga', '*'],
-  ])('fingerprint %s: FINGERPRINT_NOT_PINNED', async (_n, fingerprint) => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id, { fingerprint }), async () => undefined))).toBe('FINGERPRINT_NOT_PINNED');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['usuario', { username: 'outro' }],
-    ['porta', { port: 22 }],
-    ['endpoint', { endpoint: '10.0.0.2' }],
-    ['contexto', { context: 'switch virtual-system VS1' }],
-  ] as const)('%s do perfil diverge do cadastro: IDENTITY_MISMATCH e a senha nao e lida', async (_n, over) => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id, over as Partial<SshCredentialTarget>), async () => undefined))).toBe('IDENTITY_MISMATCH');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it('SSH desabilitado no cadastro: IDENTITY_MISMATCH', async () => {
-    const { broker, getDecrypted, approve, session } = setup({ host: inventoryHost({ sshEnabled: false }) });
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('IDENTITY_MISMATCH');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it('o preflight aplica as mesmas regras sem consumir nada', async () => {
-    const { broker, getDecrypted } = setup();
-    for (const over of [{ username: 'x' }, { fingerprint: 'SHA256:x' }, { expiresAt: '2026-01-01T00:00:00.000Z' }])
-      expect(await codeOf(broker.preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', profile: target(over) }))).not.toBe('NO_ERROR');
-    await expect(broker.preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', profile: target() })).resolves.toBeUndefined();
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-});
-
-describe('aprovacao ADMIN one-shot', () => {
-  it('sem aprovacao: o consumo falha e nenhum grant existe (GRANT_REQUIRED)', async () => {
-    const { broker, getDecrypted, session } = setup();
-    expect(() => broker.consumeApproval(undefined, 'h1', SCOPE)).toThrow(/obrigatoria/i);
-    expect(await codeOf(broker.withCredential(session(undefined), async () => undefined))).toBe('GRANT_REQUIRED');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it('identificador forjado, nunca consumido: GRANT_REQUIRED', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve(); // criada, mas NAO consumida
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('GRANT_REQUIRED');
-    expect(await codeOf(broker.withCredential(session('11111111-1111-4111-8111-111111111111'), async () => undefined))).toBe('GRANT_REQUIRED');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it('aprovacao expirada: o consumo falha e nao nasce grant', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve({ at: NOW - 3_600_000 }); // validade de 10 min, criada ha 1 h
-    expect(() => broker.consumeApproval(id, 'h1', SCOPE)).toThrow(/expirada/i);
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('GRANT_REQUIRED');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it('aprovacao ja consumida: segundo consumo falha e NAO reabastece o grant', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    for (let i = 0; i < SSH_GRANT_MAX_SESSIONS; i++) await broker.withCredential(session(id, {}, 'h1', (i + 1) as 1 | 2), async () => undefined);
-    expect(() => broker.consumeApproval(id, 'h1', SCOPE)).toThrow(/ja utilizada/i);
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('GRANT_EXHAUSTED');
-    expect(getDecrypted).toHaveBeenCalledTimes(SSH_GRANT_MAX_SESSIONS);
-  });
-
-  it('aprovacao de outro host ou de outra VSI: consumo falha', () => {
-    const { broker, approve } = setup();
-    expect(() => broker.consumeApproval(approve({ hostId: 'h2' }), 'h1', SCOPE)).toThrow(/host\/VSI/i);
-    expect(() => broker.consumeApproval(approve({ vsiId: approvalScope('OUTRA') }), 'h1', SCOPE)).toThrow(/host\/VSI/i);
-  });
-
-  it('grant expira apos o prazo mesmo com sessoes restantes (GRANT_EXPIRED)', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    clock += SSH_GRANT_TTL_MS + 1;
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('GRANT_EXPIRED');
-    expect(getDecrypted).not.toHaveBeenCalled();
-  });
-
-  it('o grant nunca vai alem da validade da propria aprovacao', async () => {
-    const { broker, approve, session } = setup();
-    const id = store.create({ hostId: 'h1', vsiId: SCOPE, createdBy: 'admin', ttlSeconds: 30, now: clock }).approvalId;
-    void approve;
-    broker.consumeApproval(id, 'h1', SCOPE);
-    clock += 31_000; // aprovacao (30 s) venceu; o prazo do grant seria 120 s
-    expect(await codeOf(broker.withCredential(session(id), async () => undefined))).toBe('GRANT_EXPIRED');
-  });
-});
-
-describe('finalidade (purpose)', () => {
-  it('finalidade nao autorizada no consumo: recusada ANTES de gastar a aprovacao', () => {
-    const { broker, approve } = setup();
-    const id = approve();
-    expect(() => broker.consumeApproval(id, 'h1', SCOPE, 'LLDP_DISCOVERY' as never)).toThrow(SshCredentialBrokerError);
-    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false); // a aprovacao continua utilizavel
-    expect(() => broker.consumeApproval(id, 'h1', SCOPE)).not.toThrow();
-  });
-
-  it('finalidade nao autorizada na sessao e no preflight: PURPOSE_NOT_AUTHORIZED, sem descriptografar', async () => {
-    const { broker, getDecrypted, approve } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    for (const purpose of ['BGP_MITIGATION', 'LLDP_DISCOVERY', '', undefined]) {
-      const request = { purpose: purpose as never, hostId: 'h1', approvalId: id, sequence: 1 as const, profile: target() };
-      expect(await codeOf(broker.withCredential(request, async () => undefined)), String(purpose)).toBe('PURPOSE_NOT_AUTHORIZED');
-      expect(await codeOf(broker.preflight(request)), String(purpose)).toBe('PURPOSE_NOT_AUTHORIZED');
+  it('perfil alterado entre a sessao 1 e a 2 (qualquer campo, inclusive ampliar operacoes): IDENTITY_CHANGED, 2a sessao sem cofre', async () => {
+    for (const change of [{ fingerprint: 'SHA256:' + 'C'.repeat(43) }, { maxInterfaces: 12 }, { vlans: [3066, 3067] }, { expiresAt: '2026-12-02T00:00:00.000Z' }]) {
+      const t = setup();
+      const id = t.approve();
+      await t.broker.consumeApproval(id, 'h1', SCOPE);
+      await t.broker.withCredential(t.session(id, [verbose()], 1), ok);
+      t.state.profiles = [profile(change)];
+      expect(await codeOf(t.broker.withCredential(t.session(id, [mac()], 2), ok)), JSON.stringify(change)).toBe('IDENTITY_CHANGED');
+      expect(t.getDecrypted).toHaveBeenCalledTimes(1);
     }
-    expect(getDecrypted).not.toHaveBeenCalled();
+  });
+
+  it('inventario diverge do perfil (usuario, porta, endpoint, contexto): erro de perfil e a senha nao e lida', async () => {
+    for (const ssh of [{ username: 'outro' }, { port: 22 }, { host: '10.0.0.2' }, { contextCommand: 'switch virtual-system VS1' }]) {
+      const t = setup({ host: inventoryHost({}, ssh) });
+      expect(await codeOf(t.broker.preflight(t.preflight())), JSON.stringify(ssh)).toBe('PROFILE:INVENTORY_MISMATCH');
+      expect(await codeOf(t.broker.consumeApproval(t.approve(), 'h1', SCOPE)), JSON.stringify(ssh)).toBe('PROFILE:INVENTORY_MISMATCH');
+      expect(t.getDecrypted).not.toHaveBeenCalled();
+    }
+  });
+
+  it('equipamento inexistente, de outro id, sem SSH ou sem credencial cadastrada', async () => {
+    expect(await codeOf(setup({ host: null }).broker.preflight(setup().preflight()))).toBe('HOST_NOT_FOUND');
+    expect(await codeOf(setup({ host: inventoryHost({ id: 'outro' }) }).broker.preflight(setup().preflight()))).toBe('IDENTITY_MISMATCH');
+    expect(await codeOf(setup({ host: inventoryHost({ sshEnabled: false }) }).broker.preflight(setup().preflight()))).toBe('IDENTITY_MISMATCH');
+    expect(await codeOf(setup({ host: inventoryHost({}, { credentialConfigured: false }) }).broker.preflight(setup().preflight()))).toBe('CREDENTIAL_UNAVAILABLE');
+  });
+
+  it('sem perfil, perfil vencido, ainda nao valido, ambiguo ou de outro host', async () => {
+    const cases: Array<[VsiMcpAccessProfile[], string]> = [
+      [[], 'PROFILE:NO_PROFILE'],
+      [[profile({ expiresAt: '2026-11-17T12:00:00.000Z' })], 'PROFILE:NO_PROFILE'],
+      [[profile({ validFrom: '2026-11-17T12:00:01.000Z' })], 'PROFILE:NO_PROFILE'],
+      [[profile(), profile()], 'PROFILE:AMBIGUOUS_PROFILE'],
+      [[profile({ hostId: 'h2' })], 'PROFILE:NO_PROFILE'],
+    ];
+    for (const [profiles, expected] of cases) {
+      const t = setup({ profiles });
+      expect(await codeOf(t.broker.preflight(t.preflight()))).toBe(expected);
+    }
+  });
+
+  it('fonte de perfis com fingerprint nao fixada: FINGERPRINT_NOT_PINNED', async () => {
+    const t = setup({ profiles: [{ ...profile(), fingerprint: 'SHA256:curta' } as VsiMcpAccessProfile] });
+    expect(await codeOf(t.broker.preflight(t.preflight()))).toBe('FINGERPRINT_NOT_PINNED');
+  });
+
+  it('o consumo da aprovacao tambem valida a identidade ANTES de gastar a aprovacao', async () => {
+    const t = setup({ host: inventoryHost({}, { username: 'outro' }) });
+    const id = t.approve();
+    expect(await codeOf(t.broker.consumeApproval(id, 'h1', SCOPE))).toBe('PROFILE:INVENTORY_MISMATCH');
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+    t.state.host = inventoryHost();
+    await expect(t.broker.consumeApproval(id, 'h1', SCOPE)).resolves.toBeUndefined();
+  });
+});
+
+describe('F-01: grant vinculado a VSI, host, aprovacao, finalidade e perfil', () => {
+  it('escopo desconhecido: SCOPE_NOT_AUTHORIZED, sem gastar a aprovacao', async () => {
+    const t = setup();
+    const id = t.approve({ scope: 'vsi-name:a b' });
+    expect(await codeOf(t.broker.consumeApproval(id, 'h1', 'vsi-name:a b'))).toBe('SCOPE_NOT_AUTHORIZED');
+    expect(await codeOf(t.broker.preflight(t.preflight([verbose()], 1, 'qualquer-coisa')))).toBe('SCOPE_NOT_AUTHORIZED');
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+  });
+
+  it('aprovacao de uma VSI nao serve a outra VSI (escopo do pedido diferente do do grant): GRANT_MISMATCH', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    const other = approvalScope('OUTRA-VSI');
+    expect(await codeOf(t.broker.withCredential(t.session(id, [verbose('OUTRA-VSI')], 1, other), ok))).toBe('GRANT_MISMATCH');
+    expect(await codeOf(t.broker.withCredential(t.session(id, [], 1, DISCOVERY), ok))).toBe('GRANT_MISMATCH');
+    expect(t.getDecrypted).not.toHaveBeenCalled();
+  });
+
+  it('comando de OUTRA VSI dentro do escopo aprovado: PLAN_NOT_AUTHORIZED (preflight e sessao)', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    for (const ops of [[verbose('OUTRA-VSI')], [verbose(), mac('OUTRA-VSI')], [mac('OUTRA-VSI')]]) {
+      expect(await codeOf(t.broker.preflight(t.preflight(ops)))).toBe('PLAN_NOT_AUTHORIZED');
+      expect(await codeOf(t.broker.withCredential(t.session(id, ops), ok))).toBe('PLAN_NOT_AUTHORIZED');
+    }
+    expect(t.getDecrypted).not.toHaveBeenCalled();
+    await expect(t.broker.withCredential(t.session(id, [verbose()]), ok)).resolves.toBeUndefined(); // ainda serve (nao gastou a vaga)
+  });
+
+  it('descoberta de host: so VERSION e VSI_LIST, uma unica sessao', async () => {
+    const t = setup();
+    const id = t.approve({ scope: DISCOVERY });
+    await t.broker.consumeApproval(id, 'h1', DISCOVERY);
+    for (const ops of [[verbose()], [mac()], [cfg('GigabitEthernet0/0/1')], [{ kind: 'VLAN_INFO', vlanId: 3066 } as VsiMcpOperation]])
+      expect(await codeOf(t.broker.withCredential(t.session(id, ops, 1, DISCOVERY), ok))).toBe('PLAN_NOT_AUTHORIZED');
+    expect(await codeOf(t.broker.preflight(t.preflight([{ kind: 'VSI_LIST' }], 2, DISCOVERY)))).toBe('PLAN_NOT_AUTHORIZED');
+    await t.broker.withCredential(t.session(id, [{ kind: 'VSI_LIST' }], 1, DISCOVERY), ok);
+    expect(await codeOf(t.broker.withCredential(t.session(id, [{ kind: 'VSI_LIST' }], 2, DISCOVERY), ok))).toBe('PLAN_NOT_AUTHORIZED'); // a descoberta nunca tem 2a sessao
+    expect(await codeOf(t.broker.withCredential(t.session(id, [{ kind: 'VSI_LIST' }], 1, DISCOVERY), ok))).toBe('GRANT_EXHAUSTED');
+  });
+
+  it('escopo de VSI: VSI_LIST e INTERFACE_STATE nunca (nem na sessao 1)', async () => {
+    const t = setup();
+    for (const ops of [[{ kind: 'VSI_LIST' } as VsiMcpOperation], [{ kind: 'INTERFACE_STATE', interfaceName: 'GigabitEthernet0/0/1' } as VsiMcpOperation]])
+      expect(await codeOf(t.broker.preflight(t.preflight(ops)))).toBe('PLAN_NOT_AUTHORIZED');
+  });
+
+  it('a finalidade e vinculada ao grant: outra finalidade nao usa o grant', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    const request = { ...t.session(id), purpose: 'LLDP_DISCOVERY' as never };
+    expect(await codeOf(t.broker.withCredential(request, ok))).toBe('PURPOSE_NOT_AUTHORIZED');
+    expect(await codeOf(t.broker.preflight(request))).toBe('PURPOSE_NOT_AUTHORIZED');
+    expect(t.getDecrypted).not.toHaveBeenCalled();
+  });
+
+  it('a aprovacao e vinculada ao host: grant de h1 nao serve a h2', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    t.state.profiles = [profile(), profile({ hostId: 'h2' })];
+    t.state.host = inventoryHost({ id: 'h2' });
+    expect(await codeOf(t.broker.withCredential(t.session(id, [verbose()], 1, SCOPE, 'h2'), ok))).toBe('GRANT_MISMATCH');
+    expect(t.getDecrypted).not.toHaveBeenCalled();
+  });
+});
+
+describe('F-01: comandos delimitados por sessao e profile.maxInterfaces', () => {
+  it('sessao 1 completa (VSI + ACs conhecidos + MAC) cabe numa unica sessao', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    await expect(t.broker.withCredential(t.session(id, [verbose(), cfg('GigabitEthernet0/0/1'), cfg('GigabitEthernet0/0/2'), carrier('Eth-Trunk1'), mac()]), ok)).resolves.toBeUndefined();
+  });
+
+  it('a sessao 2 e CONTINUACAO: nunca le a VSI de novo nem lista VSIs; exige que a 1 tenha lido a VSI', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    // sessao 1 SEM ler a VSI: a 2 nao pode existir
+    await t.broker.withCredential(t.session(id, [{ kind: 'VLAN_INFO', vlanId: 3066 } as VsiMcpOperation], 1), ok);
+    expect(await codeOf(t.broker.withCredential(t.session(id, [cfg('GigabitEthernet0/0/1')], 2), ok))).toBe('PLAN_NOT_AUTHORIZED');
+    // e uma 2a que releia a VSI e recusada de qualquer forma
+    const u = setup();
+    const id2 = u.approve();
+    await u.broker.consumeApproval(id2, 'h1', SCOPE);
+    await u.broker.withCredential(u.session(id2, [verbose()], 1), ok);
+    expect(await codeOf(u.broker.withCredential(u.session(id2, [verbose()], 2), ok))).toBe('PLAN_NOT_AUTHORIZED');
+    expect(await codeOf(u.broker.withCredential(u.session(id2, [{ kind: 'VSI_LIST' }], 2), ok))).toBe('PLAN_NOT_AUTHORIZED');
+    await expect(u.broker.withCredential(u.session(id2, [cfg('GigabitEthernet0/0/1'), mac()], 2), ok)).resolves.toBeUndefined();
+  });
+
+  it('nenhum comando se repete: nem na mesma sessao, nem entre sessoes (exceto display version)', async () => {
+    const t = setup();
+    expect(await codeOf(t.broker.preflight(t.preflight([verbose(), verbose()])))).toBe('PLAN_NOT_AUTHORIZED');
+    expect(await codeOf(t.broker.preflight(t.preflight([cfg('GigabitEthernet0/0/1'), cfg('GigabitEthernet0/0/1')])))).toBe('PLAN_NOT_AUTHORIZED');
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    await t.broker.withCredential(t.session(id, [verbose(), mac()], 1), ok);
+    expect(await codeOf(t.broker.withCredential(t.session(id, [mac()], 2), ok))).toBe('PLAN_NOT_AUTHORIZED'); // MAC repetido
+    await expect(t.broker.withCredential(t.session(id, [cfg('GigabitEthernet0/0/1')], 2), ok)).resolves.toBeUndefined(); // VERSION repete, ok
+  });
+
+  it('profile.maxInterfaces: no plano e cumulativo entre as sessoes da aprovacao', async () => {
+    const t = setup(); // maxInterfaces = 2
+    expect(await codeOf(t.broker.preflight(t.preflight([cfg('GigabitEthernet0/0/1'), cfg('GigabitEthernet0/0/2'), cfg('GigabitEthernet0/0/3')])))).toBe('PLAN_NOT_AUTHORIZED');
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    await t.broker.withCredential(t.session(id, [verbose(), cfg('GigabitEthernet0/0/1')], 1), ok); // 1 de 2
+    expect(await codeOf(t.broker.withCredential(t.session(id, [cfg('GigabitEthernet0/0/2'), cfg('GigabitEthernet0/0/3')], 2), ok))).toBe('PLAN_NOT_AUTHORIZED'); // 3 > 2
+    expect(t.getDecrypted).toHaveBeenCalledTimes(1);
+  });
+
+  it('portadoras nao contam como AC, mas so as listadas no perfil; VLAN e E-Trunk tambem; nome inseguro e recusado', async () => {
+    const t = setup();
+    await expect(t.broker.preflight(t.preflight([carrier('Eth-Trunk1'), { kind: 'VLAN_INFO', vlanId: 3066 } as VsiMcpOperation, { kind: 'ETRUNK_INFO', eTrunkId: 4 } as VsiMcpOperation]))).resolves.toBeDefined();
+    expect(await codeOf(t.broker.preflight(t.preflight([carrier('Eth-Trunk9')])))).toBe('PROFILE:OPERATION_NOT_AUTHORIZED');
+    expect(await codeOf(t.broker.preflight(t.preflight([{ kind: 'VLAN_INFO', vlanId: 3067 } as VsiMcpOperation])))).toBe('PROFILE:OPERATION_NOT_AUTHORIZED');
+    expect(await codeOf(t.broker.preflight(t.preflight([{ kind: 'ETRUNK_INFO', eTrunkId: 5 } as VsiMcpOperation])))).toBe('PROFILE:OPERATION_NOT_AUTHORIZED');
+    expect(await codeOf(t.broker.preflight(t.preflight([cfg('Gi0/0/1; reload')])))).toBe('POLICY:UNSAFE_INTERFACE');
+    expect(await codeOf(t.broker.preflight(t.preflight([{ kind: 'VSI_VERBOSE', vsiName: 'x; reload' } as VsiMcpOperation], 1, 'vsi-name:x; reload')))).toBe('SCOPE_NOT_AUTHORIZED');
+  });
+
+  it('operacao que o perfil nao autoriza e recusada mesmo dentro do escopo', async () => {
+    const t = setup({ profiles: [profile({ operations: ['VERSION', 'VSI_VERBOSE'] })] });
+    expect(await codeOf(t.broker.preflight(t.preflight([mac()])))).toBe('PROFILE:OPERATION_NOT_AUTHORIZED');
+  });
+
+  it('sequencia invalida (0, 3, 1.5): recusada', async () => {
+    const t = setup();
+    for (const sequence of [0, 3, 1.5]) expect(await codeOf(t.broker.preflight(t.preflight([verbose()], sequence as never)))).toBe('GRANT_SEQUENCE');
+  });
+});
+
+describe('aprovacao com duas sessoes: sequencia, fechamento e reuso', () => {
+  it('as duas sessoes usam a MESMA aprovacao, 1 -> 2; a 3a e recusada', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    await t.broker.withCredential(t.session(id, [verbose()], 1), ok);
+    await t.broker.withCredential(t.session(id, [mac()], 2), ok);
+    for (const sequence of [1, 2] as const)
+      expect(await codeOf(t.broker.withCredential(t.session(id, [cfg('GigabitEthernet0/0/9')], sequence), ok))).toBe('GRANT_EXHAUSTED');
+    expect(t.getDecrypted).toHaveBeenCalledTimes(SSH_GRANT_MAX_SESSIONS);
+  });
+
+  it('2 antes da 1 e repetir a 1 como se fosse 2: GRANT_SEQUENCE', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    expect(await codeOf(t.broker.withCredential(t.session(id, [mac()], 2), ok))).toBe('GRANT_SEQUENCE');
+    await t.broker.withCredential(t.session(id, [verbose()], 1), ok);
+    expect(await codeOf(t.broker.withCredential(t.session(id, [verbose('VSI-TESTE')], 1), ok))).toBe('GRANT_SEQUENCE');
+    expect(t.getDecrypted).toHaveBeenCalledTimes(1);
+  });
+
+  it('nunca em paralelo', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    let second: string | undefined;
+    await t.broker.withCredential(t.session(id, [verbose()], 1), async () => {
+      second = await codeOf(t.broker.withCredential(t.session(id, [mac()], 2), ok));
+    });
+    expect(second).toBe('GRANT_SEQUENCE');
+  });
+
+  it('duas chamadas simultaneas da mesma sessao: so uma passa (estado reservado de forma sincrona)', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    const results = await Promise.all([1, 2, 3, 4].map(() => codeOf(t.broker.withCredential(t.session(id, [verbose()], 1), async () => { await new Promise((r) => setTimeout(r, 5)); }))));
+    expect(results.filter((r) => r === 'NO_ERROR')).toHaveLength(1);
+    expect(t.getDecrypted).toHaveBeenCalledTimes(1);
+  });
+
+  it('1a falhou (recusada, erro ou cofre): aprovacao fechada, sem 2a nem repeticao', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    await t.broker.withCredential(t.session(id, [verbose()], 1), async () => { throw new Error('recusada'); }).catch(() => undefined);
+    for (const sequence of [1, 2] as const) expect(await codeOf(t.broker.withCredential(t.session(id, [mac()], sequence), ok))).toBe('GRANT_EXHAUSTED');
+    const u = setup({ password: null });
+    const id2 = u.approve();
+    await u.broker.consumeApproval(id2, 'h1', SCOPE);
+    expect(await codeOf(u.broker.withCredential(u.session(id2), ok))).toBe('CREDENTIAL_UNAVAILABLE');
+    expect(await codeOf(u.broker.withCredential(u.session(id2), ok))).toBe('GRANT_EXHAUSTED');
+  });
+
+  it('validacao que falha antes do grant NAO gasta a vaga', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    expect(await codeOf(t.broker.withCredential(t.session(id, [verbose('OUTRA')]), ok))).toBe('PLAN_NOT_AUTHORIZED');
+    t.state.host = inventoryHost({}, { username: 'errado' });
+    expect(await codeOf(t.broker.withCredential(t.session(id), ok))).toBe('PROFILE:INVENTORY_MISMATCH');
+    t.state.host = inventoryHost();
+    await expect(t.broker.withCredential(t.session(id), ok)).resolves.toBeUndefined();
+  });
+
+  it('sem aprovacao, forjada, expirada, de outro host/VSI: nenhum grant e o cofre nunca e tocado', async () => {
+    const t = setup();
+    expect(() => t.broker.consumeApproval(undefined, 'h1', SCOPE)).rejects.toThrow(/obrigatoria/i);
+    expect(await codeOf(t.broker.withCredential(t.session(undefined), ok))).toBe('GRANT_REQUIRED');
+    expect(await codeOf(t.broker.withCredential(t.session('11111111-1111-4111-8111-111111111111'), ok))).toBe('GRANT_REQUIRED');
+    const created = t.approve(); // criada e NAO consumida
+    expect(await codeOf(t.broker.withCredential(t.session(created), ok))).toBe('GRANT_REQUIRED');
+    await expect(t.broker.consumeApproval(t.approve({ at: NOW - 3_600_000 }), 'h1', SCOPE)).rejects.toThrow(/expirada/i);
+    await expect(t.broker.consumeApproval(t.approve({ hostId: 'h2' }), 'h1', SCOPE)).rejects.toThrow(/host\/VSI/i);
+    await expect(t.broker.consumeApproval(t.approve({ scope: approvalScope('OUTRA') }), 'h1', SCOPE)).rejects.toThrow(/host\/VSI/i);
+    expect(t.getDecrypted).not.toHaveBeenCalled();
+  });
+
+  it('reconsumir a mesma aprovacao falha e NAO reabastece o grant', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    await t.broker.withCredential(t.session(id, [verbose()], 1), ok);
+    await t.broker.withCredential(t.session(id, [mac()], 2), ok);
+    await expect(t.broker.consumeApproval(id, 'h1', SCOPE)).rejects.toThrow(/ja utilizada/i);
+    expect(await codeOf(t.broker.withCredential(t.session(id, [cfg('GigabitEthernet0/0/1')], 1), ok))).toBe('GRANT_EXHAUSTED');
+    expect(t.getDecrypted).toHaveBeenCalledTimes(2);
+  });
+
+  it('grant expira apos o prazo e nunca vai alem da validade da aprovacao', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    clock += SSH_GRANT_TTL_MS + 1;
+    expect(await codeOf(t.broker.withCredential(t.session(id), ok))).toBe('GRANT_EXPIRED');
+    const u = setup();
+    const short = store.create({ hostId: 'h1', vsiId: SCOPE, createdBy: 'admin', ttlSeconds: 30, now: clock }).approvalId;
+    await u.broker.consumeApproval(short, 'h1', SCOPE);
+    clock += 31_000;
+    expect(await codeOf(u.broker.withCredential(u.session(short), ok))).toBe('GRANT_EXPIRED');
+  });
+
+  it('reinicio: um broker novo nao tem o grant (GRANT_REQUIRED) e a aprovacao ja esta queimada em disco', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    await t.broker.withCredential(t.session(id, [verbose()], 1), ok);
+    const restarted = t.make(); // novo processo: memoria zerada
+    expect(await codeOf(restarted.withCredential(t.session(id, [mac()], 2), ok))).toBe('GRANT_REQUIRED');
+    await expect(restarted.consumeApproval(id, 'h1', SCOPE)).rejects.toThrow(/ja utilizada/i);
+    expect(t.getDecrypted).toHaveBeenCalledTimes(1);
+  });
+
+  it('finalidade invalida no consumo: recusada ANTES de gastar a aprovacao', async () => {
+    const t = setup();
+    const id = t.approve();
+    await expect(t.broker.consumeApproval(id, 'h1', SCOPE, 'LLDP_DISCOVERY' as never)).rejects.toBeInstanceOf(SshCredentialBrokerError);
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+    await expect(t.broker.consumeApproval(id, 'h1', SCOPE)).resolves.toBeUndefined();
   });
 
   it('lista vazia de finalidades bloqueia tudo', async () => {
-    const { broker, approve } = setup({ allowedPurposes: [] as never });
-    expect(() => broker.consumeApproval(approve(), 'h1', SCOPE)).toThrow(SshCredentialBrokerError);
+    const t = setup({ allowedPurposes: [] as never });
+    await expect(t.broker.consumeApproval(t.approve(), 'h1', SCOPE)).rejects.toBeInstanceOf(SshCredentialBrokerError);
+    expect(await codeOf(t.broker.preflight(t.preflight()))).toBe('PURPOSE_NOT_AUTHORIZED');
   });
 });
 
-describe('segredos fora de erros, auditoria e logs', () => {
-  it('nenhum evento de auditoria, mensagem ou serializacao contem a senha, o usuario ou o nome do equipamento', async () => {
-    const { broker, events, approve, session } = setup();
-    const id = approve();
+describe('segredos fora de erros, auditoria e logs (F-14)', () => {
+  it('nenhum evento de auditoria, mensagem ou serializacao contem a senha, o usuario, o IP ou o nome do equipamento', async () => {
+    const t = setup();
+    const id = t.approve();
     const errors: unknown[] = [];
-    broker.consumeApproval(id, 'h1', SCOPE);
-    await broker.withCredential(session(id), async () => undefined);
-    for (const over of [{ username: 'x' }, { fingerprint: 'SHA256:x' }, { expiresAt: '2020-01-01T00:00:00.000Z' }])
-      errors.push(await broker.withCredential(session(id, over), async () => undefined).catch((e) => e));
-    errors.push(await broker.withCredential(session(undefined), async () => undefined).catch((e) => e));
-    errors.push(await broker.withCredential(session(id), async () => { throw new Error(`falhou ${PASSWORD}`); }).catch((e) => e));
-
-    const dump = JSON.stringify(events) + errors.map((e) => `${(e as Error).name}|${(e as Error).message}|${JSON.stringify(e, Object.getOwnPropertyNames(e as object))}`).join('\n');
-    for (const forbidden of [PASSWORD, 'PE-SINTETICO', 'svc', '10.0.0.1'])
-      expect(dump, `vazou ${forbidden}`).not.toContain(forbidden);
-    expect(events.map((e) => e.action)).toEqual(expect.arrayContaining(['GRANT_ISSUED', 'LEASE_GRANTED', 'LEASE_DENIED']));
-    for (const e of events) expect(Object.keys(e).sort().every((k) => ['action', 'purpose', 'hostId', 'approvalId', 'code'].includes(k))).toBe(true);
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    await t.broker.withCredential(t.session(id, [verbose()], 1), ok);
+    errors.push(await t.broker.withCredential(t.session(id, [verbose('X')], 2), ok).catch((e) => e));
+    errors.push(await t.broker.withCredential(t.session(undefined), ok).catch((e) => e));
+    errors.push(await t.broker.withCredential(t.session(id, [mac()], 2), async () => { throw new Error(`falhou ${PASSWORD}`); }).catch((e) => e));
+    const dump = JSON.stringify(t.events) + errors.map((e) => `${(e as Error).name}|${(e as Error).message}|${JSON.stringify(e, Object.getOwnPropertyNames(e as object))}`).join('\n');
+    for (const forbidden of [PASSWORD, 'PE-SINTETICO', 'svc', '10.0.0.1']) expect(dump, `vazou ${forbidden}`).not.toContain(forbidden);
+    expect(t.events.map((e) => e.action)).toEqual(expect.arrayContaining(['GRANT_ISSUED', 'LEASE_GRANTED', 'LEASE_DENIED']));
+    for (const e of t.events) expect(Object.keys(e).every((k) => ['action', 'purpose', 'hostId', 'approvalId', 'sequence', 'code'].includes(k))).toBe(true);
   });
 
-  it('falha no destino de auditoria nao derruba a operacao nem a expoe', async () => {
-    const getDecrypted = vi.fn(async () => ({ password: PASSWORD }));
-    const broker = new SshCredentialBroker({
-      hosts: { getHost: async () => inventoryHost(), getDecryptedSshCredentials: getDecrypted } as never,
+  it('erro do callback com a senha em QUALQUER forma (literal, JSON, URL, base64) e redigido', async () => {
+    const tricky = 'S3nha "com" aspas/&=+ç';
+    for (const form of [tricky, JSON.stringify(tricky).slice(1, -1), encodeURIComponent(tricky), Buffer.from(tricky).toString('base64'), Buffer.from(tricky).toString('base64').replace(/=+$/, '')]) {
+      const t = setup({ password: tricky });
+      const id = t.approve();
+      await t.broker.consumeApproval(id, 'h1', SCOPE);
+      const error = await t.broker.withCredential(t.session(id), async () => { throw Object.assign(new Error(`auth falhou: ${form}`), { code: 'EAUTH' }); }).catch((e: Error) => e);
+      for (const variant of secretVariants(tricky)) {
+        expect(`${(error as Error).message}${(error as Error).stack}`, `forma ${form}`).not.toContain(variant);
+      }
+      expect((error as Error).message).toContain('[REMOVIDO]');
+    }
+  });
+
+  it('redactSecret e scrubSshMessage: variantes, IPs e portas', () => {
+    expect(redactSecret(`a ${PASSWORD} b ${encodeURIComponent(PASSWORD)} c ${Buffer.from(PASSWORD).toString('base64')}`, PASSWORD)).not.toMatch(/Sint3tica|Uyc/);
+    const msg = scrubSshMessage(`connect ECONNREFUSED 10.100.101.2:2222 via [2001:db8::1]:22 and 10.0.0.1`, PASSWORD);
+    expect(msg).not.toMatch(/10\.\d|2001|:2222/);
+    expect(msg.length).toBeLessThanOrEqual(120);
+    expect(secretVariants('')).toEqual([]);
+  });
+
+  it('erro que nao e Error vira mensagem generica; falha na auditoria nao derruba; erro do cofre nao repassa a mensagem', async () => {
+    const t = setup();
+    const id = t.approve();
+    await t.broker.consumeApproval(id, 'h1', SCOPE);
+    expect(((await t.broker.withCredential(t.session(id), async () => { throw PASSWORD; }).catch((e: Error) => e)) as Error).message).toBe('Falha SSH');
+
+    const u = setup();
+    const broken = new SshCredentialBroker({
+      hosts: { getHost: async () => u.state.host, getDecryptedSshCredentials: async () => { throw new Error(`db ${PASSWORD}`); } } as never,
+      profiles: async () => u.state.profiles,
       consumeApproval: (a, h, s) => store.consume(a, h, s, clock),
       audit: () => { throw new Error(`audit ${PASSWORD}`); },
       now: () => clock,
     });
-    const id = store.create({ hostId: 'h1', vsiId: SCOPE, createdBy: 'admin', now: clock }).approvalId;
-    expect(() => broker.consumeApproval(id, 'h1', SCOPE)).not.toThrow();
-    await expect(broker.withCredential({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', approvalId: id, sequence: 1, profile: target() }, async () => 'ok')).resolves.toBe('ok');
-  });
-
-  it('erro inesperado do cofre ao ler vira CREDENTIAL_UNAVAILABLE sem repassar a mensagem original', async () => {
-    const broker = new SshCredentialBroker({
-      hosts: { getHost: async () => inventoryHost(), getDecryptedSshCredentials: async () => { throw new Error(`db ${PASSWORD}`); } } as never,
-      consumeApproval: (a, h, s) => store.consume(a, h, s, clock),
-      now: () => clock,
-    });
-    const id = store.create({ hostId: 'h1', vsiId: SCOPE, createdBy: 'admin', now: clock }).approvalId;
-    broker.consumeApproval(id, 'h1', SCOPE);
-    const error = await broker.withCredential({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', approvalId: id, sequence: 1, profile: target() }, async () => 1).catch((e: Error) => e);
+    const id2 = u.approve();
+    await broken.consumeApproval(id2, 'h1', SCOPE);
+    const error = await broken.withCredential(u.session(id2), ok).catch((e: Error) => e);
     expect(error).toBeInstanceOf(SshCredentialBrokerError);
     expect((error as Error).message).not.toContain(PASSWORD);
-  });
-});
-
-describe('aprovacao com duas sessoes: sequencia, vinculo e fechamento', () => {
-  const ok = async () => undefined;
-
-  it('as duas sessoes usam a MESMA aprovacao, em ordem 1 -> 2; a 3a e recusada', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    await broker.withCredential(session(id, {}, 'h1', 1), ok);
-    await broker.withCredential(session(id, {}, 'h1', 2), ok);
-    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 2), ok))).toBe('GRANT_EXHAUSTED');
-    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 1), ok))).toBe('GRANT_EXHAUSTED');
-    expect(getDecrypted).toHaveBeenCalledTimes(2);
-  });
-
-  it('a sessao 2 nao pode vir antes da 1 nem substitui a 1', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 2), ok))).toBe('GRANT_SEQUENCE');
-    expect(getDecrypted).not.toHaveBeenCalled();
-    await broker.withCredential(session(id, {}, 'h1', 1), ok);
-    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 1), ok))).toBe('GRANT_SEQUENCE'); // repetir a 1 nao vale como 2
-    await broker.withCredential(session(id, {}, 'h1', 2), ok);
-  });
-
-  it('nunca em paralelo: a 2a enquanto a 1a ainda esta aberta e recusada', async () => {
-    const { broker, approve, session, getDecrypted } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    let second: string | undefined;
-    await broker.withCredential(session(id, {}, 'h1', 1), async () => {
-      second = await codeOf(broker.withCredential(session(id, {}, 'h1', 2), ok));
-    });
-    expect(second).toBe('GRANT_SEQUENCE');
-    expect(getDecrypted).toHaveBeenCalledTimes(1);
-  });
-
-  it('se a 1a falha, a aprovacao fecha: a 2a nao e liberada (sem repeticao automatica)', async () => {
-    const { broker, getDecrypted, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    await broker.withCredential(session(id, {}, 'h1', 1), async () => { throw new Error('recusada'); }).catch(() => undefined);
-    for (const seq of [1, 2] as const)
-      expect(await codeOf(broker.withCredential(session(id, {}, 'h1', seq), ok)), `seq ${seq}`).toBe('GRANT_EXHAUSTED');
-    expect(getDecrypted).toHaveBeenCalledTimes(1);
-  });
-
-  it('cofre que nao decifra na 1a tambem fecha a aprovacao', async () => {
-    const { broker, approve, session } = setup({ password: null });
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 1), ok))).toBe('CREDENTIAL_UNAVAILABLE');
-    expect(await codeOf(broker.withCredential(session(id, {}, 'h1', 1), ok))).toBe('GRANT_EXHAUSTED');
-  });
-
-  it('validacao que falha antes do grant NAO gasta a vaga: depois de corrigida a mesma aprovacao ainda serve', async () => {
-    const { broker, approve, session } = setup();
-    const id = approve();
-    broker.consumeApproval(id, 'h1', SCOPE);
-    expect(await codeOf(broker.withCredential(session(id, { username: 'errado' }, 'h1', 1), ok))).toBe('IDENTITY_MISMATCH');
-    await expect(broker.withCredential(session(id, {}, 'h1', 1), ok)).resolves.toBeUndefined();
-  });
-
-  it('ordem: autorizacao e identidade ANTES da liberacao da credencial', async () => {
-    const order: string[] = [];
-    const getHost = vi.fn(async () => { order.push('inventario'); return inventoryHost(); });
-    const getDecrypted = vi.fn(async () => { order.push('decifra'); return { password: PASSWORD }; });
-    const b = new SshCredentialBroker({
-      hosts: { getHost, getDecryptedSshCredentials: getDecrypted } as never,
-      consumeApproval: (a, h, s) => { order.push('aprovacao'); return store.consume(a, h, s, clock); },
-      now: () => clock,
-    });
-    const id = store.create({ hostId: 'h1', vsiId: SCOPE, createdBy: 'admin', now: clock }).approvalId;
-    b.consumeApproval(id, 'h1', SCOPE);
-    await b.withCredential({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 'h1', approvalId: id, sequence: 1, profile: target() }, async () => { order.push('sessao'); });
-    expect(order).toEqual(['aprovacao', 'inventario', 'decifra', 'sessao']);
   });
 });
