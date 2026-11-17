@@ -347,9 +347,8 @@ describe('escopo fechado no perfil do host: VLAN e interfaces aprovadas', () => 
   const sent: string[] = [];
   const make = (p: ReturnType<typeof profile>) =>
     new SshVsiMcpLiveCollector(
-      { getHost: async () => host(), getDecryptedSshCredentials: async () => ({ username: 'u', password: 'pw' }) } as never,
-      testBroker({ getDecryptedSshCredentials: async () => ({ password: 'pw' }) }),
-      async () => [p],
+      { getHost: async () => host() } as never,
+      testBroker({ getHost: async () => host(), getDecryptedSshCredentials: async () => ({ password: 'pw' }) }, [p]),
       (opts) => ({
         async execute(_h: string, commands: string[]) {
           const d = opts.diagnostic!;
@@ -364,7 +363,7 @@ describe('escopo fechado no perfil do host: VLAN e interfaces aprovadas', () => 
       0,
     );
   const run = (c: SshVsiMcpLiveCollector, ops: Parameters<SshVsiMcpLiveCollector['collect']>[1]) =>
-    c.collect(host(), ops, { signal: new AbortController().signal, audit: () => {}, homologation: true });
+    c.collect(host(), ops, { signal: new AbortController().signal, audit: () => {}, scope: 'vsi-name:X', homologation: true });
 
   it('perfil sem vlans: VLAN_INFO bloqueado ANTES de qualquer SSH', async () => {
     sent.length = 0;
@@ -395,10 +394,10 @@ describe('escopo fechado no perfil do host: VLAN e interfaces aprovadas', () => 
   it('preflight valida o escopo SEM abrir SSH (nenhum comando enviado)', async () => {
     sent.length = 0;
     const c = make(profile({ vlans: [3066], carrierInterfaces: ['Eth-Trunk1'] }));
-    await expect(c.preflight(host(), [{ kind: 'VLAN_INFO', vlanId: 3067 }])).rejects.toMatchObject({ code: 'OPERATION_NOT_AUTHORIZED' });
-    await expect(c.preflight(host(), [{ kind: 'INTERFACE_CONFIG', interfaceName: 'Eth-Trunk2', role: 'CARRIER' }])).rejects.toMatchObject({ code: 'OPERATION_NOT_AUTHORIZED' });
-    await expect(c.preflight(host(), [{ kind: 'VSI_LIST' }])).rejects.toMatchObject({ code: 'OPERATION_NOT_AUTHORIZED' });
-    await expect(c.preflight(host(), [{ kind: 'VLAN_INFO', vlanId: 3066 }, { kind: 'INTERFACE_CONFIG', interfaceName: 'Eth-Trunk1', role: 'CARRIER' }])).resolves.toBeUndefined();
+    await expect(c.preflight(host(), [{ kind: 'VLAN_INFO', vlanId: 3067 }], 'vsi-name:X')).rejects.toMatchObject({ code: 'OPERATION_NOT_AUTHORIZED' });
+    await expect(c.preflight(host(), [{ kind: 'INTERFACE_CONFIG', interfaceName: 'Eth-Trunk2', role: 'CARRIER' }], 'vsi-name:X')).rejects.toMatchObject({ code: 'OPERATION_NOT_AUTHORIZED' });
+    await expect(c.preflight(host(), [{ kind: 'VSI_LIST' }], 'vsi-name:X')).rejects.toMatchObject({ code: 'OPERATION_NOT_AUTHORIZED' });
+    await expect(c.preflight(host(), [{ kind: 'VLAN_INFO', vlanId: 3066 }, { kind: 'INTERFACE_CONFIG', interfaceName: 'Eth-Trunk1', role: 'CARRIER' }], 'vsi-name:X')).resolves.toBeUndefined();
     expect(sent).toHaveLength(0);
   });
   it('perfil: VLAN invalida e interface insegura sao recusadas na leitura do arquivo', () => {

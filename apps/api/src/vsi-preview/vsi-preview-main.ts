@@ -1,7 +1,8 @@
 import { readVsiMcpProfiles, type VsiMcpAccessProfile } from '../infrastructure/mpls/vsi-mcp/access-profile';
 import { evaluateHost, type ConformityReport } from './conformity';
 import { forbiddenEnvNames, parsePreviewConfig, PreviewConfigError, type PreviewConfig } from './config';
-import { PrismaConformityReader, SyntheticConformityReader, sanitizeDbError, type ConformityReader, type PreviewDb } from './reader';
+import { installLifecycle } from './lifecycle';
+import { narrowPreviewDb, PrismaConformityReader, SyntheticConformityReader, sanitizeDbError, type ConformityReader, type PreviewDb } from './reader';
 import { SYNTHETIC_CREDENTIALS, SYNTHETIC_DEVICES, SYNTHETIC_PROFILES } from './synthetic';
 
 /**
@@ -36,7 +37,7 @@ async function defaultReader(config: PreviewConfig): Promise<ConformityReader> {
   const { PrismaClient } = await import('../generated/prisma');
   if (!config.databaseUrl) throw new PreviewConfigError('NETVISION_PREVIEW_DATABASE_URL ausente');
   const client = new PrismaClient({ datasourceUrl: config.databaseUrl, log: [] });
-  return new PrismaConformityReader(client as unknown as PreviewDb);
+  return new PrismaConformityReader(narrowPreviewDb(client as unknown as PreviewDb));
 }
 
 export async function runPreview(env: NodeJS.ProcessEnv, deps: PreviewDeps): Promise<PreviewOutcome> {
@@ -110,24 +111,14 @@ export async function runPreview(env: NodeJS.ProcessEnv, deps: PreviewDeps): Pro
 
 /** Ponto de entrada: relatorio em stdout, linha final de encerramento e saida com codigo. */
 async function main(): Promise<void> {
-  const startedAt = Date.now();
-  const emit = (line: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(line)}\n`);
-  let done = false;
-  const finish = (code: number, reason: string): void => {
-    if (done) return;
-    done = true;
-    emit({ preview: 'EXIT', code, reason, pid: process.pid, durationMs: Date.now() - startedAt, at: new Date().toISOString() });
-    process.exit(code);
-  };
-  // Cinto e suspensorio: mesmo que algo trave, o processo morre sozinho (limite + folga).
+  const emit = (line: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(line)}
+`);
+  // O limite pedido e aplicado aqui tambem (mesma regra de parsePreviewConfig) para o watchdog nunca depender de configuracao valida.
   const requested = Number(process.env.NETVISION_PREVIEW_MAX_SECONDS ?? 60);
-  const hardSeconds = (Number.isFinite(requested) ? Math.min(300, Math.max(5, Math.trunc(requested))) : 60) + 3;
-  setTimeout(() => finish(124, 'WATCHDOG'), hardSeconds * 1000).unref();
-  process.once('SIGTERM', () => finish(143, 'SIGTERM'));
-  process.once('SIGINT', () => finish(130, 'SIGINT'));
-
+  const maxSeconds = Number.isFinite(requested) ? Math.min(80, Math.max(5, Math.trunc(requested))) : 60;
+  const life = installLifecycle({ host: process, emit, exit: (code) => process.exit(code) }, maxSeconds);
   const outcome = await runPreview(process.env, { emit });
-  finish(outcome.code, outcome.reason);
+  life.finish(outcome.code, outcome.reason);
 }
 
 if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {

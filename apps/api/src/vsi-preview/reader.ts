@@ -52,6 +52,23 @@ export interface PreviewDb {
   $disconnect(): Promise<void>;
 }
 
+/**
+ * Fachada ESTREITA: so os tres metodos que o preview usa. O cliente completo do Prisma (com `$queryRaw`,
+ * `$executeRaw`, escritas etc.) nao fica alcancavel a partir do leitor, nem por engano.
+ */
+export function narrowPreviewDb(client: PreviewDb): PreviewDb {
+  return Object.freeze({
+    device: Object.freeze({
+      findMany: (args: Parameters<PreviewDb['device']['findMany']>[0]) => client.device.findMany(args),
+      count: (args: Parameters<PreviewDb['device']['count']>[0]) => client.device.count(args),
+    }),
+    sshCredential: Object.freeze({
+      findMany: (args: Parameters<PreviewDb['sshCredential']['findMany']>[0]) => client.sshCredential.findMany(args),
+    }),
+    $disconnect: () => client.$disconnect(),
+  });
+}
+
 /** Converte qualquer erro do banco em um codigo fixo: a mensagem original (pode conter host/usuario) nunca sai. */
 export function sanitizeDbError(error: unknown): PreviewReaderError {
   if (error instanceof PreviewReaderError) return error;

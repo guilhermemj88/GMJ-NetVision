@@ -139,9 +139,8 @@ describe('intervalo minimo entre sessoes: espera na mesma chamada (pace), falha 
   });
   const make = (cooldownMs: number) =>
     new SshVsiMcpLiveCollector(
-      { getHost: async () => host(), getDecryptedSshCredentials: async () => ({ username: 'u', password: 'pw' }) } as never,
-      testBroker({ getDecryptedSshCredentials: async () => ({ password: 'pw' }) }),
-      async () => [profile],
+      { getHost: async () => host() } as never,
+      testBroker({ getHost: async () => host(), getDecryptedSshCredentials: async () => ({ password: 'pw' }) }, [profile]),
       (opts) => ({
         async execute(_h: string, commands: string[]) {
           const d = opts.diagnostic!;
@@ -155,7 +154,7 @@ describe('intervalo minimo entre sessoes: espera na mesma chamada (pace), falha 
       cooldownMs,
     );
   const call = (c: SshVsiMcpLiveCollector, pace?: boolean) =>
-    c.collect(host(), [], { signal: new AbortController().signal, audit: () => {}, ...(pace ? { pace } : {}) });
+    c.collect(host(), [], { signal: new AbortController().signal, audit: () => {}, scope: 'vsi-name:X', ...(pace ? { pace } : {}) });
 
   it('sem pace: segunda sessao imediata => BUSY', async () => {
     const c = make(300);
@@ -173,7 +172,7 @@ describe('intervalo minimo entre sessoes: espera na mesma chamada (pace), falha 
     const c = make(5_000);
     await call(c);
     const ac = new AbortController();
-    const p = c.collect(host(), [], { signal: ac.signal, audit: () => {}, pace: true });
+    const p = c.collect(host(), [], { signal: ac.signal, audit: () => {}, scope: 'vsi-name:X', pace: true });
     setTimeout(() => ac.abort(), 20);
     await expect(p).rejects.toBeInstanceOf(VsiMcpLiveError);
   });

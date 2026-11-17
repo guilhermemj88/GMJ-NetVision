@@ -40,15 +40,18 @@ afterEach(() => {
   rmSync(archiveDir, { recursive: true, force: true });
 });
 
-async function build(opts: { outputs?: Record<string, string>; clientFails?: Error; allowedPurposes?: never; current?: AuthUser | null } = {}) {
+async function build(opts: { persistedAcs?: string[]; profileOver?: Record<string, unknown>; outputs?: Record<string, string>; clientFails?: Error; allowedPurposes?: never; current?: AuthUser | null } = {}) {
   const store = new VsiDiagnosticApprovalStore(dir);
   const brokerEvents: unknown[] = [];
   const toolEvents: unknown[] = [];
   const passwordsSeenByClient: string[] = [];
   const decrypt = vi.fn(async () => ({ password: PASSWORD }));
   const hosts = { getHost: vi.fn(async (id: string) => (id === 'h-a' ? host('h-a', 'PE-A') : null)), getDecryptedSshCredentials: decrypt };
+  const state = { profiles: [opts.profileOver ? vsiMcpProfileSchema.parse({ ...profile, ...opts.profileOver }) : profile] };
+  const connections: Array<{ host: string; port: number; username: string; fingerprint: string | undefined }> = [];
   const broker = new SshCredentialBroker({
     hosts: hosts as never,
+    profiles: async () => state.profiles,
     consumeApproval: (a, h, s) => store.consume(a, h, s),
     audit: (e) => brokerEvents.push(e),
     ...(opts.allowedPurposes ? { allowedPurposes: opts.allowedPurposes } : {}),
@@ -58,10 +61,11 @@ async function build(opts: { outputs?: Record<string, string>; clientFails?: Err
     preflight: vi.spyOn(broker, 'preflight'),
     consumeApproval: vi.spyOn(broker, 'consumeApproval'),
   };
-  const clientFactory = vi.fn((o: { password: string; diagnostic?: { sessionPreparation?: string; onCommand: (c: string) => void; onCommandComplete?: (r: { command: string; stdout: string; completedAt: string }) => void } }) => {
+  const clientFactory = vi.fn((o: { password: string; port: number; username: string; diagnostic?: { fingerprint?: string; sessionPreparation?: string; onCommand: (c: string) => void; onCommandComplete?: (r: { command: string; stdout: string; completedAt: string }) => void } }) => {
     passwordsSeenByClient.push(o.password);
     return {
       async execute(_h: string, commands: string[]) {
+        connections.push({ host: _h, port: o.port, username: o.username, fingerprint: o.diagnostic?.fingerprint });
         if (opts.clientFails) throw opts.clientFails;
         const d = o.diagnostic!;
         for (const c of [d.sessionPreparation!, ...commands]) {
@@ -72,10 +76,11 @@ async function build(opts: { outputs?: Record<string, string>; clientFails?: Err
       },
     };
   });
-  const collector = new SshVsiMcpLiveCollector(hosts as never, broker, async () => [profile], clientFactory as never, 0);
+  const collector = new SshVsiMcpLiveCollector(hosts as never, broker, clientFactory as never, 0);
   const tools = new VsiMcpTools({
-    hosts: hosts as never, mpls: { listVsis: async () => [] }, live: collector,
-    consumeApproval: (a, h, s) => { broker.consumeApproval(a, h, s); },
+    hosts: hosts as never, live: collector,
+    mpls: { listVsis: async () => (opts.persistedAcs ? [{ id: 'v', hostId: 'h-a', name: 'X', signalingType: 'BGP', status: 'UP', acs: opts.persistedAcs.map((n, i) => ({ ifIndex: i + 1, status: 'UP', lastSeenAt: '2026-11-16T00:00:00.000Z', interface: { name: n } })), pws: [] }] as never : []) },
+    consumeApproval: (a, h, s) => broker.consumeApproval(a, h, s),
     audit: (e) => toolEvents.push(e),
   });
   const current = opts.current === undefined ? ADMIN : opts.current;
@@ -89,7 +94,7 @@ async function build(opts: { outputs?: Record<string, string>; clientFails?: Err
   const approve = () => store.create({ hostId: 'h-a', vsiId: approvalScope(), createdBy: 'admin' }).approvalId;
   const callList = (payload: Record<string, unknown>) =>
     server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/list_vsi', payload: { hostId: 'h-a', source: 'LIVE', probe: 'VERSION', ...payload } });
-  return { server, store, broker, collector, spies, decrypt, hosts, clientFactory, passwordsSeenByClient, brokerEvents, toolEvents, approve, callList };
+  return { state, connections, server, store, broker, collector, spies, decrypt, hosts, clientFactory, passwordsSeenByClient, brokerEvents, toolEvents, approve, callList };
 }
 
 describe('broker no coletor ao vivo (cliente SSH falso)', () => {
@@ -195,12 +200,10 @@ describe('broker no coletor ao vivo (cliente SSH falso)', () => {
   it('inventario mudou entre a leitura e a sessao: sessao recusada e senha nao lida', async () => {
     const t = await build();
     const id = t.approve();
-    // o 1o getHost (rota) e o 2o (preflight do coletor) veem o cadastro original; depois o usuario muda.
-    let calls = 0;
+    // O cadastro muda DEPOIS de a aprovacao ser consumida (grant emitido) e antes da sessao.
     t.hosts.getHost.mockImplementation(async (hostId: string) => {
-      calls += 1;
       const h = host('h-a', 'PE-A');
-      if (calls > 2 && hostId === 'h-a') (h.ssh as { username: string }).username = 'trocado';
+      if (t.brokerEvents.some((e) => (e as { action: string }).action === 'GRANT_ISSUED') && hostId === 'h-a') (h.ssh as { username: string }).username = 'trocado';
       return h;
     });
     const response = await t.callList({ approvalId: id });
@@ -223,8 +226,12 @@ describe('duas sessoes da mesma aprovacao (diagnose_vsi sem ACs persistidos)', (
     expect(t.clientFactory).toHaveBeenCalledTimes(2);
     expect(t.decrypt).toHaveBeenCalledTimes(2);
     expect(t.spies.consumeApproval).toHaveBeenCalledTimes(1);
-    const sequences = t.spies.withCredential.mock.calls.map((c) => [(c[0] as { sequence: number }).sequence, (c[0] as { approvalId: string }).approvalId]);
-    expect(sequences).toEqual([[1, id], [2, id]]);
+    const calls = t.spies.withCredential.mock.calls.map((c) => c[0]);
+    expect(calls.map((c) => [c.plan.sequence, c.approvalId, c.plan.scope])).toEqual([[1, id, approvalScope('X')], [2, id, approvalScope('X')]]);
+    // 1a sessao le a VSI; a 2a e continuacao (configs/MAC) e nunca repete a leitura da VSI
+    const kinds = calls.map((c) => c.plan.operations.map((o) => o.kind));
+    expect(kinds[0]).toContain('VSI_VERBOSE');
+    expect(kinds[1]).not.toContain('VSI_VERBOSE');
     expect(response.body).not.toContain(PASSWORD);
     expect((await diagnose(t, id)).statusCode).toBe(423); // aprovacao esgotada: nem cofre nem SSH
     expect(t.decrypt).toHaveBeenCalledTimes(2);
@@ -236,11 +243,65 @@ describe('duas sessoes da mesma aprovacao (diagnose_vsi sem ACs persistidos)', (
     const id = t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin' }).approvalId;
     await diagnose(t, id);
     for (const sequence of [1, 2] as const) {
-      const error = await t.collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {}, approvalId: id, sequence }).catch((e: Error) => e);
+      const error = await t.collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {}, approvalId: id, scope: approvalScope('X'), sequence }).catch((e: Error) => e);
       expect((error as Error).message).toBe('Autorizacao ja utilizada');
     }
     expect(t.decrypt).toHaveBeenCalledTimes(2);
     expect(t.clientFactory).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('F-01/F-02 pela pilha real: teto de interfaces, endpoint efetivo e perfil de registro', () => {
+  const VERBOSE = S.SCEN_A_VSI.replace(/L2-PPPOE-3901/g, 'X'); // 2 ACs
+  const diagnose = (t: Awaited<ReturnType<typeof build>>, approvalId: string) =>
+    t.server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/diagnose_vsi', payload: { hostId: 'h-a', vsiName: 'X', includeMac: true, homologation: true, approvalId } });
+  const approveX = (t: Awaited<ReturnType<typeof build>>) => t.store.create({ hostId: 'h-a', vsiId: approvalScope('X'), createdBy: 'admin' }).approvalId;
+
+  it('profile.maxInterfaces e aplicado pelo perfil autoritativo: VSI com 2 ACs e teto 1 le so 1 e avisa', async () => {
+    const t = await build({ profileOver: { maxInterfaces: 1 }, outputs: { 'display vsi name X verbose': VERBOSE } });
+    const response = await diagnose(t, approveX(t));
+    expect(response.statusCode).toBe(200);
+    const configs = t.spies.withCredential.mock.calls.flatMap((c) => c[0].plan.operations).filter((o) => o.kind === 'INTERFACE_CONFIG');
+    expect(configs).toHaveLength(1);
+    expect(response.body).toMatch(/apenas 1/);
+  });
+
+  it('interfaces pedidas acima do teto do perfil: 400 antes de qualquer SSH e sem gastar a aprovacao', async () => {
+    const t = await build({ profileOver: { maxInterfaces: 1 }, persistedAcs: ['GigabitEthernet1/0/1', 'GigabitEthernet1/0/1.3901'] });
+    const id = approveX(t);
+    const response = await t.server.inject({ method: 'POST', url: '/api/vsi-mcp/tools/diagnose_vsi', payload: { hostId: 'h-a', vsiName: 'X', includeMac: false, approvalId: id, interfaces: ['GigabitEthernet1/0/1', 'GigabitEthernet1/0/1.3901'] } });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().code).toBe('TOO_MANY_INTERFACES');
+    expect(t.clientFactory).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, `${id}.consumed`))).toBe(false);
+  });
+
+  it('endpoint, porta, usuario e fingerprint usados pelo cliente SSH sao os do perfil de registro, em TODAS as sessoes', async () => {
+    const t = await build({ outputs: { 'display vsi name X verbose': VERBOSE } });
+    await diagnose(t, approveX(t));
+    expect(t.connections).toHaveLength(2);
+    for (const c of t.connections) expect(c).toEqual({ host: '10.100.1.1', port: 2222, username: 'svc', fingerprint: 'SHA256:' + 'A'.repeat(43) });
+  });
+
+  it('perfil trocado DEPOIS da aprovacao: nenhuma conexao, nenhuma leitura do cofre', async () => {
+    const t = await build();
+    const id = t.approve();
+    t.hosts.getHost.mockImplementation(async (hostId: string) => {
+      if (t.brokerEvents.some((e) => (e as { action: string }).action === 'GRANT_ISSUED')) t.state.profiles = [vsiMcpProfileSchema.parse({ ...profile, fingerprint: 'SHA256:' + 'F'.repeat(43) })];
+      return hostId === 'h-a' ? host('h-a', 'PE-A') : null;
+    });
+    const response = await t.callList({ approvalId: id });
+    expect(response.json().status).toBe('ERROR');
+    expect(response.json().errors[0].code).toBe('CREDENTIAL_ACCESS_DENIED');
+    expect(t.decrypt).not.toHaveBeenCalled();
+    expect(t.clientFactory).not.toHaveBeenCalled();
+  });
+
+  it('aprovacao de DESCOBERTA nao serve para diagnose_vsi (escopo da aprovacao) e vice-versa', async () => {
+    const t = await build();
+    expect((await diagnose(t, t.approve())).statusCode).toBe(423);
+    expect((await t.callList({ approvalId: approveX(t) })).statusCode).toBe(423);
+    expect(t.decrypt).not.toHaveBeenCalled();
   });
 });
 

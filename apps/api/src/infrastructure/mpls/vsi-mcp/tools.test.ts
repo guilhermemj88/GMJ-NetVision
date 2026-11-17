@@ -287,7 +287,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
   function make(outputs: Record<string, string>, p = profile()) {
     const executed: string[][] = [];
     const hosts = { getHost: async () => host('h-a', 'PE-A'), getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'S3cr3t!' }) };
-    const collector = new SshVsiMcpLiveCollector(hosts as unknown as Hosts, testBroker(hosts), async () => [p], (opts) => ({
+    const collector = new SshVsiMcpLiveCollector(hosts as unknown as Hosts, testBroker(hosts as never, [p]), (opts) => ({
       async execute(_h: string, commands: string[]) {
         const d = opts.diagnostic!;
         executed.push([...commands]);
@@ -302,7 +302,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
     return { collector, executed };
   }
   const run = (c: SshVsiMcpLiveCollector, ops: VsiMcpOperation[], homologation = true) =>
-    c.collect(host('h-a', 'PE-A'), ops, { signal: new AbortController().signal, audit: () => {}, homologation });
+    c.collect(host('h-a', 'PE-A'), ops, { signal: new AbortController().signal, audit: () => {}, scope: 'vsi-name:X', homologation });
 
   it('envia somente display, version primeiro, uma unica sessao', async () => {
     const { collector, executed } = make({ 'display version': S.NE_VERSION, 'display vsi name X verbose': S.SCEN_A_VSI.replace(/L2-PPPOE-3901/g, 'X') });
@@ -349,7 +349,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
     const p = profile({ context: 'switch virtual-system IMPLANTAR-IXBR' });
     const h = { ...host('h-a', 'PE-A'), ssh: { ...host('h-a', 'PE-A').ssh!, contextCommand: 'switch virtual-system IMPLANTAR-IXBR' } } as HostRecord;
     const executed: string[][] = [];
-    const collector = new SshVsiMcpLiveCollector({ getHost: async () => h, getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as unknown as Hosts, testBroker({ getDecryptedSshCredentials: async () => ({ password: 'pw' }) }), async () => [p], (opts) => ({
+    const collector = new SshVsiMcpLiveCollector({ getHost: async () => h } as unknown as Hosts, testBroker({ getHost: async () => h, getDecryptedSshCredentials: async () => ({ password: 'pw' }) }, [p]), (opts) => ({
       async execute(_x: string, commands: string[]) {
         executed.push([...commands]);
         const d = opts.diagnostic!;
@@ -360,7 +360,7 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
         return [{ stdout: '', stderr: '', exitCode: 0 }];
       },
     }));
-    const r = await collector.collect(h, [], { signal: new AbortController().signal, audit: () => {} });
+    const r = await collector.collect(h, [], { signal: new AbortController().signal, audit: () => {}, scope: 'vsi-name:X' });
     expect(r.captures.map((c) => c.command)).toEqual(['display version']);
   });
 
@@ -368,16 +368,16 @@ describe('SshVsiMcpLiveCollector (coletor real, cliente SSH falso)', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const p = profile();
-    const collector = new SshVsiMcpLiveCollector({ getHost: async () => host('h-a', 'PE-A'), getDecryptedSshCredentials: async () => ({ username: 'svc', password: 'pw' }) } as unknown as Hosts, testBroker({ getDecryptedSshCredentials: async () => ({ password: 'pw' }) }), async () => [p], (opts) => ({
+    const collector = new SshVsiMcpLiveCollector({ getHost: async () => host('h-a', 'PE-A') } as unknown as Hosts, testBroker({ getHost: async () => host('h-a', 'PE-A'), getDecryptedSshCredentials: async () => ({ password: 'pw' }) }, [p]), (opts) => ({
       async execute(_x: string, commands: string[]) {
         const d = opts.diagnostic!;
         for (const c of [d.sessionPreparation!, ...commands]) { d.onCommand(c); if (c === 'display version') await gate; d.onCommandComplete?.({ command: c, stdout: c === 'display version' ? S.NE_VERSION : `<PE-A>${c}\n<PE-A>`, completedAt: '2026-11-09T12:00:00.000Z' }); }
         return [{ stdout: '', stderr: '', exitCode: 0 }];
       },
     }));
-    const first = collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {} });
+    const first = collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {}, scope: 'vsi-name:X' });
     await new Promise((r) => setTimeout(r, 20));
-    await expect(collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {} })).rejects.toMatchObject({ code: 'BUSY' });
+    await expect(collector.collect(host('h-a', 'PE-A'), [], { signal: new AbortController().signal, audit: () => {}, scope: 'vsi-name:X' })).rejects.toMatchObject({ code: 'BUSY' });
     release();
     await expect(first).resolves.toBeTruthy();
   });
