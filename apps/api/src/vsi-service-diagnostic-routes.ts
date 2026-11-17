@@ -67,8 +67,9 @@ export function registerVsiServiceDiagnosticRoutes(
   });
 
   if (!enabled) {
-    const disabled = async (_request: FastifyRequest, reply: FastifyReply) =>
-      reply.code(503).send({ message: 'Diagnóstico VSI por serviço desabilitado (VSI_SERVICE_DIAGNOSTIC_ENABLED!=true).', enabled: false });
+    // Mesmo desligado, sem sessao a resposta e 401: quem nao esta logado nao descobre o estado do recurso.
+    const disabled = async (request: FastifyRequest, reply: FastifyReply) =>
+      !(await user(request, reply)) ? reply : reply.code(503).send({ message: 'Diagnóstico VSI por serviço desabilitado (VSI_SERVICE_DIAGNOSTIC_ENABLED!=true).', enabled: false });
     app.post('/api/vsi-service-diagnostics', disabled);
     app.get('/api/vsi-service-diagnostics', disabled);
     app.get('/api/vsi-service-diagnostics/:runId', disabled);

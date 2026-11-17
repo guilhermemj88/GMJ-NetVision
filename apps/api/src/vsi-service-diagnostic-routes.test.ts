@@ -59,6 +59,12 @@ describe('vsi-service-diagnostics routes', () => {
     expect(legacyGet).not.toHaveBeenCalled();
   });
 
+  it('desligado e sem sessao: 401 (o estado do recurso nao e revelado a quem nao esta logado)', async () => {
+    const { server } = await app(null, { service: false });
+    for (const [method, url] of [['GET', `${URL}/status`], ['GET', URL], ['POST', URL], ['GET', `${URL}/${A}`], ['GET', `${URL}/legacy/h-a/v1/${LEGACY.diagnosticId}`]] as const)
+      expect((await server.inject({ method, url, payload: body })).statusCode, `${method} ${url}`).toBe(401);
+  });
+
   it('sem sessao => 401 em todas', async () => {
     const { server, sessions } = await app(null);
     for (const [method, url] of [['GET', `${URL}/status`], ['POST', URL], ['GET', `${URL}/${A}`], ['GET', `${URL}/legacy/h-a/v1/${LEGACY.diagnosticId}`]] as const)
