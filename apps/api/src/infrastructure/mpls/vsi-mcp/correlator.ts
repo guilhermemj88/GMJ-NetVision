@@ -134,8 +134,10 @@ export interface MacSummary {
   viaAc: number;
   viaPw: number;
   /**
-   * Entradas cujo Learned-From e uma interface FORA da VLAN do AC enquanto ha PW up: o campo nao
-   * distingue porta de acesso de interface de saida do tunel do PW, logo nao contam como AC nem como PW.
+   * Entradas de origem NAO CLASSIFICADA: o Learned-From e uma interface que nao e AC da VSI (nem pai/filha
+   * de um AC, nem porta comprovadamente na VLAN de um AC Vlanif). O campo nao distingue porta de acesso de
+   * interface de saida do tunel do PW, logo essas entradas nao contam como AC nem como PW.
+   * Sempre vale: total = viaAc + viaPw + viaUnresolved.
    */
   viaUnresolved: number;
   unresolvedOrigin: string[];
@@ -488,11 +490,27 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
   const macRequested = f.requested?.mac !== false;
   const macEv = f.evidenceIds.macs ? [f.evidenceIds.macs] : [];
   let macSummary: MacSummary | null = null;
+  let macUnclassifiedOrigin: string[] = [];
   if (f.macs?.complete) {
     const entries = f.macs.entries;
-    const unresolvedMacs = entries.filter((e) => unresolvedOrigin.includes(e.learnedFrom)).length;
-    const acMacs = entries.filter((e) => e.side === 'AC' && !unresolvedOrigin.includes(e.learnedFrom)).length;
+    // AC so com evidencia: o Learned-From e o proprio AC, a interface pai/filha dele, ou (AC Vlanif) uma porta
+    // que `display vlan`/a config da porta comprovam estar na VLAN. PW so quando o campo traz o peer/PW.
+    // Qualquer outra interface fica NAO CLASSIFICADA — nunca e presumida AC nem PW.
+    const acIfNames = vsi.acs.map((a) => a.interfaceName);
+    // A tabela MAC abrevia o tipo da interface (GE1/0/1 = GigabitEthernet1/0/1, XGE = XGigabitEthernet): mesma interface.
+    const canon = (name: string): string => name.replace(/^XGE(?=\d)/, 'XGigabitEthernet').replace(/^GE(?=\d)/, 'GigabitEthernet');
+    const isAcInterface = (raw: string): boolean => {
+      const name = canon(raw);
+      return acIfNames.map(canon).some((n) => n === name || isParentOf(name, n) || isParentOf(n, name));
+    };
+    const inAcVlan = (port: string): boolean =>
+      vlanifId !== null && !unresolvedOrigin.includes(port) && ((vlanUsable && f.vlan!.ports.some((x) => x.name === port)) || portCarriesVlan(port) === true);
+    const viaAcEntry = (e: (typeof entries)[number]): boolean => e.side === 'AC' && (isAcInterface(e.learnedFrom) || inAcVlan(e.learnedFrom));
     const pwMacs = entries.filter((e) => e.side === 'PW').length;
+    const acMacs = entries.filter(viaAcEntry).length;
+    const unclassified = entries.filter((e) => e.side !== 'PW' && !viaAcEntry(e));
+    const unresolvedMacs = unclassified.length;
+    macUnclassifiedOrigin = [...new Set(unclassified.map((e) => e.learnedFrom))];
     const count = (key: (e: (typeof entries)[number]) => string): Record<string, number> => {
       const out: Record<string, number> = {};
       for (const e of entries) out[key(e)] = (out[key(e)] ?? 0) + 1;
@@ -501,17 +519,18 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
     const ages = entries.map((e) => e.ageSeconds).filter((x): x is number => typeof x === 'number');
     macSummary = {
       total: entries.length, declaredTotal: f.macs.declaredTotal, viaAc: acMacs, viaPw: pwMacs,
-      viaUnresolved: unresolvedMacs, unresolvedOrigin,
+      viaUnresolved: unresolvedMacs, unresolvedOrigin: macUnclassifiedOrigin,
       byLearnedFrom: count((e) => e.learnedFrom), byType: count((e) => e.type),
       oldestAgeSeconds: ages.length ? Math.max(...ages) : null, newestAgeSeconds: ages.length ? Math.min(...ages) : null,
       pwMacFlapping: vsi.pws.map((p) => ({ peer: p.peerAddress, counter: p.macFlapping ?? null })),
       history: 'NOT_AVAILABLE',
     };
     // Ausencia de MAC e INFORMATIVA: nao e prova de falha de trafego (aging, janela sem trafego, MAC so de um lado).
-    if (vsi.state === 'UP' && acMacs === 0)
+    // Com entradas de origem nao classificada, "nenhum MAC via AC" tambem nao pode ser afirmado (podem SER as do AC).
+    if (vsi.state === 'UP' && acMacs === 0 && unresolvedMacs === 0)
       add({ code: 'NO_MAC_FROM_AC', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
         title: 'Nenhum MAC aprendido via AC no momento da consulta',
-        explanation: `${acMacs} MAC(s) via AC e ${pwMacs} via PW. Isso sozinho nao prova falha: pode ser aging ou ausencia de trafego.`,
+        explanation: `${acMacs} MAC(s) via AC, ${pwMacs} via PW${unresolvedMacs > 0 ? ` e ${unresolvedMacs} de origem nao classificada (${macUnclassifiedOrigin.join(', ')})` : ''}. Isso sozinho nao prova falha: pode ser aging ou ausencia de trafego.`,
         caveat: 'So e relevante se houver trafego esperado e outros sinais de falha.', evidence: macEv });
     // Com entradas de origem indeterminada, "nenhum MAC via PW" nao pode ser afirmado (podem SER as do PW).
     if (vsi.state === 'UP' && pwUp && pwMacs === 0 && acMacs > 0 && unresolvedMacs === 0)
@@ -565,12 +584,12 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
     const acNames = vsi.acs.map((a) => a.interfaceName);
     const allVlanif = acNames.length > 0 && acNames.every((n) => /^Vlanif\d+$/i.test(n));
     if (!allVlanif && acNames.length > 0) {
-      const strangers = [...new Set(entries.filter((e) => e.side === 'AC' && !acNames.some((n) => n === e.learnedFrom || isParentOf(e.learnedFrom, n) || isParentOf(n, e.learnedFrom))).map((e) => e.learnedFrom))];
+      const strangers = [...new Set(entries.filter((e) => e.side === 'AC' && !isAcInterface(e.learnedFrom)).map((e) => e.learnedFrom))];
       if (strangers.length)
         add({ code: 'MAC_LEARNED_ON_NON_AC_INTERFACE', severity: 'INFO', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS',
           title: `MAC aprendido em interface que nao e AC da VSI: ${strangers.join(', ')}`,
-          explanation: `ACs vivos: ${acNames.join(', ')}. A tabela da VSI mostra aprendizado por outra(s) interface(s).`,
-          caveat: 'Interface pai/filha ou mudanca entre leituras podem explicar; nao inferimos local/remoto alem do campo Learned-From.', evidence: [...macEv, ...vsiEv] });
+          explanation: `ACs vivos: ${acNames.join(', ')}. A tabela da VSI mostra aprendizado por outra(s) interface(s): ${strangers.map((s) => `${s} (${entries.filter((e) => e.learnedFrom === s).length})`).join(', ')}. Essas entradas ficam como origem NAO CLASSIFICADA: nao contam como AC nem como PW.`,
+          caveat: 'O campo Learned-From nao distingue porta de acesso de interface de saida do tunel do PW; classificar exige evidencia adicional (ex.: por onde sai o tunel do PW). Nao inferimos local/remoto alem do campo.', evidence: [...macEv, ...vsiEv] });
     }
   } else if (macRequested && vsi.state === 'UP') {
     const reason = f.macs?.incompleteReason;
@@ -761,8 +780,8 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
         : 'OK';
   const notVerified = [
     ...NOT_VERIFIED,
-    ...(unresolvedOrigin.length
-      ? [`Origem real (porta de acesso ou interface de saida do tunel do PW) dos MACs em ${unresolvedOrigin.join(', ')}: o campo Learned-From nao distingue; viaAc/viaPw excluem essas entradas`]
+    ...(macUnclassifiedOrigin.length
+      ? [`Origem real (porta de acesso ou interface de saida do tunel do PW) dos MACs em ${macUnclassifiedOrigin.join(', ')}: o campo Learned-From nao distingue; viaAc/viaPw excluem essas entradas`]
       : []),
   ];
   let roles: Pick<EndpointDiagnosis, 'pathRoles' | 'operationalRole'> = {};
@@ -909,13 +928,14 @@ export function compareEndpoints(
   }
 
   /* ---- Onde o trafego deixa de ser observado (por MAC) ---- */
-  const count = (facts: EndpointFacts, side: 'AC' | 'PW'): number | null =>
-    facts.macs?.complete ? facts.macs.entries.filter((e) => e.side === side).length : null;
+  // Mesma classificacao do resumo por ponta: entradas de origem nao classificada nao entram em AC nem em PW.
+  const count = (d: EndpointDiagnosis, side: 'AC' | 'PW'): number | null =>
+    d.macSummary ? (side === 'AC' ? d.macSummary.viaAc : d.macSummary.viaPw) : null;
   const stages: TrafficStage[] = [
-    { stage: 'A_AC', macCount: count(a, 'AC') },
-    { stage: 'A_PW', macCount: count(a, 'PW') },
-    { stage: 'B_PW', macCount: count(b, 'PW') },
-    { stage: 'B_AC', macCount: count(b, 'AC') },
+    { stage: 'A_AC', macCount: count(da, 'AC') },
+    { stage: 'A_PW', macCount: count(da, 'PW') },
+    { stage: 'B_PW', macCount: count(db, 'PW') },
+    { stage: 'B_AC', macCount: count(db, 'AC') },
   ];
   let last: TrafficStage['stage'] | null = null;
   for (const s of stages) {

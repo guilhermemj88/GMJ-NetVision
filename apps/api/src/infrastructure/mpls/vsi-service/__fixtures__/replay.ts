@@ -13,7 +13,7 @@ import { resolveCapability, type HuaweiFamily } from '../../vsi-mcp/platform';
  */
 export function replayCollector(
   recordings: Record<string, Record<string, string>>,
-  options: { family: HuaweiFamily; completedAt: string; release?: string | null },
+  options: { family: HuaweiFamily; completedAt: string; release?: string | null; completedAtOf?: (command: string) => string },
 ) {
   const sessions: Array<{ hostId: string; commands: string[] }> = [];
   const collector: VsiMcpLiveCollector = {
@@ -36,7 +36,7 @@ export function replayCollector(
           operation,
           command,
           stdout,
-          completedAt: options.completedAt,
+          completedAt: options.completedAtOf?.(command) ?? options.completedAt,
           durationMs: 0,
           sha256: createHash('sha256').update(stdout).digest('hex'),
           complete: stdout.trimEnd().endsWith('>'),
@@ -96,6 +96,25 @@ export const VTA_MCP_RECORDINGS: Record<string, Record<string, string>> = {
     'display eth-trunk 26': mcp('vta-eth-trunk-26.txt'),
     'display e-trunk brief': mcp('vta-e-trunk-brief.txt'),
     'display e-trunk 4': mcp('vta-e-trunk-4.txt'),
+  },
+};
+
+/**
+ * Sessao REAL do fluxo MCP -> SSH no BHE-LIKEE-6730-MPLS-01 (lado Master) em 2026-11-17T00:15Z: uma sessao,
+ * 8 `display`, todos completos, com a tabela MAC da VSI (127 entradas; MACs sanitizados, OUI preservado).
+ */
+const likeeDir = join(__dirname, '..', '..', '__fixtures__', 'likee-3072-mcp-20261117');
+const likee = (file: string): string => readFileSync(join(likeeDir, file), 'utf8').trimEnd();
+export const LIKEE_MCP_AT = '2026-11-17T00:15:30.545Z';
+export const LIKEE_MCP_RECORDINGS: Record<string, Record<string, string>> = {
+  [CDB.likee]: {
+    [`display vsi name ${CDB_VSI} verbose`]: likee('likee-vsi-verbose.txt'),
+    'display current-configuration interface Eth-Trunk17.3072': likee('likee-config-eth-trunk17.3072.txt'),
+    'display current-configuration interface Eth-Trunk17': likee('likee-config-eth-trunk17.txt'),
+    'display eth-trunk 17': likee('likee-eth-trunk-17.txt'),
+    'display e-trunk brief': likee('likee-e-trunk-brief.txt'),
+    'display e-trunk 4': likee('likee-e-trunk-4.txt'),
+    [`display mac-address vsi ${CDB_VSI}`]: likee('likee-mac-vsi.txt'),
   },
 };
 

@@ -264,6 +264,8 @@ export function deriveVsiAxes(
       clause: clause('MAC_PROVEN', {
         viaAc: macRead.reduce((n, e) => n + (e.mac.value?.viaAc ?? 0), 0),
         viaPw: macRead.reduce((n, e) => n + (e.mac.value?.viaPw ?? 0), 0),
+        // entradas cuja origem (AC ou PW) nao foi comprovada: aparecem a parte, nunca somadas a AC ou PW
+        unresolved: macRead.reduce((n, e) => n + (e.mac.value?.viaUnresolved ?? 0), 0),
         read: macRead.length,
         total,
       }),

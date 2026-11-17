@@ -227,9 +227,11 @@ describe('S6750 real, execucao completa: o motor so conclui o que as evidencias 
     expect(d.findings.some((x) => x.severity === 'CRITICAL' || x.severity === 'WARNING')).toBe(false);
   });
 
-  it('sem falso positivo: MAC so via AC e informativo e nao vira falha de trafego', () => {
+  it('sem falso positivo: MAC em portas de origem nao comprovada nao vira "nenhum MAC via PW/AC" nem falha de trafego', () => {
     const d = diagnoseEndpoint(full());
-    expect(d.findings.find((x) => x.code === 'NO_MAC_FROM_PW')).toMatchObject({ severity: 'INFO', impactCertainty: 'HYPOTHESIS' });
+    // AC Vlanif sem leitura da VLAN: as 2 entradas ficam nao classificadas, logo nenhuma ausencia e afirmada
+    expect(d.macSummary).toMatchObject({ total: 2, viaAc: 0, viaPw: 0, viaUnresolved: 2 });
+    expect(d.findings.some((x) => x.code === 'NO_MAC_FROM_PW' || x.code === 'NO_MAC_FROM_AC')).toBe(false);
     expect(d.status).not.toBe('FAILED');
     expect(d.status).not.toBe('WARNING');
   });

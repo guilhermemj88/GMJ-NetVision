@@ -82,20 +82,6 @@
             "hostId": "h-a"
           },
           {
-            "code": "MAC_LEARNED_ON_NON_AC_INTERFACE",
-            "severity": "INFO",
-            "certainty": "CONFIRMED",
-            "impactCertainty": "HYPOTHESIS",
-            "title": "MAC aprendido em interface que nao e AC da VSI: GE1/0/1.3901",
-            "explanation": "ACs vivos: GigabitEthernet1/0/1, GigabitEthernet1/0/1.3901. A tabela da VSI mostra aprendizado por outra(s) interface(s).",
-            "caveat": "Interface pai/filha ou mudanca entre leituras podem explicar; nao inferimos local/remoto alem do campo Learned-From.",
-            "evidence": [
-              "h-a:live:f258e0750932:3",
-              "h-a:live:ec5b4c300d8c:1"
-            ],
-            "hostId": "h-a"
-          },
-          {
             "code": "ENCAPSULATION_NOT_EVALUATED",
             "severity": "INFO",
             "certainty": "INCONCLUSIVE",

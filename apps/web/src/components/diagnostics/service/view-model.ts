@@ -66,7 +66,8 @@ export const CLAUSE_TEMPLATES: Record<VsiClauseCode, (p: P) => string> = {
     `O motor legado aprovou ${p.ok} de ${p.total} verificações de VSI, PW e AC em ${p.read} de ${p.endpoints} PEs. Ele não devolve o estado de cada AC como dado estruturado.`,
   SERVICE_LAST_READING_STALE: (p) =>
     `Na última leitura direta (${isoDay(p.date ?? '')}) a VSI estava ${p.state === 'UP' ? 'up' : p.state === 'DOWN' ? 'down' : 'em estados diferentes entre as pontas'} em ${p.read} de ${p.total} PEs.`,
-  MAC_PROVEN: (p) => `Aprendizado MAC lido em ${p.read} de ${p.total} PEs: ${p.viaAc} pelo AC, ${p.viaPw} pelo PW.`,
+  MAC_PROVEN: (p) =>
+    `Aprendizado MAC lido em ${p.read} de ${p.total} PEs: ${p.viaAc} pelo AC, ${p.viaPw} pelo PW${Number(p.unresolved ?? 0) > 0 ? `, ${p.unresolved} de origem não classificada` : ''}.`,
   MAC_ISSUE: (p) => `${p.count} ${plural(p.count ?? 0, 'achado', 'achados')} na tabela MAC.`,
   MAC_INCONCLUSIVE: (p) => `A origem de ${p.unresolved} MAC não foi comprovada.`,
   MAC_NOT_READ: () => 'A tabela MAC não foi lida em nenhum PE.',
@@ -423,9 +424,12 @@ export function buildCell(key: LayerKey, e: VsiEndpointView, d: VsiServiceDiagno
   const stale = e.mac.freshness === 'STALE';
   return [{
     tone: m.viaUnresolved > 0 ? 'unk' : stale ? 'stale' : 'ok',
-    label: m.viaUnresolved > 0 ? 'INCONCLUSIVO' : stale ? `LIDO EM ${shortDay(e.mac.observedAt)}` : 'APRENDENDO',
+    label: stale ? `LIDO EM ${shortDay(e.mac.observedAt)}` : m.viaUnresolved > 0 ? 'APRENDENDO · ORIGEM NÃO CLASSIFICADA' : 'APRENDENDO',
     lines: [`${m.total} MAC(s): ${Object.entries(m.byLearnedFrom).map(([k, n]) => `${n} em ${k}`).join(' · ')}`],
-    details: compact([`${m.viaAc} pelo AC · ${m.viaPw} pelo PW${m.viaUnresolved > 0 ? ` · ${m.viaUnresolved} de origem indeterminada` : ''}`]),
+    details: compact([
+      `${m.viaAc} pelo AC · ${m.viaPw} pelo PW${m.viaUnresolved > 0 ? ` · ${m.viaUnresolved} de origem não classificada` : ''}`,
+      m.viaUnresolved > 0 ? 'interface de aprendizado preservada como o equipamento mostrou; não é presumida AC nem PW' : null,
+    ]),
     origin: originOf(e.mac),
     evidenceId: evidenceOf(e.mac),
   }];

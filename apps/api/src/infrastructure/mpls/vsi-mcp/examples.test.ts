@@ -42,7 +42,7 @@ const scenarioA = {
   },
 };
 const scenarioB = {
-  'h-a': { 'display version': S.NE_VERSION, 'display vsi name SVC-50-502 verbose': S.SCEN_B_VSI_A, 'display current-configuration interface GigabitEthernet2/0/1.50': S.SCEN_B_CFG_A, 'display mac-address vsi SVC-50-502': S.MAC_WITH_AC_AND_PW },
+  'h-a': { 'display version': S.NE_VERSION, 'display vsi name SVC-50-502 verbose': S.SCEN_B_VSI_A, 'display current-configuration interface GigabitEthernet2/0/1.50': S.SCEN_B_CFG_A, 'display mac-address vsi SVC-50-502': S.MAC_SCEN_B_A },
   'h-b': { 'display version': S.NE_VERSION, 'display vsi name SVC-50-502 verbose': S.SCEN_B_VSI_B, 'display current-configuration interface GigabitEthernet3/0/2.502': S.SCEN_B_CFG_B, 'display mac-address vsi SVC-50-502': S.MAC_EMPTY },
 };
 

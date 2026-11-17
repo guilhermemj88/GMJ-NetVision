@@ -291,7 +291,7 @@ describe('CENARIO A: VSI PPPoE 3901 com binding duplicado fisica + subinterface'
 });
 
 describe('CENARIO B: VLAN 50 -> 502 entre NE8000 e NE40E', () => {
-  const A = () => facts('NE8-A', 'SVC-50-502', S.SCEN_B_VSI_A, [['GigabitEthernet2/0/1.50', S.SCEN_B_CFG_A]], S.MAC_WITH_AC_AND_PW);
+  const A = () => facts('NE8-A', 'SVC-50-502', S.SCEN_B_VSI_A, [['GigabitEthernet2/0/1.50', S.SCEN_B_CFG_A]], S.MAC_SCEN_B_A);
   const B = () => facts('NE40-B', 'SVC-50-502', S.SCEN_B_VSI_B, [['GigabitEthernet3/0/2.502', S.SCEN_B_CFG_B]], S.MAC_ONLY_PW);
 
   it('compara VLAN original x transportada, tags e modo', () => {

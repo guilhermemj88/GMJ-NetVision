@@ -28,26 +28,12 @@
         "status": "WARNING",
         "findings": [
           {
-            "code": "MAC_LEARNED_ON_NON_AC_INTERFACE",
-            "severity": "INFO",
-            "certainty": "CONFIRMED",
-            "impactCertainty": "HYPOTHESIS",
-            "title": "MAC aprendido em interface que nao e AC da VSI: GE1/0/1.3901",
-            "explanation": "ACs vivos: GigabitEthernet2/0/1.50. A tabela da VSI mostra aprendizado por outra(s) interface(s).",
-            "caveat": "Interface pai/filha ou mudanca entre leituras podem explicar; nao inferimos local/remoto alem do campo Learned-From.",
-            "evidence": [
-              "h-a:live:f258e0750932:2",
-              "h-a:live:72a3f9f0f0b5:1"
-            ],
-            "hostId": "h-a"
-          },
-          {
             "code": "NO_MAC_FROM_AC",
             "severity": "INFO",
             "certainty": "CONFIRMED",
             "impactCertainty": "HYPOTHESIS",
             "title": "Nenhum MAC aprendido via AC no momento da consulta",
-            "explanation": "0 MAC(s) via AC e 0 via PW. Isso sozinho nao prova falha: pode ser aging ou ausencia de trafego.",
+            "explanation": "0 MAC(s) via AC, 0 via PW. Isso sozinho nao prova falha: pode ser aging ou ausencia de trafego.",
             "caveat": "So e relevante se houver trafego esperado e outros sinais de falha.",
             "evidence": [
               "h-b:live:2bf67a1348a8:2"
@@ -91,7 +77,7 @@
             "explanation": "O aprendizado de MAC cessa apos este estagio na ordem A_AC -> A_PW -> B_PW -> B_AC.",
             "caveat": "MAC aprendido e evidencia indireta de trafego; a ausencia pode ser aging ou falta de trafego no momento.",
             "evidence": [
-              "h-a:live:f258e0750932:2",
+              "h-a:live:be56971edfea:2",
               "h-b:live:2bf67a1348a8:2"
             ],
             "hostId": null
@@ -207,17 +193,17 @@
         "excerpt": "<NE8-A>display current-configuration interface GigabitEthernet2/0/1.50\n#\ninterface GigabitEthernet2/0/1.50 mode l2\n qinq stacking vlan 50 stack-vlan 502\n l2 binding vsi SVC-50-502\n#\n<NE8-A>"
       },
       {
-        "id": "h-a:live:f258e0750932:2",
+        "id": "h-a:live:be56971edfea:2",
         "source": "LIVE_SSH",
         "hostId": "h-a",
         "hostName": "PE-A",
         "collectedAt": "2026-11-09T12:00:00.000Z",
         "observedAt": null,
         "command": "display mac-address vsi SVC-50-502",
-        "sha256": "f258e075093262578210fc3d16f9ac860cdbef35f859d74e4f62d69fafc17a2c",
+        "sha256": "be56971edfea140d6aea2fa9f0c65fdd4d2a3de0e68a0d7f590eca19d878dbce",
         "bytes": 448,
         "complete": true,
-        "excerpt": "<PE>display mac-address vsi X\nMAC Address    VLAN/VSI/BD                       Learned-From        Type\n-------------------------------------------------------------------------------\n0011-2233-4455 -/-/X                             GE1/0/1.3901        dynamic\n0011-2233-4466 -/-/X                             10.0.0.2            dynamic\n-------------------------------------------------------------------------------\nTotal items displayed = 2\n<PE>"
+        "excerpt": "<PE>display mac-address vsi X\nMAC Address    VLAN/VSI/BD                       Learned-From        Type\n-------------------------------------------------------------------------------\n0011-2233-4455 -/-/X                             GE2/0/1.50          dynamic\n0011-2233-4466 -/-/X                             10.0.0.2            dynamic\n-------------------------------------------------------------------------------\nTotal items displayed = 2\n<PE>"
       },
       {
         "id": "h-b:live:8b4ddca86974:0",

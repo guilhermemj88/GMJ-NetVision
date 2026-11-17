@@ -77,7 +77,8 @@ describe('MAC real do S6750: o que o motor passa a consumir', () => {
   it('resumo: contagem por origem/tipo/idade e historico explicitamente indisponivel', () => {
     const d = diagnoseEndpoint(facts());
     expect(d.macSummary).toEqual({
-      total: 2, declaredTotal: 2, viaAc: 2, viaPw: 0, viaUnresolved: 0, unresolvedOrigin: [],
+      // AC Vlanif e a VLAN nao foi lida: nao ha evidencia de que essas portas sejam do AC => nao classificadas
+      total: 2, declaredTotal: 2, viaAc: 0, viaPw: 0, viaUnresolved: 2, unresolvedOrigin: ['Eth-Trunk1', 'Eth-Trunk6'],
       byLearnedFrom: { 'Eth-Trunk1': 1, 'Eth-Trunk6': 1 }, byType: { dynamic: 2 },
       oldestAgeSeconds: 131161, newestAgeSeconds: 131156,
       pwMacFlapping: [{ peer: '10.100.101.6', counter: 0 }], history: 'NOT_AVAILABLE',
@@ -479,7 +480,8 @@ describe('S6750 real: display vlan 3066 + Eth-Trunk1/6', () => {
     expect(d.findings.find((f) => f.code === 'MAC_ON_PORT_OUTSIDE_VLAN')).toMatchObject({ severity: 'WARNING', certainty: 'CONFIRMED', impactCertainty: 'HYPOTHESIS' });
     expect(d.findings.some((f) => f.code === 'MAC_ORIGIN_UNRESOLVED')).toBe(false);
     expect(d.dimensions.ENCAPSULATION).toBe('ISSUE');
-    expect(d.macSummary).toMatchObject({ viaAc: 2, viaUnresolved: 0, unresolvedOrigin: [] });
+    // Eth-Trunk1 esta na VLAN (AC comprovado); Eth-Trunk6 esta FORA dela: o WARNING acima permanece e a entrada nao e contada como AC
+    expect(d.macSummary).toMatchObject({ total: 2, viaAc: 1, viaPw: 0, viaUnresolved: 1, unresolvedOrigin: ['Eth-Trunk6'] });
 
     const noPw = parseVsiVerbose(read('vsi-verbose.sanitized.txt').replace(/^ {2}\*\*PW Information:[\s\S]*?(?=<BHE)/m, ''), VSI);
     expect(noPw.pws).toEqual([]);
@@ -523,7 +525,8 @@ describe('S6750 real: display vlan 3066 + Eth-Trunk1/6', () => {
     expect(d.dimensions.ENCAPSULATION).toBe('NOT_EVALUATED');
     expect(d.status).toBe('INCONCLUSIVE');
     expect(d.findings.some((x) => x.code === 'MAC_ON_PORT_OUTSIDE_VLAN' || x.code === 'MAC_ORIGIN_UNRESOLVED')).toBe(false);
-    expect(d.macSummary).toMatchObject({ viaAc: 2, viaUnresolved: 0 });
+    // sem a config do Eth-Trunk6 nao ha evidencia de que ele carregue a VLAN: a entrada fica nao classificada (nem AC nem PW)
+    expect(d.macSummary).toMatchObject({ total: 2, viaAc: 1, viaPw: 0, viaUnresolved: 1, unresolvedOrigin: ['Eth-Trunk6'] });
     expect(d.findings.find((x) => x.code === 'CARRIER_PORT_VLAN_PROVEN')).toBeTruthy();
   });
 

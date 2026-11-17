@@ -100,6 +100,9 @@ MAC Address    VLAN/VSI/BD                       Learned-From        Type
 Total items displayed = 2
 <PE>`;
 
+/** Lado A do cenario B: o MAC do AC e aprendido na subinterface que E o AC daquela VSI (nome abreviado, como o equipamento mostra). */
+export const MAC_SCEN_B_A = MAC_WITH_AC_AND_PW.replace('GE1/0/1.3901        ', 'GE2/0/1.50          ');
+
 export const MAC_ONLY_PW = `<PE>display mac-address vsi X
 MAC Address    VLAN/VSI/BD                       Learned-From        Type
 -------------------------------------------------------------------------------

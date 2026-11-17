@@ -513,11 +513,14 @@ export class VsiMcpTools {
         return this.envelope(tool, { ...base, status: 'NOT_SUPPORTED', errors: [{ code: 'MAC_QUERY_NOT_HOMOLOGATED', message: 'Consulta de MAC por VSI ainda sem comprovacao nesta familia/versao.', hostId: host.id }] });
       const m = facts.macs;
       if (!m) return this.envelope(tool, { ...base, status: 'INCONCLUSIVE', errors: [{ code: 'MAC_TABLE_INCOMPLETE', message: 'Saida de MAC ausente ou incompleta.', hostId: host.id }] });
-      const ac = m.entries.filter((e) => e.side === 'AC').length;
+      // Contagem por origem vem do resumo do correlator (AC/PW so com evidencia; o resto e nao classificado).
+      const summary = diagnoseEndpoint(facts).macSummary;
       return this.envelope(tool, { ...base, status: 'OK', data: {
-        total: m.entries.length, declaredTotal: m.declaredTotal, viaAc: ac, viaPw: m.entries.filter((e) => e.side === 'PW').length,
+        total: m.entries.length, declaredTotal: m.declaredTotal,
+        viaAc: summary?.viaAc ?? 0, viaPw: summary?.viaPw ?? m.entries.filter((e) => e.side === 'PW').length,
+        viaUnresolved: summary?.viaUnresolved ?? 0,
         truncated: m.entries.length > (input.maxEntries ?? 200), entries: m.entries.slice(0, input.maxEntries ?? 200),
-        summary: diagnoseEndpoint(facts).macSummary,
+        summary,
       } });
     }
 
