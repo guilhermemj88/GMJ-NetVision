@@ -97,6 +97,8 @@ export interface VsiMcpLiveCollector {
       audit: (command: string) => void;
       /** Aprovacao one-shot ja consumida (via broker): sem ela a credencial nao e descriptografada. */
       approvalId?: string | undefined;
+      /** 1 (padrao) ou 2: a continuacao da MESMA aprovacao (ver SshCredentialBroker). */
+      sequence?: 1 | 2;
       /** Segunda sessao da MESMA chamada: aguarda o intervalo minimo em vez de falhar com BUSY. */
       pace?: boolean;
     },
@@ -185,7 +187,7 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
   async collect(
     host: HostRecord,
     operations: readonly VsiMcpOperation[],
-    options: { signal: AbortSignal; homologation?: boolean; audit: (command: string) => void; pace?: boolean; approvalId?: string | undefined },
+    options: { signal: AbortSignal; homologation?: boolean; audit: (command: string) => void; pace?: boolean; approvalId?: string | undefined; sequence?: 1 | 2 },
   ): Promise<LiveSessionResult> {
     if (operations.length + 1 > VSI_MCP_LIMITS.maxOperationsPerSession)
       throw new VsiMcpLiveError('TOO_MANY_OPERATIONS', 'Operacoes demais para uma sessao');
@@ -245,7 +247,7 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     try {
       // A senha so existe dentro deste callback: descriptografada pelo broker, apos grant e validacoes, e descartada ao fim.
       await this.broker.withCredential(
-        { purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: fresh.id, approvalId: options.approvalId, profile },
+        { purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: fresh.id, approvalId: options.approvalId, sequence: options.sequence ?? 1, profile },
         async (secret) => {
       const sanitize = (v: string) => safeVsiOutput(v).split(secret.password).join('[REMOVIDO]');
       const client = this.clientFactory({
