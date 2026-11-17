@@ -3,6 +3,10 @@ import { notFound } from 'next/navigation';
 import { VsiServicePreview } from '@/components/diagnostics/service/service-preview';
 import { isVsiDiagnosticPreviewEnabled } from '@/lib/vsi-diagnostic-preview';
 
+// Sem isto o build pre-renderiza a pagina "nao encontrada" e a serve com HTTP 200. Dinamica, a decisao e por
+// requisicao e fora de `next dev` a resposta e um 404 de verdade.
+export const dynamic = 'force-dynamic';
+
 export const metadata: Metadata = {
   title: 'GMJ NetVision · Preview do Diagnóstico VSI/VPLS',
 };
