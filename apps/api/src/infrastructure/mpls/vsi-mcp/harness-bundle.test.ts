@@ -150,8 +150,9 @@ describe('bundle do harness DEV (MQT) com o broker, credencial e servidor SSH si
     const audit = readFileSync(join(work, 'audit.log'), 'utf8');
     const events = audit.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { type?: string; action?: string });
     const broker = events.filter((e) => e.type === 'ssh-credential-broker').map((e) => e.action);
-    // sem aprovacao (negado), emissao, sessao liberada e reuso (negado): resultado de cada tentativa fica na auditoria
-    expect(broker).toEqual(['LEASE_DENIED', 'GRANT_ISSUED', 'LEASE_GRANTED', 'LEASE_DENIED']);
+    // sem aprovacao (negado), emissao e sessao liberada. O REUSO (homologacao por OPERATOR) e barrado ANTES do broker,
+    // na verificacao previa da aprovacao (423): nem chega a tentar o cofre, entao nao gera evento de lease.
+    expect(broker).toEqual(['LEASE_DENIED', 'GRANT_ISSUED', 'LEASE_GRANTED']);
     for (const text of [audit, harnessOut, noApproval.text, first.text, reuse.text]) expect(text).not.toContain(PASSWORD);
     await stopHarness();
   }, 90_000);

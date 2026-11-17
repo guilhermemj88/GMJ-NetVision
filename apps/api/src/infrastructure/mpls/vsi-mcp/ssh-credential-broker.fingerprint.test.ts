@@ -74,7 +74,7 @@ describe('fingerprint SSH fixada x chave apresentada (servidor local sintetico)'
     expect(wrong).not.toBe(pinned);
     const { collector, approvalId, decrypt } = await collectorWith(wrong);
     const error = await collector
-      .collect(inventory(), [], { signal: new AbortController().signal, audit: () => {}, approvalId, scope: approvalScope() })
+      .collect(inventory(), [], { signal: new AbortController().signal, audit: () => {}, approvalId, operatorId: OP.id, scope: approvalScope() })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(VsiMcpLiveError);
     expect((error as VsiMcpLiveError).code).toBe('SSH_FAILED');
@@ -88,7 +88,7 @@ describe('fingerprint SSH fixada x chave apresentada (servidor local sintetico)'
     attempts.length = 0;
     const { collector, approvalId } = await collectorWith(pinned);
     const error = await collector
-      .collect(inventory(), [], { signal: new AbortController().signal, audit: () => {}, approvalId, scope: approvalScope() })
+      .collect(inventory(), [], { signal: new AbortController().signal, audit: () => {}, approvalId, operatorId: OP.id, scope: approvalScope() })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(VsiMcpLiveError);
     expect(attempts.some((a) => a.method === 'password' && a.password === PASSWORD)).toBe(true);

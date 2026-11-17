@@ -45,6 +45,8 @@ export interface VsiMcpDeps {
   /** Consome a aprovacao one-shot (lanca se ausente/expirada/usada/de outro escopo). */
   /** `operator` e a identidade AUTENTICADA de quem executa: a aprovacao nao pode ter sido criada por ele. */
   consumeApproval: (approvalId: string | undefined, hostId: string, scope: string, operator: Operator) => void | Promise<void>;
+  /** Valida a aprovacao SEM consumi-la (homologacao por OPERATOR). Ausente = homologacao por OPERATOR recusada. */
+  peekApproval?: (approvalId: string | undefined, hostId: string, scope: string, operator: Operator) => void | Promise<void>;
   audit: (event: { tool: VsiMcpToolName; operatorId: string; hostId: string; command: string }) => void;
   now?: () => Date;
   /** Prazo total por chamada de ferramenta. */
@@ -81,8 +83,13 @@ export class VsiMcpTools {
     const live = this.requiresLive(tool, data);
     if (live && !['ADMIN', 'OPERATOR'].includes(operator.role))
       throw new VsiMcpToolError(403, 'FORBIDDEN', 'Execucao ao vivo exige ADMIN ou OPERATOR');
-    if (data.homologation === true && operator.role !== 'ADMIN')
-      throw new VsiMcpToolError(403, 'FORBIDDEN', 'Modo de homologacao exige ADMIN');
+    if (data.homologation === true && operator.role !== 'ADMIN') {
+      // OPERATOR so homologa com aprovacao ADMIN one-shot valida, especifica e AINDA CONSUMIVEL (conferida aqui, antes de
+      // qualquer SSH e de qualquer consumo). Nao amplia nenhum outro privilegio do OPERATOR.
+      if (operator.role !== 'OPERATOR' || !live)
+        throw new VsiMcpToolError(403, 'FORBIDDEN', 'Modo de homologacao exige ADMIN, ou OPERATOR com aprovacao ADMIN valida');
+      await this.requireHomologationApprovals(tool, parsed.data, operator);
+    }
     if (live && !this.deps.live) throw new VsiMcpToolError(503, 'LIVE_DISABLED', 'Diagnostico ao vivo desabilitado nesta instalacao');
 
     const signal = AbortSignal.timeout(this.deps.deadlineMs ?? 90_000);
@@ -137,6 +144,38 @@ export class VsiMcpTools {
       ...env.errors.map((e) => ({ code: 'COLLECTION_ERROR' as const, hostId: e.hostId ?? env.hostId, command: null, evidenceId: null, detail: `${e.code}: ${e.message}` })),
     ];
     return { ...env, collectionIssues };
+  }
+
+  /**
+   * Homologacao por OPERATOR: TODA aprovacao necessaria tem de existir, ser do host/escopo exatos, nao ter expirado, nao
+   * ter sido usada e nao ter sido criada pelo proprio executor. Falha fechada se `peekApproval` nao estiver ligado.
+   */
+  private async requireHomologationApprovals(tool: VsiMcpToolName, rawInput: unknown, operator: Operator): Promise<void> {
+    const peek = this.deps.peekApproval;
+    if (!peek) throw new VsiMcpToolError(403, 'HOMOLOGATION_REQUIRES_APPROVAL', 'Homologacao por OPERATOR exige a verificacao previa da aprovacao');
+    const needed: Array<{ approvalId: string | undefined; hostId: string; scope: string }> = [];
+    if (tool === 'compare_vsi_endpoints') {
+      const i = rawInput as ToolInput<'compare_vsi_endpoints'>;
+      for (const p of [i.a, i.b]) needed.push({ approvalId: p.approvalId, hostId: p.hostId, scope: approvalScope(p.vsiName) });
+    } else if (tool === 'list_vsi') {
+      const i = rawInput as ToolInput<'list_vsi'>;
+      needed.push({ approvalId: i.approvalId, hostId: i.hostId, scope: approvalScope() });
+    } else {
+      const i = rawInput as { approvalId?: string; hostId: string; vsiName: string };
+      needed.push({ approvalId: i.approvalId, hostId: i.hostId, scope: approvalScope(i.vsiName) });
+    }
+    const ids = needed.map((n) => n.approvalId);
+    if (ids.some((id) => !id)) throw new VsiMcpToolError(403, 'HOMOLOGATION_REQUIRES_APPROVAL', 'Homologacao por OPERATOR exige approvalId');
+    if (new Set(ids).size !== ids.length) throw new VsiMcpToolError(423, 'APPROVAL_REQUIRED', 'Cada ponta exige a sua propria aprovacao');
+    for (const n of needed) {
+      try {
+        await peek(n.approvalId, n.hostId, n.scope, operator);
+      } catch (error) {
+        if ((error as { statusCode?: number })?.statusCode === 423)
+          throw new VsiMcpToolError(423, 'APPROVAL_REQUIRED', (error as Error).message);
+        throw error;
+      }
+    }
   }
 
   /** Consumo da aprovacao com a identidade do executor; recusas do broker (ex.: conta de servico ADMIN) viram 403 com codigo fixo. */
@@ -217,7 +256,7 @@ export class VsiMcpTools {
     const audit = (command: string) => this.deps.audit({ tool: 'list_vsi', operatorId: operator.id, hostId: host.id, command });
     try {
       const ops: VsiMcpOperation[] = input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }];
-      const session = await this.deps.live!.collect(host, ops, { signal, audit, homologation: input.homologation === true, approvalId: input.approvalId, scope: approvalScope() });
+      const session = await this.deps.live!.collect(host, ops, { signal, audit, homologation: input.homologation === true, approvalId: input.approvalId, operatorId: operator.id, scope: approvalScope() });
       const evidence = this.toEvidence(host, session);
       const skipped = this.mapSkipped(host, session.skipped);
       if (input.probe === 'VERSION')
@@ -365,7 +404,7 @@ export class VsiMcpTools {
     if (!macDeferred) ops1.push(...vlanOps);
     if (p.wantMac && !macDeferred) ops1.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
 
-    const s1 = await collector.collect(host, ops1, { signal, audit, homologation: p.homologation === true, approvalId: p.approvalId, scope: approvalScope(p.vsiName), sequence: 1 });
+    const s1 = await collector.collect(host, ops1, { signal, audit, homologation: p.homologation === true, approvalId: p.approvalId, operatorId: operator.id, scope: approvalScope(p.vsiName), sequence: 1 });
     let sessions = 1;
     const captures = [...s1.captures];
     const skipped = [...s1.skipped];
@@ -379,14 +418,14 @@ export class VsiMcpTools {
       warnings.push('MAC nao consultado: a saida da VSI esta ausente/incompleta.');
     if (macDeferred && vsi?.complete && (vsi.acs.length > 0 || p.wantMac)) {
       // Evidencia da sessao 1: so estes ACs poderao ser lidos na sessao 2 (o broker recusa qualquer outro).
-      collector.observeAcs?.(host, approvalScope(p.vsiName), p.approvalId, vsi.acs.map((a) => a.interfaceName));
+      collector.observeAcs?.(host, approvalScope(p.vsiName), p.approvalId, vsi.acs.map((a) => a.interfaceName), operator.id);
       const names = vsi.acs.map((a) => a.interfaceName).slice(0, limit);
       if (vsi.acs.length > limit) warnings.push(`VSI com ${vsi.acs.length} ACs; lidas as configuracoes de apenas ${limit}.`);
       const ops2: VsiMcpOperation[] = names.map((n) => ({ kind: 'INTERFACE_CONFIG', interfaceName: n }) as VsiMcpOperation);
       ops2.push(...vlanOps);
       if (p.wantMac) ops2.push({ kind: 'VSI_MAC', vsiName: p.vsiName });
       const s2 = await collector.collect(host, ops2, {
-        signal, audit, homologation: p.homologation === true, pace: true, approvalId: p.approvalId, scope: approvalScope(p.vsiName), sequence: 2,
+        signal, audit, homologation: p.homologation === true, pace: true, approvalId: p.approvalId, operatorId: operator.id, scope: approvalScope(p.vsiName), sequence: 2,
       });
       sessions = 2;
       captures.push(...s2.captures.filter((c) => c.operation.kind !== 'VERSION'));
