@@ -194,6 +194,7 @@ import { MockMitigationExecutor } from './infrastructure/bgp/mitigation/mitigati
 import { mitigationConfigFromEnv } from './infrastructure/bgp/mitigation/mitigation-config';
 import { mitigationExecutionConfigFromEnv } from './infrastructure/bgp/mitigation/mitigation-execution-config';
 import { evaluateAutoAllProtection } from './infrastructure/platform/auto-all-protection';
+import { runAutoPrecheck } from './infrastructure/platform/auto-precheck-diagnosis';
 import { HuaweiMitigationExecutor } from './infrastructure/bgp/mitigation/huawei-mitigation-executor';
 import { MitigationPolicyReconciler } from './infrastructure/bgp/mitigation/mitigation-policy-reconciler';
 import { PrismaInterfaceTrafficReader } from './infrastructure/bgp/mitigation/prisma-interface-traffic-reader';
@@ -1530,16 +1531,31 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       )
         return false;
       // P4 (2a auditoria): a pre-checagem AUTO le CLI Huawei. Se a plataforma
-      // nao for Huawei VRP, o transporte recusa antes de abrir sessao; aqui a
-      // recusa vira ineligibilidade (fail-closed), nunca excecao solta.
-      let bgp: Awaited<ReturnType<typeof mitigationSsh.readBgpConfiguration>>;
-      let physical: Awaited<ReturnType<typeof mitigationSsh.readMitigationConfiguration>>;
-      try {
-        bgp = await mitigationSsh.readBgpConfiguration(host);
-        physical = await mitigationSsh.readMitigationConfiguration(host);
-      } catch {
-        return false;
-      }
+      // nao for Huawei VRP, o transporte recusa antes de abrir sessao.
+      // P4-b (3a auditoria): a recusa continua fail-closed, mas o motivo e
+      // classificado — falha de transporte NUNCA vira "fabricante incompativel".
+      const precheck = await runAutoPrecheck(
+        async () => ({
+          bgp: await mitigationSsh.readBgpConfiguration(host),
+          physical: await mitigationSsh.readMitigationConfiguration(host),
+        }),
+        (diagnosis) =>
+          app.log.warn(
+            {
+              event: 'mitigation:auto-precheck',
+              profileId: id,
+              deviceId: host.id,
+              hostname: host.hostname,
+              policyName: profile.policyName,
+              code: diagnosis.code,
+              ineligible: diagnosis.ineligible,
+              detail: diagnosis.detail.slice(0, 200),
+            },
+            'pre-check do AUTO recusou o alvo',
+          ),
+      );
+      if (!precheck) return false;
+      const { bgp, physical } = precheck;
       if (lifecycleSettings.expansionEnabled) {
         if (
           !autoExpansionPhysicalScopeMatches(
