@@ -30,5 +30,19 @@ export interface MplsRepository {
     limits: { maxConcurrentSessions: number; sessionBudgetPerHour: number; staleAfterMs: number },
   ): Promise<{ ok: true; leaseId: string } | { ok: false; denial: 'CONCURRENCY' | 'BUDGET' }>;
   releaseSshLease?(leaseId: string): Promise<void>;
+  /**
+   * A1-e: trilha auditavel do opt-in. Toda tentativa (autorizada ou negada)
+   * entra aqui. Sem o metodo, a rota recusa a alteracao — auditar nao e
+   * opcional.
+   */
+  recordSshFallbackAudit?(entry: {
+    hostId: string;
+    actorId?: string | null;
+    actorUsername?: string | null;
+    previousValue: boolean;
+    newValue: boolean;
+    result: string;
+    reason?: string;
+  }): Promise<void>;
   disconnect?(): Promise<void>;
 }

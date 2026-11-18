@@ -22,8 +22,11 @@ function build(options: {
   role?: 'ADMIN' | 'OPERATOR' | null;
   enabled?: boolean;
   canWrite?: boolean;
+  canAudit?: boolean;
+  protection?: { protected: boolean; by?: string; detail?: string };
 }) {
   const setSshFallbackEnabled = vi.fn(async () => undefined);
+  const recordSshFallbackAudit = vi.fn(async () => undefined);
   const app = Fastify();
   registerMplsRoutes(app as never, {
     hosts: {
@@ -36,11 +39,26 @@ function build(options: {
       listEvents: async () => [],
       isSshFallbackEnabled: async () => options.enabled === true,
       ...(options.canWrite === false ? {} : { setSshFallbackEnabled }),
+      ...(options.canAudit === false ? {} : { recordSshFallbackAudit }),
     } as never,
     currentUser: async () =>
-      options.role === null ? null : ({ id: 'u1', role: options.role ?? 'ADMIN' } as never),
+      options.role === null
+        ? null
+        : ({ id: 'u1', username: 'operador', role: options.role ?? 'ADMIN' } as never),
+    ...(options.protection
+      ? {
+          autoAllProtection: async () =>
+            options.protection!.protected
+              ? {
+                  protected: true as const,
+                  by: (options.protection!.by ?? 'SINGLE_PILOT_F1A') as never,
+                  detail: options.protection!.detail ?? 'piloto',
+                }
+              : { protected: false as const },
+        }
+      : {}),
   });
-  return { app, setSshFallbackEnabled };
+  return { app, setSshFallbackEnabled, recordSshFallbackAudit };
 }
 
 describe('P6 — opt-in do fallback CLI MPLS pela API', () => {
@@ -52,6 +70,8 @@ describe('P6 — opt-in do fallback CLI MPLS pela API', () => {
       hostId: 'h1',
       sshFallbackEnabled: false,
       configurable: true,
+      autoAllProtected: false,
+      protectionBy: null,
     });
     await app.close();
   });
@@ -136,6 +156,109 @@ describe('P6 — opt-in do fallback CLI MPLS pela API', () => {
       payload: { enabled: true },
     });
     expect(response.statusCode).toBe(501);
+    await app.close();
+  });
+
+  it('A1-e: sem trilha de auditoria a alteracao e recusada (fail-closed)', async () => {
+    const { app, setSshFallbackEnabled } = build({ canAudit: false });
+    const response = await app.inject({
+      method: 'PUT',
+      url: '/api/hosts/h1/mpls/ssh-fallback',
+      payload: { enabled: true },
+    });
+    expect(response.statusCode).toBe(501);
+    expect(setSshFallbackEnabled).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('A1-e: equipamento do AUTO-ALL (F1A) nao pode ser habilitado', async () => {
+    const { app, setSshFallbackEnabled, recordSshFallbackAudit } = build({
+      protection: { protected: true, by: 'SINGLE_PILOT_F1A', detail: 'piloto AUTO-ALL (F1A)' },
+    });
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: '/api/hosts/h1/mpls/ssh-fallback',
+      payload: { enabled: true },
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body).code).toBe('AUTO_ALL_PROTECTED_DEVICE');
+    expect(setSshFallbackEnabled).not.toHaveBeenCalled();
+    expect(recordSshFallbackAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostId: 'h1',
+        actorId: 'u1',
+        actorUsername: 'operador',
+        previousValue: false,
+        newValue: true,
+        result: 'DENIED_AUTO_ALL',
+      }),
+    );
+    await app.close();
+  });
+
+  it('A1-e: DESABILITAR em equipamento protegido continua permitido', async () => {
+    const { app, setSshFallbackEnabled, recordSshFallbackAudit } = build({
+      enabled: true,
+      protection: { protected: true, by: 'MITIGATION_ALLOWLIST', detail: 'allowlist' },
+    });
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: '/api/hosts/h1/mpls/ssh-fallback',
+      payload: { enabled: false },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(setSshFallbackEnabled).toHaveBeenCalledWith('h1', false);
+    expect(recordSshFallbackAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ previousValue: true, newValue: false, result: 'ALLOWED' }),
+    );
+    await app.close();
+  });
+
+  it('A1-e: trilha registra autorizacao negada por papel e por plataforma', async () => {
+    const negadoPorPapel = build({ role: 'OPERATOR' });
+    await negadoPorPapel.app.inject({
+      method: 'PUT',
+      url: '/api/hosts/h1/mpls/ssh-fallback',
+      payload: { enabled: true },
+    });
+    expect(negadoPorPapel.recordSshFallbackAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ result: 'DENIED_NOT_ADMIN' }),
+    );
+    await negadoPorPapel.app.close();
+
+    const negadoPorPlataforma = build({ host: juniper });
+    await negadoPorPlataforma.app.inject({
+      method: 'PUT',
+      url: '/api/hosts/h2/mpls/ssh-fallback',
+      payload: { enabled: true },
+    });
+    expect(negadoPorPlataforma.recordSshFallbackAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: 'h2', result: 'DENIED_PLATFORM' }),
+    );
+    await negadoPorPlataforma.app.close();
+  });
+
+  it('A1-e: habilitacao autorizada e registrada antes de persistir', async () => {
+    const { app, setSshFallbackEnabled, recordSshFallbackAudit } = build({
+      protection: { protected: false },
+    });
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: '/api/hosts/h1/mpls/ssh-fallback',
+      payload: { enabled: true },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body)).toMatchObject({ sshFallbackEnabled: true, previousValue: false });
+    expect(recordSshFallbackAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ result: 'ALLOWED', actorUsername: 'operador' }),
+    );
+    expect(setSshFallbackEnabled).toHaveBeenCalledWith('h1', true);
     await app.close();
   });
 });

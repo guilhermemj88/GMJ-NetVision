@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { AuthUser } from '@gmj/shared';
+import type { AuthUser, HostRecord } from '@gmj/shared';
 import { isHuaweiVrpDevice } from './infrastructure/bgp/bgp-vendor';
+import type { AutoAllProtection } from './infrastructure/platform/auto-all-protection';
 import type { HostRepository } from './infrastructure/persistence/host-repository';
 import type { MplsRepository } from './infrastructure/mpls/mpls-repository';
 import { vsiDiagnosticEnabled, vsiDiagnosticTrustState } from './vsi-diagnostic-routes';
@@ -16,9 +17,15 @@ export function registerMplsRoutes(
     hosts: HostRepository;
     mpls: MplsRepository;
     currentUser?: (request: FastifyRequest) => Promise<AuthUser | null>;
+    /**
+     * A1-e: informa se o equipamento é protegido pelo AUTO-ALL (inclui F1A).
+     * Habilitar o fallback CLI nesses equipamentos exige política explícita e
+     * aprovação; a rota responde 409 e não altera nada.
+     */
+    autoAllProtection?: (host: HostRecord) => Promise<AutoAllProtection>;
   },
 ): void {
-  const { hosts, mpls, currentUser } = dependencies;
+  const { hosts, mpls, currentUser, autoAllProtection } = dependencies;
 
   app.get('/api/hosts/:hostId/mpls', async (request, reply) => {
     const { hostId } = hostParams.parse(request.params);
@@ -60,35 +67,73 @@ export function registerMplsRoutes(
    */
   app.get('/api/hosts/:hostId/mpls/ssh-fallback', async (request, reply) => {
     const { hostId } = hostParams.parse(request.params);
-    if (!(await hosts.getHost(hostId))) return reply.code(404).send({ message: 'Host not found' });
+    const host = await hosts.getHost(hostId);
+    if (!host) return reply.code(404).send({ message: 'Host not found' });
+    const protection = await autoAllProtection?.(host);
     return {
       hostId,
       sshFallbackEnabled: (await mpls.isSshFallbackEnabled?.(hostId)) === true,
       configurable: typeof mpls.setSshFallbackEnabled === 'function',
+      autoAllProtected: protection?.protected === true,
+      protectionBy: protection?.protected ? protection.by : null,
     };
   });
 
   app.put('/api/hosts/:hostId/mpls/ssh-fallback', async (request, reply) => {
     const user = (await currentUser?.(request)) ?? null;
     if (!user) return reply.code(401).send({ message: 'Não autenticado' });
-    if (user.role !== 'ADMIN') {
-      return reply.code(403).send({ message: 'Somente ADMIN pode alterar o fallback CLI' });
-    }
     const { hostId } = hostParams.parse(request.params);
     const body = sshFallbackBody.parse(request.body);
     const host = await hosts.getHost(hostId);
     if (!host) return reply.code(404).send({ message: 'Host not found' });
+
+    // A1-e: toda tentativa identificada vira trilha (autorizada ou negada).
+    const previousValue = (await mpls.isSshFallbackEnabled?.(hostId)) === true;
+    const audit = (result: string, reason?: string): Promise<void> =>
+      mpls.recordSshFallbackAudit
+        ? mpls.recordSshFallbackAudit({
+            hostId,
+            actorId: user.id,
+            actorUsername: user.username ?? null,
+            previousValue,
+            newValue: body.enabled,
+            result,
+            ...(reason ? { reason } : {}),
+          })
+        : Promise.resolve();
+
+    if (user.role !== 'ADMIN') {
+      await audit('DENIED_NOT_ADMIN', `papel ${user.role}`);
+      return reply.code(403).send({ message: 'Somente ADMIN pode alterar o fallback CLI' });
+    }
     if (body.enabled && !isHuaweiVrpDevice(host)) {
+      await audit('DENIED_PLATFORM', 'plataforma não é Huawei VRP identificado');
       return reply.code(409).send({
         message:
           'Fallback CLI existe apenas para Huawei VRP identificado (fabricante/modelo). ' +
           'Corrija o cadastro do equipamento antes de habilitar.',
       });
     }
-    if (typeof mpls.setSshFallbackEnabled !== 'function') {
-      return reply.code(501).send({ message: 'Repositório não suporta configurar o fallback CLI' });
+    if (body.enabled) {
+      const protection = await autoAllProtection?.(host);
+      if (protection?.protected) {
+        await audit('DENIED_AUTO_ALL', protection.detail);
+        return reply.code(409).send({
+          code: 'AUTO_ALL_PROTECTED_DEVICE',
+          message:
+            'Equipamento protegido pelo AUTO-ALL: habilitar o fallback CLI MPLS exige ' +
+            'política explícita e aprovação. Nada foi alterado.',
+        });
+      }
     }
+    if (typeof mpls.setSshFallbackEnabled !== 'function' || typeof mpls.recordSshFallbackAudit !== 'function') {
+      // Sem auditoria não há autorização: fail-closed.
+      return reply.code(501).send({
+        message: 'Repositório não suporta configurar o fallback CLI com trilha de auditoria',
+      });
+    }
+    await audit('ALLOWED');
     await mpls.setSshFallbackEnabled(hostId, body.enabled);
-    return { hostId, sshFallbackEnabled: body.enabled };
+    return { hostId, sshFallbackEnabled: body.enabled, previousValue };
   });
 }

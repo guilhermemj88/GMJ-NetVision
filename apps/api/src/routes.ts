@@ -193,6 +193,7 @@ import type { MitigationAutoEvidence } from './infrastructure/bgp/mitigation/mit
 import { MockMitigationExecutor } from './infrastructure/bgp/mitigation/mitigation-executor';
 import { mitigationConfigFromEnv } from './infrastructure/bgp/mitigation/mitigation-config';
 import { mitigationExecutionConfigFromEnv } from './infrastructure/bgp/mitigation/mitigation-execution-config';
+import { evaluateAutoAllProtection } from './infrastructure/platform/auto-all-protection';
 import { HuaweiMitigationExecutor } from './infrastructure/bgp/mitigation/huawei-mitigation-executor';
 import { MitigationPolicyReconciler } from './infrastructure/bgp/mitigation/mitigation-policy-reconciler';
 import { PrismaInterfaceTrafficReader } from './infrastructure/bgp/mitigation/prisma-interface-traffic-reader';
@@ -804,6 +805,36 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     hosts,
     mpls: mplsRepository,
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
+    // A1-e: equipamentos protegidos pelo AUTO-ALL (inclui a F1A) nao recebem
+    // habilitacao do fallback CLI sem politica explicita. Fail-closed: se nao
+    // for possivel confirmar os profiles AUTO, o equipamento conta como
+    // protegido e nada e alterado.
+    autoAllProtection: async (host) => {
+      const base = {
+        deviceId: host.id,
+        hostname: host.hostname,
+        mitigationAllowlist: mitigationExecutionConfigFromEnv().allowedDeviceIds,
+        singlePilot: {
+          deviceId: SINGLE_AUTO_PILOT.deviceId,
+          hostname: SINGLE_AUTO_PILOT.hostname,
+        },
+      };
+      try {
+        const profiles = await mitigationService.listProfiles();
+        return evaluateAutoAllProtection({
+          ...base,
+          autoProfileDeviceIds: profiles
+            .filter((profile) => profile.mode === 'AUTO')
+            .map((profile) => profile.deviceId),
+        });
+      } catch {
+        return {
+          protected: true,
+          by: 'AUTO_PROFILE',
+          detail: 'nao foi possivel confirmar os profiles AUTO (fail-closed)',
+        };
+      }
+    },
   });
   const vsiApprovals = new VsiDiagnosticApprovalStore();
   const vsiDiagnostics = new VsiDiagnosticService(

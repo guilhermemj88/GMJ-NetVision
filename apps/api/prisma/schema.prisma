@@ -971,6 +971,25 @@ model MplsSshSessionLog {
   @@index([hostId, startedAt])
 }
 
+/// A1-e (3a auditoria): trilha AUDITAVEL do opt-in do fallback CLI MPLS.
+/// Sem FK para `Device` de proposito — a trilha sobrevive a remocao do
+/// cadastro e continua respondendo "quem mudou o que, quando e por que".
+model MplsSshFallbackAudit {
+  id            String   @id @default(cuid())
+  hostId        String
+  actorId       String?
+  actorUsername String?
+  previousValue Boolean
+  newValue      Boolean
+  /// ALLOWED | DENIED_NOT_ADMIN | DENIED_PLATFORM | DENIED_AUTO_ALL | DENIED_UNSUPPORTED
+  result        String
+  reason        String   @default("")
+  createdAt     DateTime @default(now())
+
+  @@index([hostId, createdAt])
+  @@index([createdAt])
+}
+
 model MplsVsi {
   id                String                   @id @default(cuid())
   hostId            String

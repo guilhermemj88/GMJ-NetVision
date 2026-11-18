@@ -95,8 +95,33 @@ describe.skipIf(!url)('P6 — orcamento SSH do MPLS em PostgreSQL real', () => {
     expect(await db.mplsSshSessionLog.count()).toBe(1);
   });
 
-  it('opt-in do fallback CLI e persistente e nasce desligado', async () => {
-    // MplsDeviceState tem FK para Device: o host precisa existir de fato.
+  it('A1-e: trilha de auditoria do opt-in grava e sobrevive ao dispositivo', async () => {
+    await db.mplsSshFallbackAudit.deleteMany({ where: { hostId: 'h-audit' } });
+    const repo = processA();
+    await repo.recordSshFallbackAudit!({
+      hostId: 'h-audit',
+      actorId: 'u9',
+      actorUsername: 'admin',
+      previousValue: false,
+      newValue: true,
+      result: 'ALLOWED',
+      reason: 'autorizado em teste',
+    });
+    const rows = await db.mplsSshFallbackAudit.findMany({ where: { hostId: 'h-audit' } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      actorId: 'u9',
+      actorUsername: 'admin',
+      previousValue: false,
+      newValue: true,
+      result: 'ALLOWED',
+    });
+    // Nao existe FK para Device: a trilha aceita host inexistente de proposito.
+    expect(await db.device.findUnique({ where: { id: 'h-audit' } })).toBeNull();
+    await db.mplsSshFallbackAudit.deleteMany({ where: { hostId: 'h-audit' } });
+  });
+
+  it('opt-in do fallback CLI e persistente e nasce desligado', async () => {    // MplsDeviceState tem FK para Device: o host precisa existir de fato.
     await db.device.upsert({
       where: { id: 'h-lease' },
       create: {

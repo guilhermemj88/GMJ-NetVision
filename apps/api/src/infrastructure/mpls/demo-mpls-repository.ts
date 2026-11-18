@@ -53,6 +53,18 @@ export class DemoMplsRepository implements MplsRepository {
     // Demo nao persiste habilitacao: o fallback continua desligado.
   }
 
+  async recordSshFallbackAudit(_entry: {
+    hostId: string;
+    actorId?: string | null;
+    actorUsername?: string | null;
+    previousValue: boolean;
+    newValue: boolean;
+    result: string;
+    reason?: string;
+  }): Promise<void> {
+    // Demo nao persiste trilha: o modo demonstrativo nao altera o opt-in.
+  }
+
   async acquireSshLease(
     hostId: string,
     limits: { maxConcurrentSessions: number; sessionBudgetPerHour: number; staleAfterMs: number },

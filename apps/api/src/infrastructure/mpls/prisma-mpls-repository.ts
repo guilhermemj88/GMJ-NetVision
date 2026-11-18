@@ -207,6 +207,29 @@ export class PrismaMplsRepository implements MplsRepository {
     });
   }
 
+  /** A1-e: toda tentativa de mudanca do opt-in fica registrada. */
+  async recordSshFallbackAudit(entry: {
+    hostId: string;
+    actorId?: string | null;
+    actorUsername?: string | null;
+    previousValue: boolean;
+    newValue: boolean;
+    result: string;
+    reason?: string;
+  }): Promise<void> {
+    await this.prisma.mplsSshFallbackAudit.create({
+      data: {
+        hostId: entry.hostId,
+        actorId: entry.actorId ?? null,
+        actorUsername: entry.actorUsername ?? null,
+        previousValue: entry.previousValue,
+        newValue: entry.newValue,
+        result: entry.result,
+        reason: entry.reason ?? '',
+      },
+    });
+  }
+
   /**
    * Liga cada circuito L2VC ao inventario de interfaces do host pelo nome do AC
    * (o VRP imprime `Vlanif100`, o inventario guarda `Vlanif100`/`GigabitEthernet`).
