@@ -10,6 +10,7 @@ import { assertReadOnlyCommand } from '../../worker/mitigation/read-only-command
 import { isMitigationEvidenceCommand } from './mitigation/mitigation-physical-verification';
 import { SshClientImpl } from '../ssh/ssh-client-impl';
 import type { BgpRouteCommandResult } from './bgp-interface-correlation';
+import { normalizePeerDescription, parseBgpPeerConfiguration } from './bgp-peer-config-parser';
 import {
   isAdminIgnoredCliState,
   mergeHuaweiBgpPeerDetails,
@@ -44,6 +45,8 @@ export interface HuaweiBgpSshDiscovery {
   localAsAmbiguous: boolean;
   /** False when `display bgp ipv6 peer` is unsupported on this device. */
   ipv6Supported: boolean;
+  /** True quando AS/descricao de algum peer vieram da configuracao em execucao. */
+  configUsed?: boolean;
   warnings: string[];
 }
 
@@ -451,6 +454,31 @@ export class HuaweiBgpSshService {
       }
     }
 
+    // AS remoto e descricao por peer saem da MESMA configuracao ja lida para o
+    // AS local (nenhum comando extra). O `display bgp peer` nao traz descricao e
+    // o verbose nem sempre e lido, entao sem isso a tela fica com "AS -" e sem
+    // nome. Nunca inventa valor: so preenche o que esta nulo.
+    let configUsed = false;
+    if (localAsReading.configuration && peers.length) {
+      const peerConfiguration = parseBgpPeerConfiguration(localAsReading.configuration);
+      for (const peer of peers) {
+        const configured = peerConfiguration.get(peer.peerAddress.trim().toLowerCase());
+        if (!configured) continue;
+        if (peer.remoteAs === null && configured.remoteAs !== null) {
+          peer.remoteAs = BigInt(configured.remoteAs);
+          configUsed = true;
+        }
+        if (peer.bgpPeerDescription === null) {
+          const description =
+            normalizePeerDescription(peer.bgpPeerDescription) ?? configured.description;
+          if (description) {
+            peer.bgpPeerDescription = description;
+            configUsed = true;
+          }
+        }
+      }
+    }
+
     return {
       peers,
       routeCommands,
@@ -458,6 +486,7 @@ export class HuaweiBgpSshService {
       localAs: localAsReading.localAs,
       localAsAmbiguous: localAsReading.ambiguous,
       ipv6Supported,
+      configUsed,
       warnings,
     };
   }
@@ -841,16 +870,20 @@ export class HuaweiBgpSshService {
     return { ok: !raw.failed, output: raw.output };
   }
 
+  /**
+   * A configuracao BGP em execucao, lida no inicio do discovery. Reaproveitada
+   * para AS/descricao por peer e para o AS local: um comando, dois usos.
+   */
   private async learnLocalAs(
     client: SshClient,
     host: string,
-  ): Promise<{ localAs: bigint | null; ambiguous: boolean }> {
+  ): Promise<{ localAs: bigint | null; ambiguous: boolean; configuration: string | null }> {
     const output = await this.executeStrict(client, host, [
       'screen-length 0 temporary',
       'display current-configuration configuration bgp',
     ]);
-    if (output === null) return { localAs: null, ambiguous: false };
-    return parseHuaweiBgpLocalAs(output);
+    if (output === null) return { localAs: null, ambiguous: false, configuration: null };
+    return { ...parseHuaweiBgpLocalAs(output), configuration: output };
   }
 
   private async createClient(

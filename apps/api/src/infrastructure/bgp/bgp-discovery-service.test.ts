@@ -335,4 +335,55 @@ Prefixes current: 1099912`,
 
     expect(factory).toHaveBeenCalledWith(expect.objectContaining({ contextCommand: null }));
   });
-});
+  it('preenche AS e descricao pela configuracao BGP ja lida para o AS local', async () => {
+    const execute = simulator({
+      'display current-configuration configuration bgp': `#
+bgp 268568
+ router-id 45.163.144.1
+ peer 200.150.1.193 as-number 12345
+ peer 200.150.1.193 description "TRANSITO CENTURY"
+#
+return`,
+      'display bgp peer': '200.150.1.193 4 12345 10 10 0 18d04h Established 1099912',
+      'display ip routing-table 200.150.1.193': `Summary Count : 1
+200.150.1.192/30 Direct 0 0 D 200.150.1.194 HundredGigabitEthernet 1/0/3`,
+    });
+    const persistence = bgpRepository();
+
+    const result = await new BgpDiscoveryService(sshWith(execute), persistence).discover(
+      host([networkInterface()]),
+    );
+
+    expect(result.peers[0]).toMatchObject({
+      peerAddress: '200.150.1.193',
+      remoteAs: 12345n,
+      bgpPeerDescription: 'TRANSITO CENTURY',
+      displayName: 'TRANSITO CENTURY',
+    });
+    // A configuracao ja era lida para o AS local: nenhum comando extra no aparelho.
+    const commands = execute.mock.calls.flatMap((call) => call[1] as string[]);
+    expect(
+      commands.filter((command) => command.includes('current-configuration configuration bgp')),
+    ).toHaveLength(1);
+  });
+
+  it('nao deixa a configuracao sobrescrever a descricao lida no verbose', async () => {
+    const execute = simulator({
+      'display current-configuration configuration bgp': `#
+bgp 268568
+ peer 200.150.1.193 as-number 12345
+ peer 200.150.1.193 description "DA CONFIG"
+#
+return`,
+      'display bgp peer': '200.150.1.193 4 12345 10 10 0 18d04h Established 1099912',
+      'display ip routing-table 200.150.1.193': `Summary Count : 1
+200.150.1.192/30 Direct 0 0 D 200.150.1.194 HundredGigabitEthernet 1/0/3`,
+    });
+    const persistence = bgpRepository();
+
+    const result = await new BgpDiscoveryService(sshWith(execute), persistence).discover(
+      host([networkInterface()]),
+    );
+
+    expect(result.peers[0]?.bgpPeerDescription).toBe('DA CONFIG');
+  });});
