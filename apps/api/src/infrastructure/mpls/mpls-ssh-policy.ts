@@ -70,18 +70,39 @@ export const MPLS_SSH_GOVERNOR_DEFAULTS: MplsSshGovernorLimits = {
   sessionTimeoutMs: 45_000,
 };
 
-export type MplsSshGovernorDenial = 'CONCURRENCY' | 'BUDGET';
+export type MplsSshGovernorDenial = Exclude<MplsSshDenial, 'TIMEOUT'>;
 
 const BUDGET_WINDOW_MS = 3_600_000;
 
 /**
- * Orcamento de sessoes SSH do modulo MPLS.
- *
- * O polling roda a cada minuto; o fallback CLI tem cadencia propria (2 min sem
- * VSI na MIB, 10 min com VSI). Ainda assim, varios equipamentos podem coincidir
- * no mesmo ciclo — daí o limite de concorrencia e o teto por hora, para nao
- * competir com as sessoes VTY que a mitigacao usa.
+ * Motivo de recusa do orcamento (inclui timeout, que tambem nao e evidencia).
+ * Recusa por concorrencia, orcamento ou timeout devolve `executed: false`.
  */
+export type MplsSshDenial = 'CONCURRENCY' | 'BUDGET' | 'TIMEOUT';
+
+/**
+ * P6 (2a auditoria): fonte PERSISTENTE do orcamento. Com ela o limite vale
+ * entre PROCESSOS (duas instancias durante a troca de release) e sobrevive a
+ * restart — o contador em memoria sozinho zerava a protecao a cada deploy.
+ */
+export interface MplsSshLeaseAcquirer {
+  acquireSshLease(
+    hostId: string,
+    limits: {
+      maxConcurrentSessions: number;
+      sessionBudgetPerHour: number;
+      staleAfterMs: number;
+    },
+  ): Promise<{ ok: true; leaseId: string } | { ok: false; denial: 'CONCURRENCY' | 'BUDGET' }>;
+  releaseSshLease(leaseId: string): Promise<void>;
+}
+
+export interface MplsSshRunOutcome<T> {
+  value: T;
+  /** `true` somente quando a leitura REALMENTE rodou. */
+  executed: boolean;
+}
+
 export class MplsSshGovernor {
   private active = 0;
   private readonly starts: number[] = [];
@@ -90,6 +111,7 @@ export class MplsSshGovernor {
   constructor(
     limits: Partial<MplsSshGovernorLimits> = {},
     private readonly now: () => number = () => Date.now(),
+    private readonly leases?: MplsSshLeaseAcquirer,
   ) {
     this.limits = { ...MPLS_SSH_GOVERNOR_DEFAULTS, ...limits };
   }
@@ -115,7 +137,7 @@ export class MplsSshGovernor {
     }
   }
 
-  /** Reserva uma sessao. `null` = liberado; caso contrario, o motivo da recusa. */
+  /** Reserva local (usada quando NAO existe fonte persistente). */
   tryAcquire(): MplsSshGovernorDenial | null {
     const now = this.now();
     this.prune(now);
@@ -133,24 +155,63 @@ export class MplsSshGovernor {
   /**
    * Executa a leitura dentro do orcamento.
    *
-   * No timeout devolve `onTimeout()` sem esperar o transporte; a vaga volta
-   * quando a sessao realmente encerra (nunca antes), para que um SSH travado
-   * nao libere espaco para outra sessao no mesmo equipamento.
+   * `executed` diz se houve LEITURA DE VERDADE. Recusa por concorrencia,
+   * orcamento ou timeout devolve `executed: false` — e quem chama NAO pode
+   * tratar isso como evidencia (era o que rebaixava FOUND_L2VC para INCOMPLETE).
    */
-  async run<T>(task: () => Promise<T>, onTimeout: () => T): Promise<T> {
-    if (this.tryAcquire() !== null) return onTimeout();
-    const running = task();
-    // A vaga e liberada pelo resultado real da tarefa, nao pelo timeout.
-    running.then(
-      () => this.release(),
-      () => this.release(),
+  async run<T>(
+    hostId: string,
+    task: () => Promise<T>,
+    onDenied: (denial: MplsSshDenial) => T,
+  ): Promise<MplsSshRunOutcome<T>> {
+    let leaseId: string | null = null;
+    if (this.leases) {
+      let acquired: Awaited<ReturnType<MplsSshLeaseAcquirer['acquireSshLease']>>;
+      try {
+        acquired = await this.leases.acquireSshLease(hostId, {
+          maxConcurrentSessions: this.limits.maxConcurrentSessions,
+          sessionBudgetPerHour: this.limits.sessionBudgetPerHour,
+          staleAfterMs: this.limits.sessionTimeoutMs * 4,
+        });
+      } catch {
+        // Banco indisponivel: fail-closed, nao abre sessao.
+        return { value: onDenied('BUDGET'), executed: false };
+      }
+      if (!acquired.ok) return { value: onDenied(acquired.denial), executed: false };
+      leaseId = acquired.leaseId;
+    } else {
+      const denial = this.tryAcquire();
+      if (denial !== null) return { value: onDenied(denial), executed: false };
+    }
+
+    let settled = false;
+    const running = task().then(
+      (value) => {
+        settled = true;
+        return value;
+      },
+      (error: unknown) => {
+        settled = true;
+        throw error;
+      },
     );
+    // A vaga volta quando a sessao realmente encerra (nunca antes).
+    const releaseSlot = () => {
+      if (leaseId) {
+        void this.leases?.releaseSshLease(leaseId).catch(() => undefined);
+      } else {
+        this.release();
+      }
+    };
+    running.then(releaseSlot, releaseSlot);
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<T>((resolve) => {
-      timer = setTimeout(() => resolve(onTimeout()), this.limits.sessionTimeoutMs);
+      timer = setTimeout(() => resolve(onDenied('TIMEOUT')), this.limits.sessionTimeoutMs);
     });
     try {
-      return await Promise.race([running, timeout]);
+      const value = await Promise.race([running, timeout]);
+      return { value, executed: settled };
     } finally {
       if (timer) clearTimeout(timer);
     }

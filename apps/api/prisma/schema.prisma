@@ -957,6 +957,20 @@ model MplsDeviceState {
   updatedAt     DateTime   @updatedAt
 }
 
+/// P6 (2a auditoria): orcamento de sessoes SSH do MPLS compartilhado entre
+/// processos. Fica no banco para sobreviver a restart e a troca de release;
+/// linhas sem `finishedAt` expiram pela janela (`staleAfterMs`) em caso de
+/// processo morto no meio de uma leitura.
+model MplsSshSessionLog {
+  id         String    @id @default(cuid())
+  hostId     String
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([startedAt])
+  @@index([hostId, startedAt])
+}
+
 model MplsVsi {
   id                String                   @id @default(cuid())
   hostId            String

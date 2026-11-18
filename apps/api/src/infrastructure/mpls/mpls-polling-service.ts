@@ -8,7 +8,23 @@ import {
   hasMplsSshCredentials,
   MplsSshGovernor,
   type MplsSshDenyReason,
+  type MplsSshLeaseAcquirer,
 } from './mpls-ssh-policy';
+
+/**
+ * P6: quando o repositorio expoe o orcamento persistente, o governor passa a
+ * usar o banco (vale entre processos e sobrevive a restart). Sem os metodos,
+ * cai no contador local — comportamento de laboratorio/demo.
+ */
+function leaseAcquirerFrom(repository: MplsRepository): MplsSshLeaseAcquirer | undefined {
+  const acquire = repository.acquireSshLease;
+  const release = repository.releaseSshLease;
+  if (typeof acquire !== 'function' || typeof release !== 'function') return undefined;
+  return {
+    acquireSshLease: (hostId, limits) => acquire.call(repository, hostId, limits),
+    releaseSshLease: (leaseId) => release.call(repository, leaseId),
+  };
+}
 
 export interface MplsPollOutcome {
   supported: boolean | null;
@@ -51,7 +67,9 @@ export class MplsPollingService {
     private readonly ssh?: HuaweiVsiSshService,
     private readonly options: MplsPollingOptions = {},
   ) {
-    this.governor = options.governor ?? new MplsSshGovernor();
+    this.governor =
+      options.governor ??
+      new MplsSshGovernor({}, () => Date.now(), leaseAcquirerFrom(repository));
   }
 
   /**
@@ -136,7 +154,9 @@ export class MplsPollingService {
         !(snmp.collection.l2vcCircuits?.length) &&
         !(snmp.collection.ldpPeers?.length));
 
-    // (a) CLI liberada, mas ainda dentro do intervalo de cadencia.
+    // (a) CLI liberada, mas SEM leitura nesta rodada: intervalo de cadencia,
+    // orcamento esgotado, concorrencia ou timeout. Nenhuma delas e evidencia —
+    // gravar aqui rebaixaria um FOUND_L2VC legitimo para INCOMPLETE.
     const cadenceSkip =
       Boolean(this.ssh) && policy.allowed && !sshAttempted && noServiceEvidence;
     // (b) CLI NEGADA pela politica num equipamento que TEM SSH configurado: a
@@ -193,7 +213,8 @@ export class MplsPollingService {
       return [snmp, { reading: null }, false];
     }
     this.lastSshAt.set(device.id, Date.now());
-    return [snmp, await this.readSsh(device), true];
+    const ssh = await this.readSsh(device);
+    return [snmp, { reading: ssh.reading }, ssh.executed];
   }
 
   private async readSnmp(
@@ -220,10 +241,13 @@ export class MplsPollingService {
    * hora e timeout. Estourar o orcamento devolve "sem evidencia" — nunca deixa
    * o polling preso nem abre sessao em rajada nas VTY do equipamento.
    */
-  private async readSsh(device: HostRecord): Promise<{ reading: HuaweiVsiSshReading | null }> {
+  private async readSsh(
+    device: HostRecord,
+  ): Promise<{ reading: HuaweiVsiSshReading | null; executed: boolean }> {
     const ssh = this.ssh;
-    if (!ssh) return { reading: null };
-    return this.governor.run(
+    if (!ssh) return { reading: null, executed: false };
+    const outcome = await this.governor.run(
+      device.id,
       async () => {
         try {
           return { reading: await ssh.readVsi(device) };
@@ -235,6 +259,7 @@ export class MplsPollingService {
       },
       () => ({ reading: null }),
     );
+    return { reading: outcome.value.reading, executed: outcome.executed };
   }
 
   private async safeSaveFailure(hostId: string, occurredAt: Date, message: string): Promise<void> {

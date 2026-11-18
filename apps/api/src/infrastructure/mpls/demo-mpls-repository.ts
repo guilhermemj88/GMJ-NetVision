@@ -45,4 +45,31 @@ export class DemoMplsRepository implements MplsRepository {
   async isSshFallbackEnabled(_hostId: string): Promise<boolean> {
     return false;
   }
+
+  /** P6 (demo): orcamento em memoria, mesmo contrato do repositorio real. */
+  private demoLeases = new Map<string, { hostId: string; startedAt: number }>();
+
+  async setSshFallbackEnabled(_hostId: string, _enabled: boolean): Promise<void> {
+    // Demo nao persiste habilitacao: o fallback continua desligado.
+  }
+
+  async acquireSshLease(
+    hostId: string,
+    limits: { maxConcurrentSessions: number; sessionBudgetPerHour: number; staleAfterMs: number },
+  ): Promise<{ ok: true; leaseId: string } | { ok: false; denial: 'CONCURRENCY' | 'BUDGET' }> {
+    const now = Date.now();
+    for (const [id, lease] of this.demoLeases) {
+      if (now - lease.startedAt > limits.staleAfterMs) this.demoLeases.delete(id);
+    }
+    if (this.demoLeases.size >= limits.maxConcurrentSessions) {
+      return { ok: false, denial: 'CONCURRENCY' };
+    }
+    const leaseId = `demo-${now}-${Math.random().toString(36).slice(2, 8)}`;
+    this.demoLeases.set(leaseId, { hostId, startedAt: now });
+    return { ok: true, leaseId };
+  }
+
+  async releaseSshLease(leaseId: string): Promise<void> {
+    this.demoLeases.delete(leaseId);
+  }
 }

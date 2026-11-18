@@ -151,6 +151,62 @@ export class PrismaMplsRepository implements MplsRepository {
     return state?.sshFallbackEnabled === true;
   }
 
+  /** P6: caminho administrativo (sem UPDATE SQL manual), default false. */
+  async setSshFallbackEnabled(hostId: string, enabled: boolean): Promise<void> {
+    await this.prisma.mplsDeviceState.upsert({
+      where: { hostId },
+      create: { hostId, sshFallbackEnabled: enabled },
+      update: { sshFallbackEnabled: enabled },
+    });
+  }
+
+  /**
+   * P6: orcamento de sessoes SSH do MPLS compartilhado entre processos.
+   *
+   * A transacao serializa com um advisory lock, conta as sessoes ATIVAS (linhas
+   * sem `finishedAt` dentro da janela de staleness) e o total da ultima hora.
+   * Linhas de processos mortos expiram pela janela; as mais antigas sao
+   * removidas como housekeeping.
+   */
+  async acquireSshLease(
+    hostId: string,
+    limits: { maxConcurrentSessions: number; sessionBudgetPerHour: number; staleAfterMs: number },
+  ): Promise<{ ok: true; leaseId: string } | { ok: false; denial: 'CONCURRENCY' | 'BUDGET' }> {
+    const staleCutoff = new Date(Date.now() - limits.staleAfterMs);
+    const hourCutoff = new Date(Date.now() - 3_600_000);
+    const dayCutoff = new Date(Date.now() - 86_400_000);
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe(
+        'SELECT 1 AS ok FROM (SELECT pg_advisory_xact_lock(hashtext($1))) AS l',
+        'netvision:mpls-ssh-budget',
+      );
+      await tx.mplsSshSessionLog.deleteMany({ where: { startedAt: { lt: dayCutoff } } });
+
+      const active = await tx.mplsSshSessionLog.count({
+        where: { finishedAt: null, startedAt: { gt: staleCutoff } },
+      });
+      if (active >= limits.maxConcurrentSessions) {
+        return { ok: false as const, denial: 'CONCURRENCY' as const };
+      }
+      const lastHour = await tx.mplsSshSessionLog.count({
+        where: { startedAt: { gt: hourCutoff } },
+      });
+      if (lastHour >= limits.sessionBudgetPerHour) {
+        return { ok: false as const, denial: 'BUDGET' as const };
+      }
+      const lease = await tx.mplsSshSessionLog.create({ data: { hostId } });
+      return { ok: true as const, leaseId: lease.id };
+    });
+  }
+
+  async releaseSshLease(leaseId: string): Promise<void> {
+    await this.prisma.mplsSshSessionLog.updateMany({
+      where: { id: leaseId, finishedAt: null },
+      data: { finishedAt: new Date() },
+    });
+  }
+
   /**
    * Liga cada circuito L2VC ao inventario de interfaces do host pelo nome do AC
    * (o VRP imprime `Vlanif100`, o inventario guarda `Vlanif100`/`GigabitEthernet`).

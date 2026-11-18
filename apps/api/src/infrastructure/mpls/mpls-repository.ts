@@ -18,5 +18,17 @@ export interface MplsRepository {
    * Ausente ou `false` mantem o fallback desligado (fail-closed).
    */
   isSshFallbackEnabled?(hostId: string): Promise<boolean>;
+  /** P6: caminho administrativo (sem UPDATE SQL manual). */
+  setSshFallbackEnabled?(hostId: string, enabled: boolean): Promise<void>;
+  /**
+   * P6: orcamento de sessoes SSH COMPARTILHADO entre processos. Sem estes
+   * metodos o polling usa um contador local (nao sobrevive a restart nem a
+   * troca de release) — por isso o repositorio real implementa.
+   */
+  acquireSshLease?(
+    hostId: string,
+    limits: { maxConcurrentSessions: number; sessionBudgetPerHour: number; staleAfterMs: number },
+  ): Promise<{ ok: true; leaseId: string } | { ok: false; denial: 'CONCURRENCY' | 'BUDGET' }>;
+  releaseSshLease?(leaseId: string): Promise<void>;
   disconnect?(): Promise<void>;
 }

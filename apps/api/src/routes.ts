@@ -800,7 +800,11 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   const topologyApply = new TopologyApplyService(maps, hosts);
 
   registerHostRoutes(app, { legacyMaps, mapMembership: maps, hosts, discovery, snmp, ssh, zabbix });
-  registerMplsRoutes(app, { hosts, mpls: mplsRepository });
+  registerMplsRoutes(app, {
+    hosts,
+    mpls: mplsRepository,
+    currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
+  });
   const vsiApprovals = new VsiDiagnosticApprovalStore();
   const vsiDiagnostics = new VsiDiagnosticService(
     hosts,

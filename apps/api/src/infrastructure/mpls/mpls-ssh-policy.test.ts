@@ -197,8 +197,10 @@ describe('A1 — orcamento de sessoes SSH', () => {
       finish = resolve;
     });
 
-    const result = await governor.run(() => hanging, () => 'sem-evidencia');
-    expect(result).toBe('sem-evidencia');
+    const result = await governor.run('host-1', () => hanging, () => 'sem-evidencia');
+    expect(result.value).toBe('sem-evidencia');
+    // P6: timeout NAO e evidencia — quem chama precisa saber que nada rodou.
+    expect(result.executed).toBe(false);
     // A vaga continua ocupada: a sessao SSH ainda esta aberta no transporte.
     expect(governor.activeSessions).toBe(1);
     expect(governor.tryAcquire()).toBe('CONCURRENCY');
