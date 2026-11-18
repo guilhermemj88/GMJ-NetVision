@@ -1,4 +1,4 @@
-# Rollback do release MPLS/VPWS (achado A2)
+# Rollback do release MPLS/VPWS (achados A2-a e A2-b)
 
 `MplsSource` ganhou o valor `SSH` na migration `20261118150000_mpls_ssh_ldp_discovery`.
 Um cliente Prisma gerado pelo schema **anterior** (`3ed18fe`) não conhece esse valor e
@@ -8,90 +8,107 @@ Um cliente Prisma gerado pelo schema **anterior** (`3ed18fe`) não conhece esse 
 Value 'SSH' not found in enum 'MplsSource'
 ```
 
-Consequência prática: voltar o código da API sem tratar os dados derruba o painel MPLS
-e os endpoints `/api/hosts/:hostId/mpls*` (HTTP 500), mesmo com o banco intacto.
+Voltar o código da API sem tratar os dados derruba o painel MPLS e os endpoints
+`/api/hosts/:hostId/mpls*` (HTTP 500), mesmo com o banco intacto.
 
-**Nada aqui converte SSH para SNMP.** A linha é guardada inteira (JSON) e devolvida
-com a proveniência original.
+**Nada aqui converte SSH para SNMP.** A linha vai inteira para a quarentena (JSONB) e
+volta com a proveniência original.
 
-## 1. Como a falha foi reproduzida (PostgreSQL 18 descartável)
+## 1. Quarentena (`mpls-ssh-quarantine.sql`)
+
+Rodar com a **API parada**, imediatamente antes de subir um build anterior.
+
+O script calcula o **conjunto afetado completo** antes de qualquer `DELETE`:
+
+| Tabela | Critério |
+| --- | --- |
+| `MplsVsi` | `source = 'SSH'` |
+| `MplsAc`, `MplsPw` | `source = 'SSH'` **ou** `mplsVsiId` de uma VSI SSH |
+| `MplsDeviceState` | `source = 'SSH'` |
+
+O segundo critério é o **A2-a**: `MplsAc.mplsVsiId` e `MplsPw.mplsVsiId` são
+`ON DELETE CASCADE`, então AC/PW com origem **SNMP** pendurados numa VSI SSH seriam
+apagados pelo cascade. A versão anterior só guardava linhas `SSH` e os perdia.
+
+Garantias do script (tudo em uma transação):
+
+1. `MplsSshQuarantine` guarda `row_source` (proveniência), `row_data` (JSONB) e `batch_id`;
+2. `MplsSshQuarantineSnapshot` registra contagem, **digest por tabela** e quantas linhas
+   foram afetadas por cascade — sempre **antes** do `DELETE`;
+3. validação fail-closed: se o que foi guardado não for exatamente o conjunto afetado,
+   `RAISE EXCEPTION` e **nada é apagado**;
+4. validação pós-delete: nenhuma linha do conjunto afetado pode continuar viva.
+
+Relatório ao final: `linhas_em_quarentena`, `origem_ssh`, `origem_nao_ssh_preservada`
+e `ac_pw_preservados`.
+
+## 2. Restauração (`mpls-ssh-restore.sql`)
+
+Rodar depois de voltar ao build novo (que conhece `MplsSource.SSH`).
+Cria a função `netvision_mpls_ssh_restore()` e a executa dentro de uma transação.
+
+### 2.1 Colisões (A2-b)
+
+Durante a janela de rollback a API antiga continua coletando por SNMP e pode
+**recriar** `MplsDeviceState` (único por `hostId`) e `MplsVsi` (único por
+`hostId`,`name`) com **IDs diferentes** dos que foram para a quarentena.
+
+| Situação | Decisão |
+| --- | --- |
+| `MplsDeviceState` já existe para o host (outro id) | o registro **vivo** (coletado na janela) é preservado; a linha antiga fica na quarentena com `superseded_at` + motivo |
+| `MplsVsi` já existe com o mesmo `id` | conta como `ja_presente` |
+| `MplsVsi` existe com outro `id` mas mesma `(hostId, name)` | **reconciliação**: a VSI viva é mantida e os AC/PW da quarentena são **reparentados** para o `id` vivo |
+| AC/PW já existe com a mesma chave natural (`hostId`,`vsiName`,`ifIndex` / `+pwId,remoteIp`) | o registro vivo vence; a linha antiga fica registrada |
+| AC/PW cuja VSI pai não existe | fica na quarentena com motivo (nunca é descartado em silêncio) |
+
+Não há `ON CONFLICT DO NOTHING`: cada conflito é tratado explicitamente e a função
+devolve a contagem de `restauradas`, `ja_presentes`, `reconciliadas` e `supersedidas`.
+
+### 2.2 Verificação de digest e integridade
+
+Depois das inserções a função compara, por tabela, o **digest do que está vivo** com o
+**digest do que foi guardado**. Para `MplsAc`/`MplsPw` o `mplsVsiId` é ignorado no
+digest (ele pode ter sido remapeado de propósito) e o vínculo é garantido por uma
+checagem de **órfãos**. Qualquer divergência levanta exceção e a transação é desfeita.
+
+## 3. Fluxo operacional
 
 ```bash
-# 1) banco descartável com TODAS as migrations
-export DATABASE_URL=postgresql://postgres:<senha>@127.0.0.1:<porta>/a2_rollback?schema=public
-npx prisma migrate deploy
-
-# 2) linha com origem SSH em cada tabela (MplsDeviceState, MplsVsi, MplsAc, MplsPw)
-
-# 3) cliente ANTIGO: schema do commit de produção
-git show 3ed18fe:apps/api/prisma/schema.prisma > .a2-schema-antigo.prisma
-#    trocar a linha `output` do generator para `./.a2-old-client`
-npx prisma generate --schema=.a2-schema-antigo.prisma
-
-# 4) sonda (mesmas consultas que a API antiga faz)
-node -e "const {PrismaClient}=require('./.a2-old-client');const p=new PrismaClient({datasourceUrl:process.env.DATABASE_URL});p.mplsVsi.findMany().then(r=>console.log('OK',r.length)).catch(e=>{console.log('FAIL',e.message.split('\n').pop());process.exit(1)})"
-```
-
-Resultado observado: **FAIL nas quatro consultas** (`mplsDeviceState`, `mplsVsi`,
-`mplsAc`, `mplsPw`) com `Value 'SSH' not found in enum 'MplsSource'`.
-
-## 2. Quarentena (antes de subir um build anterior)
-
-Somente com a **API parada**.
-
-```bash
+# 1) API PARADA
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/api/prisma/rollback/mpls-ssh-quarantine.sql
-```
-
-O script:
-
-1. cria `MplsSshQuarantine` (linha inteira em `jsonb` + motivo + carimbo);
-2. grava um **snapshot verificável** em `MplsSshQuarantineSnapshot` (contagem + `md5`
-   do conteúdo por tabela) **antes** de qualquer `DELETE`;
-3. copia as linhas `source='SSH'` das quatro tabelas;
-4. remove essas linhas (filhos antes do pai).
-
-Conferência esperada ao final: `device_state=0, vsi=0, ac=0, pw=0, em_quarentena=N`.
-
-Depois disso o build anterior volta a ler normalmente (verificado com o mesmo cliente
-antigo: `OK` nas quatro consultas).
-
-## 3. Restauração (ao voltar ao build novo)
-
-```bash
+# 2) subir o build anterior
+# ... janela de rollback (a API antiga pode coletar normalmente)
+# 3) ao voltar para o build novo
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/api/prisma/rollback/mpls-ssh-restore.sql
 ```
 
-Ordem pai → filho (`MplsDeviceState`, `MplsVsi`, `MplsAc`, `MplsPw`), reconstruindo a
-linha com `jsonb_populate_record`. É idempotente (`ON CONFLICT (id) DO NOTHING`) e
-marca `restored_at` em cada linha da quarentena. As tabelas originais mostram
-`source='SSH'` novamente.
+Rollback do próprio rollback: se a restauração falhar no meio, a transação é desfeita e
+nada muda — a quarentena continua intacta (`pendentes` > 0) e pode ser reexecutada.
 
-> A quarentena **não** é apagada: fica como trilha de auditoria. `MplsSshQuarantine` e
-> `MplsSshQuarantineSnapshot` são tabelas operacionais, fora do `schema.prisma`.
+## 4. Como a falha foi reproduzida (PostgreSQL 18 descartável)
 
-## 4. Árvore de decisão do rollback
+```bash
+export DATABASE_URL=postgresql://postgres:<senha>@127.0.0.1:<porta>/a2_rollback?schema=public
+npx prisma migrate deploy
+git show 3ed18fe:apps/api/prisma/schema.prisma > .a2-schema-antigo.prisma
+# trocar a linha `output` do generator para `./.a2-old-client`
+npx prisma generate --schema=.a2-schema-antigo.prisma
+# sonda com o cliente antigo contra linhas source='SSH'
+```
 
-| Situação | Ação |
-| --- | --- |
-| Nenhuma linha com `source='SSH'` (contagem 0 nas quatro tabelas) | rollback de código **direto**; não precisa de quarentena |
-| Existem linhas `SSH` **e** o build anterior vai subir | rodar `mpls-ssh-quarantine.sql` com a API parada, depois subir o build |
-| Voltando ao build novo | rodar `mpls-ssh-restore.sql` (idempotente) |
-| Banco perdido/corrompido | restaurar o dump verificado do deploy; a quarentena não substitui backup |
+## 5. Evidência do ensaio (18/11/2026, PostgreSQL 18, 46 migrations)
 
-## 5. Alternativa por snapshot completo
-
-Se o operador preferir não tocar nas tabelas, o caminho é: `pg_dump` verificado
-imediatamente antes do deploy → em caso de rollback, restaurar o dump inteiro. Custo:
-perde-se tudo o que foi coletado/persistido depois do dump. A quarentena existe para
-evitar essa perda, preservando a proveniência.
-
-## 6. Evidência do ensaio (18/11/2026, PostgreSQL 18 descartável)
+Cenário misto: `VSI-SSH` com um AC SNMP, um AC SSH e um PW SNMP, mais `VSI-SNMP`
+independente.
 
 | Passo | Resultado |
 | --- | --- |
-| Linhas SSH inseridas (4 tabelas) + cliente antigo | **FAIL** nas 4 consultas: `Value 'SSH' not found in enum 'MplsSource'` |
-| Quarentena | `em_quarentena=4`, tabelas vivas com 0 linhas SSH |
-| Cliente antigo após a quarentena | **OK** nas 4 consultas |
-| Restauração | 1 linha por tabela, `restored_at` gravado, snapshot com digest por tabela |
-| Cliente novo após a restauração | **OK**: `source=SSH` preservado em `MplsDeviceState`, `MplsVsi`, `MplsAc` e `MplsPw` |
+| Quarentena | 5 linhas guardadas — **3 SSH + 2 não-SSH preservadas pelo cascade** (o bug do A2-a) |
+| Tabelas vivas após a quarentena | apenas `vsi-snmp`, `ac-snmp-sob-snmp`, `pw-snmp-sob-snmp` |
+| Janela de rollback simulada | API antiga recriou `MplsDeviceState` e `VSI-SSH` com IDs novos + um AC com a mesma chave natural |
+| Restauração | `MplsDeviceState` 1 supersedido · `MplsVsi` 1 reconciliada · `MplsAc` 1 restaurado + 1 supersedido · `MplsPw` 1 restaurado |
+| Órfãos após a restauração | **0** |
+| Proveniência | `ac-ssh` voltou como `SSH`; `pw-snmp-sob-ssh` voltou como `SNMP` (reparentado para a VSI viva) |
+| Digest vivo × guardado | **igual** nas quatro tabelas (senão a função teria abortado) |
+| 2ª execução | 0 operações (idempotente) |
+| Linha inválida na quarentena | `ERROR: null value ... violates not-null constraint` → **ROLLBACK**: nada foi criado e a linha segue pendente |
