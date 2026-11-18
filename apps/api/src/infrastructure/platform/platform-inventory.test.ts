@@ -98,4 +98,21 @@ describe('M-D — inventario read-only de cadastro', () => {
       'Huawei VRP confirmado',
     );
   });
+
+  it('P4-a: piloto AUTO-ALL entra na checklist mesmo sem profile persistido', () => {
+    const report = evaluatePlatformInventory([
+      device({ hostname: 'BHE-VTA-F1A-BGP-01', inSinglePilot: true }),
+      device({ id: 'd2', hostname: 'OUTRO', inSinglePilot: false }),
+    ]);
+    expect(report.rows).toHaveLength(1);
+    expect(report.rows[0]).toMatchObject({ hostname: 'BHE-VTA-F1A-BGP-01', contexts: ['AUTO'] });
+  });
+
+  it('P4-a: piloto em plataforma errada aparece como perda de AUTO', () => {
+    const report = evaluatePlatformInventory([
+      device({ hostname: 'F1A-JUNIPER', vendor: 'Juniper', model: 'MX204', inSinglePilot: true }),
+    ]);
+    expect(report.rows[0]!.loses).toEqual(['AUTO']);
+    expect(report.blocking).toBe(true);
+  });
 });

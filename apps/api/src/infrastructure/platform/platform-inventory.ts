@@ -26,6 +26,12 @@ export interface InventoryDeviceInput {
   autoPolicies: readonly string[];
   /** Presente em MITIGATION_ALLOWED_DEVICE_IDS. */
   inMitigationAllowlist: boolean;
+  /**
+   * P4-a (3a auditoria): alvo do piloto AUTO-ALL (F1A). Entra como contexto
+   * AUTO mesmo sem profile persistido, para a checklist nunca omitir o
+   * equipamento onde a mitigacao real roda.
+   */
+  inSinglePilot?: boolean;
 }
 
 export interface InventoryRow {
@@ -85,7 +91,9 @@ export function evaluatePlatformInventory(
     byPlatform[platform] = (byPlatform[platform] ?? 0) + 1;
 
     const contexts: AuthorizationContext[] = [];
-    if (device.autoPolicies.length > 0 || device.inMitigationAllowlist) contexts.push('AUTO');
+    if (device.autoPolicies.length > 0 || device.inMitigationAllowlist || device.inSinglePilot) {
+      contexts.push('AUTO');
+    }
     if (device.bgpMonitoringEnabled || device.bgpPeers > 0) contexts.push('BGP_ADMIN');
     if (contexts.length === 0) continue;
 

@@ -19,6 +19,7 @@ import {
   evaluatePlatformInventory,
   type InventoryDeviceInput,
 } from '../infrastructure/platform/platform-inventory';
+import { SINGLE_AUTO_PILOT } from '../worker/mitigation/single-pilot-trigger';
 
 async function main(): Promise<number> {
   const json = process.argv.includes('--json');
@@ -64,6 +65,10 @@ async function main(): Promise<number> {
         .filter((profile) => profile.deviceId === device.id)
         .map((profile) => `${profile.policyName}${profile.enabled ? '' : ' (desabilitada)'}`),
       inMitigationAllowlist: allowlist.has(device.id),
+      // P4-a: o piloto AUTO-ALL entra na checklist mesmo sem profile no banco.
+      inSinglePilot:
+        device.id === SINGLE_AUTO_PILOT.deviceId ||
+        device.hostname.trim().toLowerCase() === SINGLE_AUTO_PILOT.hostname.trim().toLowerCase(),
     }));
 
     const report = evaluatePlatformInventory(input);
