@@ -9,6 +9,7 @@ import {
   MplsUnavailableState,
   mplsDiscoveryStateLabel,
 } from './mpls-panel';
+import { normalizeMplsOverview } from '@/lib/mpls-overview';
 
 function pw(remoteIp: string, pwId: number, status: MplsPw['status']): MplsPw {
   return {
@@ -390,5 +391,48 @@ describe('MplsContent', () => {
 
   it('rotula o estado FOUND_L2VC', () => {
     expect(mplsDiscoveryStateLabel('FOUND_L2VC')).toContain('L2VC');
+  });
+
+  it('P5: renderiza o DTO da API antiga sem quebrar', () => {
+    // Resposta do release anterior ao MPLS/SSH: sem ldpPeers, l2vcCircuits,
+    // conflicts, sources, discoveryState e sem os contadores novos do resumo.
+    const antiga = normalizeMplsOverview({
+      supported: true,
+      capabilities: { vsi: true, ac: true, pw: true },
+      source: 'SNMP',
+      lastPollingAt: '2026-08-25T12:00:00.000Z',
+      lastSuccessAt: '2026-08-25T12:00:00.000Z',
+      lastErrorSafe: null,
+      summary: { vsiTotal: 1, vsiUp: 1, vsiDown: 0, vsiDegraded: 0, pwTotal: 0, pwUp: 0, pwDown: 0 },
+      vsis: [
+        {
+          id: 'vsi-antiga',
+          hostId: 'host-1',
+          name: 'CLIENTE_ANTIGO',
+          signalingType: 'LDP',
+          status: 'UP',
+          operationalStatus: 'UP',
+          adminStatus: 'UP',
+          mtu: 1500,
+          vcType: 'VLAN',
+          source: 'SNMP',
+          lastSeenAt: '2026-08-25T11:59:00.000Z',
+          createdAt: '2026-08-01T00:00:00.000Z',
+          updatedAt: '2026-08-25T11:59:00.000Z',
+        },
+      ],
+    });
+
+    const html = renderToStaticMarkup(<MplsContent overview={antiga} events={[]} />);
+    expect(html).toContain('CLIENTE_ANTIGO');
+    // Sem estado de descoberta nao se afirma ausencia de servico.
+    expect(html).not.toContain('Nenhuma VSI/VPLS configurada');
+  });
+
+  it('P5: estado indisponivel da API antiga tambem renderiza', () => {
+    const html = renderToStaticMarkup(
+      <MplsUnavailableState overview={normalizeMplsOverview({ supported: false })} />,
+    );
+    expect(html).toContain('MPLS');
   });
 });
