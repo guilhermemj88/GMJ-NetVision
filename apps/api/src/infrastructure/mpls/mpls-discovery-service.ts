@@ -301,15 +301,21 @@ export function mergeMplsDiscovery(input: MplsDiscoveryInput): MplsDiscoveryResu
   }
   for (const sshVsi of sshByName.values()) merged.push(sshVsi);
 
-  const l2vcCircuits = input.ssh?.l2vcs.map(l2vcCircuitFrom) ?? [];
+  // A1-g (3a auditoria): leitura CLI SEM evidencia (sessao falhou, credencial
+  // recusada, timeout) nao e "zero circuitos" — e "fonte nao consultada". Os
+  // campos derivados do SSH ficam `undefined` para que a persistencia preserve
+  // o que ja tinha sido comprovado (L2VC/VPWS e sessoes LDP). Sem isso, um
+  // equipamento com VSI na MIB e uma falha de SSH perdia os circuitos.
+  const sshHasEvidence = input.ssh?.available === true;
+  const l2vcCircuits = sshHasEvidence ? input.ssh!.l2vcs.map(l2vcCircuitFrom) : undefined;
   const vsis = merged.sort((left, right) => left.name.localeCompare(right.name, 'pt-BR'));
   const discoveryState = vsis.length
     ? stateForVsis(vsis, conflicts)
-    : stateWithoutVsis(input, l2vcCircuits);
+    : stateWithoutVsis(input, l2vcCircuits ?? []);
 
   const supported =
     vsis.length > 0 ||
-    l2vcCircuits.length > 0 ||
+    (l2vcCircuits?.length ?? 0) > 0 ||
     (discoveryState !== 'INCOMPLETE' && discoveryState !== 'UNSUPPORTED');
   const sshContributed = input.ssh?.available === true;
   const snmpErrors = input.snmp?.errors ?? [];
@@ -320,9 +326,9 @@ export function mergeMplsDiscovery(input: MplsDiscoveryInput): MplsDiscoveryResu
     supported,
     discoveryState,
     sources,
-    ldpPeers: input.ssh ? input.ssh.ldpPeers : undefined,
-    l2vcCircuits: input.ssh ? l2vcCircuits : undefined,
-    conflicts: input.ssh ? conflicts : undefined,
+    ldpPeers: sshHasEvidence ? input.ssh!.ldpPeers : undefined,
+    l2vcCircuits,
+    conflicts: sshHasEvidence ? conflicts : undefined,
     collectedAt: input.ssh?.available ? input.ssh.collectedAt : (input.snmp?.collectedAt ?? new Date()),
     errors,
     capabilities: {
@@ -342,8 +348,8 @@ export function mergeMplsDiscovery(input: MplsDiscoveryInput): MplsDiscoveryResu
     collection,
     discoveryState,
     conflicts,
-    ldpPeers: input.ssh?.ldpPeers ?? [],
-    l2vcCircuits,
+    ldpPeers: sshHasEvidence ? input.ssh!.ldpPeers : [],
+    l2vcCircuits: l2vcCircuits ?? [],
     sources,
   };
 }
