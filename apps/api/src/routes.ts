@@ -40,6 +40,14 @@ import { config } from './config';
 import { registerHostRoutes } from './host-routes';
 import { registerMplsRoutes } from './mpls-routes';
 import { registerVsiDiagnosticRoutes } from './vsi-diagnostic-routes';
+import { registerVsiMcpRoutes } from './vsi-mcp-routes';
+import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from './vsi-service-diagnostic-routes';
+import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
+import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
+import { readVsiMcpProfiles, vsiMcpEnabled, vsiMcpServiceAccounts } from './infrastructure/mpls/vsi-mcp/access-profile';
+import { SshVsiMcpLiveCollector } from './infrastructure/mpls/vsi-mcp/live-collector';
+import { SshCredentialBroker } from './infrastructure/mpls/vsi-mcp/ssh-credential-broker';
+import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
 import { VsiDiagnosticService } from './infrastructure/mpls/vsi-diagnostic-service';
 import { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagnostic-approval';
 import { InventoryVsiDiagnosticRunner } from './infrastructure/mpls/vsi-diagnostic-ssh';
@@ -810,6 +818,54 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     vsiApprovals,
   );
   app.addHook('onClose', () => vsiDiagnostics.close());
+  // Diagnostico VSI/MPLS por MCP (extensao do diagnostico acima). Default desligado:
+  // sem VSI_MCP_ENABLED=true nenhum coletor e criado e nenhum SSH e possivel.
+  // Unico caminho do motor ate a senha SSH: reutiliza o cofre do inventario; so existe com a flag ligada.
+  const vsiCredentialBroker = vsiMcpEnabled()
+    ? new SshCredentialBroker({
+        hosts,
+        // Fonte AUTORITATIVA dos perfis: o broker le o arquivo; o coletor nao entrega nem escolhe perfil.
+        profiles: () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE),
+        consumeApproval: (approvalId, hostId, scope, executor) => vsiApprovals.consume(approvalId, hostId, scope, Date.now(), executor),
+        serviceAccounts: () => vsiMcpServiceAccounts(process.env),
+        audit: (event) => app.log.info(event, 'ssh-credential-broker'),
+      })
+    : null;
+  const vsiMcpTools = vsiCredentialBroker
+    ? new VsiMcpTools({
+        hosts,
+        mpls: mplsRepository,
+        live: new SshVsiMcpLiveCollector(hosts, vsiCredentialBroker),
+        // A aprovacao one-shot so e consumida pelo broker, que registra o grant exigido para descriptografar.
+        consumeApproval: (approvalId, hostId, scope, operator) => vsiCredentialBroker.consumeApproval(approvalId, hostId, scope, operator),
+        peekApproval: (approvalId, hostId, scope, operator) => void vsiApprovals.peek(approvalId, hostId, scope, Date.now(), operator.username),
+        audit: (event) => app.log.info(event, 'vsi-mcp: comando somente leitura'),
+      })
+    : null;
+  registerVsiMcpRoutes(
+    app,
+    vsiMcpTools,
+    (request) => auth.userForToken(request.cookies.netvision_session),
+    vsiApprovals,
+  );
+  // Diagnostico VSI por SERVICO (varios PEs). Default desligado (VSI_SERVICE_DIAGNOSTIC_ENABLED);
+  // usa o MESMO VsiMcpTools acima: nenhum coletor, aprovacao ou comando novo.
+  registerVsiServiceDiagnosticRoutes(
+    app,
+    vsiServiceDiagnosticEnabled() && vsiMcpTools
+      ? new VsiServiceDiagnosticService({
+          hosts,
+          mpls: mplsRepository,
+          tools: vsiMcpTools,
+          engineVersion: process.env.NETVISION_RELEASE ?? 'dev',
+        })
+      : null,
+    vsiDiagnostics,
+    (request) => auth.userForToken(request.cookies.netvision_session),
+    process.env,
+    // Pasta de resultados guardados (somente leitura). So e consultada com VSI_SERVICE_DIAGNOSTIC_ENABLED=true.
+    vsiServiceDiagnosticEnabled() ? vsiServiceResultArchive() : null,
+  );
   registerAlarmRoutes(app, {
     alarms: alarmRepository,
     rules: alarmRuleRepository,
