@@ -13,5 +13,10 @@ export interface MplsRepository {
   listVsis(hostId: string): Promise<MplsVsi[]>;
   listPws(hostId: string, vsiId: string): Promise<MplsPw[] | null>;
   listEvents(hostId: string, limit: number): Promise<MplsStateEvent[]>;
+  /**
+   * A1: habilitacao EXPLICITA do fallback CLI (SSH) para este equipamento.
+   * Ausente ou `false` mantem o fallback desligado (fail-closed).
+   */
+  isSshFallbackEnabled?(hostId: string): Promise<boolean>;
   disconnect?(): Promise<void>;
 }

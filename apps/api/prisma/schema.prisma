@@ -949,6 +949,9 @@ model MplsDeviceState {
   lastSuccessAt DateTime?
   lastFailureAt DateTime?
   lastErrorSafe String?
+  /// A1: fallback CLI (SSH) habilitado EXPLICITAMENTE para este equipamento.
+  /// Desligado por padrao: `sshEnabled` no host nao basta para receber CLI.
+  sshFallbackEnabled Boolean @default(false)
   host          Device     @relation(fields: [hostId], references: [id], onDelete: Cascade)
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt

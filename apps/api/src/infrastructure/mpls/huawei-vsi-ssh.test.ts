@@ -5,11 +5,12 @@ import type { HostRepository } from '../persistence/host-repository';
 import { validateReadOnlyCommand } from '../../worker/mitigation/read-only-command-guard';
 import { HuaweiVsiSshService } from './huawei-vsi-ssh';
 
-function host() {
+function host(overrides: Record<string, unknown> = {}) {
   return makeHost({
     id: 's6730-mpls',
     hostname: 'ELOI MENDES - SW MPLS',
     vendor: 'Huawei',
+    model: 'S6730-H48X6C',
     sshEnabled: true,
     ssh: {
       host: '10.100.101.8',
@@ -18,7 +19,8 @@ function host() {
       credentialConfigured: true,
       authenticationType: 'PASSWORD',
     },
-  });
+    ...overrides,
+  } as never);
 }
 
 function repository(): HostRepository {
@@ -59,6 +61,25 @@ function simulator(responses: Record<string, string>, sent: string[] = []) {
 }
 
 describe('HuaweiVsiSshService', () => {
+  it('A1: nao abre SSH nem envia comando em Juniper, OLT ou fabricante desconhecido', async () => {
+    const factory = vi.fn();
+    const service = new HuaweiVsiSshService(repository(), factory as never);
+
+    for (const patch of [
+      { vendor: 'Juniper', model: 'MX204' },
+      { vendor: 'Huawei', model: 'MA5800-X7', deviceType: 'olt' as const },
+      { vendor: '', model: '' },
+    ]) {
+      const reading = await service.readVsi(host(patch));
+      expect(reading.available).toBe(false);
+      expect(reading.supported).toBeNull();
+      expect(reading.errorSafe).toContain('Huawei VRP');
+      await expect(service.readVsiDetail(host(patch), 'VSI-GERENCIA')).resolves.toBeNull();
+    }
+
+    expect(factory).not.toHaveBeenCalled();
+  });
+
   it('le VSI, sessoes LDP e l2vc enviando apenas comandos de leitura', async () => {
     const sent: string[] = [];
     const execute = simulator(

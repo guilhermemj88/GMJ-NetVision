@@ -40,4 +40,9 @@ export class DemoMplsRepository implements MplsRepository {
   async listEvents(_hostId: string, _limit: number): Promise<MplsStateEvent[]> {
     return [];
   }
+
+  /** Demo nunca habilita o fallback CLI: demonstracao nao abre SSH. */
+  async isSshFallbackEnabled(_hostId: string): Promise<boolean> {
+    return false;
+  }
 }

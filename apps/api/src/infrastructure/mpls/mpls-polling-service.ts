@@ -3,6 +3,12 @@ import { mergeMplsDiscovery } from './mpls-discovery-service';
 import type { HuaweiVplsSnmpCollector, HuaweiVplsCollection } from './huawei-vpls-snmp';
 import type { HuaweiVsiSshReading, HuaweiVsiSshService } from './huawei-vsi-ssh';
 import type { MplsRepository } from './mpls-repository';
+import {
+  decideMplsSsh,
+  hasMplsSshCredentials,
+  MplsSshGovernor,
+  type MplsSshDenyReason,
+} from './mpls-ssh-policy';
 
 export interface MplsPollOutcome {
   supported: boolean | null;
@@ -10,6 +16,15 @@ export interface MplsPollOutcome {
   sources: MplsSource[];
   collectedAt: string;
   error: string | null;
+  /** A1: por que o fallback CLI (SSH) nao rodou nesta rodada. */
+  sshDeniedReason?: MplsSshDenyReason | null;
+}
+
+export interface MplsPollingOptions {
+  /** Orcamento de sessoes SSH (concorrencia, teto por hora, timeout). */
+  governor?: MplsSshGovernor;
+  /** Habilitação explícita por equipamento; default = repositório, senão OFF. */
+  isSshEnabledForDevice?: (hostId: string) => Promise<boolean>;
 }
 
 /** Fallback CLI quando a MIB nao entrega VSI: fonte unica, mas com cadencia. */
@@ -28,12 +43,33 @@ const SSH_CONFLICT_INTERVAL_MS = 10 * 60_000;
 export class MplsPollingService {
   private readonly activePolls = new Map<string, Promise<MplsPollOutcome>>();
   private readonly lastSshAt = new Map<string, number>();
+  private readonly governor: MplsSshGovernor;
 
   constructor(
     private readonly collector: HuaweiVplsSnmpCollector,
     private readonly repository: MplsRepository,
     private readonly ssh?: HuaweiVsiSshService,
-  ) {}
+    private readonly options: MplsPollingOptions = {},
+  ) {
+    this.governor = options.governor ?? new MplsSshGovernor();
+  }
+
+  /**
+   * Habilitação do CLI por equipamento. Fail-closed: repositório sem o método,
+   * leitura que falha ou valor diferente de `true` mantêm o fallback desligado.
+   */
+  private async isSshEnabledFor(hostId: string): Promise<boolean> {
+    if (this.options.isSshEnabledForDevice) {
+      return (await this.options.isSshEnabledForDevice(hostId)) === true;
+    }
+    const probe = this.repository.isSshFallbackEnabled;
+    if (!probe) return false;
+    try {
+      return (await probe.call(this.repository, hostId)) === true;
+    } catch {
+      return false;
+    }
+  }
 
   /**
    * O polling SNMP roda a cada minuto; abrir uma sessao CLI nesse ritmo seria
@@ -64,7 +100,15 @@ export class MplsPollingService {
     const snmpAvailable = Boolean(
       device.snmpEnabled && snmpConfig?.host && snmpConfig.version === 'SNMP_V2C',
     );
-    const sshAvailable = Boolean(device.sshEnabled && device.ssh?.host);
+    // A1: o fallback CLI exige politica (plataforma Huawei VRP + opt-in por
+    // equipamento). `sshEnabled` sozinho nunca libera comando Huawei.
+    const sshConfigured = hasMplsSshCredentials(device);
+    const policy = sshConfigured
+      ? await decideMplsSsh({ device, isEnabledForDevice: (id) => this.isSshEnabledFor(id) })
+      : ({ allowed: false, reason: 'SSH_NOT_CONFIGURED' } as const);
+    const sshAvailable = policy.allowed && Boolean(this.ssh);
+    const sshDeniedReason = policy.allowed ? null : policy.reason;
+
     if (!snmpAvailable && !sshAvailable) {
       return {
         supported: null,
@@ -72,6 +116,7 @@ export class MplsPollingService {
         sources: [],
         collectedAt: attemptedAt.toISOString(),
         error: null,
+        sshDeniedReason,
       };
     }
 
@@ -85,12 +130,20 @@ export class MplsPollingService {
       await this.safeSaveFailure(device.id, attemptedAt, snmp.errorSafe);
     }
 
-    // Rodada SO SNMP (CLI no intervalo de cadencia) e MIB sem VSI: nao ha
-    // evidencia nova. Gravar aqui marcaria INCOMPLETE a cada minuto em cima de
-    // um FOUND_L2VC/FOUND_UP legítimo da rodada anterior; o polling so avanca.
-    const snmpOnlyWithoutVsi =
-      Boolean(this.ssh) && sshAvailable && !sshAttempted && !(snmp.collection?.vsis.length);
-    if (snmpOnlyWithoutVsi) {
+    const noServiceEvidence =
+      !snmp.collection ||
+      (snmp.collection.vsis.length === 0 &&
+        !(snmp.collection.l2vcCircuits?.length) &&
+        !(snmp.collection.ldpPeers?.length));
+
+    // (a) CLI liberada, mas ainda dentro do intervalo de cadencia.
+    const cadenceSkip =
+      Boolean(this.ssh) && policy.allowed && !sshAttempted && noServiceEvidence;
+    // (b) CLI NEGADA pela politica num equipamento que TEM SSH configurado: a
+    // rodada SNMP nao trouxe evidencia de servico, entao NAO rebaixa o estado
+    // que veio do CLI numa coleta anterior (FOUND_L2VC nao vira INCOMPLETE).
+    const policySkip = sshConfigured && !policy.allowed && noServiceEvidence;
+    if (cadenceSkip || policySkip) {
       await this.repository.touchPolling(device.id, attemptedAt);
       return {
         supported: null,
@@ -98,6 +151,7 @@ export class MplsPollingService {
         sources: [],
         collectedAt: attemptedAt.toISOString(),
         error: snmp.errorSafe,
+        sshDeniedReason,
       };
     }
 
@@ -117,6 +171,7 @@ export class MplsPollingService {
       sources: result.sources,
       collectedAt: result.collection.collectedAt.toISOString(),
       error: snmp.errorSafe ?? partialError,
+      sshDeniedReason,
     };
   }
 
@@ -138,7 +193,7 @@ export class MplsPollingService {
       return [snmp, { reading: null }, false];
     }
     this.lastSshAt.set(device.id, Date.now());
-    return [snmp, await this.readSsh(device, sshAvailable), true];
+    return [snmp, await this.readSsh(device), true];
   }
 
   private async readSnmp(
@@ -160,18 +215,26 @@ export class MplsPollingService {
     }
   }
 
-  private async readSsh(
-    device: HostRecord,
-    available: boolean,
-  ): Promise<{ reading: HuaweiVsiSshReading | null }> {
-    if (!available || !this.ssh) return { reading: null };
-    try {
-      return { reading: await this.ssh.readVsi(device) };
-    } catch {
-      // O SSH falhou por inteiro: a leitura SNMP (se houver) continua valendo e
-      // o estado vira INCOMPLETE em vez de "MPLS não disponível".
-      return { reading: null };
-    }
+  /**
+   * Leitura CLI dentro do orcamento de sessoes (A1): concorrencia, teto por
+   * hora e timeout. Estourar o orcamento devolve "sem evidencia" — nunca deixa
+   * o polling preso nem abre sessao em rajada nas VTY do equipamento.
+   */
+  private async readSsh(device: HostRecord): Promise<{ reading: HuaweiVsiSshReading | null }> {
+    const ssh = this.ssh;
+    if (!ssh) return { reading: null };
+    return this.governor.run(
+      async () => {
+        try {
+          return { reading: await ssh.readVsi(device) };
+        } catch {
+          // O SSH falhou por inteiro: a leitura SNMP (se houver) continua
+          // valendo e o estado vira INCOMPLETE em vez de "MPLS indisponivel".
+          return { reading: null };
+        }
+      },
+      () => ({ reading: null }),
+    );
   }
 
   private async safeSaveFailure(hostId: string, occurredAt: Date, message: string): Promise<void> {

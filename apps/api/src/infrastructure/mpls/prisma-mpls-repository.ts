@@ -140,6 +140,18 @@ export class PrismaMplsRepository implements MplsRepository {
   }
 
   /**
+   * A1: o fallback CLI so roda com habilitacao explicita gravada por
+   * equipamento. Sem linha no estado MPLS, `false` (fail-closed).
+   */
+  async isSshFallbackEnabled(hostId: string): Promise<boolean> {
+    const state = await this.prisma.mplsDeviceState.findUnique({
+      where: { hostId },
+      select: { sshFallbackEnabled: true },
+    });
+    return state?.sshFallbackEnabled === true;
+  }
+
+  /**
    * Liga cada circuito L2VC ao inventario de interfaces do host pelo nome do AC
    * (o VRP imprime `Vlanif100`, o inventario guarda `Vlanif100`/`GigabitEthernet`).
    * Sem correspondencia o circuito continua valido, apenas sem correlacao.

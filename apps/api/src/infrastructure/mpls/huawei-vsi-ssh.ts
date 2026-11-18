@@ -2,6 +2,7 @@ import type { HostRecord, MplsLdpPeer } from '@gmj/shared';
 import type { SshClient } from '../../domain/ports';
 import type { HostRepository } from '../persistence/host-repository';
 import { SshClientImpl } from '../ssh/ssh-client-impl';
+import { mplsSshPlatform } from './mpls-ssh-policy';
 import {
   L2VC_COMMAND,
   LDP_REMOTE_PEERS_COMMAND,
@@ -136,6 +137,13 @@ export class HuaweiVsiSshService {
       return empty('SSH não está habilitado para este host', null);
     }
 
+    // A1 (defesa em profundidade): os comandos desta classe são da CLI Huawei
+    // (VRP). Nenhum chamador envia `display` da Huawei para Juniper, OLT ou
+    // plataforma desconhecida — mesmo que a política do polling seja contornada.
+    if (mplsSshPlatform(device) !== 'HUAWEI_VRP') {
+      return empty('Plataforma não é Huawei VRP: CLI MPLS não executada', null);
+    }
+
     let client: SshClient;
     try {
       client = await this.createClient(device);
@@ -190,6 +198,8 @@ export class HuaweiVsiSshService {
 
   /** `display vsi name <NOME> verbose` para uma VSI; `null` quando nao leu. */
   async readVsiDetail(device: HostRecord, name: string): Promise<ParsedVsi | null> {
+    // A1: mesma barreira de plataforma da leitura completa.
+    if (mplsSshPlatform(device) !== 'HUAWEI_VRP') return null;
     let command: string;
     try {
       command = vsiVerboseByNameCommand(name);

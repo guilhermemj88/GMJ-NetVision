@@ -34,6 +34,9 @@ function host(
   return makeHost({
     id: 'huawei-mpls',
     hostname: 'SBA-GEN-6730-MPLS-01',
+    // A1: plataforma Huawei VRP (sem isso a CLI MPLS nao roda).
+    vendor: 'Huawei',
+    model: 'S6730-H48X6C',
     snmpEnabled: true,
     snmp: {
       version: 'SNMP_V2C',
@@ -78,6 +81,8 @@ describe('MplsPollingService', () => {
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
 
     const result = await new MplsPollingService(collector, repository).poll(
@@ -115,6 +120,8 @@ describe('MplsPollingService', () => {
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
 
     const result = await new MplsPollingService(collector, repository).poll(host(), 'community');
@@ -147,6 +154,8 @@ describe('MplsPollingService', () => {
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
 
     const result = await new MplsPollingService(
@@ -176,6 +185,8 @@ describe('MplsPollingService', () => {
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
 
     const result = await new MplsPollingService(
@@ -216,6 +227,8 @@ describe('MplsPollingService', () => {
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
 
     const result = await new MplsPollingService(
@@ -267,6 +280,8 @@ describe('MplsPollingService', () => {
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
     const ssh = sshService({
       available: true,
@@ -307,6 +322,8 @@ describe('MplsPollingService', () => {
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
     const ssh = sshService({
       available: true,
@@ -348,6 +365,8 @@ it('nao sobrescreve o estado quando a rodada e so SNMP e a MIB segue sem VSI', a
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
     const ssh = sshService({
       available: true,
@@ -399,6 +418,8 @@ it('nao sobrescreve o estado quando a rodada e so SNMP e a MIB segue sem VSI', a
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
     const ssh = sshService({
       available: true,
@@ -442,6 +463,8 @@ it('nao sobrescreve o estado quando a rodada e so SNMP e a MIB segue sem VSI', a
       saveCollection: vi.fn().mockResolvedValue(undefined),
       touchPolling: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      // A1: o fallback CLI exige habilitacao explicita por equipamento.
+      isSshFallbackEnabled: vi.fn().mockResolvedValue(true),
     } as unknown as MplsRepository;
     const ssh = sshService({
       available: false,
