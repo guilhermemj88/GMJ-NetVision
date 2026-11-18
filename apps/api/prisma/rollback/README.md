@@ -112,3 +112,19 @@ independente.
 | Digest vivo × guardado | **igual** nas quatro tabelas (senão a função teria abortado) |
 | 2ª execução | 0 operações (idempotente) |
 | Linha inválida na quarentena | `ERROR: null value ... violates not-null constraint` → **ROLLBACK**: nada foi criado e a linha segue pendente |
+
+## 6. Proteções de runtime do fallback CLI (A1 e P6)
+
+Estas regras valem **independentemente** do rollback — estão documentadas aqui porque
+são o que mantém o `MplsSource.SSH` confinado.
+
+| Proteção | Comportamento |
+| --- | --- |
+| Opt-in por equipamento | `MplsDeviceState.sshFallbackEnabled` nasce `false` em qualquer linha existente ou nova. Sem opt-in, o polling usa **somente SNMP**. |
+| Plataforma | Só Huawei VRP identificado recebe CLI. Juniper, OLT, modelo contraditório e fabricante ausente são recusados (`PLATFORM_NOT_HUAWEI_VRP`) antes de abrir sessão. |
+| Orçamento | `MplsSshSessionLog` + `pg_advisory_xact_lock`: no máximo 2 sessões simultâneas e 12 por hora em **toda a instalação**, valendo entre processos e sobrevivendo a restart. Linhas sem `finishedAt` expiram pela janela de staleness (processo morto não bloqueia para sempre) e o histórico com mais de um dia é removido. |
+| Sem rebaixamento | Recusa por concorrência, orçamento ou timeout (`executed: false`) não grava coleta e não altera o estado de descoberta — `FOUND_L2VC` nunca vira `INCOMPLETE` por falta de vaga. |
+| Caminho administrativo | `GET/PUT /api/hosts/:hostId/mpls/ssh-fallback` (ADMIN). Habilitar exige Huawei VRP comprovado (409 caso contrário); desabilitar é sempre permitido. Nunca é preciso `UPDATE` manual no banco. |
+
+Evidência: `mpls-ssh-budget.test.ts`, `mpls-ssh-fallback-routes.test.ts` e
+`prisma-mpls-ssh-lease.postgres.test.ts` (PostgreSQL 18, dois pools independentes).

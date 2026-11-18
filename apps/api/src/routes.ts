@@ -2260,6 +2260,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     commands: mitigationCommands,
     // identidade do peer para a exclusao preventiva (sem profile)
     peers: bgpRepository,
+    // P7: reabilitar mitigacao exige plataforma Huawei VRP comprovada
+    hosts,
     reconciler: mitigationReconciler,
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
     // Relatorio de SOMBRA do AUTO (somente leitura): decisoes por perfil +
