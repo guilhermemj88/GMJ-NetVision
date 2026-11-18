@@ -1,5 +1,5 @@
 import type { HostRecord } from '@gmj/shared';
-import { bgpCapabilitiesFor } from './bgp-vendor';
+import { bgpCapabilitiesFor, isHuaweiVrpDevice } from './bgp-vendor';
 import type { BgpSshDiscoveryProvider, BgpSshDiscoveryReading } from './bgp-ssh-discovery';
 import type { BgpSnmpCollector } from './bgp-snmp-collector';
 
@@ -25,6 +25,21 @@ export class BgpPlatformProviders implements BgpSshDiscoveryProvider {
 
   async discover(device: HostRecord): Promise<BgpSshDiscoveryReading> {
     if (this.isJuniper(device)) return this.options.juniperSsh.discover(device);
+    // P4 (2a auditoria): descoberta BGP envia CLI Huawei. Plataforma nao
+    // homologada (OLT, fabricante ausente ou contraditorio) nao abre sessao —
+    // devolve leitura vazia com aviso em vez de cair no transporte Huawei.
+    if (!isHuaweiVrpDevice(device)) {
+      return {
+        peers: [],
+        localAs: null,
+        localAsAmbiguous: false,
+        ipv6Supported: false,
+        logicalUnitFallback: false,
+        warnings: [
+          'Plataforma nao homologada para CLI BGP (fabricante/modelo); nenhum comando foi enviado',
+        ],
+      };
+    }
     return this.options.huaweiSsh.discover(device);
   }
 

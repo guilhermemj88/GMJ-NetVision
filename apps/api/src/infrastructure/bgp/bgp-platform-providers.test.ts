@@ -114,10 +114,14 @@ describe('BgpPlatformProviders', () => {
     });
   });
 
-  it('keeps the legacy Huawei path for a device without a known vendor', async () => {
+  it('P4: nao envia CLI Huawei para equipamento sem fabricante conhecido', async () => {
     const platforms = providers();
 
-    await expect(platforms.discover(unknown)).resolves.toMatchObject({ warnings: ['huawei-ssh'] });
+    // A descoberta BGP nao abre sessao: devolve leitura vazia com aviso.
+    const reading = await platforms.discover(unknown);
+    expect(reading).toMatchObject({ peers: [], localAs: null, ipv6Supported: false });
+    expect(reading.warnings.join(' ')).toMatch(/Plataforma nao homologada/);
+    // SNMP (somente leitura, sem comando de CLI) segue no coletor generico.
     expect(platforms.snmpFor(unknown)).toBeDefined();
     await expect(platforms.snmpFor(unknown).collect('x', {})).resolves.toMatchObject({
       errors: ['huawei-snmp'],

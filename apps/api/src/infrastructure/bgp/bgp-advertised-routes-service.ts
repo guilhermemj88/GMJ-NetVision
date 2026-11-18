@@ -61,10 +61,18 @@ export class BgpAdvertisedRoutesService {
       );
     }
     const capabilities = bgpCapabilitiesFor(host.vendor, host.model);
-    // Plataforma não homologada mantém o caminho LEGADO (Huawei) — é o
-    // comportamento já publicado e o mesmo critério usado no discovery/SNMP.
     if (capabilities.platform === 'JUNIPER_JUNOS') {
       return this.executeJuniper(peer, host, now);
+    }
+    // P4 (2a auditoria): rota anunciada e leitura de CLI Huawei. Plataforma nao
+    // homologada NAO herda mais o caminho legado — o transporte recusaria e o
+    // erro chegaria como 502; aqui a recusa e explicita e sem sessao SSH.
+    if (capabilities.platform !== 'HUAWEI_VRP') {
+      throw new BgpAdvertisedRoutesError(
+        'Plataforma do equipamento não identificada com segurança (fabricante/modelo); ' +
+          'consulta de rotas anunciadas bloqueada. Corrija o cadastro do equipamento.',
+        409,
+      );
     }
     if (!host.sshEnabled || !host.ssh?.host || !host.ssh.username) {
       throw new BgpAdvertisedRoutesError('SSH não está habilitado para este equipamento', 409);

@@ -1494,8 +1494,17 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
         (!lifecycleSettings.expansionEnabled && host.hostname !== SINGLE_AUTO_PILOT.hostname)
       )
         return false;
-      const bgp = await mitigationSsh.readBgpConfiguration(host);
-      const physical = await mitigationSsh.readMitigationConfiguration(host);
+      // P4 (2a auditoria): a pre-checagem AUTO le CLI Huawei. Se a plataforma
+      // nao for Huawei VRP, o transporte recusa antes de abrir sessao; aqui a
+      // recusa vira ineligibilidade (fail-closed), nunca excecao solta.
+      let bgp: Awaited<ReturnType<typeof mitigationSsh.readBgpConfiguration>>;
+      let physical: Awaited<ReturnType<typeof mitigationSsh.readMitigationConfiguration>>;
+      try {
+        bgp = await mitigationSsh.readBgpConfiguration(host);
+        physical = await mitigationSsh.readMitigationConfiguration(host);
+      } catch {
+        return false;
+      }
       if (lifecycleSettings.expansionEnabled) {
         if (
           !autoExpansionPhysicalScopeMatches(

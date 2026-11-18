@@ -906,6 +906,16 @@ export class HuaweiBgpSshService {
       requirePromptCompletion?: boolean;
     } = {},
   ): Promise<SshClient> {
+    // P4 (2a auditoria): este e o transporte da CLI Huawei. Toda operacao passa
+    // por aqui — descoberta BGP, rotas anunciadas, configuracao de mitigacao,
+    // route-policy, evidencia fisica, admin e escrita. Plataforma nao-Huawei
+    // (Juniper, OLT, fabricante ausente/inconsistente) nao abre sessao.
+    if (!isHuaweiVrpDevice(device)) {
+      throw new Error(
+        'HUAWEI_CLI_PLATFORM_NOT_SUPPORTED: equipamento nao e Huawei VRP; ' +
+          'nenhum comando Huawei foi enviado',
+      );
+    }
     if (!device.sshEnabled || !device.ssh?.host || !device.ssh.username) {
       throw new Error('SSH não está habilitado para este host');
     }
