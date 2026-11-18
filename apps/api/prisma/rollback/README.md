@@ -110,8 +110,17 @@ independente.
 | Órfãos após a restauração | **0** |
 | Proveniência | `ac-ssh` voltou como `SSH`; `pw-snmp-sob-ssh` voltou como `SNMP` (reparentado para a VSI viva) |
 | Digest vivo × guardado | **igual** nas quatro tabelas (senão a função teria abortado) |
-| 2ª execução | 0 operações (idempotente) |
+| 2ª execução | `restauradas`/`ja_presentes`/`reconciliadas`/`supersedidas` = 0 em todas as tabelas (idempotente) |
 | Linha inválida na quarentena | `ERROR: null value ... violates not-null constraint` → **ROLLBACK**: nada foi criado e a linha segue pendente |
+
+Reexecutado em 18/11/2026 partindo de **instalação limpa** (banco vazio, 47 migrations,
+incluindo `20261118170000_mpls_ssh_session_lease`): mesmo resultado — 5 linhas em
+quarentena (3 SSH + 2 não-SSH preservadas do cascade), 0 órfãos, proveniência mantida
+(`ac-ssh` volta como SSH, `pw-snmp-sob-ssh` volta como SNMP) e digest igual.
+
+> Os contadores de `MplsAc`/`MplsPw` passaram a ser **por execução**. Antes eles somavam
+> o lote inteiro, então uma segunda execução (que não insere nada) ainda reportava
+> `restauradas = 1`; o estado sempre esteve correto, o relatório é que mentia.
 
 ## 6. Proteções de runtime do fallback CLI (A1 e P6)
 

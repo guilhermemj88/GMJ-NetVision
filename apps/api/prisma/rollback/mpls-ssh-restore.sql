@@ -50,6 +50,15 @@ DECLARE
   r_presentes bigint := 0;
   r_reconciliadas bigint := 0;
   r_supersedidas bigint := 0;
+  -- AC/PW compartilham o mesmo laco; os contadores sao por tabela e por
+  -- EXECUCAO (a reexecucao de uma restauracao ja concluida precisa reportar
+  -- zero, como as outras duas tabelas).
+  ac_restauradas bigint := 0;
+  ac_presentes bigint := 0;
+  ac_supersedidas bigint := 0;
+  pw_restauradas bigint := 0;
+  pw_presentes bigint := 0;
+  pw_supersedidas bigint := 0;
 BEGIN
   -- Mapa VSI antiga -> VSI viva, usado para reparentar AC/PW.
   CREATE TEMP TABLE IF NOT EXISTS _a2_map (old_id text PRIMARY KEY, new_id text NOT NULL)
@@ -153,6 +162,8 @@ BEGIN
          SET superseded_at = now(),
              superseded_reason = 'VSI pai ausente (' || v_parent_id || '); linha preservada para auditoria'
        WHERE table_name = q.table_name AND id = q.id;
+      IF q.table_name = 'MplsAc' THEN ac_supersedidas := ac_supersedidas + 1;
+      ELSE pw_supersedidas := pw_supersedidas + 1; END IF;
       CONTINUE;
     END IF;
 
@@ -167,6 +178,7 @@ BEGIN
       IF EXISTS (SELECT 1 FROM "MplsAc" a WHERE a.id = q.id) THEN
         UPDATE "MplsSshQuarantine" SET restored_at = now()
          WHERE table_name = q.table_name AND id = q.id;
+        ac_presentes := ac_presentes + 1;
       ELSIF EXISTS (
         SELECT 1 FROM "MplsAc" a
          WHERE a."hostId" = (q.row_data ->> 'hostId')
@@ -177,6 +189,7 @@ BEGIN
            SET superseded_at = now(),
                superseded_reason = 'AC recriado durante a janela (mesma chave natural)'
          WHERE table_name = q.table_name AND id = q.id;
+        ac_supersedidas := ac_supersedidas + 1;
       ELSE
         INSERT INTO "MplsAc"
         SELECT (jsonb_populate_record(
@@ -185,11 +198,13 @@ BEGIN
                 )).*;
         UPDATE "MplsSshQuarantine" SET restored_at = now()
          WHERE table_name = q.table_name AND id = q.id;
+        ac_restauradas := ac_restauradas + 1;
       END IF;
     ELSE
       IF EXISTS (SELECT 1 FROM "MplsPw" p WHERE p.id = q.id) THEN
         UPDATE "MplsSshQuarantine" SET restored_at = now()
          WHERE table_name = q.table_name AND id = q.id;
+        pw_presentes := pw_presentes + 1;
       ELSIF EXISTS (
         SELECT 1 FROM "MplsPw" p
          WHERE p."hostId" = (q.row_data ->> 'hostId')
@@ -201,6 +216,7 @@ BEGIN
            SET superseded_at = now(),
                superseded_reason = 'PW recriado durante a janela (mesma chave natural)'
          WHERE table_name = q.table_name AND id = q.id;
+        pw_supersedidas := pw_supersedidas + 1;
       ELSE
         INSERT INTO "MplsPw"
         SELECT (jsonb_populate_record(
@@ -209,25 +225,13 @@ BEGIN
                 )).*;
         UPDATE "MplsSshQuarantine" SET restored_at = now()
          WHERE table_name = q.table_name AND id = q.id;
+        pw_restauradas := pw_restauradas + 1;
       END IF;
     END IF;
   END LOOP;
 
-  SELECT count(*) INTO r_restauradas FROM "MplsSshQuarantine"
-   WHERE table_name = 'MplsAc' AND restored_at IS NOT NULL AND superseded_at IS NULL
-     AND (p_batch IS NULL OR batch_id = p_batch);
-  SELECT count(*) INTO r_supersedidas FROM "MplsSshQuarantine"
-   WHERE table_name = 'MplsAc' AND superseded_at IS NOT NULL
-     AND (p_batch IS NULL OR batch_id = p_batch);
-  RETURN QUERY SELECT 'MplsAc', r_restauradas, 0::bigint, 0::bigint, r_supersedidas;
-
-  SELECT count(*) INTO r_restauradas FROM "MplsSshQuarantine"
-   WHERE table_name = 'MplsPw' AND restored_at IS NOT NULL AND superseded_at IS NULL
-     AND (p_batch IS NULL OR batch_id = p_batch);
-  SELECT count(*) INTO r_supersedidas FROM "MplsSshQuarantine"
-   WHERE table_name = 'MplsPw' AND superseded_at IS NOT NULL
-     AND (p_batch IS NULL OR batch_id = p_batch);
-  RETURN QUERY SELECT 'MplsPw', r_restauradas, 0::bigint, 0::bigint, r_supersedidas;
+  RETURN QUERY SELECT 'MplsAc', ac_restauradas, ac_presentes, 0::bigint, ac_supersedidas;
+  RETURN QUERY SELECT 'MplsPw', pw_restauradas, pw_presentes, 0::bigint, pw_supersedidas;
 
   -- ------------------------------------------- Digest + integridade referencial
   IF p_batch IS NULL THEN
