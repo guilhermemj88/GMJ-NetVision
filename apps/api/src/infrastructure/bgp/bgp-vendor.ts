@@ -45,16 +45,30 @@ const UNSUPPORTED: BgpCapabilities = {
   mitigation: false,
 };
 
+/**
+ * Prefixos de modelo que identificam a plataforma. Servem para detectar
+ * CONTRADICAO entre fabricante e modelo (M2): "Huawei + MX204" e "Juniper +
+ * NE8000" nao identificam plataforma nenhuma — e o codigo falha fechado em vez
+ * de mandar comando Huawei para o equipamento errado.
+ */
+const JUNIPER_MODEL = /^(?:MX|ACX|EX|QFX|SRX|PTX)\d/;
+const HUAWEI_MODEL = /^(?:S\d|NE\d|CE\d|AR\d|USG|MA\d|EA\d|CX\d)/;
+
 export function bgpPlatformFor(
   vendor: string | null | undefined,
   model: string | null | undefined,
 ): BgpPlatform {
   const vendorValue = (vendor ?? '').trim().toLowerCase();
   const modelValue = (model ?? '').trim().toUpperCase();
-  if (/^huawei/.test(vendorValue)) return 'HUAWEI_VRP';
-  if (/junos|juniper/.test(vendorValue)) return 'JUNIPER_JUNOS';
-  // Modelo sozinho não homologa: só aceitamos MX/ACX/EX quando o vendor já é Juniper.
-  if (!vendorValue && /^(?:MX|ACX|EX|QFX|SRX)\d/.test(modelValue)) return 'UNSUPPORTED';
+
+  if (/^huawei/.test(vendorValue)) {
+    return JUNIPER_MODEL.test(modelValue) ? 'UNSUPPORTED' : 'HUAWEI_VRP';
+  }
+  if (/junos|juniper/.test(vendorValue)) {
+    return HUAWEI_MODEL.test(modelValue) ? 'UNSUPPORTED' : 'JUNIPER_JUNOS';
+  }
+  // Fabricante ausente ou desconhecido NUNCA e homologado — nem com modelo que
+  // "parece" de uma plataforma conhecida: modelo sozinho nao identifica vendor.
   return 'UNSUPPORTED';
 }
 
@@ -70,4 +84,26 @@ export function bgpCapabilitiesFor(
     default:
       return UNSUPPORTED;
   }
+}
+
+/**
+ * Modelos Huawei que NAO sao VRP de switch/roteador: OLT (MA5600/MA5800),
+ * BRAS/EA, CX e ME respondem a outra CLI e nao devem receber comando VRP.
+ */
+const NON_VRP_MODEL = /^(?:MA\d{3,}|EA\d{3,}|CX\d{3,}|ME\d{3,})/;
+
+/**
+ * `true` somente quando o equipamento e comprovadamente um Huawei VRP de
+ * switch/roteador. Usado por tudo que ENVIA comando Huawei (administracao BGP,
+ * mitigacao e fallback CLI do MPLS): vendor ausente ou contraditorio, OLT e
+ * modelo nao-VRP resultam em `false` (fail-closed).
+ */
+export function isHuaweiVrpDevice(device: {
+  vendor?: string | null;
+  model?: string | null;
+  deviceType?: string | null;
+}): boolean {
+  if (device.deviceType === 'olt') return false;
+  if (NON_VRP_MODEL.test((device.model ?? '').trim().toUpperCase())) return false;
+  return bgpPlatformFor(device.vendor, device.model) === 'HUAWEI_VRP';
 }

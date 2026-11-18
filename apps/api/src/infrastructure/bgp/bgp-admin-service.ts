@@ -5,7 +5,7 @@ import type {
   BgpPeerAdminStateResponse,
 } from '@gmj/shared';
 import { ipAddressFamily } from '@gmj/shared';
-import { bgpPlatformFor } from './bgp-vendor';
+import { bgpPlatformFor, isHuaweiVrpDevice } from './bgp-vendor';
 import type { BgpAdminAuditRepository } from './bgp-admin-audit';
 import type { BgpRepository } from './bgp-repository';
 import type { HuaweiBgpSshService } from './huawei-bgp-ssh';
@@ -70,12 +70,15 @@ export class BgpAdminService {
     const host = await this.dependencies.hosts.getHost(peer.deviceId);
     if (!host) throw new BgpAdminActionError('Equipamento não encontrado', 404);
 
-    // Juniper é READ-ONLY nesta fase: a plataforma é a única fonte de verdade
-    // (nenhuma flag do cliente habilita escrita administrativa no Junos).
-    // Plataforma não homologada mantém o caminho legado já publicado.
-    if (bgpPlatformFor(host.vendor, host.model) === 'JUNIPER_JUNOS') {
+    // M1/M2: escrita administrativa exige plataforma Huawei VRP identificada.
+    // Juniper e somente leitura; fabricante ausente/inconsistente (UNSUPPORTED)
+    // e OLT NAO herdam o caminho legado — nenhum comando Huawei e enviado.
+    if (!isHuaweiVrpDevice(host)) {
       throw new BgpAdminActionError(
-        'Habilitar/desabilitar vizinho não é suportado nesta plataforma (Junos é somente leitura)',
+        bgpPlatformFor(host.vendor, host.model) === 'JUNIPER_JUNOS'
+          ? 'Habilitar/desabilitar vizinho não é suportado nesta plataforma (Junos é somente leitura)'
+          : 'Plataforma do equipamento não identificada com segurança (fabricante/modelo). ' +
+            'Ação administrativa bloqueada; corrija o cadastro do equipamento.',
         409,
       );
     }

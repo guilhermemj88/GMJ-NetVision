@@ -39,6 +39,8 @@ function host(overrides: Partial<HostRecord> = {}): HostRecord {
   return makeHost({
     id: 'ne8000-1',
     hostname: 'NE-8000-1',
+    vendor: 'Huawei',
+    model: 'NE8000',
     sshEnabled: true,
     ssh: {
       host: '172.16.0.1',
