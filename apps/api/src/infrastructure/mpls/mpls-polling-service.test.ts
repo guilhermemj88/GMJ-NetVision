@@ -448,7 +448,10 @@ it('nao sobrescreve o estado quando a rodada e so SNMP e a MIB segue sem VSI', a
     }
   });
 
-  it('grava INCOMPLETE quando a CLI foi tentada e nao respondeu', async () => {
+  // A1-b (3a auditoria): este caso ANTES gravava INCOMPLETE. Timeout de SSH nao
+  // e evidencia — e falha de coleta. O estado comprovado anterior fica intacto
+  // (`touchPolling`) e o motivo vai para o diagnostico.
+  it('nao grava INCOMPLETE quando a CLI foi tentada e nao respondeu', async () => {
     const collector = {
       collect: vi.fn().mockResolvedValue({
         supported: false,
@@ -480,8 +483,14 @@ it('nao sobrescreve o estado quando a rodada e so SNMP e a MIB segue sem VSI', a
 
     const outcome = await service.poll(host(), 'community');
 
-    expect(outcome.discoveryState).toBe('INCOMPLETE');
-    expect(repository.saveCollection).toHaveBeenCalledTimes(1);
-    expect(repository.touchPolling).not.toHaveBeenCalled();
+    expect(outcome.discoveryState).toBe('UNKNOWN');
+    expect(outcome.sshFailure).toBe('TIMEOUT');
+    expect(repository.saveCollection).not.toHaveBeenCalled();
+    expect(repository.touchPolling).toHaveBeenCalledTimes(1);
+    expect(repository.saveFailure).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Date),
+      expect.stringContaining('TIMEOUT'),
+    );
   });
 });

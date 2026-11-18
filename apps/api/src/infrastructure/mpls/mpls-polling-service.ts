@@ -10,6 +10,7 @@ import {
   type MplsSshDenyReason,
   type MplsSshLeaseAcquirer,
 } from './mpls-ssh-policy';
+import { mplsSshFailureOf, classifyMplsSshFailure, type MplsSshFailureKind } from './mpls-ssh-failure';
 
 /**
  * P6: quando o repositorio expoe o orcamento persistente, o governor passa a
@@ -34,6 +35,8 @@ export interface MplsPollOutcome {
   error: string | null;
   /** A1: por que o fallback CLI (SSH) nao rodou nesta rodada. */
   sshDeniedReason?: MplsSshDenyReason | null;
+  /** A1-b: a sessao CLI falhou antes de produzir evidencia. */
+  sshFailure?: MplsSshFailureKind | null;
 }
 
 export interface MplsPollingOptions {
@@ -163,15 +166,27 @@ export class MplsPollingService {
     // rodada SNMP nao trouxe evidencia de servico, entao NAO rebaixa o estado
     // que veio do CLI numa coleta anterior (FOUND_L2VC nao vira INCOMPLETE).
     const policySkip = sshConfigured && !policy.allowed && noServiceEvidence;
-    if (cadenceSkip || policySkip) {
+    // (c) A1-b: a sessao CLI FALHOU antes de produzir evidencia (auth, timeout,
+    // refused, sessao encerrada). Falha de coleta nao e ausencia de servico: o
+    // ultimo estado comprovado fica intacto e o motivo vai para o diagnostico.
+    const sshFailureSkip = ssh.failure !== null && noServiceEvidence;
+    if (cadenceSkip || policySkip || sshFailureSkip) {
+      if (sshFailureSkip && !snmp.errorSafe) {
+        await this.safeSaveFailure(
+          device.id,
+          attemptedAt,
+          `SSH (${ssh.failure}) ${ssh.reading?.errorSafe ?? 'sem resposta do equipamento'}`,
+        );
+      }
       await this.repository.touchPolling(device.id, attemptedAt);
       return {
         supported: null,
         discoveryState: 'UNKNOWN',
-        sources: [],
+        sources: snmp.collection ? ['SNMP'] : [],
         collectedAt: attemptedAt.toISOString(),
         error: snmp.errorSafe,
         sshDeniedReason,
+        sshFailure: ssh.failure,
       };
     }
 
@@ -203,18 +218,18 @@ export class MplsPollingService {
   ): Promise<
     [
       { collection: HuaweiVplsCollection | null; errorSafe: string | null },
-      { reading: HuaweiVsiSshReading | null },
+      { reading: HuaweiVsiSshReading | null; failure: MplsSshFailureKind | null },
       boolean,
     ]
   > {
     // SNMP primeiro: ele decide se o CLI precisa entrar como fallback agora.
     const snmp = await this.readSnmp(device, community, snmpAvailable);
     if (!sshAvailable || !this.shouldReadSsh(device.id, snmp.collection)) {
-      return [snmp, { reading: null }, false];
+      return [snmp, { reading: null, failure: null }, false];
     }
     this.lastSshAt.set(device.id, Date.now());
     const ssh = await this.readSsh(device);
-    return [snmp, { reading: ssh.reading }, ssh.executed];
+    return [snmp, { reading: ssh.reading, failure: ssh.failure }, ssh.executed];
   }
 
   private async readSnmp(
@@ -243,23 +258,36 @@ export class MplsPollingService {
    */
   private async readSsh(
     device: HostRecord,
-  ): Promise<{ reading: HuaweiVsiSshReading | null; executed: boolean }> {
+  ): Promise<{
+    reading: HuaweiVsiSshReading | null;
+    executed: boolean;
+    failure: MplsSshFailureKind | null;
+  }> {
     const ssh = this.ssh;
-    if (!ssh) return { reading: null, executed: false };
+    if (!ssh) return { reading: null, executed: false, failure: null };
     const outcome = await this.governor.run(
       device.id,
       async () => {
         try {
           return { reading: await ssh.readVsi(device) };
-        } catch {
-          // O SSH falhou por inteiro: a leitura SNMP (se houver) continua
-          // valendo e o estado vira INCOMPLETE em vez de "MPLS indisponivel".
-          return { reading: null };
+        } catch (error) {
+          // A1-b: excecao tambem e falha de coleta, nunca evidencia.
+          const message = error instanceof Error ? error.message : null;
+          return { reading: null, exception: message };
         }
       },
-      () => ({ reading: null }),
+      () => ({ reading: null, exception: null }),
     );
-    return { reading: outcome.value.reading, executed: outcome.executed };
+    const reading = outcome.value.reading;
+    const failure =
+      reading === null
+        ? // Sem leitura: a excecao (quando houver) classifica o motivo; se a
+          // sessao nem rodou (`executed: false`), nao ha falha a relatar.
+          outcome.executed
+          ? classifyMplsSshFailure(outcome.value.exception)
+          : null
+        : mplsSshFailureOf(reading);
+    return { reading, executed: outcome.executed, failure };
   }
 
   private async safeSaveFailure(hostId: string, occurredAt: Date, message: string): Promise<void> {
