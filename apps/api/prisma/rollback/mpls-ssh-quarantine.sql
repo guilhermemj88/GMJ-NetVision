@@ -37,6 +37,9 @@ ALTER TABLE "MplsSshQuarantine" ADD COLUMN IF NOT EXISTS batch_id uuid;
 ALTER TABLE "MplsSshQuarantine" ADD COLUMN IF NOT EXISTS row_source text;
 ALTER TABLE "MplsSshQuarantine" ADD COLUMN IF NOT EXISTS superseded_at timestamptz;
 ALTER TABLE "MplsSshQuarantine" ADD COLUMN IF NOT EXISTS superseded_reason text;
+ALTER TABLE "MplsSshQuarantine" ADD COLUMN IF NOT EXISTS blocked_at timestamptz;
+ALTER TABLE "MplsSshQuarantine" ADD COLUMN IF NOT EXISTS blocked_reason text;
+ALTER TABLE "MplsSshQuarantine" ADD COLUMN IF NOT EXISTS restore_run uuid;
 
 CREATE TABLE IF NOT EXISTS "MplsSshQuarantineSnapshot" (
   taken_at   timestamptz NOT NULL DEFAULT now(),
@@ -119,8 +122,11 @@ ON CONFLICT (table_name, id) DO UPDATE
       batch_id = EXCLUDED.batch_id,
       row_source = EXCLUDED.row_source,
       restored_at = NULL,
+      restore_run = NULL,
       superseded_at = NULL,
-      superseded_reason = NULL;
+      superseded_reason = NULL,
+      blocked_at = NULL,
+      blocked_reason = NULL;
 
 -- 5) VALIDACAO fail-closed: o que esta guardado tem de ser exatamente o
 --    conjunto afetado. Qualquer diferenca aborta a transacao (nada e apagado).

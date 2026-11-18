@@ -137,3 +137,49 @@ são o que mantém o `MplsSource.SSH` confinado.
 
 Evidência: `mpls-ssh-budget.test.ts`, `mpls-ssh-fallback-routes.test.ts` e
 `prisma-mpls-ssh-lease.postgres.test.ts` (PostgreSQL 18, dois pools independentes).
+
+## 7. A2-N1 — escopo da validação de integridade
+
+O digest da restauração comparava **todas** as linhas já restauradas com o snapshot
+congelado da quarentena. Bastava uma atualização legítima (o coletor novo atualizar o
+`status` de uma VSI restaurada) para a reexecução abortar:
+
+```
+ERROR: A2_RESTORE_DIGEST_MISMATCH (MplsAc): 7263bab9… <> d960e21e…
+ROLLBACK
+```
+
+A restauração ficava permanentemente bloqueada sem nenhum problema real.
+
+Agora cada execução marca as linhas que **ela** inseriu (`restore_run`) e valida somente
+esse conjunto. O snapshot original (`MplsSshQuarantineSnapshot.digest`) continua intocado
+como evidência histórica do instante da quarentena, e a conferência de órfãos também é
+por execução.
+
+| Cenário | Resultado |
+| --- | --- |
+| Restauração inicial | restaura e valida o que inseriu |
+| Atualização legítima depois da restauração | aceita |
+| Reexecução | `0` em todos os contadores, **sem** abortar digest |
+
+## 8. A2-N3 — equipamento removido na janela
+
+Se o `Device` foi excluído do inventário durante a janela, a FK de `MplsVsi` /
+`MplsDeviceState` barraria a reinserção e a transação inteira abortaria — inclusive para
+os hosts que estavam íntegros.
+
+O script **não recria cadastro** e **não descarta dado**:
+
+| Situação | Comportamento |
+| --- | --- |
+| `Device` do `hostId` ausente | linhas das quatro tabelas ficam **bloqueadas** (`blocked_at` + `blocked_reason`), não restauradas e não supersedidas |
+| AC/PW cujo pai é uma VSI bloqueada | também bloqueados (o host é recuperado por inteiro depois) |
+| AC/PW sem VSI pai em lugar nenhum | bloqueados (antes eram marcados como supersedidos, o que os tornava irrecuperáveis) |
+| Demais hosts | restaurados normalmente **na mesma execução** (é transacionalmente seguro) |
+| `Device` devolvido ao inventário | a execução seguinte **reabre** o bloqueio e restaura as linhas |
+
+Evidência (PostgreSQL 18, banco criado do zero): com `d1` íntegro e `d2` removido, a
+restauração comitou, `d1` voltou completo, `d2` ficou com 1 estado + 1 VSI + 1 AC
+bloqueados, `Device d2` **não** foi recriado (`count = 0`). Recriando o cadastro de `d2`
+sob supervisão, a execução seguinte reabriu e restaurou os três registros.
+
