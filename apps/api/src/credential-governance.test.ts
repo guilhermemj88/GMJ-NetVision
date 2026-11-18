@@ -45,6 +45,8 @@ describe('F-05: consumidores do cofre de credenciais SSH', () => {
       'infrastructure/mpls/vsi-mcp/ssh-credential-broker.ts': 1,
       // FORA do broker (nao migrados nesta etapa)
       'infrastructure/bgp/huawei-bgp-ssh.ts': 1, // BGP/mitigacao
+      'infrastructure/bgp/juniper-junos-bgp-ssh.ts': 1, // BGP Juniper: descoberta e rotas anunciadas, SOMENTE LEITURA (5 comandos `show`)
+      'infrastructure/mpls/huawei-vsi-ssh.ts': 1, // VSI/VPLS+VPWS/LDP Huawei, SOMENTE LEITURA (`display`, sempre atras de assertReadOnlyCommand)
       'infrastructure/mpls/vsi-diagnostic-ssh.ts': 2, // diagnostico VSI LEGADO (ativo em producao)
       'infrastructure/ssh/optical-threshold-service.ts': 1, // limiares opticos
       'infrastructure/ssh/ssh-interface-service.ts': 2, // leitura de interfaces
