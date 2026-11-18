@@ -193,7 +193,10 @@ import type { MitigationAutoEvidence } from './infrastructure/bgp/mitigation/mit
 import { MockMitigationExecutor } from './infrastructure/bgp/mitigation/mitigation-executor';
 import { mitigationConfigFromEnv } from './infrastructure/bgp/mitigation/mitigation-config';
 import { mitigationExecutionConfigFromEnv } from './infrastructure/bgp/mitigation/mitigation-execution-config';
-import { evaluateAutoAllProtection } from './infrastructure/platform/auto-all-protection';
+import {
+  evaluateAutoAllProtection,
+  type AutoAllProtection,
+} from './infrastructure/platform/auto-all-protection';
 import { runAutoPrecheck } from './infrastructure/platform/auto-precheck-diagnosis';
 import { HuaweiMitigationExecutor } from './infrastructure/bgp/mitigation/huawei-mitigation-executor';
 import { MitigationPolicyReconciler } from './infrastructure/bgp/mitigation/mitigation-policy-reconciler';
@@ -598,10 +601,47 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   const mplsRepository = config.DEMO_MODE
     ? new DemoMplsRepository()
     : new PrismaMplsRepository(prismaClient);
+  /**
+   * A1-e/A1-h: fonte UNICA da protecao AUTO-ALL (allowlist de mitigacao,
+   * profile em modo AUTO e piloto F1A). Usada pela rota administrativa do
+   * fallback CLI **e** pelo polling MPLS — assim um opt-in antigo gravado antes
+   * da politica nao abre sessao em equipamento protegido.
+   * Fail-closed: se os profiles nao puderem ser lidos, conta como protegido.
+   */
+  async function autoAllProtectionFor(host: HostRecord): Promise<AutoAllProtection> {
+    const base = {
+      deviceId: host.id,
+      hostname: host.hostname,
+      mitigationAllowlist: mitigationExecutionConfigFromEnv().allowedDeviceIds,
+      singlePilot: {
+        deviceId: SINGLE_AUTO_PILOT.deviceId,
+        hostname: SINGLE_AUTO_PILOT.hostname,
+      },
+    };
+    try {
+      const profiles = await mitigationService.listProfiles();
+      return evaluateAutoAllProtection({
+        ...base,
+        autoProfileDeviceIds: profiles
+          .filter((profile) => profile.mode === 'AUTO')
+          .map((profile) => profile.deviceId),
+      });
+    } catch {
+      return {
+        protected: true,
+        by: 'AUTO_PROFILE',
+        detail: 'nao foi possivel confirmar os profiles AUTO (fail-closed)',
+      };
+    }
+  }
+
   const mplsPolling = new MplsPollingService(
     new HuaweiVplsSnmpCollector(new SnmpClientImpl(3000, 1)),
     mplsRepository,
     new HuaweiVsiSshService(hosts),
+    {
+      isAutoAllProtected: async (device) => (await autoAllProtectionFor(device)).protected,
+    },
   );
   const pppRepository = config.DEMO_MODE ? null : new PrismaPppRepository(prismaClient);
   const pppPolling = pppRepository
@@ -806,36 +846,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     hosts,
     mpls: mplsRepository,
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
-    // A1-e: equipamentos protegidos pelo AUTO-ALL (inclui a F1A) nao recebem
-    // habilitacao do fallback CLI sem politica explicita. Fail-closed: se nao
-    // for possivel confirmar os profiles AUTO, o equipamento conta como
-    // protegido e nada e alterado.
-    autoAllProtection: async (host) => {
-      const base = {
-        deviceId: host.id,
-        hostname: host.hostname,
-        mitigationAllowlist: mitigationExecutionConfigFromEnv().allowedDeviceIds,
-        singlePilot: {
-          deviceId: SINGLE_AUTO_PILOT.deviceId,
-          hostname: SINGLE_AUTO_PILOT.hostname,
-        },
-      };
-      try {
-        const profiles = await mitigationService.listProfiles();
-        return evaluateAutoAllProtection({
-          ...base,
-          autoProfileDeviceIds: profiles
-            .filter((profile) => profile.mode === 'AUTO')
-            .map((profile) => profile.deviceId),
-        });
-      } catch {
-        return {
-          protected: true,
-          by: 'AUTO_PROFILE',
-          detail: 'nao foi possivel confirmar os profiles AUTO (fail-closed)',
-        };
-      }
-    },
+    // A1-e: mesma fonte de verdade usada pelo polling (A1-h).
+    autoAllProtection: autoAllProtectionFor,
   });
   const vsiApprovals = new VsiDiagnosticApprovalStore();
   const vsiDiagnostics = new VsiDiagnosticService(

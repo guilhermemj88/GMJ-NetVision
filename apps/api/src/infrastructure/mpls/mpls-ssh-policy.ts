@@ -17,7 +17,9 @@ import { isHuaweiVrpDevice } from '../bgp/bgp-vendor';
 export type MplsSshDenyReason =
   | 'SSH_NOT_CONFIGURED'
   | 'PLATFORM_NOT_HUAWEI_VRP'
-  | 'NOT_ENABLED_FOR_DEVICE';
+  | 'NOT_ENABLED_FOR_DEVICE'
+  /** A1-h: equipamento protegido pelo AUTO-ALL nunca recebe sessao CLI. */
+  | 'PROTECTED_BY_AUTO_ALL';
 
 export type MplsSshDecision =
   | { allowed: true; reason: 'ALLOWED' }

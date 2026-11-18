@@ -44,6 +44,13 @@ export interface MplsPollingOptions {
   governor?: MplsSshGovernor;
   /** Habilitação explícita por equipamento; default = repositório, senão OFF. */
   isSshEnabledForDevice?: (hostId: string) => Promise<boolean>;
+  /**
+   * A1-h: equipamento protegido pelo AUTO-ALL (allowlist de mitigacao, profile
+   * AUTO ou piloto F1A). Vale para o POLLING, nao so para a rota
+   * administrativa: um opt-in antigo gravado antes da politica nao abre sessao
+   * em equipamento protegido. Falha na verificacao = protegido (fail-closed).
+   */
+  isAutoAllProtected?: (device: HostRecord) => Promise<boolean>;
 }
 
 /** Fallback CLI quando a MIB nao entrega VSI: fonte unica, mas com cadencia. */
@@ -93,6 +100,21 @@ export class MplsPollingService {
   }
 
   /**
+   * A1-h: protecao AUTO-ALL verificada no proprio polling. Ausencia do
+   * verificador (laboratorio/demo) mantem o comportamento anterior; qualquer
+   * erro conta como protegido.
+   */
+  private async isProtectedByAutoAll(device: HostRecord): Promise<boolean> {
+    const check = this.options.isAutoAllProtected;
+    if (!check) return false;
+    try {
+      return (await check(device)) === true;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
    * O polling SNMP roda a cada minuto; abrir uma sessao CLI nesse ritmo seria
    * abusivo com o equipamento. O SSH roda como fallback quando a MIB nao tem
    * VSI, e com cadencia maior quando ela tem (so para evidenciar divergencia).
@@ -124,9 +146,16 @@ export class MplsPollingService {
     // A1: o fallback CLI exige politica (plataforma Huawei VRP + opt-in por
     // equipamento). `sshEnabled` sozinho nunca libera comando Huawei.
     const sshConfigured = hasMplsSshCredentials(device);
-    const policy = sshConfigured
+    const decided = sshConfigured
       ? await decideMplsSsh({ device, isEnabledForDevice: (id) => this.isSshEnabledFor(id) })
       : ({ allowed: false, reason: 'SSH_NOT_CONFIGURED' } as const);
+    // A1-h: a protecao AUTO-ALL vale no proprio polling. Fail-closed: se a
+    // verificacao falhar, o equipamento conta como protegido.
+    const protectedByAutoAll =
+      decided.allowed && (await this.isProtectedByAutoAll(device));
+    const policy = protectedByAutoAll
+      ? ({ allowed: false, reason: 'PROTECTED_BY_AUTO_ALL' } as const)
+      : decided;
     const sshAvailable = policy.allowed && Boolean(this.ssh);
     const sshDeniedReason = policy.allowed ? null : policy.reason;
 
@@ -207,6 +236,9 @@ export class MplsPollingService {
       collectedAt: result.collection.collectedAt.toISOString(),
       error: snmp.errorSafe ?? partialError,
       sshDeniedReason,
+      // A1-g/A1-b: a falha de CLI continua visivel no outcome mesmo quando o
+      // SNMP trouxe evidencia suficiente para gravar a coleta.
+      sshFailure: ssh.failure,
     };
   }
 
