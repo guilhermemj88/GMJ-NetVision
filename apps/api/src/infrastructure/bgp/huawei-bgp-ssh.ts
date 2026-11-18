@@ -10,6 +10,7 @@ import { assertReadOnlyCommand } from '../../worker/mitigation/read-only-command
 import { isMitigationEvidenceCommand } from './mitigation/mitigation-physical-verification';
 import { SshClientImpl } from '../ssh/ssh-client-impl';
 import type { BgpRouteCommandResult } from './bgp-interface-correlation';
+import { isHuaweiVrpDevice } from './bgp-vendor';
 import { normalizePeerDescription, parseBgpPeerConfiguration } from './bgp-peer-config-parser';
 import {
   isAdminIgnoredCliState,
@@ -850,6 +851,15 @@ export class HuaweiBgpSshService {
     device: HostRecord,
     commands: readonly string[],
   ): Promise<{ ok: boolean; output: string | null }> {
+    // M1 (defesa em profundidade): comandos de mitigacao sao Huawei VRP
+    // (`system-view`, `route-policy`, `commit`). Se a plataforma nao for
+    // Huawei VRP — Juniper, OLT ou fabricante desconhecido — nada e enviado.
+    if (!isHuaweiVrpDevice(device)) {
+      return {
+        ok: false,
+        output: 'MITIGATION_PLATFORM_NOT_SUPPORTED: plataforma nao e Huawei VRP',
+      };
+    }
     // Any write closes the activation read scope: the read-back must hit the equipment.
     this.closeActivationReadScope();
     // Sessao de ESCRITA: termina em system-view (apos o commit), entao precisa
