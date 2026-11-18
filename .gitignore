@@ -1,0 +1,13 @@
+node_modules/
+.next/
+dist/
+coverage/
+.env
+.env.local
+*.log
+apps/api/src/generated/
+*.tsbuildinfo
+.edge-smoke-profile*/
+.artifacts/
+
+.env.backup-*

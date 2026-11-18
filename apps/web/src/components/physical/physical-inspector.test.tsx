@@ -1,0 +1,815 @@
+/* @vitest-environment jsdom */
+
+import { act, createElement } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+  CreatePhysicalModuleInput,
+  PhysicalAsset,
+  PhysicalCatalogEntry,
+  PhysicalConnection,
+  PhysicalLldpSuggestion,
+  PhysicalPath,
+  UpdatePhysicalConnectionInput,
+} from '@gmj/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PhysicalInspector } from './physical-inspector';
+import type { PhysicalSelection } from './physical-types';
+import {
+  catalogEntry,
+  physicalAsset,
+  physicalConnection,
+  physicalInventory,
+  physicalModule,
+  physicalPort,
+  physicalSlot,
+  physicalTemplate,
+} from './physical-fixtures';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const template = physicalTemplate({
+  slots: [{ id: 'tslot-1', index: 1, label: 'Slot 1', description: '', moduleKeys: ['generic-lpu-4x-sfp'] }],
+  modules: [
+    {
+      id: 'tmodule-1',
+      catalogKey: 'generic-lpu-4x-sfp',
+      name: 'Placa 4x SFP+',
+      model: 'LPU-4SFP',
+      description: '',
+      slotsRequired: 1,
+      ports: [],
+    },
+  ],
+});
+
+function suggestion(partial: Partial<PhysicalLldpSuggestion> = {}): PhysicalLldpSuggestion {
+  return {
+    adjacencyId: 'lldp-1',
+    confidence: 'CONFIRMED',
+    state: 'READY',
+    local: {
+      assetId: 'asset-olt',
+      assetName: 'OLT-01',
+      portId: 'port-gpon-1',
+      portName: 'GPON0/1/0',
+      rackName: 'Rack 01',
+      siteName: 'POP Centro',
+    },
+    remote: {
+      assetId: 'asset-sw',
+      assetName: 'SW-01',
+      portId: 'port-ge1',
+      portName: 'GE1',
+      rackName: 'Rack 01',
+      siteName: 'POP Centro',
+    },
+    localPortName: 'GPON0/1/0',
+    remoteHostname: 'SW-CORE',
+    remotePortName: 'GE1/0/1',
+    observedAt: '2026-09-21T11:00:00.000Z',
+    reason: 'Ambos os lados mapeados',
+    ...partial,
+  };
+}
+
+const assetWithSlots = physicalAsset({
+  id: 'asset-olt',
+  name: 'OLT-01',
+  kind: 'OLT',
+  heightU: 6,
+  startU: 5,
+  templateId: 'template-1',
+  template,
+  ports: [
+    physicalPort({ id: 'port-gpon-1', assetId: 'asset-olt', name: 'GPON0/1/0', state: 'LLDP_DETECTED', lldp: {
+      adjacencyId: 'lldp-1', remoteHostname: 'SW-CORE', remotePortName: 'GE1/0/1', confidence: 'CONFIRMED',
+      resolved: true, ambiguous: false, source: 'LLDP', observedAt: '2026-09-21T11:00:00.000Z',
+    } }),
+  ],
+  slots: [
+    physicalSlot({ id: 'slot-1', assetId: 'asset-olt', index: 1, ports: [] }),
+    physicalSlot({
+      id: 'slot-2',
+      assetId: 'asset-olt',
+      index: 2,
+      module: physicalModule({
+        id: 'module-9',
+        assetId: 'asset-olt',
+        slotId: 'slot-2',
+        name: 'Placa GPON 8 portas',
+        model: 'H802GPBD',
+        ports: [physicalPort({ id: 'port-gpon-9', assetId: 'asset-olt', slotId: 'slot-2', moduleId: 'module-9', name: 'GPON0/2/0', state: 'CONNECTED' })],
+      }),
+    }),
+  ],
+});
+
+interface Rendered {
+  container: HTMLDivElement;
+  root: Root;
+  installs: CreatePhysicalModuleInput[];
+  removals: string[];
+  confirmations: string[];
+  reconciliations: string[];
+  deletions: string[];
+  connectionUpdates: UpdatePhysicalConnectionInput[];
+}
+
+let rendered: Rendered | null = null;
+let queryClient: QueryClient | null = null;
+
+function render(
+  suggestions: PhysicalLldpSuggestion[],
+  selection: PhysicalSelection = { kind: 'asset', id: 'asset-olt' },
+  asset: typeof assetWithSlots = assetWithSlots,
+  extra: {
+    connections?: PhysicalConnection[];
+    catalog?: PhysicalCatalogEntry[];
+    assets?: PhysicalAsset[];
+    path?: PhysicalPath | null;
+  } = {},
+): Rendered {
+  const inventory = physicalInventory({
+    sites: [
+      {
+        id: 'site-1',
+        name: 'POP Centro',
+        code: 'CTO',
+        description: '',
+        racks: [
+          {
+            id: 'rack-1',
+            siteId: 'site-1',
+            name: 'Rack 01',
+            units: 42,
+            description: '',
+            assets: extra.assets ?? [asset],
+            createdAt: '2026-09-21T12:00:00.000Z',
+            updatedAt: '2026-09-21T12:00:00.000Z',
+          },
+        ],
+        createdAt: '2026-09-21T12:00:00.000Z',
+        updatedAt: '2026-09-21T12:00:00.000Z',
+      },
+    ],
+    templates: [template],
+    connections: extra.connections ?? [],
+    lldpSuggestions: suggestions,
+    lldpObservedAt: '2026-09-21T11:00:00.000Z',
+  });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const installs: CreatePhysicalModuleInput[] = [];
+  const removals: string[] = [];
+  const confirmations: string[] = [];
+  const reconciliations: string[] = [];
+  const deletions: string[] = [];
+  const connectionUpdates: UpdatePhysicalConnectionInput[] = [];
+  act(() => {
+    root.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient as QueryClient },
+        createElement(PhysicalInspector, {
+          inventory,
+          selection,
+          path: extra.path ?? null,
+          catalog: extra.catalog ?? [],
+          canEdit: true,
+          busy: false,
+          onClose: vi.fn(),
+          onSelectPort: vi.fn(),
+          onUpdateAsset: vi.fn(),
+          onSyncPorts: vi.fn(),
+          onConnect: vi.fn(),
+          onUpdateConnection: (_id: string, input: UpdatePhysicalConnectionInput) =>
+            connectionUpdates.push(input),
+          onDeleteConnection: vi.fn(),
+          onUpdatePort: vi.fn(),
+          onInstallModule: (_assetId: string, input: CreatePhysicalModuleInput) => installs.push(input),
+          onRemoveModule: (moduleId: string) => removals.push(moduleId),
+          onConfirmLldp: (adjacencyId: string, medium: string) =>
+            confirmations.push(`${adjacencyId}:${medium}`),
+          onReconcilePorts: (assetId: string) => reconciliations.push(assetId),
+          onDeleteAsset: (assetId: string) => deletions.push(assetId),
+        }),
+      ),
+    );
+  });
+  return { container, root, installs, removals, confirmations, reconciliations, deletions, connectionUpdates };
+}
+
+function click(element: Element | null | undefined): void {
+  if (!element) throw new Error('elemento não encontrado');
+  act(() => {
+    element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+}
+
+beforeEach(() => {
+  document.body.innerHTML = '';
+});
+
+afterEach(() => {
+  act(() => rendered?.root.unmount());
+  rendered = null;
+  queryClient?.clear();
+  queryClient = null;
+});
+
+describe('PhysicalInspector', () => {
+  it('lists slots, marks free and occupied ones and reports module ports', () => {
+    rendered = render([]);
+    const { container } = rendered;
+    expect(container.textContent).toContain('SLOTS E MÓDULOS');
+    expect(container.textContent).toContain('Vazio');
+    expect(container.textContent).toContain('Placa GPON 8 portas · H802GPBD');
+    expect(container.textContent).toContain('1 portas');
+    expect(container.textContent).toContain('1 / 2 ocupados');
+  });
+
+  it('installs the module template accepted by the slot and never invents a board', () => {
+    rendered = render([]);
+    const { container } = rendered;
+    const selectElement = container.querySelector(
+      'select[aria-label="Placa do Slot 1"]',
+    ) as HTMLSelectElement | null;
+    expect(selectElement).not.toBeNull();
+    act(() => {
+      selectElement!.value = 'tmodule-1';
+      selectElement!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const install = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Instalar placa'),
+    );
+    click(install);
+    expect(rendered.installs).toEqual([
+      { slotId: 'slot-1', moduleTemplateId: 'tmodule-1', name: 'Placa 4x SFP+', model: 'LPU-4SFP' },
+    ]);
+  });
+
+  it('blocks the install button until a template or a board name is informed', () => {
+    rendered = render([]);
+    const install = [...rendered.container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Instalar placa'),
+    );
+    expect(install?.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('removes an installed board through the guarded action', () => {
+    rendered = render([]);
+    const remove = [...rendered.container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Remover placa'),
+    );
+    click(remove);
+    expect(rendered.removals).toEqual(['module-9']);
+  });
+
+  it('shows the LLDP neighbour of the port and confirms only READY suggestions', () => {
+    rendered = render(
+      [
+        suggestion(),
+        suggestion({
+          adjacencyId: 'lldp-2',
+          state: 'PARTIAL',
+          remote: null,
+          remoteHostname: 'SW-DESCONHECIDO',
+          remotePortName: 'GE2',
+          reason: 'Apenas o lado local está mapeado',
+        }),
+      ],
+      { kind: 'asset', id: 'asset-olt' },
+    );
+    const { container } = rendered;
+    expect(container.textContent).toContain('SUGESTÕES LLDP');
+    expect(container.textContent).toContain('GPON0/1/0 → SW-01 / GE1');
+    const buttons = [...container.querySelectorAll('button')].filter((button) =>
+      button.textContent?.includes('Confirmar conexão física'),
+    );
+    expect(buttons).toHaveLength(1);
+    click(buttons[0]);
+    expect(rendered.confirmations).toEqual(['lldp-1:FIBER']);
+    expect(container.textContent).toContain('PARTIAL');
+  });
+
+  it('reports the LLDP neighbour and the physical state of the selected port', () => {
+    rendered = render([], { kind: 'port', id: 'port-gpon-1' });
+    const { container } = rendered;
+    expect(container.textContent).toContain('PORTA FÍSICA');
+    expect(container.textContent).toContain('VIZINHO LLDP');
+    expect(container.textContent).toContain('SW-CORE / GE1/0/1');
+    expect(container.textContent).toContain('LLDP');
+    expect(container.textContent).toContain('confirme a conexão física');
+  });
+
+  it('separa Interface, Conector e Porta física na inspeção da porta', () => {
+    // Porta persistida com o próprio nome do painel: sem interface mapeada o
+    // nome apresentado continua sendo a identidade persistida, e o inspector
+    // deixa explícito que não há interface associada.
+    rendered = render([], { kind: 'port', id: 'port-gpon-1' });
+    const { container } = rendered;
+    const facts = [...container.querySelectorAll('.physical-fact')];
+    const valueOf = (name: string) =>
+      facts
+        .find((fact) => fact.querySelector('dt')?.textContent?.trim() === name)
+        ?.querySelector('dd')
+        ?.textContent?.trim() ?? '';
+    expect(valueOf('Interface')).toBe('Não mapeada');
+    expect(valueOf('Porta física')).toBe('GPON0/1/0');
+    expect(valueOf('Conector')).toBe('SFP');
+    expect(valueOf('Estado')).not.toBe('');
+    expect(valueOf('Velocidade')).toBe('—');
+  });
+
+  it('never offers auto-connection when there is no suggestion', () => {
+    rendered = render([]);
+    expect(rendered.container.textContent).toContain('Nenhuma adjacência LLDP');
+    expect(rendered.container.textContent).not.toContain('Confirmar conexão física');
+  });
+
+  it('warns about connectors created for logical interfaces and reconciles them on demand', () => {
+    const withLogicalPort = physicalAsset({
+      ...assetWithSlots,
+      ports: [
+        ...assetWithSlots.ports,
+        physicalPort({
+          id: 'port-vlanif',
+          assetId: 'asset-olt',
+          name: 'Vlanif100',
+          role: 'DISCOVERED',
+          mappedInterfaceId: 'if-vlanif',
+          mappedInterface: {
+            id: 'if-vlanif',
+            deviceId: 'host-1',
+            name: 'Vlanif100',
+            ifIndex: 100,
+            alias: null,
+            operStatus: 'UP',
+          },
+        }),
+      ],
+    });
+    rendered = render([], { kind: 'asset', id: 'asset-olt' }, withLogicalPort);
+    const { container } = rendered;
+    expect(container.textContent).toContain('vinculadas a interfaces lógicas');
+    const reconcile = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Reconciliar portas lógicas'),
+    );
+    click(reconcile);
+    expect(rendered.reconciliations).toEqual(['asset-olt']);
+  });
+
+  it('deletes the equipment only after an explicit confirmation', () => {
+    rendered = render([], { kind: 'asset', id: 'asset-olt' });
+    const { container } = rendered;
+    const remove = () =>
+      [...container.querySelectorAll('button')].find((button) =>
+        button.textContent?.includes('Excluir equipamento') ||
+        button.textContent?.includes('Confirmar exclusão do equipamento'),
+      );
+    click(remove());
+    expect(rendered.deletions).toEqual([]);
+    expect(container.textContent).toContain('Confirmar exclusão do equipamento');
+    click(remove());
+    expect(rendered.deletions).toEqual(['asset-olt']);
+  });
+
+  it('mostra as duas pontas completas da conexão e permite editar', () => {
+    const connection = physicalConnection({
+      id: 'conn-1',
+      portAId: 'port-a',
+      portBId: 'port-b',
+      label: 'CIR-01',
+      medium: 'FIBER',
+      a: {
+        portId: 'port-a',
+        portName: '100GE-1',
+        side: 'DEVICE',
+        assetId: 'asset-a',
+        assetName: 'BHE-VTA-F1A-BGP',
+        rackId: 'rack-1',
+        rackName: 'RACK 01',
+        siteId: 'site-1',
+        siteName: 'POP Vista Alegre',
+      },
+      b: {
+        portId: 'port-b',
+        portName: 'QSFP28-5',
+        side: 'DEVICE',
+        assetId: 'asset-b',
+        assetName: 'Huawei VTA 01',
+        rackId: 'rack-1',
+        rackName: 'RACK 01',
+        siteId: 'site-1',
+        siteName: 'POP Vista Alegre',
+      },
+    });
+    rendered = render([], { kind: 'connection', id: 'conn-1' }, assetWithSlots, {
+      connections: [connection],
+    });
+    const { container } = rendered;
+    // resumo porta → porta no topo
+    expect(container.textContent).toContain('100GE-1 → QSFP28-5');
+    // as duas pontas completas (site/rack/equipamento/porta de cada lado)
+    for (const text of [
+      'BHE-VTA-F1A-BGP',
+      'Huawei VTA 01',
+      '100GE-1',
+      'QSFP28-5',
+      'RACK 01',
+    ]) {
+      expect(container.textContent).toContain(text);
+    }
+    expect(container.textContent).toContain('ORIGEM');
+    expect(container.textContent).toContain('DESTINO');
+
+    // edição de meio
+    click(
+      [...container.querySelectorAll('button')].find((button) =>
+        button.textContent?.includes('Editar conexão'),
+      ),
+    );
+    const medium = container.querySelector<HTMLSelectElement>(
+      '.physical-form select',
+    );
+    expect(medium).not.toBeNull();
+    act(() => {
+      medium!.value = 'COPPER';
+      medium!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    click(
+      [...container.querySelectorAll('button')].find((button) =>
+        button.textContent?.includes('Salvar conexão'),
+      ),
+    );
+    expect(rendered.connectionUpdates).toEqual([
+      { medium: 'COPPER', label: 'CIR-01', notes: '', lengthMeters: null },
+    ]);
+  });
+
+  it('apresenta o nome CLI do S6750 (QSFP28-5 → 100GE1/0/5) e mantém o conector como detalhe', () => {
+    const s6750 = physicalAsset({
+      id: 'asset-s6750',
+      name: 'BHE-VTA-S6750-MPLS-01',
+      templateId: 'template-s6750',
+      template: physicalTemplate({
+        id: 'template-s6750',
+        catalogKey: 'huawei-s6750-h36c',
+        name: 'Huawei S6750-H36C',
+        model: 'S6750-H36C',
+        manufacturer: 'Huawei',
+        category: 'SWITCH',
+        kind: 'NETWORK',
+      }),
+      ports: [
+        physicalPort({
+          id: 'port-qsfp-5',
+          assetId: 'asset-s6750',
+          name: 'QSFP28-5',
+          label: 'QSFP28-5',
+          type: 'QSFP',
+          mappedInterfaceId: 'iface-100ge-5',
+          mappedInterface: {
+            id: 'iface-100ge-5',
+            deviceId: 'host-s6750',
+            name: '100GE1/0/5',
+            ifIndex: 5,
+            alias: null,
+            operStatus: 'UP',
+          },
+        }),
+      ],
+    });
+    const catalog = [
+      catalogEntry({
+        catalogKey: 'huawei-s6750-h36c',
+        ports: [
+          {
+            name: 'QSFP28-5',
+            label: 'QSFP28-5',
+            order: 5,
+            side: 'DEVICE',
+            type: 'QSFP',
+            connector: 'QSFP28',
+            interfaceName: '100GE1/0/5',
+            panelNumber: 5,
+          },
+        ],
+      }),
+    ];
+
+    rendered = render([], { kind: 'asset', id: 'asset-s6750' }, s6750, { catalog });
+    // lista de portas: identidade = interface CLI
+    expect(rendered.container.textContent).toContain('100GE1/0/5');
+    expect(rendered.container.querySelector('.physical-port-list strong')?.textContent).toBe(
+      '100GE1/0/5',
+    );
+
+    act(() => rendered!.root.unmount());
+    rendered = render([], { kind: 'port', id: 'port-qsfp-5' }, s6750, { catalog });
+    // detalhe da porta: interface como nome principal, conector/porta física como detalhe
+    expect(rendered.container.textContent).toContain('BHE-VTA-S6750-MPLS-01 / 100GE1/0/5');
+    expect(rendered.container.textContent).toContain('QSFP28-5');
+    expect(rendered.container.textContent).toContain('QSFP28');
+  });
+
+  it('rotula os slots com o papel do catálogo em vez do groupKey interno', () => {
+    const entry = catalogEntry({
+      catalogKey: 'generic-chassis-8-slot',
+      slots: [
+        {
+          index: 1,
+          label: 'service-upstream 1',
+          description: '',
+          moduleKeys: ['generic-lpu-4x-sfp'],
+          slotRole: 'SERVICE_OR_UPLINK',
+          groupKey: 'service-upstream',
+        },
+      ],
+    });
+    rendered = render([], { kind: 'asset', id: 'asset-olt' }, assetWithSlots, {
+      catalog: [entry],
+    });
+    expect(rendered.container.textContent).toContain('Slot 1 · Serviço/Uplink');
+    expect(rendered.container.textContent).not.toContain('service-upstream 1');
+  });
+
+  /**
+   * Par real da primeira PhysicalConnection (F1A `100GE0/1/49` ↔ S6750
+   * `100GE1/0/1`): o nome lógico é a identidade; `100GE-2`/`QSFP28-1` só
+   * aparecem como detalhe.
+   */
+  function realPair() {
+    const f1a = physicalAsset({
+      id: 'asset-f1a',
+      name: 'BHE-VTA-F1A-BGP',
+      ports: [
+        physicalPort({
+          id: 'port-f1a-49',
+          assetId: 'asset-f1a',
+          name: '100GE-2',
+          label: '',
+          type: 'QSFP',
+          connectionId: 'conn-real',
+          mappedInterfaceId: 'if-f1a-49',
+          mappedInterface: {
+            id: 'if-f1a-49',
+            deviceId: 'host-f1a',
+            name: '100GE0/1/49',
+            ifIndex: 49,
+            alias: null,
+            operStatus: 'UP',
+          },
+        }),
+      ],
+    });
+    const s6750 = physicalAsset({
+      id: 'asset-s6750-real',
+      name: 'BHE-VTA-S6750-MPLS-01',
+      ports: [
+        physicalPort({
+          id: 'port-s6750-1',
+          assetId: 'asset-s6750-real',
+          name: 'QSFP28-1',
+          label: 'QSFP28-1',
+          type: 'QSFP',
+          connectionId: 'conn-real',
+          mappedInterfaceId: 'if-s6750-1',
+          mappedInterface: {
+            id: 'if-s6750-1',
+            deviceId: 'host-s6750',
+            name: '100GE1/0/1',
+            ifIndex: 1,
+            alias: null,
+            operStatus: 'UP',
+          },
+        }),
+      ],
+    });
+    const connection = physicalConnection({
+      id: 'conn-real',
+      portAId: 'port-f1a-49',
+      portBId: 'port-s6750-1',
+      medium: 'FIBER',
+      a: {
+        portId: 'port-f1a-49',
+        portName: '100GE-2',
+        side: 'DEVICE',
+        assetId: 'asset-f1a',
+        assetName: 'BHE-VTA-F1A-BGP',
+        rackId: 'rack-1',
+        rackName: 'RACK 01',
+        siteId: 'site-1',
+        siteName: 'Vista Alegre',
+      },
+      b: {
+        portId: 'port-s6750-1',
+        portName: 'QSFP28-1',
+        side: 'DEVICE',
+        assetId: 'asset-s6750-real',
+        assetName: 'BHE-VTA-S6750-MPLS-01',
+        rackId: 'rack-1',
+        rackName: 'RACK 01',
+        siteId: 'site-1',
+        siteName: 'Vista Alegre',
+      },
+    });
+    return { f1a, s6750, connection };
+  }
+
+  it('inspector de conexão usa o nome lógico e mantém a porta física como detalhe', () => {
+    const { f1a, s6750, connection } = realPair();
+    rendered = render([], { kind: 'connection', id: 'conn-real' }, f1a, {
+      assets: [f1a, s6750],
+      connections: [connection],
+    });
+    const { container } = rendered;
+    expect(container.textContent).toContain('100GE0/1/49 → 100GE1/0/1');
+    expect(container.textContent).toContain('Porta física: 100GE-2');
+    expect(container.textContent).toContain('Porta física: QSFP28-1');
+    expect(container.textContent).not.toContain('100GE-2 → QSFP28-1');
+  });
+
+  it('CAMINHO FÍSICO mostra o nome lógico e a porta física como detalhe', () => {
+    const { f1a, s6750, connection } = realPair();
+    const path: PhysicalPath = {
+      originPortId: 'port-f1a-49',
+      steps: [
+        {
+          kind: 'PORT',
+          portId: 'port-f1a-49',
+          portName: '100GE-2',
+          side: 'DEVICE',
+          assetId: 'asset-f1a',
+          assetName: 'BHE-VTA-F1A-BGP',
+          rackName: 'RACK 01',
+          siteName: 'Vista Alegre',
+        },
+        {
+          kind: 'CABLE',
+          connectionId: 'conn-real',
+          medium: 'FIBER',
+          label: 'LLDP 100GE0/1/49',
+        },
+        {
+          kind: 'PORT',
+          portId: 'port-s6750-1',
+          portName: 'QSFP28-1',
+          side: 'DEVICE',
+          assetId: 'asset-s6750-real',
+          assetName: 'BHE-VTA-S6750-MPLS-01',
+          rackName: 'RACK 01',
+          siteName: 'Vista Alegre',
+        },
+      ],
+      endpointPortId: 'port-s6750-1',
+      loopDetected: false,
+    };
+    rendered = render([], { kind: 'port', id: 'port-f1a-49' }, f1a, {
+      assets: [f1a, s6750],
+      connections: [connection],
+      path,
+    });
+    const { container } = rendered;
+    expect(container.textContent).toContain('CAMINHO FÍSICO');
+    expect(container.textContent).toContain('100GE0/1/49 · DEVICE');
+    expect(container.textContent).toContain('100GE1/0/1 · DEVICE');
+    expect(container.textContent).toContain('Porta física: 100GE-2');
+    expect(container.textContent).toContain('Porta física: QSFP28-1');
+  });
+
+  it('show conexão física confirmada na porta vinculada por PhysicalConnection', () => {
+    const { f1a, s6750, connection } = realPair();
+    rendered = render([], { kind: 'port', id: 'port-f1a-49' }, f1a, {
+      assets: [f1a, s6750],
+      connections: [connection],
+    });
+    const { container } = rendered;
+    expect(container.textContent).toContain('Conexão física');
+    expect(container.textContent).toContain('confirmada');
+    expect(container.textContent).toContain('Destino direto');
+    expect(container.textContent).not.toContain('não confirmada');
+    expect(container.textContent).not.toContain('Porta livre');
+  });
+
+  it('sem PhysicalConnection mas com LLDP: "não confirmada" + vizinho, nunca "Porta livre"', () => {
+    const s6750 = physicalAsset({
+      id: 'asset-s6750-lldp',
+      name: 'BHE-VTA-S6750-MPLS-01',
+      ports: [
+        physicalPort({
+          id: 'port-s6750-lldp',
+          assetId: 'asset-s6750-lldp',
+          name: 'QSFP28-1',
+          label: 'QSFP28-1',
+          type: 'QSFP',
+          state: 'LLDP_DETECTED',
+          mappedInterfaceId: 'if-s6750-1',
+          mappedInterface: {
+            id: 'if-s6750-1',
+            deviceId: 'host-s6750',
+            name: '100GE1/0/1',
+            ifIndex: 1,
+            alias: null,
+            operStatus: 'UP',
+          },
+          lldp: {
+            adjacencyId: 'adj-1',
+            remoteHostname: 'BHE-VTA-F1A-BGP-01',
+            remotePortName: '100GE0/1/49',
+            confidence: 'CONFIRMED',
+            resolved: true,
+            ambiguous: false,
+            source: 'LLDP',
+            observedAt: '2026-10-02T14:01:09.000Z',
+          },
+        }),
+      ],
+    });
+    rendered = render([], { kind: 'port', id: 'port-s6750-lldp' }, s6750);
+    const { container } = rendered;
+    expect(container.textContent).toContain('Conexão física');
+    expect(container.textContent).toContain('não confirmada');
+    expect(container.textContent).toContain('Vizinho LLDP');
+    expect(container.textContent).toContain('BHE-VTA-F1A-BGP-01 / 100GE0/1/49');
+    expect(container.textContent).not.toContain('Porta livre');
+  });
+});
+
+function selectValue(element: HTMLSelectElement, value: string): void {
+  act(() => {
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLSelectElement.prototype,
+      'value',
+    )?.set;
+    setter?.call(element, value);
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function confirmButton(container: HTMLElement): HTMLButtonElement | undefined {
+  return [...container.querySelectorAll('button')].find((button) =>
+    button.textContent?.includes('Confirmar conexão física'),
+  );
+}
+
+describe('PhysicalInspector · sugestão LLDP', () => {
+  it('mostra o detalhe da sugestão e confirma com o medium escolhido', () => {
+    rendered = render([suggestion()], { kind: 'lldp', id: 'lldp-1' });
+    const { container } = rendered;
+
+    expect(container.textContent).toContain('SUGESTÃO LLDP');
+    expect(container.textContent).toContain('READY');
+    expect(container.textContent).toContain('CONFIRMED');
+    expect(container.textContent).toContain('POP Centro / Rack 01 / OLT-01 / GPON0/1/0');
+    expect(container.textContent).toContain('SW-01');
+
+    const select = container.querySelector('select');
+    expect(select).not.toBeNull();
+    selectValue(select as HTMLSelectElement, 'DAC');
+    click(confirmButton(container));
+
+    expect(rendered.confirmations).toEqual(['lldp-1:DAC']);
+  });
+
+  it('PARTIAL mostra o remoto como não resolvido e nunca oferece confirmação', () => {
+    rendered = render(
+      [
+        suggestion({
+          state: 'PARTIAL',
+          remote: null,
+          remoteHostname: 'SW-DESCONHECIDO',
+          remotePortName: 'GE9',
+          reason: 'Apenas o lado local está mapeado',
+        }),
+      ],
+      { kind: 'lldp', id: 'lldp-1' },
+    );
+    const { container } = rendered;
+
+    expect(container.textContent).toContain('PARTIAL');
+    expect(container.textContent).toContain('Não resolvido');
+    expect(container.textContent).toContain('Apenas o lado local está mapeado');
+    expect(container.textContent).not.toContain('Medium');
+    expect(confirmButton(container)).toBeUndefined();
+  });
+
+  it('conflito de porta ocupada explica o motivo e bloqueia a confirmação', () => {
+    const busyAsset = {
+      ...assetWithSlots,
+      ports: assetWithSlots.ports.map((port) =>
+        port.id === 'port-gpon-1'
+          ? { ...port, connectionId: 'connection-9', state: 'CONNECTED' as const }
+          : port,
+      ),
+    };
+    rendered = render([suggestion()], { kind: 'lldp', id: 'lldp-1' }, busyAsset);
+    const { container } = rendered;
+
+    expect(container.textContent).toContain('já possui uma conexão física');
+    expect(confirmButton(container)).toBeUndefined();
+  });
+});

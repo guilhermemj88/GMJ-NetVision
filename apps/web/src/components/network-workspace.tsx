@@ -1,0 +1,76 @@
+'use client';
+
+import { useEffect } from 'react';
+import { ReactFlowProvider } from '@xyflow/react';
+import { ActionPanels } from './action-panels';
+import { ContextDrawer } from './context-drawer';
+import { NetworkCanvas } from './network-canvas';
+import { TopBar } from './top-bar';
+import { NocControls } from './noc-controls';
+import { MapRail } from './map-rail';
+import { useMapStore } from '@/store/map-store';
+import { HostsWorkspace } from './hosts-workspace';
+import { BgpWorkspace } from './bgp/bgp-workspace';
+import { PhysicalWorkspace } from './physical/physical-workspace';
+import { AlertCenterWorkspace } from './alerts/alert-center-workspace';
+import { DiagnosticsWorkspace } from './diagnostics/diagnostics-workspace';
+
+export function NetworkWorkspace({ publicMode = false }: { publicMode?: boolean }) {
+  const toast = useMapStore((state) => state.toast);
+  const rotation = useMapStore((state) => state.rotation);
+  const view = useMapStore((state) => state.view);
+  const setView = useMapStore((state) => state.setView);
+  const readOnly = useMapStore((state) => state.readOnly);
+  const fullBleed = rotation.active && rotation.hideTopBar;
+
+  useEffect(() => {
+    if (publicMode) return;
+    const requested = new URLSearchParams(window.location.search).get('view');
+    if (requested === 'hosts') setView('HOSTS');
+    else if (requested === 'physical' || requested === 'fisico') setView('PHYSICAL');
+    else if (requested === 'bgp') setView('BGP');
+    else if (requested === 'alerts' || requested === 'alertas') setView('ALERTS');
+    else if (requested === 'diagnostics' || requested === 'diagnostico') setView('DIAGNOSTICS');
+  }, [publicMode, setView]);
+
+  return (
+    <div
+      className={`netvision-app ${rotation.active ? 'netvision-app--noc' : ''} ${fullBleed ? 'netvision-app--noc-no-topbar' : ''}`}
+    >
+      {!fullBleed && (publicMode ? (
+        <header className="topbar topbar--placeholder" aria-hidden="true" />
+      ) : (
+        <TopBar />
+      ))}
+      {view === 'HOSTS' && !publicMode ? (
+        <HostsWorkspace />
+      ) : view === 'PHYSICAL' && !publicMode ? (
+        <PhysicalWorkspace />
+      ) : view === 'BGP' && !publicMode ? (
+        <BgpWorkspace />
+      ) : view === 'ALERTS' && !publicMode ? (
+        <AlertCenterWorkspace />
+      ) : view === 'DIAGNOSTICS' && !publicMode ? (
+        <DiagnosticsWorkspace />
+      ) : (
+        <>
+          <ReactFlowProvider>
+            <div className="map-workspace">
+              {!publicMode && !rotation.active && <MapRail />}
+              <NetworkCanvas readOnly={readOnly} />
+            </div>
+          </ReactFlowProvider>
+          <ContextDrawer />
+          {!publicMode && <ActionPanels />}
+          <NocControls />
+        </>
+      )}
+      {toast && (
+        <div className="toast">
+          <span />
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
