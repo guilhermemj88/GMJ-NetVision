@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { adaptLegacyVsiDiagnostic, summarizeVsiServiceRun, type AuthUser, type VsiDiagnosticResult, type VsiServiceRunSummary } from '@gmj/shared';
 import { z } from 'zod';
 import { hostIdSchema, interfaceNameSchema, vsiNameSchema } from './infrastructure/mpls/vsi-mcp/contracts';
+import { vsiMcpDeniedHosts, vsiMcpExecutorAllowed } from './infrastructure/mpls/vsi-mcp/access-profile';
 import { VSI_RUN_ID, type VsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
 import { VSI_SERVICE_LIMITS, VsiServiceError, type VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 
@@ -109,7 +110,13 @@ export function registerVsiServiceDiagnosticRoutes(
     if (!u) return reply;
     if (!canViewVsiResults(u)) return reply.code(403).send({ message: 'Execução exige ADMIN ou OPERATOR' });
     if (!service) return reply.code(503).send({ message: 'Motor VSI/MCP desabilitado (VSI_MCP_ENABLED!=true).', enabled: false });
+    // Via indireta: com VSI_MCP_EXECUTOR_ACCOUNTS definida, so a(s) conta(s) listada(s) executam (ex.: o MCP dedicado).
+    if (!vsiMcpExecutorAllowed(u.username, env))
+      return reply.code(403).send({ message: 'Esta conta nao esta autorizada a executar diagnostico VSI ao vivo', code: 'EXECUTOR_NOT_ALLOWED' });
     const body = runBody.parse(request.body ?? {});
+    const denied = vsiMcpDeniedHosts(env);
+    if (body.endpoints.some((e) => denied.has(e.hostId)))
+      return reply.code(403).send({ message: 'Equipamento excluido do diagnostico VSI', code: 'HOST_DENIED' });
     try {
       return reply.send(await service.run(body, u));
     } catch (error) {

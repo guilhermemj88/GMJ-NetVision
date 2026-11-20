@@ -1,0 +1,78 @@
+# MCP DEDICADO ao diagnostico VSI/VPLS (arquitetura B2) — instancia SEPARADA do netvision-mcp.
+# NAO substitui nem altera o MCP principal. Nao herda o /opt/GMJ-NetVision/.env. Segredos SOMENTE via LoadCredential.
+# Parametros locais (nao secretos) ficam em netvision-mcp-vsi.service.d/10-local.conf (ver 10-local.conf.example).
+[Unit]
+Description=GMJ NetVision MCP dedicado ao diagnostico VSI/VPLS (somente leitura via API; B2)
+After=network.target netvision-api.service
+Wants=netvision-api.service
+# Reinicia junto com a API (a sessao de login da API e perdida no restart); a falha DESTA unidade nunca derruba a API.
+PartOf=netvision-api.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Identidade efetiva: usuario dinamico, sem privilegio, sem home. NUNCA root.
+DynamicUser=yes
+# Segredos (arquivos root 0600 criados pelo responsavel; entregues como 0400 em $CREDENTIALS_DIRECTORY):
+#   api-password  = senha da conta de servico OPERATOR no NetVision
+#   client-token  = token Bearer exigido dos clientes MCP
+LoadCredential=api-password:/etc/netvision/mcp-vsi/api-password
+LoadCredential=client-token:/etc/netvision/mcp-vsi/client-token
+Environment=NODE_ENV=production
+Environment=MCP_VSI_HOST=127.0.0.1
+Environment=MCP_VSI_PORT=3335
+Environment=NETVISION_API_URL=http://127.0.0.1:3333
+Environment=MCP_VSI_MAX_CONCURRENT_LIVE=1
+Environment=MCP_VSI_TOOL_TIMEOUT_MS=120000
+# Release por link simbolico: o rollback do codigo e trocar o link e reiniciar so esta unidade.
+WorkingDirectory=/opt/netvision-mcp-vsi/current
+ExecStart=/usr/bin/node --max-old-space-size=96 /opt/netvision-mcp-vsi/current/mcp-vsi.mjs
+
+Restart=on-failure
+RestartSec=5
+# Configuracao recusada (exit 78) NAO entra em laco de reinicio.
+RestartPreventExitStatus=78
+TimeoutStopSec=15
+KillMode=control-group
+
+# --- Contencao: recursos ---
+MemoryHigh=160M
+MemoryMax=192M
+TasksMax=48
+CPUQuota=40%
+LimitNOFILE=256
+LimitCORE=0
+
+# --- Contencao: privilegios e sistema de arquivos ---
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+# --- Contencao: rede. Esta instancia NUNCA fala com equipamento: so loopback (API local e clientes locais). ---
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

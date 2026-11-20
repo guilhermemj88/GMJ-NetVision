@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagnostic-approval';
 import { VSI_MCP_TOOLS, approvalScope, hostIdSchema, vsiNameSchema, type VsiMcpToolName } from './infrastructure/mpls/vsi-mcp/contracts';
 import { VsiMcpToolError, type VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
-import { vsiMcpEnabled, vsiMcpServiceAccounts } from './infrastructure/mpls/vsi-mcp/access-profile';
+import { vsiMcpDeniedHosts, vsiMcpEnabled, vsiMcpServiceAccounts } from './infrastructure/mpls/vsi-mcp/access-profile';
 
 /**
  * Rotas do diagnostico VSI/MPLS para MCP.
@@ -50,6 +50,8 @@ export function registerVsiMcpRoutes(
       .object({ hostId: hostIdSchema, vsiName: vsiNameSchema.optional(), ttlSeconds: z.number().int().min(30).max(900).optional() })
       .strict()
       .parse(request.body ?? {});
+    // Equipamento excluido (ex.: o roteador do AUTO): nem aprovacao se cria.
+    if (vsiMcpDeniedHosts(env).has(body.hostId)) return reply.code(403).send({ message: 'Equipamento excluido do diagnostico VSI', code: 'HOST_DENIED' });
     return reply
       .code(201)
       .send(approvals.create({ hostId: body.hostId, vsiId: approvalScope(body.vsiName), createdBy: user.username, ttlSeconds: body.ttlSeconds }));

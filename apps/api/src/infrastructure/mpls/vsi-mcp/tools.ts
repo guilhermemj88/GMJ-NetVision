@@ -48,6 +48,12 @@ export interface VsiMcpDeps {
   /** Valida a aprovacao SEM consumi-la (homologacao por OPERATOR). Ausente = homologacao por OPERATOR recusada. */
   peekApproval?: (approvalId: string | undefined, hostId: string, scope: string, operator: Operator) => void | Promise<void>;
   audit: (event: { tool: VsiMcpToolName; operatorId: string; hostId: string; command: string }) => void;
+  /** Quem pode EXECUTAR ao vivo (ex.: so a conta do MCP dedicado). Ausente = qualquer ADMIN/OPERATOR (comportamento anterior). */
+  executorAllowed?: (operator: Operator) => boolean;
+  /** hostIds excluidos do diagnostico ao vivo (ex.: o roteador do AUTO). Ausente = sem exclusao. */
+  hostDenied?: (hostId: string) => boolean;
+  /** Registra recusas de politica (executor/host); nunca recebe argumentos da chamada alem de ids. */
+  deny?: (event: { tool: VsiMcpToolName; operatorId: string; hostId: string | null; code: 'EXECUTOR_NOT_ALLOWED' | 'HOST_DENIED' }) => void;
   now?: () => Date;
   /** Prazo total por chamada de ferramenta. */
   deadlineMs?: number;
@@ -83,6 +89,7 @@ export class VsiMcpTools {
     const live = this.requiresLive(tool, data);
     if (live && !['ADMIN', 'OPERATOR'].includes(operator.role))
       throw new VsiMcpToolError(403, 'FORBIDDEN', 'Execucao ao vivo exige ADMIN ou OPERATOR');
+    if (live) this.enforceLivePolicy(tool, parsed.data, operator);
     if (data.homologation === true && operator.role !== 'ADMIN') {
       // OPERATOR so homologa com aprovacao ADMIN one-shot valida, especifica e AINDA CONSUMIVEL (conferida aqui, antes de
       // qualquer SSH e de qualquer consumo). Nao amplia nenhum outro privilegio do OPERATOR.
@@ -112,6 +119,22 @@ export class VsiMcpTools {
         return this.liveVsiView(tool, parsed.data as LiveViewInput, operator, signal);
       case 'compare_vsi_endpoints':
         return this.compare(parsed.data as ToolInput<'compare_vsi_endpoints'>, operator, signal);
+    }
+  }
+
+  /** Politica adicional (opt-in por ambiente): executor autorizado e equipamentos excluidos. Falha fechada, antes de qualquer aprovacao/SSH. */
+  private enforceLivePolicy(tool: VsiMcpToolName, rawInput: unknown, operator: Operator): void {
+    if (this.deps.executorAllowed && !this.deps.executorAllowed(operator)) {
+      this.deps.deny?.({ tool, operatorId: operator.id, hostId: null, code: 'EXECUTOR_NOT_ALLOWED' });
+      throw new VsiMcpToolError(403, 'EXECUTOR_NOT_ALLOWED', 'Esta conta nao esta autorizada a executar diagnostico VSI ao vivo');
+    }
+    if (!this.deps.hostDenied) return;
+    const i = rawInput as { hostId?: string; a?: { hostId?: string }; b?: { hostId?: string } };
+    for (const hostId of [i.hostId, i.a?.hostId, i.b?.hostId]) {
+      if (typeof hostId === 'string' && this.deps.hostDenied(hostId)) {
+        this.deps.deny?.({ tool, operatorId: operator.id, hostId, code: 'HOST_DENIED' });
+        throw new VsiMcpToolError(403, 'HOST_DENIED', 'Equipamento excluido do diagnostico VSI');
+      }
     }
   }
 

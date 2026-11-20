@@ -42,6 +42,7 @@ const MESSAGES = {
   PROFILE_INVALID: 'Perfil de acesso invalido ou fora da validade',
   FINGERPRINT_NOT_PINNED: 'Fingerprint SSH nao fixada no perfil',
   HOST_NOT_FOUND: 'Equipamento nao cadastrado',
+  HOST_DENIED: 'Equipamento excluido do diagnostico VSI',
   IDENTITY_MISMATCH: 'Identidade do equipamento diverge do cadastro',
   IDENTITY_CHANGED: 'Identidade SSH ou perfil mudou desde a aprovacao',
   CREDENTIAL_UNAVAILABLE: 'Credencial SSH indisponivel',
@@ -182,6 +183,8 @@ export interface SshCredentialBrokerDeps {
   consumeApproval: (approvalId: string | undefined, hostId: string, scope: string, executor: string) => { expiresAt: string; createdBy: string };
   /** Usernames de contas de SERVICO (ex.: a do MCP). Uma conta de servico com papel ADMIN nunca executa. */
   serviceAccounts?: () => ReadonlySet<string>;
+  /** hostIds EXCLUIDOS (ex.: o roteador do AUTO): recusados antes de ler perfil, aprovacao ou cofre. Ausente/vazio = sem exclusao. */
+  deniedHosts?: () => ReadonlySet<string>;
   audit?: (event: SshCredentialBrokerAuditEvent) => void;
   now?: () => number;
   allowedPurposes?: readonly SshCredentialPurpose[];
@@ -390,6 +393,8 @@ export class SshCredentialBroker implements SshCredentialBrokerPort {
    * Erros de perfil/escopo (`VsiMcpProfileError`) seguem inalterados para preservar o contrato das ferramentas.
    */
   private async resolveConnection(hostId: string, operations: readonly VsiMcpOperation[]): Promise<SshConnection> {
+    // Exclusao explicita: vale mesmo que o host conste (por engano) no arquivo de perfis.
+    if (this.deps.deniedHosts?.().has(hostId)) throw new SshCredentialBrokerError('HOST_DENIED');
     const host = await this.deps.hosts.getHost(hostId);
     if (!host) throw new SshCredentialBrokerError('HOST_NOT_FOUND');
     if (host.id !== hostId) throw new SshCredentialBrokerError('IDENTITY_MISMATCH');

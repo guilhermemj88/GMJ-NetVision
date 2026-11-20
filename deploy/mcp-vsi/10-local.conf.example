@@ -1,0 +1,7 @@
+# Parametros LOCAIS (nao secretos) da instancia dedicada. Copiar para
+# /etc/systemd/system/netvision-mcp-vsi.service.d/10-local.conf e ajustar. NAO colocar senha nem token aqui.
+[Service]
+# Conta de servico OPERATOR criada pelo mecanismo oficial de usuarios do NetVision (NUNCA a conta ADMIN `admin` do MCP principal).
+Environment=NETVISION_MCP_VSI_USERNAME=<usuario-OPERATOR-do-mcp-vsi>
+# Allowlist FECHADA de hostId (equipamento-piloto). A F1A e SEMPRE excluida pelo codigo e nao pode constar aqui (a subida e recusada).
+Environment=MCP_VSI_ALLOWED_HOST_IDS=host-fd85f870-8f1c-4ff8-9b3c-e8077b10cf3c

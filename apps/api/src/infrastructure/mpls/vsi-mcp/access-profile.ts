@@ -64,6 +64,32 @@ export function vsiMcpServiceAccounts(env: NodeJS.ProcessEnv = process.env): Rea
   return new Set((env.VSI_MCP_SERVICE_ACCOUNTS ?? '').split(',').map((s) => s.trim()).filter(Boolean));
 }
 
+const csvSet = (value: string | undefined): ReadonlySet<string> =>
+  new Set((value ?? '').split(',').map((s) => s.trim()).filter(Boolean));
+
+/**
+ * Equipamentos EXCLUIDOS do diagnostico VSI ao vivo (lista de hostId em `VSI_MCP_DENIED_HOST_IDS`, separados por virgula),
+ * independentemente de qualquer perfil de acesso: nenhum SSH, nenhuma credencial aberta e nenhuma aprovacao criada para eles
+ * (ex.: o roteador do AUTO-ALL). Vazio = comportamento anterior (somente o perfil decide). Lido a cada chamada.
+ */
+export function vsiMcpDeniedHosts(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> {
+  return csvSet(env.VSI_MCP_DENIED_HOST_IDS);
+}
+
+/**
+ * Contas autorizadas a EXECUTAR diagnostico ao vivo (`VSI_MCP_EXECUTOR_ACCOUNTS`, usernames separados por virgula). Quando
+ * definida, qualquer outra conta (inclusive ADMIN/OPERATOR humanos pela Web ou por `POST /api/vsi-service-diagnostics`) recebe
+ * 403 em toda execucao ao vivo; leituras persistidas nao sao afetadas. Vazio = comportamento anterior.
+ */
+export function vsiMcpExecutorAccounts(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> {
+  return csvSet(env.VSI_MCP_EXECUTOR_ACCOUNTS);
+}
+
+export function vsiMcpExecutorAllowed(username: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const allowed = vsiMcpExecutorAccounts(env);
+  return allowed.size === 0 || allowed.has(username);
+}
+
 export function vsiMcpEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env.VSI_MCP_ENABLED ?? '').trim().toLowerCase() === 'true';
 }

@@ -44,7 +44,7 @@ import { registerVsiMcpRoutes } from './vsi-mcp-routes';
 import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from './vsi-service-diagnostic-routes';
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
-import { readVsiMcpProfiles, vsiMcpEnabled, vsiMcpServiceAccounts } from './infrastructure/mpls/vsi-mcp/access-profile';
+import { readVsiMcpProfiles, vsiMcpDeniedHosts, vsiMcpEnabled, vsiMcpExecutorAllowed, vsiMcpServiceAccounts } from './infrastructure/mpls/vsi-mcp/access-profile';
 import { SshVsiMcpLiveCollector } from './infrastructure/mpls/vsi-mcp/live-collector';
 import { SshCredentialBroker } from './infrastructure/mpls/vsi-mcp/ssh-credential-broker';
 import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
@@ -876,6 +876,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
         profiles: () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE),
         consumeApproval: (approvalId, hostId, scope, executor) => vsiApprovals.consume(approvalId, hostId, scope, Date.now(), executor),
         serviceAccounts: () => vsiMcpServiceAccounts(process.env),
+        deniedHosts: () => vsiMcpDeniedHosts(process.env),
         audit: (event) => app.log.info(event, 'ssh-credential-broker'),
       })
     : null;
@@ -888,6 +889,10 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
         consumeApproval: (approvalId, hostId, scope, operator) => vsiCredentialBroker.consumeApproval(approvalId, hostId, scope, operator),
         peekApproval: (approvalId, hostId, scope, operator) => void vsiApprovals.peek(approvalId, hostId, scope, Date.now(), operator.username),
         audit: (event) => app.log.info(event, 'vsi-mcp: comando somente leitura'),
+        // Opt-in por ambiente (VSI_MCP_EXECUTOR_ACCOUNTS / VSI_MCP_DENIED_HOST_IDS); vazios = comportamento anterior.
+        executorAllowed: (operator) => vsiMcpExecutorAllowed(operator.username, process.env),
+        hostDenied: (hostId) => vsiMcpDeniedHosts(process.env).has(hostId),
+        deny: (event) => app.log.warn(event, 'vsi-mcp: execucao ao vivo recusada pela politica'),
       })
     : null;
   registerVsiMcpRoutes(
