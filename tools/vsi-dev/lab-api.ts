@@ -26,6 +26,7 @@ import { VsiDiagnosticApprovalStore } from '../../apps/api/src/infrastructure/mp
 import { createVsiMcpEngine } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/engine';
 import { VsiServiceDiagnosticService } from '../../apps/api/src/infrastructure/mpls/vsi-service/service';
 import { registerVsiMcpRoutes } from '../../apps/api/src/vsi-mcp-routes';
+import { decideServiceAccountRoute, isVsiMcpServiceAccount, SERVICE_ACCOUNT_DENIED_CODE } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/service-account-guard';
 import { registerVsiServiceDiagnosticRoutes } from '../../apps/api/src/vsi-service-diagnostic-routes';
 // capturas reais sanitizadas (loader .txt=text no esbuild; tipos em txt.d.ts)
 import FX_VERSION from '../../apps/api/src/infrastructure/mpls/__fixtures__/vta-3072-mcp-20261116/vta-version.txt';
@@ -205,6 +206,20 @@ app.setErrorHandler((error, _req, reply) => {
 const currentUser = async (req: { cookies: Record<string, string | undefined> }) => userOf(req.cookies.netvision_session);
 
 app.get('/health', async () => ({ status: 'ok', service: 'vsi-lab-api' }));
+// R3.3: MESMO bloqueio central da API real (routes.ts): conta de servico so alcanca a lista fechada, antes de qualquer handler.
+app.addHook('preHandler', async (req, reply) => {
+  const path = req.url.split('?')[0] ?? '';
+  if (!path.startsWith('/api/') || path === '/api/auth/login') return;
+  const user = await currentUser(req as never);
+  if (user && isVsiMcpServiceAccount(user)) {
+    const d = decideServiceAccountRoute({ method: req.method, url: req.url, routePattern: req.routeOptions?.url, params: req.params });
+    if (!d.allowed) return reply.code(403).send({ code: SERVICE_ACCOUNT_DENIED_CODE, message: 'Conta de servico sem permissao para esta rota' });
+  }
+});
+// rotas "operacionais" de mentira, so para PROVAR no E2E que a sessao da conta de servico nao as alcanca (e a de humano sim)
+app.get('/api/hosts', async () => ({ hosts: ['lab'] }));
+app.delete('/api/hosts/:id', async () => ({ deleted: true }));
+app.post('/api/bgp/mitigation/profiles/:id/command', async () => ({ executed: true }));
 app.post('/api/auth/login', async (req, reply) => {
   const b = (req.body ?? {}) as { usernameOrEmail?: string; password?: string };
   const u = b.usernameOrEmail ?? '';

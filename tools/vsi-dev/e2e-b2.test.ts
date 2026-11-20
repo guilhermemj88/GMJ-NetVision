@@ -229,8 +229,10 @@ test('E2E-4 F1A bloqueada em TODAS as camadas (MCP, API ferramenta, aprovacao, s
     assert.equal(direct.json.code, 'HOST_DENIED');
     // 4) servico multi-PE (via indireta)
     const indirect = await post(api, svc, '/api/vsi-service-diagnostics', { vsiName: VSI, endpoints: [{ hostId: PILOT }, { hostId: F1A, approvalId: '33333333-3333-4333-8333-333333333333' }] });
+    // R3.3: a conta de servico nem alcanca a via indireta (bloqueio central, antes do handler); a recusa por F1A na via indireta
+    // (camada interna) segue coberta pelos testes da API (vsi-mcp-r32.test.ts).
     assert.equal(indirect.status, 403);
-    assert.equal(indirect.json.code, 'HOST_DENIED');
+    assert.equal(indirect.json.code, 'SERVICE_ACCOUNT_ROUTE_DENIED');
     // 5) resultado: zero conexoes ao equipamento da F1A e zero ao piloto
     const st = await state(api);
     assert.equal(st.f1a.connections, 0);
@@ -258,7 +260,9 @@ test('E2E-4b FALHA FECHADA: com a flag ligada e SEM a politica completa (hosts e
       const adm = await login(api, 'admin-humano');
       assert.equal((await post(api, adm, '/api/vsi-mcp/approvals', { hostId: F1A })).status, 503, name);
       assert.equal((await post(api, await login(api, 'svc-mcp-vsi'), '/api/vsi-mcp/tools/list_vsi', { hostId: F1A, source: 'LIVE', probe: 'VERSION' })).status, 503, name);
-      assert.equal((await post(api, await login(api, 'svc-mcp-vsi'), '/api/vsi-service-diagnostics', { vsiName: VSI, endpoints: [{ hostId: F1A }] })).status, 503, name);
+      // R3.3: se a conta e reconhecida como de servico, o bloqueio central a recusa ANTES do handler (403); senao, 503 do motor ausente
+      const svcIsService = (env.VSI_MCP_SERVICE_ACCOUNTS ?? '').split(',').includes('svc-mcp-vsi');
+      assert.equal((await post(api, await login(api, 'svc-mcp-vsi'), '/api/vsi-service-diagnostics', { vsiName: VSI, endpoints: [{ hostId: F1A }] })).status, svcIsService ? 403 : 503, name);
       const st2 = await state(api);
       assert.equal(st2.f1a.connections + st2.pilot.connections, 0, name);
     } finally { await api.stop(); }
@@ -458,5 +462,37 @@ test('E2E-11 limite de concorrencia: duas execucoes simultaneas => uma BUSY (MCP
     const codes = [r1.payload, r2.payload].map((p) => p.code ?? (p.status === 200 ? 'FORWARDED' : String(p.status)));
     assert.ok(codes.includes('BUSY'), JSON.stringify(codes));
     assert.ok(codes.includes('FORWARDED'));
+  } finally { await mcp.stop(); await api.stop(); }
+});
+
+test('E2E-12 R3.3 bloqueio central: a sessao da conta de servico do MCP so alcanca a lista fechada; humano OPERATOR segue como antes; o MCP real funciona sob o bloqueio', async () => {
+  const api = await startApi(POLICY);
+  const mcp = await startMcp(api);
+  try {
+    const svc = await login(api, 'svc-mcp-vsi');
+    const human = await login(api, 'op-humano');
+    const call = async (cookie: string, method: string, path: string) => {
+      const r = await fetch(`http://127.0.0.1:${api.port}${path}`, { method, headers: method === 'POST' ? { cookie, 'content-type': 'application/json' } : { cookie }, body: method === 'POST' ? '{}' : undefined });
+      let json: any = null; try { json = JSON.parse(await r.text()); } catch { /* sem corpo */ }
+      return { status: r.status, code: json?.code as string | undefined };
+    };
+    // rotas permitidas
+    assert.equal((await call(svc, 'GET', '/api/auth/me')).status, 200);
+    const st = await getStatus(api);
+    assert.equal(st.status, 200);
+    // rotas operacionais (de mentira, no lab) negadas para a conta de servico ANTES do handler, liberadas para o humano
+    for (const [m, p] of [['GET', '/api/hosts'], ['DELETE', '/api/hosts/h1'], ['POST', '/api/bgp/mitigation/profiles/p1/command'], ['POST', '/api/vsi-mcp/approvals']] as const) {
+      const s = await call(svc, m, p);
+      assert.deepEqual([s.status, s.code], [403, 'SERVICE_ACCOUNT_ROUTE_DENIED'], `${m} ${p}`);
+    }
+    for (const [m, p] of [['GET', '/api/hosts'], ['DELETE', '/api/hosts/h1'], ['POST', '/api/bgp/mitigation/profiles/p1/command']] as const)
+      assert.equal((await call(human, m, p)).status, 200, `humano ${m} ${p}`);
+    // o MCP dedicado REAL (bundle) continua operando sob o bloqueio: tools/list e uma ferramenta de leitura atravessam login/me/status/tools
+    const listed = await tool(mcp, 'list_vsi', { hostId: PILOT });
+    assert.notEqual(listed.payload.code, 'SERVICE_ACCOUNT_ROUTE_DENIED');
+    assert.equal(mcp.out().includes('SERVICE_ACCOUNT_ROUTE_DENIED'), false);
+    // nenhuma conexao ao equipamento, nenhuma ao F1A
+    const s = await state(api);
+    assert.equal(s.f1a.connections, 0);
   } finally { await mcp.stop(); await api.stop(); }
 });

@@ -45,6 +45,12 @@ import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from 
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
 import { createVsiMcpEngine } from './infrastructure/mpls/vsi-mcp/engine';
+import {
+  SERVICE_ACCOUNT_DENIED_CODE,
+  decideServiceAccountRoute,
+  denialLogFields,
+  isVsiMcpServiceAccount,
+} from './infrastructure/mpls/vsi-mcp/service-account-guard';
 import { VsiDiagnosticService } from './infrastructure/mpls/vsi-diagnostic-service';
 import { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagnostic-approval';
 import { InventoryVsiDiagnosticRunner } from './infrastructure/mpls/vsi-diagnostic-ssh';
@@ -2482,6 +2488,24 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     const user = await auth.userForToken(request.cookies.netvision_session);
     if (!user) return reply.code(401).send({ message: 'Não autenticado' });
     (request as { user?: AuthUser }).user = user;
+    // R3.3: conta de SERVICO do MCP dedicado (identificada por username/id persistente) so alcanca a lista fechada de rotas.
+    // Deny-by-default, ANTES de qualquer handler (inclusive os de escrita sem checagem de papel). Operadores humanos: sem mudanca.
+    if (isVsiMcpServiceAccount(user)) {
+      const decision = decideServiceAccountRoute({
+        method: request.method,
+        url: request.url,
+        routePattern: request.routeOptions?.url,
+        params: request.params,
+      });
+      if (!decision.allowed) {
+        // Somente metodo, padrao da rota, motivo e id do usuario: nunca cookie, corpo, query nem credencial.
+        request.log.warn(
+          denialLogFields(user, { method: request.method, routePattern: request.routeOptions?.url }, decision.reason),
+          'conta de servico recusada pelo bloqueio central',
+        );
+        return reply.code(403).send({ code: SERVICE_ACCOUNT_DENIED_CODE, message: 'Conta de serviço sem permissão para esta rota' });
+      }
+    }
   });
 
   app.post('/api/auth/login', async (request, reply) => {

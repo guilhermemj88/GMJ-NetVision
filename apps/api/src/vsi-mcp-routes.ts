@@ -5,6 +5,7 @@ import type { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagn
 import { VSI_MCP_TOOLS, approvalScope, hostIdSchema, vsiNameSchema, type VsiMcpToolName } from './infrastructure/mpls/vsi-mcp/contracts';
 import { VsiMcpToolError, type VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
 import { vsiMcpDeniedHosts, vsiMcpEnabled, vsiMcpServiceAccounts } from './infrastructure/mpls/vsi-mcp/access-profile';
+import { isVsiMcpServiceAccount, vsiMcpServiceAccountIds } from './infrastructure/mpls/vsi-mcp/service-account-guard';
 
 /**
  * Rotas do diagnostico VSI/MPLS para MCP.
@@ -34,6 +35,13 @@ export function registerVsiMcpRoutes(
       enabled,
       tools: Object.keys(VSI_MCP_TOOLS),
       liveSessions: enabled ? tools!.liveSessions() : 0,
+      // R3.3: o bloqueio central de rotas da conta de servico esta configurado (usernames/ids) e o chamador e reconhecido como tal.
+      serviceAccountGuard: {
+        enforced: vsiMcpServiceAccounts(env).size + vsiMcpServiceAccountIds(env).size > 0,
+        accounts: vsiMcpServiceAccounts(env).size,
+        ids: vsiMcpServiceAccountIds(env).size,
+        callerIsServiceAccount: isVsiMcpServiceAccount(user, env),
+      },
       ...(vsiMcpEnabled(env) && tools === null ? { reason: 'POLICY_INCOMPLETE' } : {}),
     });
   });
