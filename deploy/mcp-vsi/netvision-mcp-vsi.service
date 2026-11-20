@@ -1,7 +1,7 @@
 # MCP DEDICADO ao diagnostico VSI/VPLS (arquitetura B2) — instancia SEPARADA do netvision-mcp.
 # NAO substitui nem altera o MCP principal. Nao herda o /opt/GMJ-NetVision/.env. Segredos SOMENTE via LoadCredential.
 # Parametros locais (nao secretos) ficam em netvision-mcp-vsi.service.d/10-local.conf (ver 10-local.conf.example).
-# Ativado por SOCKET (netvision-mcp-vsi.socket): o systemd (root) retem 127.0.0.1:3335 mesmo com o servico parado, entao outro
+# Ativado por SOCKET (netvision-mcp-vsi.socket): o systemd (root) retem 127.0.0.1:3343 mesmo com o servico parado, entao outro
 # processo local nao consegue "ocupar" a porta e capturar o token dos clientes. Habilitar a .socket, nao este servico.
 [Unit]
 Description=GMJ NetVision MCP dedicado ao diagnostico VSI/VPLS (somente leitura via API; B2)
@@ -26,7 +26,9 @@ LoadCredential=client-token:/etc/netvision/mcp-vsi/client-token
 LoadCredential=client-token-next:/etc/netvision/mcp-vsi/client-token-next
 Environment=NODE_ENV=production
 Environment=MCP_VSI_HOST=127.0.0.1
-Environment=MCP_VSI_PORT=3335
+# PORTA DEFINITIVA: 3343. A 3335 e EXCLUSIVA do MCP principal (MCP_PORT=3335). Esta variavel e o servico; o .socket (ListenStream) tem de dizer o MESMO:
+# o processo VERIFICA a porta real do socket e RECUSA subir (exit 78, PORT_MISMATCH) se diferirem. Em producao (NODE_ENV) so 3343 e aceita.
+Environment=MCP_VSI_PORT=3343
 Environment=NETVISION_API_URL=http://127.0.0.1:3333
 Environment=MCP_VSI_MAX_CONCURRENT_LIVE=1
 Environment=MCP_VSI_TOOL_TIMEOUT_MS=120000

@@ -36,7 +36,7 @@ const refused = (env: NodeJS.ProcessEnv, r: CredentialReader = reader(), platfor
 test("config valida: defaults seguros, F1A sempre excluida, segredos so por arquivo", () => {
   const c = loadDedicatedConfig(baseEnv(), reader());
   assert.equal(c.host, "127.0.0.1");
-  assert.equal(c.port, 3335);
+  assert.equal(c.port, 3343); // porta definitiva do dedicado
   assert.equal(c.apiBaseUrl, "http://127.0.0.1:3333");
   assert.equal(c.maxConcurrentLive, 1);
   assert.equal(c.servicePassword, PASSWORD);
@@ -57,6 +57,7 @@ test("config fail-closed: cada violacao impede a subida", () => {
   assert.equal(refused(baseEnv({ NETVISION_MCP_VSI_USERNAME: "" })), "USERNAME_MISSING");
   assert.equal(refused(baseEnv({ MCP_VSI_PORT: "3334" })), "PORT_RESERVED");
   assert.equal(refused(baseEnv({ MCP_VSI_PORT: "3333" })), "PORT_RESERVED");
+  assert.equal(refused(baseEnv({ MCP_VSI_PORT: "3335" })), "PORT_RESERVED"); // 3335 e EXCLUSIVA do MCP principal
   assert.equal(refused(baseEnv({ MCP_VSI_PORT: "80" })), "PORT_INVALID");
   assert.equal(refused(baseEnv({ MCP_VSI_HOST: "0.0.0.0" })), "HOST_NOT_LOOPBACK");
   assert.equal(refused(baseEnv({ NETVISION_API_URL: "http://10.0.0.5:3333" })), "API_URL_INVALID");

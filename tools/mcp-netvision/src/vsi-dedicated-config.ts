@@ -17,8 +17,12 @@ import path from "node:path";
 /** Roteador do AUTO CONTINUO (BHE-VTA-F1A-BGP-01): excluido de forma explicita e permanente desta instancia. */
 export const F1A_HOST_ID = "host-377c554a-8d1e-47c4-baa4-f258693b4d91";
 
-/** Porta do MCP principal e da API: a instancia dedicada nunca pode reutiliza-las. */
-export const RESERVED_PORTS: ReadonlySet<number> = new Set([3333, 3334]);
+/** PORTA DEFINITIVA do MCP dedicado (loopback). Em producao (`NODE_ENV=production`) nenhuma outra e aceita. */
+export const DEDICATED_PORT = 3343;
+/** Porta do MCP PRINCIPAL em producao (`MCP_PORT=3335`): exclusiva dele. */
+export const MAIN_MCP_PORT = 3335;
+/** API (3333), padrao de codigo do MCP principal (3334) e MCP principal em producao (3335): o dedicado nunca pode usa-las. */
+export const RESERVED_PORTS: ReadonlySet<number> = new Set([3333, 3334, MAIN_MCP_PORT]);
 
 /** Variaveis que NUNCA podem existir neste processo (herdadas do `.env` compartilhado por engano). */
 export const FORBIDDEN_ENV: readonly string[] = [
@@ -45,6 +49,9 @@ export type ConfigErrorCode =
   | "ALLOWLIST_DENIED_OVERLAP"
   | "PORT_INVALID"
   | "PORT_RESERVED"
+  | "PORT_MISMATCH"
+  | "PORT_IN_USE"
+  | "LISTEN_INVALID"
   | "HOST_NOT_LOOPBACK"
   | "API_URL_INVALID"
   | "LIMIT_INVALID"
@@ -75,6 +82,8 @@ export interface DedicatedConfig {
   readonly cancelHoldMs: number;
   /** `required` (padrao): sandbox de rede/recursos e VERIFICADO na subida; `off` so em desenvolvimento/testes. */
   readonly sandboxCheck: "required" | "off";
+  /** `NODE_ENV=production`: porta travada em 3343 e escuta SOMENTE por socket do systemd (sem bind TCP proprio). */
+  readonly production: boolean;
 }
 
 /** Leitura de arquivo injetavel (testes). Devolve conteudo e modo POSIX. */
@@ -145,9 +154,11 @@ export function loadDedicatedConfig(
 
   const host = (env.MCP_VSI_HOST ?? "127.0.0.1").trim();
   if (!LOOPBACK.has(host)) throw new ConfigError("HOST_NOT_LOOPBACK", "MCP_VSI_HOST deve ser loopback");
-  const port = Number(env.MCP_VSI_PORT ?? 3335);
+  const production = (env.NODE_ENV ?? "").trim() === "production";
+  const port = Number(env.MCP_VSI_PORT ?? DEDICATED_PORT);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new ConfigError("PORT_INVALID", "MCP_VSI_PORT invalida");
-  if (RESERVED_PORTS.has(port)) throw new ConfigError("PORT_RESERVED", "MCP_VSI_PORT conflita com a API ou o MCP principal");
+  if (RESERVED_PORTS.has(port)) throw new ConfigError("PORT_RESERVED", "MCP_VSI_PORT conflita com a API ou o MCP principal (3333/3334/3335 sao deles)");
+  if (production && port !== DEDICATED_PORT) throw new ConfigError("PORT_RESERVED", `em producao o dedicado usa SOMENTE a porta ${DEDICATED_PORT}`);
 
   const apiBaseUrl = (env.NETVISION_API_URL ?? "http://127.0.0.1:3333").trim().replace(/\/+$/, "");
   let api: URL;
@@ -187,7 +198,7 @@ export function loadDedicatedConfig(
   return Object.freeze({
     host, port, apiBaseUrl, serviceUsername, servicePassword, clientTokens: Object.freeze(tokens),
     allowedHostIds: new Set(allowed), deniedHostIds: denied, maxConcurrentLive, toolTimeoutMs, sessionMaxAgeMs, cancelHoldMs,
-    sandboxCheck: sandboxRaw,
+    sandboxCheck: sandboxRaw, production,
   });
 }
 
@@ -196,6 +207,6 @@ export function describeConfig(c: DedicatedConfig): Record<string, unknown> {
   return {
     host: c.host, port: c.port, apiBaseUrl: c.apiBaseUrl, serviceUsername: c.serviceUsername, allowedHosts: c.allowedHostIds.size,
     deniedHosts: c.deniedHostIds.size, clientTokens: c.clientTokens.length, maxConcurrentLive: c.maxConcurrentLive, toolTimeoutMs: c.toolTimeoutMs,
-    sessionMaxAgeMs: c.sessionMaxAgeMs, cancelHoldMs: c.cancelHoldMs, sandboxCheck: c.sandboxCheck,
+    sessionMaxAgeMs: c.sessionMaxAgeMs, cancelHoldMs: c.cancelHoldMs, sandboxCheck: c.sandboxCheck, production: c.production,
   };
 }

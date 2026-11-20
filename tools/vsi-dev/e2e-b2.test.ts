@@ -438,6 +438,10 @@ test('E2E-10 falha/queda do MCP dedicado nao afeta a API; reinicio e limpo; conf
     // porta do MCP principal => recusa
     const bad3 = await startMcp(api, { expectExit: true, extra: { MCP_VSI_PORT: '3334' } });
     assert.equal(await bad3.exited, 78);
+    // 3335 e EXCLUSIVA do MCP principal
+    const bad4 = await startMcp(api, { expectExit: true, extra: { MCP_VSI_PORT: '3335' } });
+    assert.equal(await bad4.exited, 78);
+    assert.ok(bad4.out().includes('PORT_RESERVED'));
   } finally { await api.stop(); }
 });
 

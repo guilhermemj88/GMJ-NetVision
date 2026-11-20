@@ -1,41 +1,42 @@
 import { ConfigError, describeConfig, loadDedicatedConfig } from "./vsi-dedicated-config.js";
+import { startListening } from "./vsi-dedicated-listen.js";
 import { sandboxVerdict } from "./vsi-dedicated-sandbox.js";
 import { createDedicatedServer, SERVICE_NAME } from "./vsi-dedicated.js";
 
 /**
- * Ponto de entrada da instancia dedicada. Configuracao invalida OU sandbox nao efetivo => sai com 78 (EX_CONFIG) sem abrir
- * porta alguma. Suporta ativacao por socket do systemd (`LISTEN_FDS=1`): a porta fica retida pelo systemd (root) mesmo com o
- * servico parado, impedindo que outro processo local "ocupe" a porta e capture o token dos clientes.
+ * Ponto de entrada da instancia dedicada. Configuracao invalida, sandbox nao efetivo, porta/socket inconsistentes ou porta ocupada
+ * => sai com 78 (EX_CONFIG) sem servir nada. Em producao a escuta e SOMENTE por socket do systemd, na porta 3343, e a porta do socket
+ * tem de coincidir com a do servico (ver vsi-dedicated-listen.ts).
  */
 const out = (o: Record<string, unknown>) => process.stdout.write(JSON.stringify({ service: SERVICE_NAME, ...o }) + "\n");
 const err = (o: Record<string, unknown>) => process.stderr.write(JSON.stringify({ service: SERVICE_NAME, ...o }) + "\n");
+const refuse = (error: unknown): never => {
+  const code = error instanceof ConfigError ? error.code : "CONFIG_UNKNOWN";
+  err({ event: "config-refused", code, message: error instanceof ConfigError ? error.message : "falha ao ler a configuracao" });
+  process.exit(78);
+};
 
 let cfg;
 try {
   cfg = loadDedicatedConfig(process.env);
 } catch (error) {
-  const code = error instanceof ConfigError ? error.code : "CONFIG_UNKNOWN";
-  err({ event: "config-refused", code, message: error instanceof ConfigError ? error.message : "falha ao ler a configuracao" });
-  process.exit(78);
+  refuse(error);
 }
 
-if (cfg.sandboxCheck === "required") {
+if (cfg!.sandboxCheck === "required") {
   // Nao se presume o sandbox: verifica-se, neste host, que o filtro de IP e os limites de cgroup existem DE FATO.
   const verdict = await sandboxVerdict();
   out({ event: "sandbox-check", ok: verdict.ok, results: verdict.results });
-  if (!verdict.ok) {
-    err({ event: "config-refused", code: "SANDBOX_NOT_EFFECTIVE", message: "sandbox de rede/recursos nao comprovado neste host" });
-    process.exit(78);
-  }
+  if (!verdict.ok) refuse(new ConfigError("SANDBOX_NOT_EFFECTIVE", "sandbox de rede/recursos nao comprovado neste host"));
 }
 
-const { server, close, shutdown } = createDedicatedServer(cfg);
-const activated = Number(process.env.LISTEN_FDS ?? 0) === 1 && process.env.LISTEN_PID === String(process.pid);
-if (activated) {
-  // fd 3 = primeiro descritor entregue pelo systemd (SD_LISTEN_FDS_START)
-  server.listen({ fd: 3 }, () => out({ event: "listening", mode: "socket-activation", ...describeConfig(cfg) }));
-} else {
-  server.listen(cfg.port, cfg.host, () => out({ event: "listening", mode: "tcp", ...describeConfig(cfg) }));
+const config = cfg!;
+const { server, close, shutdown } = createDedicatedServer(config);
+try {
+  const listening = await startListening(server, config, process.env);
+  out({ event: "listening", mode: listening.mode, boundAddress: listening.address, boundPort: listening.port, ...describeConfig(config) });
+} catch (error) {
+  refuse(error);
 }
 
 let stopping = false;
