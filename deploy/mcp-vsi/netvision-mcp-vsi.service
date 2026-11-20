@@ -1,10 +1,13 @@
 # MCP DEDICADO ao diagnostico VSI/VPLS (arquitetura B2) — instancia SEPARADA do netvision-mcp.
 # NAO substitui nem altera o MCP principal. Nao herda o /opt/GMJ-NetVision/.env. Segredos SOMENTE via LoadCredential.
 # Parametros locais (nao secretos) ficam em netvision-mcp-vsi.service.d/10-local.conf (ver 10-local.conf.example).
+# Ativado por SOCKET (netvision-mcp-vsi.socket): o systemd (root) retem 127.0.0.1:3335 mesmo com o servico parado, entao outro
+# processo local nao consegue "ocupar" a porta e capturar o token dos clientes. Habilitar a .socket, nao este servico.
 [Unit]
 Description=GMJ NetVision MCP dedicado ao diagnostico VSI/VPLS (somente leitura via API; B2)
 After=network.target netvision-api.service
 Wants=netvision-api.service
+Requires=netvision-mcp-vsi.socket
 # Reinicia junto com a API (a sessao de login da API e perdida no restart); a falha DESTA unidade nunca derruba a API.
 PartOf=netvision-api.service
 StartLimitIntervalSec=300
@@ -16,15 +19,19 @@ Type=simple
 DynamicUser=yes
 # Segredos (arquivos root 0600 criados pelo responsavel; entregues como 0400 em $CREDENTIALS_DIRECTORY):
 #   api-password  = senha da conta de servico OPERATOR no NetVision
-#   client-token  = token Bearer exigido dos clientes MCP
+#   client-token  = token Bearer exigido dos clientes MCP (>= 32 caracteres)
+#   client-token-next = token de ROTACAO (arquivo pode ficar VAZIO; quando preenchido, os dois valem)
 LoadCredential=api-password:/etc/netvision/mcp-vsi/api-password
 LoadCredential=client-token:/etc/netvision/mcp-vsi/client-token
+LoadCredential=client-token-next:/etc/netvision/mcp-vsi/client-token-next
 Environment=NODE_ENV=production
 Environment=MCP_VSI_HOST=127.0.0.1
 Environment=MCP_VSI_PORT=3335
 Environment=NETVISION_API_URL=http://127.0.0.1:3333
 Environment=MCP_VSI_MAX_CONCURRENT_LIVE=1
 Environment=MCP_VSI_TOOL_TIMEOUT_MS=120000
+# Na subida o processo VERIFICA (nao presume) que o filtro de IP e os limites de cgroup valem neste host; senao recusa (exit 78).
+Environment=MCP_VSI_SANDBOX_CHECK=required
 # Release por link simbolico: o rollback do codigo e trocar o link e reiniciar so esta unidade.
 WorkingDirectory=/opt/netvision-mcp-vsi/current
 ExecStart=/usr/bin/node --max-old-space-size=96 /opt/netvision-mcp-vsi/current/mcp-vsi.mjs
@@ -70,9 +77,10 @@ SystemCallFilter=~@privileged @resources
 UMask=0077
 
 # --- Contencao: rede. Esta instancia NUNCA fala com equipamento: so loopback (API local e clientes locais). ---
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# AF_NETLINK: necessario para o Node listar interfaces (auto-verificacao do filtro de IP na subida). Sem capabilities (CapabilityBoundingSet vazio)
+# o netlink e somente leitura. Sem isso a subida e RECUSADA (nao e possivel provar o sandbox).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 IPAddressDeny=any
 IPAddressAllow=localhost
 
-[Install]
-WantedBy=multi-user.target
+# Sem [Install]: quem e habilitada e a .socket.

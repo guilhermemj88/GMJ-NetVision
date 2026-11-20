@@ -17,7 +17,9 @@ const HOST_NAME_IN_RESULTS = 'BHE-VTA-6730-MPLS-01';
 const RUN_ID = 'homolog-3072';
 
 type Role = 'ADMIN' | 'OPERATOR' | 'VIEWER';
-const ENV_KEYS = ['VSI_DIAGNOSTIC_ENABLED', 'VSI_MCP_ENABLED', 'VSI_SERVICE_DIAGNOSTIC_ENABLED', 'VSI_SERVICE_RESULTS_DIR', 'VSI_MCP_SERVICE_ACCOUNTS'] as const;
+const ENV_KEYS = ['VSI_DIAGNOSTIC_ENABLED', 'VSI_MCP_ENABLED', 'VSI_SERVICE_DIAGNOSTIC_ENABLED', 'VSI_SERVICE_RESULTS_DIR', 'VSI_MCP_SERVICE_ACCOUNTS', 'VSI_MCP_ACCESS_FILE', 'VSI_MCP_EXECUTOR_ACCOUNTS', 'VSI_MCP_DENIED_HOST_IDS'] as const;
+// R3.2: com o motor ligado a politica de seguranca e obrigatoria (senao o motor nao nasce: falha fechada).
+const MCP_POLICY = { VSI_MCP_ACCESS_FILE: '/nonexistent/vsi-mcp-profiles.json', VSI_MCP_EXECUTOR_ACCOUNTS: 'svc-mcp', VSI_MCP_SERVICE_ACCOUNTS: 'svc-mcp', VSI_MCP_DENIED_HOST_IDS: 'host-f1a' } as const;
 
 function sessionCookie(headers: unknown): string {
   const raw = (headers as Record<string, unknown>)['set-cookie'];
@@ -174,7 +176,8 @@ describe('estados do legado e do MCP sao independentes na API (as 4 combinacoes)
           VSI_SERVICE_DIAGNOSTIC_ENABLED: 'true',
           VSI_DIAGNOSTIC_ENABLED: String(legacy),
           VSI_MCP_ENABLED: String(mcp),
-          // sem arquivo de acesso: o MCP ligado nao tem como operar; o teste so le o estado
+          ...(mcp ? MCP_POLICY : {}),
+          // arquivo de perfis inexistente: o MCP ligado nao tem como operar; o teste so le o estado
         });
         const legacyStatus = (await get(s, '/api/diagnostics/status', 'VIEWER')).json();
         expect(legacyStatus.diagnosticEnabled).toBe(legacy);

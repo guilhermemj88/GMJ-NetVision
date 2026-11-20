@@ -50,7 +50,7 @@ function build(policy: { executors?: string[]; denied?: string[] } = {}) {
     },
     consumeApproval: (...a) => void consumed.push(a),
     audit: () => {},
-    executorAllowed: (op) => vsiMcpExecutorAllowed(op.username, env),
+    executorAllowed: (op) => vsiMcpExecutorAllowed(op, env),
     hostDenied: (id) => vsiMcpDeniedHosts(env).has(id),
     deny: (e) => denials.push(e),
   });
@@ -71,7 +71,7 @@ const live = { hostId: PILOT, vsiName: 'VSI-X', approvalId: UUID };
 describe('sem as variaveis de politica: comportamento da R3.1 inalterado', () => {
   it('helpers: vazio = ninguem excluido e qualquer executor permitido', () => {
     expect(vsiMcpDeniedHosts({}).size).toBe(0);
-    expect(vsiMcpExecutorAllowed('qualquer', {})).toBe(true);
+    expect(vsiMcpExecutorAllowed({ username: 'qualquer', role: 'OPERATOR' }, {})).toBe(true);
   });
 
   it('OPERATOR e ADMIN passam da politica (chegam a exigir aprovacao); VIEWER segue 403', async () => {

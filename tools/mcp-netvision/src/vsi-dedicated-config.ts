@@ -2,15 +2,16 @@ import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 /**
- * Configuracao da instancia MCP DEDICADA ao diagnostico VSI/VPLS (arquitetura B2).
+ * Configuracao da instancia MCP DEDICADA ao diagnostico VSI/VPLS (arquitetura B2, R3.2).
  *
  * Principios (todos fail-closed: configuracao incompleta ou perigosa => o processo NAO sobe):
- *  - segredos (senha da conta de servico e token do cliente MCP) so entram por ARQUIVO de credencial
+ *  - segredos (senha da conta de servico e tokens do cliente MCP) so entram por ARQUIVO de credencial
  *    (systemd `LoadCredential=` => `$CREDENTIALS_DIRECTORY`), nunca por variavel de ambiente, unit file, codigo ou log;
  *  - a instancia NAO herda o `.env` compartilhado: variaveis como DATABASE_URL, CREDENTIAL_ENCRYPTION_KEY e a senha do MCP
  *    principal fazem a subida ser RECUSADA (sinal de que a unit foi montada errada);
  *  - escuta e fala com a API somente em loopback;
- *  - allowlist de equipamentos OBRIGATORIA e nao vazia; a F1A (AUTO) e sempre excluida e nao pode estar na allowlist.
+ *  - allowlist de equipamentos OBRIGATORIA e nao vazia; a F1A (AUTO) e sempre excluida e nao pode estar na allowlist;
+ *  - tokens de cliente com >= 32 caracteres; ate 2 aceitos ao mesmo tempo (rotacao sem indisponibilidade).
  */
 
 /** Roteador do AUTO CONTINUO (BHE-VTA-F1A-BGP-01): excluido de forma explicita e permanente desta instancia. */
@@ -28,7 +29,10 @@ export const FORBIDDEN_ENV: readonly string[] = [
   "ZABBIX_TOKEN",
   "MCP_VSI_PASSWORD",
   "MCP_VSI_CLIENT_TOKEN",
+  "MCP_VSI_CLIENT_TOKEN_NEXT",
 ];
+
+export const MIN_SECRET_LENGTH = 32;
 
 export type ConfigErrorCode =
   | "FORBIDDEN_ENV"
@@ -43,7 +47,8 @@ export type ConfigErrorCode =
   | "PORT_RESERVED"
   | "HOST_NOT_LOOPBACK"
   | "API_URL_INVALID"
-  | "LIMIT_INVALID";
+  | "LIMIT_INVALID"
+  | "SANDBOX_NOT_EFFECTIVE";
 
 export class ConfigError extends Error {
   constructor(readonly code: ConfigErrorCode, message: string) {
@@ -58,11 +63,18 @@ export interface DedicatedConfig {
   readonly apiBaseUrl: string;
   readonly serviceUsername: string;
   readonly servicePassword: string;
-  readonly clientToken: string;
+  /** 1 ou 2 tokens aceitos (o 2o existe so durante a rotacao). */
+  readonly clientTokens: readonly string[];
   readonly allowedHostIds: ReadonlySet<string>;
   readonly deniedHostIds: ReadonlySet<string>;
   readonly maxConcurrentLive: number;
   readonly toolTimeoutMs: number;
+  /** Idade maxima da sessao na API: acima disso a instancia faz logout e novo login. */
+  readonly sessionMaxAgeMs: number;
+  /** Apos timeout/cancelamento, a vaga so e liberada quando a API confirma 0 sessoes SSH ativas, ou apos este teto. */
+  readonly cancelHoldMs: number;
+  /** `required` (padrao): sandbox de rede/recursos e VERIFICADO na subida; `off` so em desenvolvimento/testes. */
+  readonly sandboxCheck: "required" | "off";
 }
 
 /** Leitura de arquivo injetavel (testes). Devolve conteudo e modo POSIX. */
@@ -85,15 +97,30 @@ function csv(value: string | undefined): string[] {
   return (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 }
 
-function readCredential(env: NodeJS.ProcessEnv, name: string, reader: CredentialReader, platform: string): string {
+function intInRange(raw: string | undefined, def: number, min: number, max: number, what: string): number {
+  const n = Number(raw ?? def);
+  if (!Number.isInteger(n) || n < min || n > max) throw new ConfigError("LIMIT_INVALID", `${what} fora de ${min}..${max}`);
+  return n;
+}
+
+function credentialFile(env: NodeJS.ProcessEnv, name: string): { file: string | undefined; dir: boolean } {
   const dir = env.CREDENTIALS_DIRECTORY?.trim();
   const viaFile = env[`MCP_VSI_${name.toUpperCase().replace(/-/g, "_")}_FILE`]?.trim();
-  const file = dir ? path.join(dir, name) : viaFile;
-  if (!file) throw new ConfigError("CREDENTIAL_MISSING", `credencial '${name}' ausente (use LoadCredential= do systemd)`);
+  return { file: dir ? path.join(dir, name) : viaFile, dir: Boolean(dir) };
+}
+
+/** `required=false`: arquivo ausente ou vazio => `undefined` (ex.: token de rotacao). Presente mas inseguro => recusa. */
+function readCredential(env: NodeJS.ProcessEnv, name: string, reader: CredentialReader, platform: string, required: boolean): string | undefined {
+  const { file, dir } = credentialFile(env, name);
+  if (!file) {
+    if (!required) return undefined;
+    throw new ConfigError("CREDENTIAL_MISSING", `credencial '${name}' ausente (use LoadCredential= do systemd)`);
+  }
   let info;
   try {
     info = reader.read(file);
   } catch {
+    if (!required) return undefined;
     throw new ConfigError("CREDENTIAL_MISSING", `credencial '${name}' ilegivel`);
   }
   // Arquivo regular, nao-symlink e pequeno. Nunca ecoa o conteudo. Via `$CREDENTIALS_DIRECTORY` o systemd JA garante a
@@ -103,6 +130,7 @@ function readCredential(env: NodeJS.ProcessEnv, name: string, reader: Credential
   if (!info.isFile || info.isSymlink || info.size > 512 || modeUnsafe)
     throw new ConfigError("CREDENTIAL_UNSAFE", `credencial '${name}' com tipo, tamanho ou permissao inseguros`);
   const value = info.text.replace(/\r?\n$/, "");
+  if (value.length === 0 && !required) return undefined;
   if (value.length < 8) throw new ConfigError("CREDENTIAL_EMPTY", `credencial '${name}' vazia ou curta demais`);
   return value;
 }
@@ -141,22 +169,33 @@ export function loadDedicatedConfig(
   const overlap = allowed.filter((id) => denied.has(id));
   if (overlap.length) throw new ConfigError("ALLOWLIST_DENIED_OVERLAP", "a allowlist contem equipamento excluido (a F1A nunca pode constar)");
 
-  const maxConcurrentLive = Number(env.MCP_VSI_MAX_CONCURRENT_LIVE ?? 1);
-  if (!Number.isInteger(maxConcurrentLive) || maxConcurrentLive < 1 || maxConcurrentLive > 2) throw new ConfigError("LIMIT_INVALID", "MCP_VSI_MAX_CONCURRENT_LIVE deve ser 1 ou 2");
-  const toolTimeoutMs = Number(env.MCP_VSI_TOOL_TIMEOUT_MS ?? 120_000);
-  if (!Number.isInteger(toolTimeoutMs) || toolTimeoutMs < 200 || toolTimeoutMs > 180_000) throw new ConfigError("LIMIT_INVALID", "MCP_VSI_TOOL_TIMEOUT_MS fora de 200..180000");
+  const maxConcurrentLive = intInRange(env.MCP_VSI_MAX_CONCURRENT_LIVE, 1, 1, 2, "MCP_VSI_MAX_CONCURRENT_LIVE");
+  const toolTimeoutMs = intInRange(env.MCP_VSI_TOOL_TIMEOUT_MS, 120_000, 200, 180_000, "MCP_VSI_TOOL_TIMEOUT_MS");
+  const sessionMaxAgeMs = intInRange(env.MCP_VSI_SESSION_MAX_AGE_MS, 6 * 3_600_000, 1_000, 86_400_000, "MCP_VSI_SESSION_MAX_AGE_MS");
+  const cancelHoldMs = intInRange(env.MCP_VSI_CANCEL_HOLD_MS, 120_000, 200, 600_000, "MCP_VSI_CANCEL_HOLD_MS");
+  const sandboxRaw = (env.MCP_VSI_SANDBOX_CHECK ?? "required").trim();
+  if (sandboxRaw !== "required" && sandboxRaw !== "off") throw new ConfigError("LIMIT_INVALID", "MCP_VSI_SANDBOX_CHECK deve ser required|off");
 
-  const servicePassword = readCredential(env, "api-password", reader, platform);
-  const clientToken = readCredential(env, "client-token", reader, platform);
-  if (clientToken === servicePassword) throw new ConfigError("CREDENTIAL_UNSAFE", "token do cliente e senha da API nao podem ser iguais");
+  const servicePassword = readCredential(env, "api-password", reader, platform, true)!;
+  const tokens = [readCredential(env, "client-token", reader, platform, true)!];
+  const next = readCredential(env, "client-token-next", reader, platform, false);
+  if (next !== undefined) tokens.push(next);
+  if (tokens.some((t) => t.length < MIN_SECRET_LENGTH)) throw new ConfigError("CREDENTIAL_EMPTY", `token do cliente com menos de ${MIN_SECRET_LENGTH} caracteres`);
+  if (new Set([...tokens, servicePassword]).size !== tokens.length + 1)
+    throw new ConfigError("CREDENTIAL_UNSAFE", "tokens do cliente e senha da API devem ser todos diferentes");
 
   return Object.freeze({
-    host, port, apiBaseUrl, serviceUsername, servicePassword, clientToken,
-    allowedHostIds: new Set(allowed), deniedHostIds: denied, maxConcurrentLive, toolTimeoutMs,
+    host, port, apiBaseUrl, serviceUsername, servicePassword, clientTokens: Object.freeze(tokens),
+    allowedHostIds: new Set(allowed), deniedHostIds: denied, maxConcurrentLive, toolTimeoutMs, sessionMaxAgeMs, cancelHoldMs,
+    sandboxCheck: sandboxRaw,
   });
 }
 
 /** Resumo SEGURO para log de partida: nunca inclui senha, token nem ids de equipamento. */
 export function describeConfig(c: DedicatedConfig): Record<string, unknown> {
-  return { host: c.host, port: c.port, apiBaseUrl: c.apiBaseUrl, serviceUsername: c.serviceUsername, allowedHosts: c.allowedHostIds.size, deniedHosts: c.deniedHostIds.size, maxConcurrentLive: c.maxConcurrentLive, toolTimeoutMs: c.toolTimeoutMs };
+  return {
+    host: c.host, port: c.port, apiBaseUrl: c.apiBaseUrl, serviceUsername: c.serviceUsername, allowedHosts: c.allowedHostIds.size,
+    deniedHosts: c.deniedHostIds.size, clientTokens: c.clientTokens.length, maxConcurrentLive: c.maxConcurrentLive, toolTimeoutMs: c.toolTimeoutMs,
+    sessionMaxAgeMs: c.sessionMaxAgeMs, cancelHoldMs: c.cancelHoldMs, sandboxCheck: c.sandboxCheck,
+  };
 }

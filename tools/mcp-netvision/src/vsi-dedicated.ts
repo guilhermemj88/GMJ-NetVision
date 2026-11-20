@@ -7,17 +7,24 @@ import type { DedicatedConfig } from "./vsi-dedicated-config.js";
 import { decideMcpRole, isOperationalCall, registerVsiMcpTools, type RoleDecision } from "./vsi-tools.js";
 
 /**
- * MCP DEDICADO ao diagnostico VSI/VPLS (B2).
+ * MCP DEDICADO ao diagnostico VSI/VPLS (B2, R3.2).
  *
  * So registra as 8 ferramentas VSI (nenhuma ferramenta de repositorio, build, banco, migration ou outra). Nao fala com
  * equipamento algum: apenas repassa a `POST /api/vsi-mcp/tools/:tool` da API, onde ficam RBAC, aprovacao one-shot,
  * perfil por host, politica de comandos somente leitura, cofre de credenciais e auditoria. Esta camada acrescenta, ANTES
  * de qualquer chamada a API: autenticacao do cliente MCP, allowlist de equipamentos (F1A sempre excluida), limite de
- * concorrencia, prazo por chamada e cancelamento.
+ * concorrencia, prazo por chamada, cancelamento e RETENCAO DA VAGA ate a API provar que nenhuma sessao SSH segue ativa.
+ *
+ * CANCELAMENTO: cancelar/expirar a chamada MCP NAO prova que o SSH terminou. A API derruba a sessao quando o cliente HTTP
+ * desconecta (R3.2), mas esta instancia nunca assume isso: apos timeout/cancelamento a vaga fica RETIDA ate que
+ * `GET /api/vsi-mcp/status` informe `liveSessions === 0` em duas sondagens seguidas, ou ate o teto `cancelHoldMs`.
+ * Enquanto retida, qualquer nova execucao ao vivo e recusada (`PREVIOUS_MAY_BE_ACTIVE`).
  */
 
 export const SERVICE_NAME = "gmj-netvision-mcp-vsi";
 const REDACTED_KEYS = /(?:password|community|encryptedpayload|encryption_key|database_url|token|secret|authorization|approvalid)/i;
+const AUTH_FAILURE_DELAY_MS = 200;
+const IDLE_POLL_MS = 1_000;
 
 export type LogSink = (line: string) => void;
 
@@ -25,11 +32,14 @@ export interface Deps {
   fetchImpl?: typeof fetch;
   log?: LogSink;
   now?: () => number;
+  /** Intervalo da sondagem de ociosidade da API apos cancelamento (testes usam valores menores). */
+  idlePollMs?: number;
 }
 
 type Result = { content: Array<{ type: "text"; text: string }> };
 const text = (value: unknown): Result => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) }] });
 const refuse = (code: string, message: string): Result => text({ status: "ERROR", code, message });
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function sanitize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sanitize);
@@ -64,10 +74,16 @@ export function checkScope(cfg: Pick<DedicatedConfig, "allowedHostIds" | "denied
   return { ok: true };
 }
 
-/** Semaforo sem fila: se nao ha vaga, recusa na hora (BUSY). */
+/**
+ * Semaforo sem fila. Uma vaga pode ficar RETIDA (`hold`) ate uma prova externa de que a execucao anterior terminou.
+ */
 export class LiveLimiter {
   private active = 0;
+  private held = 0;
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private closed = false;
   constructor(private readonly max: number) {}
+
   tryAcquire(): (() => void) | null {
     if (this.active >= this.max) return null;
     this.active++;
@@ -78,18 +94,68 @@ export class LiveLimiter {
       this.active--;
     };
   }
+
+  /**
+   * Mantem a vaga ocupada ate `confirmIdle()` dar true em 2 sondagens seguidas OU ate `capMs`. So entao libera.
+   * Retorna uma promessa (resolvida na liberacao) apenas para testes/observabilidade.
+   */
+  hold(release: () => void, confirmIdle: () => Promise<boolean>, capMs: number, pollMs: number, onEvent?: (e: { reason: "CONFIRMED_IDLE" | "CAP_REACHED"; heldMs: number }) => void): Promise<void> {
+    this.held++;
+    const started = Date.now();
+    return new Promise<void>((resolve) => {
+      let ok = 0;
+      let done = false;
+      const finish = (reason: "CONFIRMED_IDLE" | "CAP_REACHED") => {
+        if (done) return;
+        done = true;
+        this.held--;
+        release();
+        onEvent?.({ reason, heldMs: Date.now() - started });
+        resolve();
+      };
+      const tick = async () => {
+        if (done || this.closed) return;
+        if (Date.now() - started >= capMs) return finish("CAP_REACHED");
+        let idle = false;
+        try { idle = await confirmIdle(); } catch { idle = false; }
+        ok = idle ? ok + 1 : 0;
+        if (ok >= 2) return finish("CONFIRMED_IDLE");
+        const t = setTimeout(() => { this.timers.delete(t); void tick(); }, pollMs);
+        t.unref();
+        this.timers.add(t);
+      };
+      void tick();
+    });
+  }
+
   get inFlight(): number {
     return this.active;
   }
+  /** Vagas retidas por incerteza (execucao anterior que pode ainda estar ativa). */
+  get heldSlots(): number {
+    return this.held;
+  }
+  close(): void {
+    this.closed = true;
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+  }
 }
 
-interface CallContext { signal?: AbortSignal | undefined }
+interface CallContext {
+  signal?: AbortSignal | undefined;
+  /** A API respondeu (qualquer status): a execucao terminou do lado dela. Falso em timeout/cancelamento/falha de rede. */
+  ended: boolean;
+}
 
 export class ApiClient {
   private cookie: string | null = null;
+  private loggedAt = 0;
   private readonly fetchImpl: typeof fetch;
+  private readonly now: () => number;
   constructor(private readonly cfg: DedicatedConfig, deps: Deps = {}) {
     this.fetchImpl = deps.fetchImpl ?? fetch;
+    this.now = deps.now ?? Date.now;
   }
 
   private async login(signal?: AbortSignal): Promise<boolean> {
@@ -104,14 +170,27 @@ export class ApiClient {
       if (!response.ok) return false;
       const m = /(?:^|[;,]\s*)netvision_session=([^;,\s]+)/i.exec(response.headers.get("set-cookie") ?? "");
       this.cookie = m ? `netvision_session=${m[1]}` : null;
+      this.loggedAt = this.now();
       return this.cookie !== null;
     } catch {
       return false;
     }
   }
 
+  /** Encerra a sessao na API (melhor esforco, 3 s): nao deixa cookie valido para tras. */
+  async logout(): Promise<void> {
+    const cookie = this.cookie;
+    this.cookie = null;
+    if (!cookie) return;
+    try {
+      await this.fetchImpl(`${this.cfg.apiBaseUrl}/api/auth/logout`, { method: "POST", headers: { cookie, accept: "application/json" }, signal: AbortSignal.timeout(3_000) });
+    } catch { /* melhor esforco */ }
+  }
+
   /** Uma tentativa, mais UM relogin se a sessao expirou (401). Lanca em rede/timeout/cancelamento. */
   async request(method: "GET" | "POST", route: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<{ status: number; ok: boolean; body: unknown }> {
+    // Sessao velha demais: encerra e abre outra (limita a vida do cookie ao teto configurado).
+    if (this.cookie && this.now() - this.loggedAt > this.cfg.sessionMaxAgeMs) await this.logout();
     if (!this.cookie) await this.login(signal);
     const once = async () => {
       const headers: Record<string, string> = { accept: "application/json" };
@@ -137,18 +216,21 @@ function combine(signal: AbortSignal | undefined, timeoutMs: number): AbortSigna
 export interface Dedicated {
   server: Server;
   limiter: LiveLimiter;
+  /** Logout na API e fim das sondagens; chamar antes de encerrar o processo. */
+  shutdown(): Promise<void>;
   close(): Promise<void>;
 }
 
 export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): Dedicated {
-  const secrets = [cfg.servicePassword, cfg.clientToken];
+  const secrets = [cfg.servicePassword, ...cfg.clientTokens];
   const log: LogSink = deps.log ?? ((line) => process.stdout.write(line + "\n"));
   const now = deps.now ?? Date.now;
   const emit = (event: Record<string, unknown>) => log(scrubSecrets(JSON.stringify({ ts: new Date(now()).toISOString(), service: SERVICE_NAME, ...event }), secrets));
   const api = new ApiClient(cfg, deps);
   const limiter = new LiveLimiter(cfg.maxConcurrentLive);
   const ctx = new AsyncLocalStorage<CallContext>();
-  const tokenDigest = createHash("sha256").update(cfg.clientToken).digest();
+  const tokenDigests = cfg.clientTokens.map((t) => createHash("sha256").update(t).digest());
+  const idlePollMs = deps.idlePollMs ?? IDLE_POLL_MS;
 
   // Papel da conta de servico: so OPERATOR executa; a identidade devolvida pela API tem de ser a configurada.
   let roleCache: { at: number; decision: RoleDecision } | null = null;
@@ -164,25 +246,36 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
       decision = decideMcpRole(undefined);
     }
     roleCache = { at: t, decision };
+    // Recusa de papel acontece ANTES de qualquer chamada de execucao a API: nao ha execucao a reter.
+    if (!decision.allowed) { const s = ctx.getStore(); if (s) s.ended = true; }
     return decision;
   };
 
   const callApi = async (tool: string, args: unknown): Promise<string> => {
+    const store = ctx.getStore();
     try {
-      const r = await api.request("POST", `/api/vsi-mcp/tools/${tool}`, args, cfg.toolTimeoutMs, ctx.getStore()?.signal);
-      if (r.status === 401) roleCache = null;
+      const r = await api.request("POST", `/api/vsi-mcp/tools/${tool}`, args, cfg.toolTimeoutMs, store?.signal);
+      if (store) store.ended = true; // a API respondeu: do lado dela a execucao terminou
+      if (r.status === 401) roleCache = null; // sessao/conta revogada: reavalia o papel na proxima chamada
       return scrubSecrets(JSON.stringify({ status: r.status, ok: r.ok, body: sanitize(r.body) }, null, 2), secrets);
     } catch (error) {
       const name = (error as { name?: string } | null)?.name;
       const code = name === "TimeoutError" ? "API_TIMEOUT" : name === "AbortError" ? "CANCELLED" : "API_UNAVAILABLE";
-      return JSON.stringify({ status: 0, ok: false, body: { status: "ERROR", code, message: code === "API_TIMEOUT" ? "A API nao respondeu no prazo; a sessao SSH, se aberta, termina pelos limites da API" : code === "CANCELLED" ? "Chamada cancelada pelo cliente" : "API indisponivel" } });
+      return JSON.stringify({ status: 0, ok: false, body: { status: "ERROR", code, message: code === "API_TIMEOUT" ? "A API nao respondeu no prazo; esta instancia so aceita nova execucao apos a API confirmar 0 sessoes SSH ativas" : code === "CANCELLED" ? "Chamada cancelada pelo cliente; nova execucao so apos a API confirmar 0 sessoes SSH ativas" : "API indisponivel" } });
     }
+  };
+
+  // A API confirma que nao ha sessao SSH de diagnostico aberta (`liveSessions` numerico e zero).
+  const apiIdle = async (): Promise<boolean> => {
+    const r = await api.request("GET", "/api/vsi-mcp/status", undefined, 5_000);
+    const live = (r.body as { liveSessions?: unknown } | null)?.liveSessions;
+    return r.ok && typeof live === "number" && live === 0;
   };
 
   type Handler = (args: unknown, extra?: { signal?: AbortSignal }) => Promise<Result>;
   // Registrador intermediario: o escopo, o limite e a auditoria ficam ANTES do handler padrao (papel + chamada a API).
   const build = (): McpServer => {
-    const mcp = new McpServer({ name: SERVICE_NAME, version: "0.1.0" });
+    const mcp = new McpServer({ name: SERVICE_NAME, version: "0.2.0" });
     const registrar = {
       registerTool: (name: string, config: unknown, handler: Handler) =>
         (mcp as unknown as { registerTool: (n: string, c: unknown, h: Handler) => unknown }).registerTool(name, config, async (args, extra) => {
@@ -198,12 +291,14 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
           if (operational) {
             release = limiter.tryAcquire();
             if (!release) {
-              emit({ event: "tool-call", tool: name, outcome: "REJECTED", code: "BUSY", hostIds: ids });
-              return refuse("BUSY", "Ja ha uma execucao ao vivo em andamento nesta instancia");
+              const code = limiter.heldSlots > 0 ? "PREVIOUS_MAY_BE_ACTIVE" : "BUSY";
+              emit({ event: "tool-call", tool: name, outcome: "REJECTED", code, hostIds: ids });
+              return refuse(code, code === "BUSY" ? "Ja ha uma execucao ao vivo em andamento nesta instancia" : "Uma execucao anterior cancelada/expirada ainda pode estar ativa na API; aguarde a confirmacao de ociosidade");
             }
           }
+          const store: CallContext = { signal: extra?.signal, ended: false };
           try {
-            const out = await ctx.run({ signal: extra?.signal }, () => handler(args, extra));
+            const out = await ctx.run(store, () => handler(args, extra));
             let code: string | undefined;
             try { const j = JSON.parse(out.content[0]?.text ?? "{}") as { code?: string; body?: { code?: string } }; code = j.code ?? j.body?.code; } catch { /* texto livre */ }
             emit({ event: "tool-call", tool: name, operational, outcome: code ? "REFUSED_OR_ERROR" : "FORWARDED", ...(code ? { code } : {}), hostIds: ids, durationMs: now() - started });
@@ -212,7 +307,13 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
             emit({ event: "tool-call", tool: name, operational, outcome: "INTERNAL_ERROR", hostIds: ids, durationMs: now() - started });
             return refuse("INTERNAL_ERROR", "Falha interna da instancia MCP dedicada");
           } finally {
-            release?.();
+            if (release) {
+              // Execucao ao vivo que NAO terminou comprovadamente (timeout/cancelamento/rede): retem a vaga ate a API provar ociosidade.
+              if (!store.ended) {
+                emit({ event: "slot-held", tool: name, capMs: cfg.cancelHoldMs });
+                void limiter.hold(release, apiIdle, cfg.cancelHoldMs, idlePollMs, (e) => emit({ event: "slot-released", ...e }));
+              } else release();
+            }
           }
         }),
     };
@@ -221,9 +322,13 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
   };
 
   const authorized = (req: IncomingMessage): boolean => {
-    const header = req.headers.authorization ?? "";
-    const m = /^Bearer\s+(\S{8,512})$/.exec(header);
-    return m ? timingSafeEqual(createHash("sha256").update(m[1]!).digest(), tokenDigest) : false;
+    const m = /^Bearer\s+(\S{8,512})$/.exec(req.headers.authorization ?? "");
+    if (!m) return false;
+    const digest = createHash("sha256").update(m[1]!).digest();
+    // Compara com TODOS os tokens aceitos, sem saida antecipada (tempo constante em relacao ao conteudo).
+    let match = false;
+    for (const d of tokenDigests) if (timingSafeEqual(digest, d)) match = true;
+    return match;
   };
   const json = (res: ServerResponse, code: number, body: unknown, extra: Record<string, string> = {}) => {
     res.writeHead(code, { "content-type": "application/json", ...extra });
@@ -237,6 +342,7 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
       if (url !== "/mcp") return json(res, 404, { error: "Not found" });
       if (!authorized(req)) {
         emit({ event: "auth", outcome: "DENIED" });
+        await sleep(AUTH_FAILURE_DELAY_MS); // freia tentativa em massa sem abrir caminho para negar servico ao token valido
         return json(res, 401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
       }
       if (req.method !== "POST") return json(res, 405, { error: "method not allowed" }, { allow: "POST" });
@@ -259,6 +365,10 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
   return {
     server,
     limiter,
-    close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
+    shutdown: async () => {
+      limiter.close();
+      await api.logout();
+    },
+    close: () => new Promise<void>((resolve) => { limiter.close(); server.close(() => resolve()); server.closeAllConnections(); }),
   };
 }

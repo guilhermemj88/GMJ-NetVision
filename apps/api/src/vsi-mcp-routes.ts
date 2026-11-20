@@ -28,12 +28,24 @@ export function registerVsiMcpRoutes(
   app.get('/api/vsi-mcp/status', async (request, reply) => {
     const user = await currentUser(request);
     if (!user) return reply.code(401).send({ message: 'Sessão operacional obrigatória' });
-    return reply.send({ enabled, tools: Object.keys(VSI_MCP_TOOLS) });
+    // `liveSessions`: sessoes SSH de diagnostico abertas agora (0 = nenhuma execucao anterior pode estar ativa).
+    // `reason`: flag ligada mas motor NAO criado (politica de seguranca ausente/invalida) => falha fechada.
+    return reply.send({
+      enabled,
+      tools: Object.keys(VSI_MCP_TOOLS),
+      liveSessions: enabled ? tools!.liveSessions() : 0,
+      ...(vsiMcpEnabled(env) && tools === null ? { reason: 'POLICY_INCOMPLETE' } : {}),
+    });
   });
 
   if (!enabled) {
     const disabled = async (_request: FastifyRequest, reply: import('fastify').FastifyReply) =>
-      reply.code(503).send({ message: 'Diagnostico VSI por MCP desabilitado (VSI_MCP_ENABLED!=true).', enabled: false });
+      reply.code(503).send({
+        message: vsiMcpEnabled(env)
+          ? 'Diagnostico VSI por MCP indisponivel: politica de seguranca ausente ou invalida (falha fechada).'
+          : 'Diagnostico VSI por MCP desabilitado (VSI_MCP_ENABLED!=true).',
+        enabled: false,
+      });
     app.post('/api/vsi-mcp/approvals', disabled);
     app.post('/api/vsi-mcp/tools/:tool', disabled);
     return;
@@ -65,8 +77,13 @@ export function registerVsiMcpRoutes(
       .strict()
       .parse(request.params);
     z.object({}).strict().parse(request.query ?? {});
+    // Cancelamento efetivo: se o cliente desconecta antes da resposta, a sessao SSH e derrubada pela API.
+    const cancel = new AbortController();
+    reply.raw.on('close', () => {
+      if (!reply.raw.writableFinished) cancel.abort('CLIENT_DISCONNECTED');
+    });
     try {
-      return reply.send(await tools!.call(tool, request.body, user));
+      return reply.send(await tools!.call(tool, request.body, user, cancel.signal));
     } catch (error) {
       if (error instanceof VsiMcpToolError)
         return reply.code(error.httpStatus).send({ message: error.message, code: error.code });

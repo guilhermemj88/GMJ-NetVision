@@ -23,10 +23,7 @@ import { Server, utils } from 'ssh2';
 import { ZodError } from 'zod';
 import type { AuthUser, HostRecord } from '@gmj/shared';
 import { VsiDiagnosticApprovalStore } from '../../apps/api/src/infrastructure/mpls/vsi-diagnostic-approval';
-import { SshVsiMcpLiveCollector } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/live-collector';
-import { SshCredentialBroker } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/ssh-credential-broker';
-import { readVsiMcpProfiles, vsiMcpDeniedHosts, vsiMcpExecutorAllowed, vsiMcpServiceAccounts } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/access-profile';
-import { VsiMcpTools } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/tools';
+import { createVsiMcpEngine } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/engine';
 import { VsiServiceDiagnosticService } from '../../apps/api/src/infrastructure/mpls/vsi-service/service';
 import { registerVsiMcpRoutes } from '../../apps/api/src/vsi-mcp-routes';
 import { registerVsiServiceDiagnosticRoutes } from '../../apps/api/src/vsi-service-diagnostic-routes';
@@ -52,6 +49,7 @@ const VSI = '3072-QinQ-CDB-MANTIQUEIRA';
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
 mkdirSync(join(DIR, 'approvals'), { recursive: true, mode: 0o700 });
 process.env.VSI_MCP_ACCESS_FILE = join(DIR, 'profiles.json');
+process.env.VSI_MCP_ENABLED ??= 'true';
 const AUDIT = join(DIR, 'audit.log');
 const log = (event: object) => {
   const line = JSON.stringify({ at: new Date().toISOString(), ...event });
@@ -78,6 +76,8 @@ const READ_ONLY = /^(display [A-Za-z0-9 _.:/-]+|screen-length 0 temporary)$/;
 class FakeVrp {
   readonly received: Array<{ at: number; line: string; readOnly: boolean }> = [];
   connections = 0;
+  open = 0;
+  closed = 0;
   authFailures = 0;
   delayMs = 0;
   fingerprint = '';
@@ -90,6 +90,8 @@ class FakeVrp {
     this.fingerprint = 'SHA256:' + createHash('sha256').update(parsed.getPublicSSH()).digest('base64').replace(/=+$/, '');
     this.server = new Server({ hostKeys: [key.private] }, (client) => {
       this.connections++;
+      this.open++;
+      client.on('close', () => { this.open--; this.closed++; });
       client.on('authentication', (ctx) => {
         if (ctx.method === 'password' && ctx.username === SSH_USER && ctx.password === SSH_PASSWORD) return ctx.accept();
         this.authFailures++;
@@ -177,24 +179,20 @@ const hosts = {
   getHost: async (id: string) => hostsById[id] ?? null,
   getDecryptedSshCredentials: async () => ({ username: SSH_USER, password: SSH_PASSWORD }),
 };
-const broker = new SshCredentialBroker({
-  hosts: hosts as never,
-  profiles: () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE),
-  consumeApproval: (approvalId, hostId, scope, executor) => approvals.consume(approvalId, hostId, scope, Date.now(), executor),
-  serviceAccounts: () => vsiMcpServiceAccounts(process.env),
-  deniedHosts: () => vsiMcpDeniedHosts(process.env),
-  audit: (event) => log({ type: 'ssh-credential-broker', ...event }),
-});
 const mpls = { listVsis: async () => [] };
-const tools = new VsiMcpTools({
-  hosts, mpls: mpls as never, live: new SshVsiMcpLiveCollector(hosts as never, broker),
-  consumeApproval: (approvalId, hostId, scope, operator) => broker.consumeApproval(approvalId, hostId, scope, operator),
-  peekApproval: (approvalId, hostId, scope, operator) => void approvals.peek(approvalId, hostId, scope, Date.now(), operator.username),
-  audit: (event) => log({ type: 'vsi-mcp: comando somente leitura', ...event }),
-  executorAllowed: (operator) => vsiMcpExecutorAllowed(operator.username, process.env),
-  hostDenied: (hostId) => vsiMcpDeniedHosts(process.env).has(hostId),
-  deny: (event) => log({ type: 'vsi-mcp: execucao ao vivo recusada pela politica', ...event }),
+// MESMA fabrica de producao (politica obrigatoria + broker + coletor): flag ligada sem politica completa => motor NAO nasce.
+const engine = createVsiMcpEngine({
+  env: process.env,
+  hosts: hosts as never,
+  mpls: mpls as never,
+  approvals,
+  log: {
+    info: (obj, msg) => log({ type: msg, ...obj }),
+    warn: (obj, msg) => log({ type: msg, ...obj }),
+    error: (obj, msg) => log({ type: msg, level: 'error', ...obj }),
+  },
 });
+const tools = engine.tools;
 
 const app = Fastify({ logger: false });
 await app.register(cookie);
@@ -215,24 +213,29 @@ app.post('/api/auth/login', async (req, reply) => {
   sessions.set(token, { id: `id-${u}`, username: u, role: ACCOUNTS[u]! } as AuthUser);
   return reply.header('set-cookie', `netvision_session=${token}; Path=/; HttpOnly`).send({ ok: true });
 });
+app.post('/api/auth/logout', async (req, reply) => {
+  const t = (req.cookies as Record<string, string | undefined>).netvision_session;
+  if (t) sessions.delete(t);
+  return reply.send({ ok: true });
+});
 app.get('/api/auth/me', async (req, reply) => {
   const user = await currentUser(req as never);
   return user ? { user } : reply.code(401).send({ message: 'Nao autenticado' });
 });
 
-registerVsiMcpRoutes(app, tools, currentUser as never, approvals, { ...process.env, VSI_MCP_ENABLED: 'true' });
+registerVsiMcpRoutes(app, tools, currentUser as never, approvals, process.env);
 registerVsiServiceDiagnosticRoutes(
   app,
-  new VsiServiceDiagnosticService({ hosts, mpls: mpls as never, tools, engineVersion: 'lab' }),
+  tools ? new VsiServiceDiagnosticService({ hosts, mpls: mpls as never, tools, engineVersion: 'lab' }) : null,
   null,
   currentUser as never,
-  { ...process.env, VSI_SERVICE_DIAGNOSTIC_ENABLED: 'true', VSI_MCP_ENABLED: 'true' },
+  { ...process.env, VSI_SERVICE_DIAGNOSTIC_ENABLED: 'true' },
   null,
 );
 
 // Estado de laboratorio (somente leitura + atraso do equipamento sintetico); NAO existe em producao.
 app.get('/lab/state', async () => ({
-  pilot: { connections: pilotVrp.connections, authFailures: pilotVrp.authFailures, received: pilotVrp.received.map((r) => ({ line: r.line, readOnly: r.readOnly })) },
+  pilot: { open: pilotVrp.open, closed: pilotVrp.closed, connections: pilotVrp.connections, authFailures: pilotVrp.authFailures, received: pilotVrp.received.map((r) => ({ line: r.line, readOnly: r.readOnly })) },
   f1a: { connections: f1aVrp.connections, authFailures: f1aVrp.authFailures, received: f1aVrp.received.length },
   ids: { pilot: PILOT_ID, f1a: F1A_ID, other: OTHER_ID, vsi: VSI },
 }));
@@ -242,4 +245,4 @@ app.post('/lab/ssh-delay', async (req) => {
 });
 
 await app.listen({ host: '127.0.0.1', port: PORT });
-log({ type: 'start', port: PORT, pilotSshPort, f1aSshPort, profileDays: PROFILE_DAYS, env: { executors: process.env.VSI_MCP_EXECUTOR_ACCOUNTS ?? null, denied: process.env.VSI_MCP_DENIED_HOST_IDS ?? null } });
+log({ type: 'start', engine: Boolean(tools), policy: engine.policy, port: PORT, pilotSshPort, f1aSshPort, profileDays: PROFILE_DAYS, env: { executors: process.env.VSI_MCP_EXECUTOR_ACCOUNTS ?? null, denied: process.env.VSI_MCP_DENIED_HOST_IDS ?? null } });

@@ -5,11 +5,13 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ConfigError, F1A_HOST_ID, describeConfig, loadDedicatedConfig, type CredentialReader, type DedicatedConfig } from "./vsi-dedicated-config.js";
 import { checkScope, createDedicatedServer, hostIdsOf, scrubSecrets, type Dedicated } from "./vsi-dedicated.js";
+import { cgroupLimitsCheck, networkSandboxCheck, sandboxVerdict } from "./vsi-dedicated-sandbox.js";
 import { VSI_TOOL_DEFINITIONS } from "./vsi-tools.js";
 
 // Tudo SINTETICO: nenhuma credencial, host ou equipamento reais.
 const PASSWORD = "Sint3tica-Senha-MCP-VSI-0001";
-const TOKEN = "Sint3tico-Token-Cliente-0002";
+const TOKEN = "Sint3tico-Token-Cliente-0002-ABCDEFGHIJKL";
+const TOKEN2 = "Sint3tico-Token-Rotacao--0003-MNOPQRSTUVWX";
 const PILOT = "host-pilot-6730";
 const OTHER = "host-outro-6730";
 const SVC = "svc-mcp-vsi";
@@ -38,7 +40,10 @@ test("config valida: defaults seguros, F1A sempre excluida, segredos so por arqu
   assert.equal(c.apiBaseUrl, "http://127.0.0.1:3333");
   assert.equal(c.maxConcurrentLive, 1);
   assert.equal(c.servicePassword, PASSWORD);
-  assert.equal(c.clientToken, TOKEN);
+  assert.deepEqual([...c.clientTokens], [TOKEN]);
+  assert.equal(c.sandboxCheck, "required");
+  assert.equal(c.sessionMaxAgeMs, 6 * 3_600_000);
+  assert.equal(c.cancelHoldMs, 120_000);
   assert.ok(c.deniedHostIds.has(F1A_HOST_ID));
   assert.deepEqual([...c.allowedHostIds], [PILOT]);
 });
@@ -113,17 +118,17 @@ test("scrubSecrets remove senha e token de qualquer texto", () => {
 /* ------------------------------------------------------------------ servidor com API de mentira ------------------------------------------------------------------ */
 interface Stub {
   server: Server; port: number;
-  state: { role: string; meUsername: string; delayMs: number; invalidateOnce: boolean; loginOk: boolean; toolStatus: number };
+  state: { role: string; meUsername: string; delayMs: number; invalidateOnce: boolean; loginOk: boolean; toolStatus: number; liveSessions: number | undefined };
   calls: Array<{ method: string; path: string; body?: unknown; cookie?: string }>;
-  logins: number; close(): Promise<void>;
+  logins: number; logouts: number; close(): Promise<void>;
 }
 
 async function stubApi(): Promise<Stub> {
-  const state = { role: "OPERATOR", meUsername: SVC, delayMs: 0, invalidateOnce: false, loginOk: true, toolStatus: 200 };
+  const state = { role: "OPERATOR", meUsername: SVC, delayMs: 0, invalidateOnce: false, loginOk: true, toolStatus: 200, liveSessions: 0 as number | undefined };
   const calls: Stub["calls"] = [];
   let seq = 0;
   let valid = new Set<string>();
-  const stub = { state, calls, logins: 0 } as unknown as Stub;
+  const stub = { state, calls, logins: 0, logouts: 0 } as unknown as Stub;
   const server = createServer((req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
@@ -142,6 +147,8 @@ async function stubApi(): Promise<Stub> {
       }
       if (!cookie || !valid.has(cookie)) return send(401, { message: "Sessão operacional obrigatória" });
       if (path === "/api/auth/me") return send(200, { user: { username: state.meUsername, role: state.role } });
+      if (path === "/api/auth/logout") { stub.logouts++; valid.delete(cookie); return send(200, { ok: true }); }
+      if (path === "/api/vsi-mcp/status") return send(200, { enabled: true, ...(state.liveSessions !== undefined ? { liveSessions: state.liveSessions } : {}) });
       if (path.startsWith("/api/vsi-mcp/tools/")) {
         if (state.invalidateOnce) { state.invalidateOnce = false; valid = new Set(); return send(401, { message: "expirada" }); }
         setTimeout(() => send(state.toolStatus, { status: "OK", tool: path.split("/").pop(), echo: body }), state.delayMs);
@@ -162,10 +169,10 @@ async function rig(over: Partial<DedicatedConfig> = {}): Promise<Rig> {
   const stub = await stubApi();
   const logs: string[] = [];
   const cfg: DedicatedConfig = {
-    host: "127.0.0.1", port: 0, apiBaseUrl: `http://127.0.0.1:${stub.port}`, serviceUsername: SVC, servicePassword: PASSWORD, clientToken: TOKEN,
-    allowedHostIds: new Set([PILOT]), deniedHostIds: new Set([F1A_HOST_ID]), maxConcurrentLive: 1, toolTimeoutMs: 5_000, ...over,
+    host: "127.0.0.1", port: 0, apiBaseUrl: `http://127.0.0.1:${stub.port}`, serviceUsername: SVC, servicePassword: PASSWORD, clientTokens: [TOKEN],
+    allowedHostIds: new Set([PILOT]), deniedHostIds: new Set([F1A_HOST_ID]), maxConcurrentLive: 1, toolTimeoutMs: 5_000, sessionMaxAgeMs: 3_600_000, cancelHoldMs: 3_000, sandboxCheck: "off", ...over,
   };
-  const ded = createDedicatedServer(cfg, { log: (l) => logs.push(l) });
+  const ded = createDedicatedServer(cfg, { log: (l) => logs.push(l), idlePollMs: 100 });
   await new Promise<void>((r) => ded.server.listen(0, "127.0.0.1", r));
   const port = (ded.server.address() as AddressInfo).port;
   return { stub, ded, port, logs, cfg, stop: async () => { await ded.close(); await stub.close(); } };
@@ -299,34 +306,128 @@ test("concorrencia: com limite 1, a segunda execucao ao vivo simultanea recebe B
   } finally { await r.stop(); }
 });
 
-test("timeout: API lenta => resposta API_TIMEOUT dentro do prazo e a vaga e liberada", async () => {
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const live = (hostId = PILOT) => ({ hostId, vsiName: "VSI-X", approvalId: UUID });
+async function waitFor(cond: () => boolean, ms: number): Promise<boolean> {
+  const t = Date.now();
+  while (Date.now() - t < ms) { if (cond()) return true; await wait(40); }
+  return cond();
+}
+
+test("timeout: responde no prazo, mas a vaga fica RETIDA enquanto a API informa sessao ativa; so libera com liveSessions=0", async () => {
   const r = await rig({ toolTimeoutMs: 500 });
   try {
     r.stub.state.delayMs = 3_000;
+    r.stub.state.liveSessions = 1; // a API ainda tem uma sessao SSH aberta
     const t0 = Date.now();
-    const p = payloadOf(await callTool(r, "diagnose_vsi", { hostId: PILOT, vsiName: "VSI-X", approvalId: UUID }));
+    const p = payloadOf(await callTool(r, "diagnose_vsi", live()));
     assert.equal(p.body.code, "API_TIMEOUT");
     assert.ok(Date.now() - t0 < 2_500, "respondeu perto do prazo, sem esperar a API");
-    assert.equal(r.ded.limiter.inFlight, 0);
+    assert.equal(r.ded.limiter.inFlight, 1, "vaga NAO liberada so porque a chamada MCP expirou");
+    assert.equal(r.ded.limiter.heldSlots, 1);
+    r.stub.state.delayMs = 0; // a leitura persistida abaixo nao deve ser atrasada pelo stub
+    // nova execucao ao vivo: recusada ate haver prova de ociosidade; leitura persistida segue
+    assert.equal(payloadOf(await callTool(r, "diagnose_vsi", live())).code, "PREVIOUS_MAY_BE_ACTIVE");
+    assert.equal(payloadOf(await callTool(r, "list_vsi", { hostId: PILOT })).ok, true);
+    assert.equal(toolCalls(r).filter((c) => c.path.endsWith("diagnose_vsi")).length, 1, "a 2a execucao nao chegou a API");
     r.stub.state.delayMs = 0;
-    assert.equal(payloadOf(await callTool(r, "diagnose_vsi", { hostId: PILOT, vsiName: "VSI-X", approvalId: UUID })).ok, true);
+    r.stub.state.liveSessions = 0; // a API prova que nao ha sessao
+    assert.ok(await waitFor(() => r.ded.limiter.inFlight === 0, 3_000), "vaga liberada apos 2 sondagens com 0 sessoes");
+    assert.equal(payloadOf(await callTool(r, "diagnose_vsi", live())).ok, true);
+    assert.ok(r.logs.some((l) => l.includes("slot-released") && l.includes("CONFIRMED_IDLE")));
   } finally { await r.stop(); }
 });
 
-test("cancelamento: cliente que desiste libera a vaga e a chamada a API e abortada", async () => {
+test("API sem o campo liveSessions (R3.1): vaga retida ate o TETO (fail-closed), nunca liberada por suposicao", async () => {
+  const r = await rig({ toolTimeoutMs: 300, cancelHoldMs: 1_200 });
+  try {
+    r.stub.state.delayMs = 2_000;
+    r.stub.state.liveSessions = undefined; // API antiga: nao informa
+    await callTool(r, "diagnose_vsi", live());
+    await wait(700);
+    assert.equal(r.ded.limiter.inFlight, 1, "sem prova, a vaga continua retida");
+    assert.equal(payloadOf(await callTool(r, "diagnose_vsi", live())).code, "PREVIOUS_MAY_BE_ACTIVE");
+    assert.ok(await waitFor(() => r.ded.limiter.inFlight === 0, 3_000), "libera no teto");
+    assert.ok(r.logs.some((l) => l.includes("slot-released") && l.includes("CAP_REACHED")));
+  } finally { await r.stop(); }
+});
+
+test("cancelamento pelo cliente: a chamada a API e abortada, a vaga fica retida e so volta com a prova de ociosidade", async () => {
   const r = await rig();
   try {
     r.stub.state.delayMs = 2_000;
+    r.stub.state.liveSessions = 1;
     const ac = new AbortController();
-    const pending = callTool(r, "diagnose_vsi", { hostId: PILOT, vsiName: "VSI-X", approvalId: UUID }, { signal: ac.signal }).catch(() => null);
-    await new Promise((x) => setTimeout(x, 300));
+    const pending = callTool(r, "diagnose_vsi", live(), { signal: ac.signal }).catch(() => null);
+    await wait(300);
     assert.equal(r.ded.limiter.inFlight, 1);
     ac.abort();
     await pending;
-    await new Promise((x) => setTimeout(x, 300));
-    assert.equal(r.ded.limiter.inFlight, 0, "vaga liberada apos o cancelamento");
+    await wait(400);
+    assert.equal(r.ded.limiter.inFlight, 1, "cancelar a chamada MCP nao prova que o SSH terminou");
+    assert.equal(payloadOf(await callTool(r, "diagnose_vsi", live())).code, "PREVIOUS_MAY_BE_ACTIVE");
     r.stub.state.delayMs = 0;
-    assert.equal(payloadOf(await callTool(r, "diagnose_vsi", { hostId: PILOT, vsiName: "VSI-X", approvalId: UUID })).ok, true);
+    r.stub.state.liveSessions = 0;
+    assert.ok(await waitFor(() => r.ded.limiter.inFlight === 0, 3_000));
+    assert.equal(payloadOf(await callTool(r, "diagnose_vsi", live())).ok, true);
+  } finally { await r.stop(); }
+});
+
+test("resposta da API (qualquer status) e recusa de papel NAO retem a vaga", async () => {
+  const r = await rig();
+  try {
+    r.stub.state.toolStatus = 500;
+    assert.equal(payloadOf(await callTool(r, "diagnose_vsi", live())).status, 500);
+    assert.equal(r.ded.limiter.inFlight, 0);
+    r.stub.state.toolStatus = 423;
+    assert.equal(payloadOf(await callTool(r, "diagnose_vsi", live())).status, 423);
+    assert.equal(r.ded.limiter.inFlight, 0);
+  } finally { await r.stop(); }
+  const refused = await rig();
+  try {
+    refused.stub.state.role = "ADMIN";
+    assert.equal(payloadOf(await callTool(refused, "diagnose_vsi", live())).code, "MCP_ROLE_NOT_ALLOWED");
+    assert.equal(refused.ded.limiter.inFlight, 0);
+  } finally { await refused.stop(); }
+});
+
+test("sessao: idade maxima forca logout e novo login; shutdown encerra a sessao na API (nao deixa cookie valido)", async () => {
+  const r = await rig({ sessionMaxAgeMs: 300 });
+  try {
+    assert.equal(payloadOf(await callTool(r, "list_vsi", { hostId: PILOT })).ok, true);
+    assert.equal(r.stub.logins, 1);
+    await wait(450);
+    assert.equal(payloadOf(await callTool(r, "list_vsi", { hostId: PILOT })).ok, true);
+    assert.equal(r.stub.logins, 2, "relogin por idade");
+    assert.equal(r.stub.logouts, 1, "a sessao velha foi encerrada na API");
+    await r.ded.shutdown();
+    assert.equal(r.stub.logouts, 2, "shutdown faz logout");
+  } finally { await r.stop(); }
+});
+
+test("conta revogada/senha trocada: sessao invalida e novo login recusado => execucao recusada, sem silencio", async () => {
+  const r = await rig();
+  try {
+    assert.equal(payloadOf(await callTool(r, "list_vsi", { hostId: PILOT })).ok, true);
+    r.stub.state.loginOk = false; // conta desabilitada / senha rotacionada sem atualizar a credencial
+    r.stub.state.invalidateOnce = true; // a sessao em memoria deixa de valer
+    const p = payloadOf(await callTool(r, "diagnose_vsi", live()));
+    assert.ok(p.code === "MCP_ROLE_NOT_ALLOWED" || p.status === 401, JSON.stringify(p).slice(0, 200));
+    assert.equal(p.ok === true, false);
+    assert.equal(r.ded.limiter.inFlight, 0);
+  } finally { await r.stop(); }
+});
+
+test("tokens de cliente: o atual e o de rotacao valem; um token antigo/revogado nao; 401 demora >= 190 ms", async () => {
+  const OLD = "Sint3tico-Token-Antigo-REVOGADO-0004-XXXX";
+  const r = await rig({ clientTokens: [TOKEN, TOKEN2] });
+  try {
+    assert.equal((await rpc(r, "tools/list", undefined, { token: TOKEN })).status, 200);
+    assert.equal((await rpc(r, "tools/list", undefined, { token: TOKEN2 })).status, 200);
+    const t0 = Date.now();
+    assert.equal((await rpc(r, "tools/list", undefined, { token: OLD })).status, 401);
+    assert.ok(Date.now() - t0 >= 190, "atraso por falha");
+    assert.equal(r.stub.calls.length, 0);
   } finally { await r.stop(); }
 });
 
@@ -366,4 +467,51 @@ test("falha interna do handler nao derruba o processo nem vaza detalhes", async 
     assert.ok([400, 500].includes(bad.status));
     assert.equal((await fetch(`http://127.0.0.1:${r.port}/health`)).status, 200);
   } finally { await r.stop(); }
+});
+
+test("config: token de rotacao opcional (ausente/vazio ok), diferente do atual, >= 32 caracteres; limites novos validados", () => {
+  const files = { ...okFiles, "/cred/client-token-next": TOKEN2 };
+  assert.deepEqual([...loadDedicatedConfig(baseEnv(), reader(files)).clientTokens], [TOKEN, TOKEN2]);
+  assert.deepEqual([...loadDedicatedConfig(baseEnv(), reader({ ...okFiles, "/cred/client-token-next": "" })).clientTokens], [TOKEN]);
+  assert.equal(refused(baseEnv(), reader({ ...okFiles, "/cred/client-token-next": TOKEN })), "CREDENTIAL_UNSAFE");
+  assert.equal(refused(baseEnv(), reader({ ...okFiles, "/cred/client-token": "curto-demais-12345" })), "CREDENTIAL_EMPTY");
+  assert.equal(refused(baseEnv(), reader({ ...okFiles, "/cred/client-token-next": "curto-demais-12345" })), "CREDENTIAL_EMPTY");
+  assert.equal(refused(baseEnv({ MCP_VSI_CLIENT_TOKEN_NEXT: "x-valor-qualquer" })), "FORBIDDEN_ENV");
+  assert.equal(refused(baseEnv({ MCP_VSI_SESSION_MAX_AGE_MS: "10" })), "LIMIT_INVALID");
+  assert.equal(refused(baseEnv({ MCP_VSI_CANCEL_HOLD_MS: "1" })), "LIMIT_INVALID");
+  assert.equal(refused(baseEnv({ MCP_VSI_SANDBOX_CHECK: "talvez" })), "LIMIT_INVALID");
+  assert.equal(loadDedicatedConfig(baseEnv({ MCP_VSI_SANDBOX_CHECK: "off" }), reader()).sandboxCheck, "off");
+});
+
+const ifaces = () => ({ eth0: [{ address: "10.1.2.3", family: "IPv4", internal: false }], lo: [{ address: "127.0.0.1", family: "IPv4", internal: true }] }) as never;
+
+const fakeListen = async () => ({ port: 4242, close: () => undefined });
+const net2 = (code: string) => async (h: string) => (h === "127.0.0.1" ? "CONNECTED" : code);
+
+test("sandbox: rede so e EFFECTIVE com controle de loopback ok E nao-loopback bloqueado; alcancavel, ambiguo ou controle falho recusa", async () => {
+  for (const code of ["EPERM", "EACCES", "TIMEOUT"]) assert.equal((await networkSandboxCheck({ interfaces: ifaces, listen: fakeListen, connect: net2(code) })).state, "EFFECTIVE", code);
+  assert.equal((await networkSandboxCheck({ interfaces: ifaces, listen: fakeListen, connect: net2("CONNECTED") })).state, "NOT_EFFECTIVE");
+  assert.equal((await networkSandboxCheck({ interfaces: ifaces, listen: fakeListen, connect: net2("ECONNREFUSED") })).state, "NOT_TESTABLE");
+  // controle de loopback falha: nao se pode concluir nada
+  assert.equal((await networkSandboxCheck({ interfaces: ifaces, listen: fakeListen, connect: async () => "TIMEOUT" })).state, "NOT_TESTABLE");
+  assert.equal((await networkSandboxCheck({ interfaces: () => ({}) as never })).state, "NOT_TESTABLE");
+  assert.equal((await networkSandboxCheck({ interfaces: () => { throw new Error("EAFNOSUPPORT"); } })).state, "NOT_TESTABLE");
+  assert.equal((await networkSandboxCheck({ interfaces: ifaces, listen: async () => { throw new Error("x"); } })).state, "NOT_TESTABLE");
+});
+
+test("sandbox: limites de cgroup (memoria, tarefas, CPU) tem de existir; 'max' ou leitura impossivel recusa", async () => {
+  const mk = (mem: string, pids: string, cpu: string) => (p: string) => {
+    if (p === "/proc/self/cgroup") return "0::/system.slice/netvision-mcp-vsi.service\n";
+    if (p.endsWith("/memory.max")) return mem + "\n";
+    if (p.endsWith("/pids.max")) return pids + "\n";
+    if (p.endsWith("/cpu.max")) return cpu + "\n";
+    throw new Error("ENOENT");
+  };
+  assert.equal(cgroupLimitsCheck({ readFile: mk("201326592", "48", "40000 100000") }).state, "EFFECTIVE");
+  assert.equal(cgroupLimitsCheck({ readFile: mk("max", "48", "40000 100000") }).state, "NOT_EFFECTIVE");
+  assert.equal(cgroupLimitsCheck({ readFile: mk("201326592", "max", "40000 100000") }).state, "NOT_EFFECTIVE");
+  assert.equal(cgroupLimitsCheck({ readFile: mk("201326592", "48", "max 100000") }).state, "NOT_EFFECTIVE");
+  assert.equal(cgroupLimitsCheck({ readFile: () => { throw new Error("x"); } }).state, "NOT_TESTABLE");
+  assert.equal((await sandboxVerdict({ interfaces: ifaces, listen: fakeListen, connect: net2("EPERM"), readFile: mk("1", "1", "1 1") })).ok, true);
+  assert.equal((await sandboxVerdict({ interfaces: ifaces, listen: fakeListen, connect: net2("CONNECTED"), readFile: mk("1", "1", "1 1") })).ok, false);
 });

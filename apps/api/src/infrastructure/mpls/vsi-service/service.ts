@@ -121,7 +121,7 @@ export class VsiServiceDiagnosticService {
     return out;
   }
 
-  async run(request: VsiServiceRunRequest, operator: Operator): Promise<VsiServiceDiagnosis> {
+  async run(request: VsiServiceRunRequest, operator: Operator, signal?: AbortSignal): Promise<VsiServiceDiagnosis> {
     if (request.endpoints.length === 0 || request.endpoints.length > VSI_SERVICE_LIMITS.requestedEndpoints)
       throw new VsiServiceError(400, 'INVALID_ENDPOINTS', `Informe de 1 a ${VSI_SERVICE_LIMITS.requestedEndpoints} PEs`);
     const startedAt = this.now();
@@ -130,6 +130,8 @@ export class VsiServiceDiagnosticService {
     const participants: AggregateParticipant[] = [];
     for (const c of candidates) {
       const ep = request.endpoints.find((e) => e.hostId === c.hostId);
+      // Cancelado pelo chamador: nenhum PE seguinte e lido.
+      if (signal?.aborted) throw new VsiServiceError(499, 'CANCELLED', 'Execucao cancelada pelo chamador');
       const base = { hostId: c.hostId, hostName: c.hostName, loopback: c.loopback, discoveredBy: c.discoveredBy, inventory: c.inventory };
       if (!ep?.approvalId) {
         participants.push({ ...base, envelope: null, notRead: 'NOT_REQUESTED' });
@@ -151,6 +153,7 @@ export class VsiServiceDiagnosticService {
             homologation: request.homologation === true,
           },
           operator,
+          signal,
         )) as ToolEnvelope<DiagnoseVsiData>;
         participants.push({ ...base, envelope });
       } catch (error) {

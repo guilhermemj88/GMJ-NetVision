@@ -75,6 +75,8 @@ export interface VsiMcpLiveCollector {
    * Chamado antes de consumir a aprovacao one-shot, para que um pedido fora do escopo nao a gaste.
    */
   preflight?(host: HostRecord, operations: readonly VsiMcpOperation[], scope?: string): Promise<void>;
+  /** Sessoes SSH abertas AGORA neste processo (0 = nenhum SSH de diagnostico pode estar ativo). */
+  activeSessions?(): number;
   /** Teto de interfaces (`profile.maxInterfaces`) do perfil AUTORITATIVO do host. */
   maxInterfaces?(host: HostRecord, scope: string): Promise<number>;
   /** ACs vistos na sessao 1 (evidencia): a sessao 2 so poderá ler estes. */
@@ -127,6 +129,10 @@ class SessionGate {
     });
   }
 
+  get inFlight(): number {
+    return this.active;
+  }
+
   acquire(hostId: string): () => void {
     const since = Date.now() - (this.lastEnd.get(hostId) ?? 0);
     if (since < this.cooldownMs)
@@ -168,6 +174,10 @@ export class SshVsiMcpLiveCollector implements VsiMcpLiveCollector {
     cooldownMs: number = VSI_MCP_LIMITS.perHostCooldownMs,
   ) {
     this.gate = new SessionGate(cooldownMs);
+  }
+
+  activeSessions(): number {
+    return this.gate.inFlight;
   }
 
   private plan(scope: string | undefined, sequence: SshSessionSequence, operations: readonly VsiMcpOperation[]): SshOperationPlan {

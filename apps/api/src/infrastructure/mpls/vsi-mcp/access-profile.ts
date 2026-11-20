@@ -85,9 +85,14 @@ export function vsiMcpExecutorAccounts(env: NodeJS.ProcessEnv = process.env): Re
   return csvSet(env.VSI_MCP_EXECUTOR_ACCOUNTS);
 }
 
-export function vsiMcpExecutorAllowed(username: string, env: NodeJS.ProcessEnv = process.env): boolean {
+/**
+ * Com a lista definida: executa SOMENTE conta listada E com papel OPERATOR (ADMIN aprova, nunca executa, mesmo listado).
+ * Lista vazia = sem restricao NESTA camada; a obrigatoriedade da lista com o motor habilitado e garantida por
+ * `evaluateVsiMcpPolicy` (falha fechada na criacao do motor).
+ */
+export function vsiMcpExecutorAllowed(operator: { username: string; role: string }, env: NodeJS.ProcessEnv = process.env): boolean {
   const allowed = vsiMcpExecutorAccounts(env);
-  return allowed.size === 0 || allowed.has(username);
+  return allowed.size === 0 || (allowed.has(operator.username) && operator.role === 'OPERATOR');
 }
 
 export function vsiMcpEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

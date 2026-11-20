@@ -20,7 +20,7 @@ const F1A = 'host-377c554a-8d1e-47c4-baa4-f258693b4d91';
 const PILOT = 'host-pilot-6730';
 const OTHER = 'host-outro-6730';
 const VSI = '3072-QinQ-CDB-MANTIQUEIRA';
-const TOKEN = 'Sint3tico-Token-Cliente-E2E-0003';
+const TOKEN = 'Sint3tico-Token-Cliente-E2E-0003-ABCDEFGHIJ';
 const WRITE_TOKENS = /\b(undo|system-view|commit|save|reset|reboot|shutdown|startup|clear|delete|rollback|configure|set|apply|peer|refresh|debugging|ping|tracert|telnet|ssh)\b/i;
 
 let work = '';
@@ -81,7 +81,9 @@ const post = async (api: Api, cookie: string, path: string, body: unknown) => {
   try { json = JSON.parse(text); } catch { /* texto */ }
   return { status: r.status, json, text };
 };
-const state = async (api: Api) => (await (await fetch(`http://127.0.0.1:${api.port}/lab/state`)).json()) as { pilot: { connections: number; received: Array<{ line: string; readOnly: boolean }> }; f1a: { connections: number; received: number } };
+const state = async (api: Api) => (await (await fetch(`http://127.0.0.1:${api.port}/lab/state`)).json()) as { pilot: { open: number; closed: number; connections: number; received: Array<{ line: string; readOnly: boolean }> }; f1a: { connections: number; received: number } };
+const getStatus = async (api: Api) => { const r = await fetch(`http://127.0.0.1:${api.port}/api/vsi-mcp/status`, { headers: { cookie: await login(api, 'svc-mcp-vsi') } }); return { status: r.status, json: (await r.json()) as { enabled: boolean; liveSessions: number; reason?: string } }; };
+const until = async (cond: () => Promise<boolean>, ms: number): Promise<boolean> => { const t = Date.now(); while (Date.now() - t < ms) { if (await cond()) return true; await sleep(100); } return cond(); };
 const approve = async (api: Api, hostId: string, vsiName: string | null = VSI, who = 'admin-humano') => {
   const r = await post(api, await login(api, who), '/api/vsi-mcp/approvals', { hostId, ...(vsiName ? { vsiName } : {}), ttlSeconds: 600 });
   return { status: r.status, id: r.json?.approvalId as string | undefined, json: r.json };
@@ -97,7 +99,8 @@ async function startMcp(api: Api, o: { user?: string; allowed?: string; extra?: 
   const p = spawn(process.execPath, [mcpBundle], {
     env: {
       PATH: process.env.PATH ?? '', CREDENTIALS_DIRECTORY: cred, NETVISION_MCP_VSI_USERNAME: user, MCP_VSI_ALLOWED_HOST_IDS: o.allowed ?? PILOT,
-      MCP_VSI_PORT: String(port), NETVISION_API_URL: `http://127.0.0.1:${api.port}`, MCP_VSI_TOOL_TIMEOUT_MS: String(o.timeoutMs ?? 100_000), ...o.extra,
+      MCP_VSI_PORT: String(port), NETVISION_API_URL: `http://127.0.0.1:${api.port}`, MCP_VSI_TOOL_TIMEOUT_MS: String(o.timeoutMs ?? 100_000),
+      MCP_VSI_SANDBOX_CHECK: 'off', MCP_VSI_CANCEL_HOLD_MS: '30000', ...o.extra,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -238,15 +241,43 @@ test('E2E-4 F1A bloqueada em TODAS as camadas (MCP, API ferramenta, aprovacao, s
   } finally { await mcp.stop(); await api.stop(); }
 });
 
-test('E2E-4b DEMONSTRACAO DO RISCO SEM A POLITICA DA API: sem VSI_MCP_DENIED_HOST_IDS, a exclusao da F1A dependeria so do perfil e do MCP (com perfil presente, a API abriria SSH)', async () => {
-  const api = await startApi({ VSI_MCP_SERVICE_ACCOUNTS: 'svc-mcp-vsi' }); // R3.1 pura: sem as variaveis novas
+test('E2E-4b FALHA FECHADA: com a flag ligada e SEM a politica completa (hosts excluidos / executor / contas de servico) o motor NAO nasce: 503, nenhuma credencial aberta, nenhum SSH', async () => {
+  const variants: Array<[string, Record<string, string>, string]> = [
+    ['sem hosts excluidos', { VSI_MCP_EXECUTOR_ACCOUNTS: 'svc-mcp-vsi', VSI_MCP_SERVICE_ACCOUNTS: 'svc-mcp-vsi' }, 'DENIED_HOST_IDS_MISSING'],
+    ['sem executor', { VSI_MCP_DENIED_HOST_IDS: F1A, VSI_MCP_SERVICE_ACCOUNTS: 'svc-mcp-vsi' }, 'EXECUTOR_ACCOUNTS_MISSING'],
+    ['executor que nao e conta de servico', { ...POLICY, VSI_MCP_SERVICE_ACCOUNTS: 'outra' }, 'EXECUTORS_NOT_SERVICE_ACCOUNTS'],
+    ['R3.1 pura (nenhuma variavel de politica)', {}, 'EXECUTOR_ACCOUNTS_MISSING'],
+  ];
+  for (const [name, env, problem] of variants) {
+    const api = await startApi(env); // perfil da F1A presente de proposito
+    try {
+      assert.ok(api.out().includes(problem), `${name}: log de erro com o codigo ${problem}`);
+      const st = await getStatus(api);
+      assert.equal(st.json.enabled, false, name);
+      assert.equal(st.json.reason, 'POLICY_INCOMPLETE', name);
+      const adm = await login(api, 'admin-humano');
+      assert.equal((await post(api, adm, '/api/vsi-mcp/approvals', { hostId: F1A })).status, 503, name);
+      assert.equal((await post(api, await login(api, 'svc-mcp-vsi'), '/api/vsi-mcp/tools/list_vsi', { hostId: F1A, source: 'LIVE', probe: 'VERSION' })).status, 503, name);
+      assert.equal((await post(api, await login(api, 'svc-mcp-vsi'), '/api/vsi-service-diagnostics', { vsiName: VSI, endpoints: [{ hostId: F1A }] })).status, 503, name);
+      const st2 = await state(api);
+      assert.equal(st2.f1a.connections + st2.pilot.connections, 0, name);
+    } finally { await api.stop(); }
+  }
+});
+
+test('E2E-4c ADMIN nunca executa: mesmo listado como executor e conta de servico, a API recusa (papel) e o MCP dedicado recusa (guarda)', async () => {
+  const api = await startApi({ VSI_MCP_EXECUTOR_ACCOUNTS: 'admin-humano', VSI_MCP_SERVICE_ACCOUNTS: 'admin-humano', VSI_MCP_DENIED_HOST_IDS: F1A });
+  const mcp = await startMcp(api, { user: 'admin-humano' });
   try {
-    const ap = await approve(api, F1A, null);
-    assert.equal(ap.status, 201, 'sem a politica a API cria aprovacao para a F1A');
-    const r = await post(api, await login(api, 'svc-mcp-vsi'), '/api/vsi-mcp/tools/list_vsi', { hostId: F1A, source: 'LIVE', probe: 'VERSION', approvalId: ap.id });
-    assert.equal(r.status, 200);
-    assert.ok((await state(api)).f1a.connections >= 1, 'a API conectou ao equipamento do roteador de mitigacao (laboratorio sintetico)');
-  } finally { await api.stop(); }
+    const ap = await approve(api, PILOT, VSI, 'admin-antigo');
+    assert.equal(ap.status, 201);
+    const viaApi = await post(api, await login(api, 'admin-humano'), '/api/vsi-mcp/tools/diagnose_vsi', { hostId: PILOT, vsiName: VSI, approvalId: ap.id });
+    assert.equal(viaApi.status, 403);
+    assert.equal(viaApi.json.code, 'EXECUTOR_NOT_ALLOWED');
+    const viaMcp = await tool(mcp, 'diagnose_vsi', { hostId: PILOT, vsiName: VSI, approvalId: ap.id });
+    assert.equal(viaMcp.payload.code, 'MCP_ROLE_NOT_ALLOWED');
+    assert.equal((await state(api)).pilot.connections, 0);
+  } finally { await mcp.stop(); await api.stop(); }
 });
 
 test('E2E-5 perfil EXPIRADO, host fora da allowlist e host sem perfil: nenhuma conexao SSH', async () => {
@@ -311,7 +342,7 @@ test('E2E-7 entradas hostis: injecao em VSI/interface e campo "command" sao recu
   } finally { await mcp.stop(); await api.stop(); }
 });
 
-test('E2E-8 timeout do MCP e cancelamento: o MCP responde no prazo e libera a vaga; a API conclui pelos proprios limites', async () => {
+test('E2E-8 timeout do MCP: a API derruba a sessao SSH (efetivo) e a vaga do MCP so volta com a prova liveSessions=0', async () => {
   const api = await startApi(POLICY);
   const mcp = await startMcp(api, { timeoutMs: 4_000 });
   try {
@@ -321,10 +352,48 @@ test('E2E-8 timeout do MCP e cancelamento: o MCP responde no prazo e libera a va
     const r = await tool(mcp, 'diagnose_vsi', { hostId: PILOT, vsiName: VSI, approvalId: ap.id });
     assert.equal(r.payload.body.code, 'API_TIMEOUT');
     assert.ok(Date.now() - t0 < 8_000, 'respondeu perto do prazo configurado (4 s)');
-    // a vaga do MCP ja foi liberada: nova chamada nao recebe BUSY do MCP (e recusada por aprovacao ja consumida pela API)
-    const again = await tool(mcp, 'diagnose_vsi', { hostId: PILOT, vsiName: VSI, approvalId: ap.id });
-    assert.notEqual(again.payload.code, 'BUSY');
+    // a sessao SSH foi aberta e, com o timeout do MCP, DERRUBADA pela API (nao espera os 12-45 s dos limites proprios)
+    assert.ok(await until(async () => (await state(api)).pilot.open === 0 && (await state(api)).pilot.closed >= 1, 5_000), 'sessao SSH encerrada no equipamento');
+    assert.ok(Date.now() - t0 < 12_000, 'encerrada bem antes do limite de comando da API (12 s)');
+    assert.equal((await getStatus(api)).json.liveSessions, 0);
     await fetch(`http://127.0.0.1:${api.port}/lab/ssh-delay`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ms: 0 }) });
+    // a vaga so e liberada depois de DUAS sondagens com liveSessions=0 (~2 s); ate la, nova execucao e recusada pelo MCP
+    const ap2 = await approve(api, PILOT);
+    const early = await tool(mcp, 'diagnose_vsi', { hostId: PILOT, vsiName: VSI, approvalId: ap2.id });
+    assert.ok(early.payload.code === 'PREVIOUS_MAY_BE_ACTIVE' || early.payload.status === 200, JSON.stringify(early.payload).slice(0, 160));
+    assert.ok(await until(async () => (await tool(mcp, 'diagnose_vsi', { hostId: PILOT, vsiName: VSI, approvalId: (await approve(api, PILOT)).id })).payload.status === 200, 9_000), 'vaga liberada apos a prova de ociosidade');
+  } finally { await mcp.stop(); await api.stop(); }
+});
+
+test('E2E-8b cancelamento pelo CLIENTE durante a sessao SSH: a API encerra a sessao remota; o MCP nao aceita nova execucao ate a API provar ociosidade', async () => {
+  const api = await startApi(POLICY);
+  const mcp = await startMcp(api);
+  try {
+    await fetch(`http://127.0.0.1:${api.port}/lab/ssh-delay`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ms: 20_000 }) });
+    const ap = await approve(api, PILOT);
+    const ac = new AbortController();
+    const pending = fetch(`http://127.0.0.1:${mcp.port}/mcp`, {
+      method: 'POST', signal: ac.signal,
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'diagnose_vsi', arguments: { hostId: PILOT, vsiName: VSI, approvalId: ap.id } } }),
+    }).catch(() => null);
+    assert.ok(await until(async () => (await state(api)).pilot.open === 1, 8_000), 'sessao SSH aberta no equipamento sintetico');
+    assert.equal((await getStatus(api)).json.liveSessions, 1);
+    const t0 = Date.now();
+    ac.abort(); // o cliente MCP desiste no meio da sessao
+    await pending;
+    // 1) a API derruba a sessao remota: o equipamento ve a conexao fechar
+    assert.ok(await until(async () => (await state(api)).pilot.open === 0, 4_000), 'sessao SSH encerrada no equipamento apos o cancelamento');
+    assert.ok(Date.now() - t0 < 4_000);
+    // 2) enquanto nao ha prova, o MCP nao aceita nova execucao ao vivo
+    await fetch(`http://127.0.0.1:${api.port}/lab/ssh-delay`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ms: 0 }) });
+    const ap2 = await approve(api, PILOT);
+    const early = await tool(mcp, 'diagnose_vsi', { hostId: PILOT, vsiName: VSI, approvalId: ap2.id });
+    assert.equal(early.payload.code, 'PREVIOUS_MAY_BE_ACTIVE');
+    assert.equal((await getStatus(api)).json.liveSessions, 0);
+    // 3) com liveSessions=0 em 2 sondagens seguidas a vaga volta e a execucao segue (a aprovacao 2 nao foi gasta pela recusa do MCP)
+    assert.ok(await until(async () => (await tool(mcp, 'diagnose_vsi', { hostId: PILOT, vsiName: VSI, approvalId: ap2.id })).payload.status === 200, 9_000), 'vaga liberada');
+    assert.ok(mcp.out().includes('slot-held') && mcp.out().includes('CONFIRMED_IDLE'));
   } finally { await mcp.stop(); await api.stop(); }
 });
 

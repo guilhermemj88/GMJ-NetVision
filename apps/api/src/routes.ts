@@ -44,10 +44,7 @@ import { registerVsiMcpRoutes } from './vsi-mcp-routes';
 import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from './vsi-service-diagnostic-routes';
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
-import { readVsiMcpProfiles, vsiMcpDeniedHosts, vsiMcpEnabled, vsiMcpExecutorAllowed, vsiMcpServiceAccounts } from './infrastructure/mpls/vsi-mcp/access-profile';
-import { SshVsiMcpLiveCollector } from './infrastructure/mpls/vsi-mcp/live-collector';
-import { SshCredentialBroker } from './infrastructure/mpls/vsi-mcp/ssh-credential-broker';
-import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
+import { createVsiMcpEngine } from './infrastructure/mpls/vsi-mcp/engine';
 import { VsiDiagnosticService } from './infrastructure/mpls/vsi-diagnostic-service';
 import { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagnostic-approval';
 import { InventoryVsiDiagnosticRunner } from './infrastructure/mpls/vsi-diagnostic-ssh';
@@ -867,34 +864,21 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   );
   app.addHook('onClose', () => vsiDiagnostics.close());
   // Diagnostico VSI/MPLS por MCP (extensao do diagnostico acima). Default desligado:
-  // sem VSI_MCP_ENABLED=true nenhum coletor e criado e nenhum SSH e possivel.
-  // Unico caminho do motor ate a senha SSH: reutiliza o cofre do inventario; so existe com a flag ligada.
-  const vsiCredentialBroker = vsiMcpEnabled()
-    ? new SshCredentialBroker({
-        hosts,
-        // Fonte AUTORITATIVA dos perfis: o broker le o arquivo; o coletor nao entrega nem escolhe perfil.
-        profiles: () => readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE),
-        consumeApproval: (approvalId, hostId, scope, executor) => vsiApprovals.consume(approvalId, hostId, scope, Date.now(), executor),
-        serviceAccounts: () => vsiMcpServiceAccounts(process.env),
-        deniedHosts: () => vsiMcpDeniedHosts(process.env),
-        audit: (event) => app.log.info(event, 'ssh-credential-broker'),
-      })
-    : null;
-  const vsiMcpTools = vsiCredentialBroker
-    ? new VsiMcpTools({
-        hosts,
-        mpls: mplsRepository,
-        live: new SshVsiMcpLiveCollector(hosts, vsiCredentialBroker),
-        // A aprovacao one-shot so e consumida pelo broker, que registra o grant exigido para descriptografar.
-        consumeApproval: (approvalId, hostId, scope, operator) => vsiCredentialBroker.consumeApproval(approvalId, hostId, scope, operator),
-        peekApproval: (approvalId, hostId, scope, operator) => void vsiApprovals.peek(approvalId, hostId, scope, Date.now(), operator.username),
-        audit: (event) => app.log.info(event, 'vsi-mcp: comando somente leitura'),
-        // Opt-in por ambiente (VSI_MCP_EXECUTOR_ACCOUNTS / VSI_MCP_DENIED_HOST_IDS); vazios = comportamento anterior.
-        executorAllowed: (operator) => vsiMcpExecutorAllowed(operator.username, process.env),
-        hostDenied: (hostId) => vsiMcpDeniedHosts(process.env).has(hostId),
-        deny: (event) => app.log.warn(event, 'vsi-mcp: execucao ao vivo recusada pela politica'),
-      })
-    : null;
+  // sem VSI_MCP_ENABLED=true nenhum coletor e criado e nenhum SSH e possivel. Com a flag, o motor SO nasce se a politica de
+  // seguranca (executor, hosts excluidos, contas de servico, arquivo de perfis) estiver completa e consistente: falha fechada.
+  // Unico caminho do motor ate a senha SSH: reutiliza o cofre do inventario (broker).
+  const vsiMcpEngine = createVsiMcpEngine({
+    env: process.env,
+    hosts,
+    mpls: mplsRepository,
+    approvals: vsiApprovals,
+    log: {
+      info: (obj, msg) => app.log.info(obj, msg),
+      warn: (obj, msg) => app.log.warn(obj, msg),
+      error: (obj, msg) => app.log.error(obj, msg),
+    },
+  });
+  const vsiMcpTools = vsiMcpEngine.tools;
   registerVsiMcpRoutes(
     app,
     vsiMcpTools,

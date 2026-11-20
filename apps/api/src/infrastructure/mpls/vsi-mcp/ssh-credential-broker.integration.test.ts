@@ -390,10 +390,18 @@ describe('guarda estrutural: o motor VSI so chega a senha pelo broker', () => {
     expect(read('ssh-credential-broker.ts')).toMatch(/getDecryptedSshCredentials/);
   });
   it('a composicao da API injeta o broker no coletor e a aprovacao e consumida por ele', () => {
+    // R3.2: a API monta o motor SOMENTE pela fabrica `createVsiMcpEngine` (flag + politica completa, senao nada e criado).
     const routes = read('..', '..', '..', 'routes.ts');
-    expect(routes).toMatch(/new SshVsiMcpLiveCollector\(hosts, vsiCredentialBroker\)/);
-    expect(routes).toMatch(/vsiCredentialBroker\.consumeApproval\(/);
-    expect(routes).toMatch(/vsiCredentialBroker = vsiMcpEnabled\(\)/); // sem a flag, o broker nem existe
+    expect(routes).toMatch(/createVsiMcpEngine\(/);
+    expect(routes).not.toMatch(/new SshCredentialBroker\(/); // nenhum outro ponto cria broker
+    expect(routes).not.toMatch(/new SshVsiMcpLiveCollector\(/);
+    const engine = read('engine.ts');
+    expect(engine).toMatch(/new SshVsiMcpLiveCollector\(deps\.hosts, broker\)/);
+    expect(engine).toMatch(/broker\.consumeApproval\(/);
+    // sem a flag ou sem politica completa, o broker nem existe (retorna antes de cria-lo)
+    expect(engine.indexOf('if (!policy.enabled) return')).toBeGreaterThan(-1);
+    expect(engine.indexOf('if (!policy.ok)')).toBeGreaterThan(-1);
+    expect(engine.indexOf('new SshCredentialBroker(')).toBeGreaterThan(engine.indexOf('if (!policy.ok)'));
   });
 });
 

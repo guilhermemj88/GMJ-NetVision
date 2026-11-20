@@ -80,7 +80,16 @@ export class VsiMcpTools {
   }
 
   /** Ponto de entrada unico: valida schema, autoriza e despacha. */
-  async call(tool: VsiMcpToolName, rawInput: unknown, operator: Operator): Promise<ToolEnvelope> {
+  /** Sessoes SSH de diagnostico abertas agora (0 = nenhuma execucao anterior pode estar ativa). */
+  liveSessions(): number {
+    return this.deps.live?.activeSessions?.() ?? 0;
+  }
+
+  /**
+   * `external`: cancelamento do chamador (ex.: desconexao do cliente HTTP). Combina-se com o prazo da chamada; ao abortar, o
+   * coletor derruba a conexao SSH (destroy) — cancelamento EFETIVO da sessao remota, nao apenas da chamada.
+   */
+  async call(tool: VsiMcpToolName, rawInput: unknown, operator: Operator, external?: AbortSignal): Promise<ToolEnvelope> {
     const parsed = VSI_MCP_TOOLS[tool].safeParse(rawInput ?? {});
     if (!parsed.success)
       throw new VsiMcpToolError(400, 'INVALID_INPUT', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ').slice(0, 300));
@@ -99,7 +108,8 @@ export class VsiMcpTools {
     }
     if (live && !this.deps.live) throw new VsiMcpToolError(503, 'LIVE_DISABLED', 'Diagnostico ao vivo desabilitado nesta instalacao');
 
-    const signal = AbortSignal.timeout(this.deps.deadlineMs ?? 90_000);
+    const timeout = AbortSignal.timeout(this.deps.deadlineMs ?? 90_000);
+    const signal = external ? AbortSignal.any([timeout, external]) : timeout;
     switch (tool) {
       case 'list_vsi': {
         const input = parsed.data as ToolInput<'list_vsi'>;
