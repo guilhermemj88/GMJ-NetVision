@@ -47,3 +47,5 @@
 .modeTabActive { background: rgba(14, 165, 233, 0.22); border-color: rgba(14, 165, 233, 0.7); }
 .legacyBanner { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; }
 .badgeLegacy { background: rgba(234, 179, 8, 0.16); border-color: rgba(234, 179, 8, 0.55); }
+/* O CSS global da aplicacao estiliza inputs; os radios/checkbox da ferramenta voltam ao tamanho nativo. */
+.tool input[type='radio'], .row input[type='radio'] { width: 16px; height: 16px; min-width: 16px; padding: 0; margin: 2px 0 0; flex: none; appearance: auto; }

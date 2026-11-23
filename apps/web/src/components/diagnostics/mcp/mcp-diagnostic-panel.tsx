@@ -50,7 +50,13 @@ export function McpDiagnosticPanel({
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const mounted = useRef(true);
-  useEffect(() => () => void (mounted.current = false), []);
+  // StrictMode (dev) monta, desmonta e monta de novo: o ref precisa voltar a true no novo ciclo.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // A aprovacao e do host/VSI exatos: trocar de equipamento ou VSI descarta janela, resultado e erro.
   useEffect(() => {
@@ -113,7 +119,7 @@ export function McpDiagnosticPanel({
     const list: string[] = [];
     if (!human) list.push('A execução exige perfil ADMIN ou OPERATOR.');
     if (human && status.isError) list.push('Estado do diagnóstico MCP indisponível.');
-    if (human && status.data && !executorOk) list.push(`Conta de serviço indisponível: ${status.data.executor.reason ? EXECUTOR_REASON[status.data.executor.reason] : 'motivo não informado'}`);
+    if (human && status.data && !executorOk) list.push(`Execução pelo MCP indisponível: ${status.data.executor.reason ? EXECUTOR_REASON[status.data.executor.reason] : 'motivo não informado'}`);
     if (human && cap && !authorized) list.push(HOST_STATUS_VIEW[cap.status].detail);
     if (authorized && info && !info.available) list.push(`Ferramenta indisponível neste equipamento: ${info.unavailableReason ? UNAVAILABLE_REASON[info.unavailableReason] : 'motivo não informado'}.`);
     if (authorized && info?.available && live && !info.liveAvailable) list.push('O modo ao vivo não está autorizado no perfil deste equipamento.');
@@ -218,7 +224,7 @@ export function McpDiagnosticPanel({
 
       {human && status.data && !executorOk ? (
         <p className={styles.error} role="alert">
-          Conta de serviço do MCP indisponível: {status.data.executor.reason ? EXECUTOR_REASON[status.data.executor.reason] : 'motivo não informado'} Nenhuma execução será iniciada.
+          Execução pelo MCP indisponível: {status.data.executor.reason ? EXECUTOR_REASON[status.data.executor.reason] : 'motivo não informado'} Nenhuma execução será iniciada.
         </p>
       ) : null}
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -207,7 +207,7 @@ describe('McpDiagnosticPanel — conta de servico e permissao', () => {
   it('conta de servico indisponivel: avisa o motivo e nao inicia', async () => {
     api.status.mockResolvedValue(status({ available: false, reason: 'SERVICE_ACCOUNT_UNAVAILABLE' }));
     await mount();
-    expect(container.textContent).toContain('Conta de serviço do MCP indisponível');
+    expect(container.textContent).toContain('Execução pelo MCP indisponível');
     await click(buttonByText('Preparar aprovação'));
     expect(buttonByText('Executar pelo MCP dedicado')?.disabled).toBe(true);
     expect(api.start).not.toHaveBeenCalled();
@@ -290,6 +290,20 @@ describe('McpDiagnosticPanel — aprovacao ADMIN', () => {
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain(label);
     expect(alert?.textContent).toContain('detalhe do backend');
+  });
+});
+
+describe('McpDiagnosticPanel — StrictMode (dev do Next)', () => {
+  it('o ciclo montar/desmontar/montar do StrictMode nao trava o botao em ocupado: a aprovacao aparece e a execucao fica habilitada', async () => {
+    api.createApproval.mockResolvedValue({ approvalId: APPROVAL_ID, hostId: HOST, vsiId: 'vsi-name:V', createdBy: 'admin', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 600_000).toISOString() });
+    await act(async () => {
+      root.render(createElement(StrictMode, null, createElement(QueryClientProvider, { client }, createElement(McpDiagnosticPanel, { hostId: HOST, hostName: 'PE', vsiName: 'V', role: 'ADMIN' }))));
+    });
+    await settle();
+    await click(buttonByText('Preparar aprovação'));
+    expect(container.textContent).toContain('Aprovação válida por');
+    expect(buttonByText('Preparar aprovação')?.disabled).toBe(false);
+    expect(buttonByText('Executar pelo MCP dedicado')?.disabled).toBe(false);
   });
 });
 
