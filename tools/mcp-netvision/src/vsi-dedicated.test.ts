@@ -120,7 +120,7 @@ test("scrubSecrets remove senha e token de qualquer texto", () => {
 interface Stub {
   server: Server; port: number;
   state: { role: string; meUsername: string; delayMs: number; invalidateOnce: boolean; loginOk: boolean; toolStatus: number; liveSessions: number | undefined };
-  calls: Array<{ method: string; path: string; body?: unknown; cookie?: string }>;
+  calls: Array<{ method: string; path: string; body?: unknown; cookie?: string; correlationId?: string }>;
   logins: number; logouts: number; close(): Promise<void>;
 }
 
@@ -137,7 +137,7 @@ async function stubApi(): Promise<Stub> {
       const cookie = /netvision_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
       const body = raw ? JSON.parse(raw) : undefined;
       const path = (req.url ?? "").split("?")[0]!;
-      calls.push({ method: req.method ?? "", path, body, ...(cookie ? { cookie } : {}) });
+      calls.push({ method: req.method ?? "", path, body, ...(cookie ? { cookie } : {}), ...(typeof req.headers["x-correlation-id"] === "string" ? { correlationId: req.headers["x-correlation-id"] } : {}) });
       const send = (code: number, payload: unknown, headers: Record<string, string> = {}) => { res.writeHead(code, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(payload)); };
       if (path === "/api/auth/login") {
         if (!state.loginOk || body?.usernameOrEmail !== SVC || body?.password !== PASSWORD) return send(401, { message: "invalid" });
@@ -179,10 +179,11 @@ async function rig(over: Partial<DedicatedConfig> = {}): Promise<Rig> {
   return { stub, ded, port, logs, cfg, stop: async () => { await ded.close(); await stub.close(); } };
 }
 
-async function rpc(r: Rig, method: string, params?: unknown, opts: { token?: string | null; signal?: AbortSignal } = {}): Promise<{ status: number; body: any; raw: string }> {
+async function rpc(r: Rig, method: string, params?: unknown, opts: { token?: string | null; signal?: AbortSignal; correlationId?: string } = {}): Promise<{ status: number; body: any; raw: string }> {
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json, text/event-stream" };
   const tok = opts.token === undefined ? TOKEN : opts.token;
   if (tok) headers.authorization = `Bearer ${tok}`;
+  if (opts.correlationId) headers["x-correlation-id"] = opts.correlationId;
   const res = await fetch(`http://127.0.0.1:${r.port}/mcp`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), ...(opts.signal ? { signal: opts.signal } : {}) });
   const raw = await res.text();
   const data = /^data: (.*)$/m.exec(raw)?.[1] ?? raw;
@@ -515,4 +516,33 @@ test("sandbox: limites de cgroup (memoria, tarefas, CPU) tem de existir; 'max' o
   assert.equal(cgroupLimitsCheck({ readFile: () => { throw new Error("x"); } }).state, "NOT_TESTABLE");
   assert.equal((await sandboxVerdict({ interfaces: ifaces, listen: fakeListen, connect: net2("EPERM"), readFile: mk("1", "1", "1 1") })).ok, true);
   assert.equal((await sandboxVerdict({ interfaces: ifaces, listen: fakeListen, connect: net2("CONNECTED"), readFile: mk("1", "1", "1 1") })).ok, false);
+});
+
+test("correlacao: o cabecalho x-correlation-id valido chega a API na chamada da ferramenta e aparece no log do MCP; invalido e ignorado", async () => {
+  const r = await rig();
+  try {
+    const good = "web-0a1b2c3d-4e5f.6789";
+    const ok = await callTool(r, "get_vsi_details", { hostId: PILOT, vsiName: "VSI-X", source: "PERSISTED" }, { correlationId: good });
+    assert.equal(payloadOf(ok).ok, true);
+    assert.equal(toolCalls(r).at(-1)?.correlationId, good, "a API recebe o mesmo identificador");
+    assert.ok(r.logs.some((l) => l.includes('"event":"tool-call"') && l.includes(good)), "o log do MCP correlaciona a chamada");
+    // so a chamada da ferramenta leva o cabecalho; login/status/me nao o inventam
+    assert.ok(r.stub.calls.filter((c) => c.path === "/api/auth/login").every((c) => c.correlationId === undefined));
+    for (const bad of ["curto", "tem espaco no meio 12345", "x".repeat(65), "ok-mas;rm -rf /"]) {
+      const before = toolCalls(r).length;
+      await callTool(r, "get_vsi_details", { hostId: PILOT, vsiName: "VSI-X", source: "PERSISTED" }, { correlationId: bad });
+      assert.equal(toolCalls(r)[before]?.correlationId, undefined, `ignorado: ${bad}`);
+    }
+  } finally { await r.stop(); }
+});
+
+test("correlacao: recusas do MCP (F1A / fora da allowlist) tambem registram o identificador e nao tocam a API", async () => {
+  const r = await rig();
+  try {
+    const id = "web-recusa-0001";
+    const res = await callTool(r, "diagnose_vsi", { hostId: F1A_HOST_ID, vsiName: "VSI-X", approvalId: UUID }, { correlationId: id });
+    assert.equal(payloadOf(res).code, "HOST_DENIED");
+    assert.equal(r.stub.calls.length, 0);
+    assert.ok(r.logs.some((l) => l.includes("HOST_DENIED") && l.includes(id)));
+  } finally { await r.stop(); }
 });

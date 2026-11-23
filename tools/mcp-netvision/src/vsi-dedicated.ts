@@ -142,8 +142,18 @@ export class LiveLimiter {
   }
 }
 
+/** Identificador de correlacao (opcional, vindo do chamador no cabecalho `x-correlation-id`): so e repassado e registrado, nunca interpretado. */
+const CORRELATION_ID = /^[A-Za-z0-9._-]{8,64}$/;
+export function correlationIdOf(req: Pick<IncomingMessage, "headers">): string | undefined {
+  const raw = req.headers["x-correlation-id"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === "string" && CORRELATION_ID.test(value) ? value : undefined;
+}
+
 interface CallContext {
   signal?: AbortSignal | undefined;
+  /** Correlacao da chamada (usuario/aprovacao/chamada MCP/comando SSH): repassada a API no cabecalho `x-correlation-id`. */
+  correlationId?: string | undefined;
   /** A API respondeu (qualquer status): a execucao terminou do lado dela. Falso em timeout/cancelamento/falha de rede. */
   ended: boolean;
 }
@@ -188,7 +198,7 @@ export class ApiClient {
   }
 
   /** Uma tentativa, mais UM relogin se a sessao expirou (401). Lanca em rede/timeout/cancelamento. */
-  async request(method: "GET" | "POST", route: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<{ status: number; ok: boolean; body: unknown }> {
+  async request(method: "GET" | "POST", route: string, body: unknown, timeoutMs: number, signal?: AbortSignal, correlationId?: string): Promise<{ status: number; ok: boolean; body: unknown }> {
     // Sessao velha demais: encerra e abre outra (limita a vida do cookie ao teto configurado).
     if (this.cookie && this.now() - this.loggedAt > this.cfg.sessionMaxAgeMs) await this.logout();
     if (!this.cookie) await this.login(signal);
@@ -196,6 +206,7 @@ export class ApiClient {
       const headers: Record<string, string> = { accept: "application/json" };
       if (body !== undefined) headers["content-type"] = "application/json";
       if (this.cookie) headers.cookie = this.cookie;
+      if (correlationId) headers["x-correlation-id"] = correlationId;
       const response = await this.fetchImpl(`${this.cfg.apiBaseUrl}${route}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: combine(signal, timeoutMs) });
       const raw = await response.text();
       let parsed: unknown = raw;
@@ -254,7 +265,7 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
   const callApi = async (tool: string, args: unknown): Promise<string> => {
     const store = ctx.getStore();
     try {
-      const r = await api.request("POST", `/api/vsi-mcp/tools/${tool}`, args, cfg.toolTimeoutMs, store?.signal);
+      const r = await api.request("POST", `/api/vsi-mcp/tools/${tool}`, args, cfg.toolTimeoutMs, store?.signal, store?.correlationId);
       if (store) store.ended = true; // a API respondeu: do lado dela a execucao terminou
       if (r.status === 401) roleCache = null; // sessao/conta revogada: reavalia o papel na proxima chamada
       return scrubSecrets(JSON.stringify({ status: r.status, ok: r.ok, body: sanitize(r.body) }, null, 2), secrets);
@@ -274,7 +285,8 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
 
   type Handler = (args: unknown, extra?: { signal?: AbortSignal }) => Promise<Result>;
   // Registrador intermediario: o escopo, o limite e a auditoria ficam ANTES do handler padrao (papel + chamada a API).
-  const build = (): McpServer => {
+  const build = (correlationId?: string): McpServer => {
+    const corr = correlationId ? { correlationId } : {};
     const mcp = new McpServer({ name: SERVICE_NAME, version: "0.2.0" });
     const registrar = {
       registerTool: (name: string, config: unknown, handler: Handler) =>
@@ -283,7 +295,7 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
           const ids = hostIdsOf(args);
           const scope = checkScope(cfg, ids);
           if (!scope.ok) {
-            emit({ event: "tool-call", tool: name, outcome: "REJECTED", code: scope.code, hostIds: ids });
+            emit({ event: "tool-call", tool: name, outcome: "REJECTED", code: scope.code, hostIds: ids, ...corr });
             return refuse(scope.code, scope.message);
           }
           const operational = isOperationalCall(name, args);
@@ -292,25 +304,25 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
             release = limiter.tryAcquire();
             if (!release) {
               const code = limiter.heldSlots > 0 ? "PREVIOUS_MAY_BE_ACTIVE" : "BUSY";
-              emit({ event: "tool-call", tool: name, outcome: "REJECTED", code, hostIds: ids });
+              emit({ event: "tool-call", tool: name, outcome: "REJECTED", code, hostIds: ids, ...corr });
               return refuse(code, code === "BUSY" ? "Ja ha uma execucao ao vivo em andamento nesta instancia" : "Uma execucao anterior cancelada/expirada ainda pode estar ativa na API; aguarde a confirmacao de ociosidade");
             }
           }
-          const store: CallContext = { signal: extra?.signal, ended: false };
+          const store: CallContext = { signal: extra?.signal, ended: false, ...corr };
           try {
             const out = await ctx.run(store, () => handler(args, extra));
             let code: string | undefined;
             try { const j = JSON.parse(out.content[0]?.text ?? "{}") as { code?: string; body?: { code?: string } }; code = j.code ?? j.body?.code; } catch { /* texto livre */ }
-            emit({ event: "tool-call", tool: name, operational, outcome: code ? "REFUSED_OR_ERROR" : "FORWARDED", ...(code ? { code } : {}), hostIds: ids, durationMs: now() - started });
+            emit({ event: "tool-call", tool: name, operational, outcome: code ? "REFUSED_OR_ERROR" : "FORWARDED", ...(code ? { code } : {}), hostIds: ids, durationMs: now() - started, ...corr });
             return out;
           } catch {
-            emit({ event: "tool-call", tool: name, operational, outcome: "INTERNAL_ERROR", hostIds: ids, durationMs: now() - started });
+            emit({ event: "tool-call", tool: name, operational, outcome: "INTERNAL_ERROR", hostIds: ids, durationMs: now() - started, ...corr });
             return refuse("INTERNAL_ERROR", "Falha interna da instancia MCP dedicada");
           } finally {
             if (release) {
               // Execucao ao vivo que NAO terminou comprovadamente (timeout/cancelamento/rede): retem a vaga ate a API provar ociosidade.
               if (!store.ended) {
-                emit({ event: "slot-held", tool: name, capMs: cfg.cancelHoldMs });
+                emit({ event: "slot-held", tool: name, capMs: cfg.cancelHoldMs, ...corr });
                 void limiter.hold(release, apiIdle, cfg.cancelHoldMs, idlePollMs, (e) => emit({ event: "slot-released", ...e }));
               } else release();
             }
@@ -347,7 +359,7 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
       }
       if (req.method !== "POST") return json(res, 405, { error: "method not allowed" }, { allow: "POST" });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-      const mcp = build();
+      const mcp = build(correlationIdOf(req));
       await mcp.connect(transport);
       res.on("close", () => { void transport.close(); void mcp.close(); });
       await transport.handleRequest(req, res);
