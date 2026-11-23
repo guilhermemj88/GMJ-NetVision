@@ -15,6 +15,11 @@ const auth = vi.hoisted(() => ({ useAuth: vi.fn() }));
 
 vi.mock('@/lib/api', () => api);
 vi.mock('@/app/providers', () => auth);
+// O novo fluxo MCP tem testes proprios; aqui so se prova que o LEGADO continua intacto (sem requests extras).
+vi.mock('@/lib/vsi-mcp-web-api', () => ({
+  vsiMcpWebApi: { status: vi.fn(async () => ({ authorizedHostIds: [] })), host: vi.fn(), createApproval: vi.fn(), start: vi.fn(), get: vi.fn(), cancel: vi.fn(), list: vi.fn() },
+  VsiMcpWebApiError: class extends Error {},
+}));
 
 import { DiagnosticsWorkspace } from './diagnostics-workspace';
 
@@ -81,6 +86,10 @@ async function renderAs(role: 'ADMIN' | 'VIEWER'): Promise<void> {
       createElement(QueryClientProvider, { client }, createElement(DiagnosticsWorkspace)),
     );
   });
+  await settle();
+  // O mecanismo padrao e o MCP; estes testes cobrem o LEGADO, selecionado explicitamente.
+  const legacyTab = [...container.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent?.startsWith('LEGADO')) as HTMLButtonElement;
+  await act(async () => legacyTab.click());
   await settle();
 }
 

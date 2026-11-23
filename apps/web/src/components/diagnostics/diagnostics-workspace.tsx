@@ -4,7 +4,10 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '@/app/providers';
 import { getHostMpls, getHosts, getVsiDiagnosticStatus } from '@/lib/api';
+import { vsiMcpWebApi } from '@/lib/vsi-mcp-web-api';
 import { VsiDiagnosticPanel } from '../vsi-diagnostic-panel';
+import { McpDiagnosticPanel } from './mcp/mcp-diagnostic-panel';
+import mcpStyles from './mcp/mcp.module.css';
 import { VsiServiceWorkspace } from './service/service-workspace';
 import styles from './diagnostics-workspace.module.css';
 
@@ -28,6 +31,8 @@ export function DiagnosticsWorkspace() {
   const { user } = useAuth();
   const [hostId, setHostId] = useState('');
   const [vsiId, setVsiId] = useState('');
+  // Mecanismo explicito: o MCP dedicado e o novo; o LEGADO continua disponivel, nunca selecionado automaticamente.
+  const [mode, setMode] = useState<'mcp' | 'legacy'>('mcp');
 
   const status = useQuery({
     queryKey: ['vsi-diagnostic-status'],
@@ -55,6 +60,16 @@ export function DiagnosticsWorkspace() {
   const trust = status.data?.diagnosticTrust ?? 'UNAVAILABLE';
   const canArm = user?.role === 'ADMIN';
   const canExecute = user?.role === 'ADMIN' || user?.role === 'OPERATOR';
+  // Quais equipamentos tem perfil MCP vigente (decidido pelo backend); so para anotar a lista, nunca para autorizar.
+  const mcpStatus = useQuery({
+    queryKey: ['vsi-mcp-web-status'],
+    queryFn: ({ signal }) => vsiMcpWebApi.status(signal),
+    enabled: canExecute,
+    staleTime: 15_000,
+    retry: false,
+  });
+  const mcpAuthorized = new Set(mcpStatus.data?.authorizedHostIds ?? []);
+  const selectedHost = (hosts.data ?? []).find((host) => host.id === hostId) ?? null;
 
   return (
     <section className={styles.workspace} aria-label="Diagnóstico">
@@ -81,6 +96,7 @@ export function DiagnosticsWorkspace() {
               {(hosts.data ?? []).map((host) => (
                 <option key={host.id} value={host.id}>
                   {host.name}
+                  {mcpStatus.data ? (mcpAuthorized.has(host.id) ? ' · MCP autorizado' : ' · sem perfil MCP') : ''}
                 </option>
               ))}
             </select>
@@ -101,32 +117,79 @@ export function DiagnosticsWorkspace() {
             </select>
           </label>
         </div>
-        <dl className={styles.state}>
-          <div>
-            <dt>Estado do recurso</dt>
-            <dd className={enabled ? styles.on : styles.off}>
-              {status.isPending ? 'consultando…' : enabled ? 'ATIVO' : 'DESATIVADO'}
-            </dd>
+        <div className={mcpStyles.modeTabs} role="tablist" aria-label="Mecanismo de diagnóstico">
+          <button
+            type="button"
+            role="tab"
+            id="diag-tab-mcp"
+            aria-selected={mode === 'mcp'}
+            aria-controls="diag-panel-mcp"
+            className={`${mcpStyles.modeTab} ${mode === 'mcp' ? mcpStyles.modeTabActive : ''}`}
+            onClick={() => setMode('mcp')}
+          >
+            MCP DEDICADO — novo diagnóstico
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="diag-tab-legacy"
+            aria-selected={mode === 'legacy'}
+            aria-controls="diag-panel-legacy"
+            className={`${mcpStyles.modeTab} ${mode === 'legacy' ? mcpStyles.modeTabActive : ''}`}
+            onClick={() => setMode('legacy')}
+          >
+            LEGADO — diagnóstico anterior
+          </button>
+        </div>
+        {mode === 'mcp' ? (
+          <div role="tabpanel" id="diag-panel-mcp" aria-labelledby="diag-tab-mcp">
+            {selectedHost ? (
+              <McpDiagnosticPanel
+                hostId={selectedHost.id}
+                hostName={selectedHost.name}
+                vsiName={selectedVsi?.name ?? null}
+                role={user?.role}
+              />
+            ) : (
+              <p className={styles.hint}>Selecione o equipamento para verificar a autorização MCP e as ferramentas disponíveis.</p>
+            )}
           </div>
-          <div>
-            <dt>Trust</dt>
-            <dd>{trust === 'AVAILABLE' ? 'disponível' : 'indisponível'}</dd>
-          </div>
-          <div>
-            <dt>Inventário</dt>
-            <dd>{freshnessLabel(overview.data?.lastSuccessAt ?? null)}</dd>
-          </div>
-        </dl>
-        {selectedVsi ? (
-          <VsiDiagnosticPanel
-            hostId={selectedVsi.hostId}
-            vsiId={selectedVsi.id}
-            diagnosticEnabled={enabled}
-            canArm={canArm}
-            canExecute={canExecute}
-          />
         ) : (
-          <p className={styles.hint}>Selecione equipamento e VSI para operar o diagnóstico.</p>
+          <div role="tabpanel" id="diag-panel-legacy" aria-labelledby="diag-tab-legacy">
+            <p className={mcpStyles.legacyBanner}>
+              <span className={`${mcpStyles.badge} ${mcpStyles.badgeLegacy}`}>LEGADO — diagnóstico anterior</span>
+              <span className={styles.hint}>
+                Depende de PW indexado no inventário do PE de partida e pode terminar em INSUFFICIENT_DATA antes do SSH. Será removido após a homologação do MCP.
+              </span>
+            </p>
+            <dl className={styles.state}>
+              <div>
+                <dt>Estado do recurso</dt>
+                <dd className={enabled ? styles.on : styles.off}>
+                  {status.isPending ? 'consultando…' : enabled ? 'ATIVO' : 'DESATIVADO'}
+                </dd>
+              </div>
+              <div>
+                <dt>Trust</dt>
+                <dd>{trust === 'AVAILABLE' ? 'disponível' : 'indisponível'}</dd>
+              </div>
+              <div>
+                <dt>Inventário</dt>
+                <dd>{freshnessLabel(overview.data?.lastSuccessAt ?? null)}</dd>
+              </div>
+            </dl>
+            {selectedVsi ? (
+              <VsiDiagnosticPanel
+                hostId={selectedVsi.hostId}
+                vsiId={selectedVsi.id}
+                diagnosticEnabled={enabled}
+                canArm={canArm}
+                canExecute={canExecute}
+              />
+            ) : (
+              <p className={styles.hint}>Selecione equipamento e VSI para operar o diagnóstico.</p>
+            )}
+          </div>
         )}
         <p className={styles.future}>Espaço reservado para futuros diagnósticos.</p>
       </section>
