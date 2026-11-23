@@ -33,6 +33,7 @@ export const OUTCOME_VIEW: Record<VsiMcpWebOutcome, { label: string; tone: Tone 
   HOST_DENIED: { label: 'HOST_DENIED — equipamento excluído', tone: 'bad' },
   HOST_NOT_AUTHORIZED: { label: 'Coleta MCP não autorizada', tone: 'bad' },
   EXECUTOR_UNAVAILABLE: { label: 'Conta de serviço indisponível', tone: 'bad' },
+  MCP_UNAVAILABLE: { label: 'MCP dedicado indisponível', tone: 'bad' },
   APPROVAL_MISSING: { label: 'Aprovação ausente', tone: 'warn' },
   APPROVAL_EXPIRED: { label: 'Aprovação expirada', tone: 'warn' },
   APPROVAL_USED: { label: 'Aprovação já utilizada', tone: 'warn' },
@@ -54,6 +55,8 @@ export const HOST_STATUS_VIEW: Record<VsiMcpWebHostStatus, { label: string; tone
 export const EXECUTOR_REASON: Record<NonNullable<VsiMcpWebExecutorState['reason']>, string> = {
   ENGINE_DISABLED: 'O diagnóstico por MCP está desabilitado nesta instalação.',
   POLICY_INCOMPLETE: 'Política de segurança do MCP ausente ou inválida (falha fechada).',
+  MCP_NOT_CONFIGURED: 'O MCP dedicado não está configurado no backend (endereço/token). Não há execução alternativa.',
+  MCP_UNAVAILABLE: 'O MCP dedicado não está respondendo. Nenhuma execução será feita e não há alternativa direta na API.',
   SERVICE_ACCOUNT_NOT_CONFIGURED: 'Conta de serviço do MCP não configurada no backend.',
   SERVICE_ACCOUNT_UNAVAILABLE: 'Conta de serviço do MCP ausente, desabilitada ou sem o papel/vínculo exigido.',
 };

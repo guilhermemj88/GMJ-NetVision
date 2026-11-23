@@ -17,6 +17,14 @@ import { isVsiMcpServiceAccount, vsiMcpServiceAccountIds } from './infrastructur
  * Default DESLIGADO (VSI_MCP_ENABLED != true): so /status responde; as demais
  * devolvem 503 e nenhum coletor e criado.
  */
+/** Identificador de correlacao opcional (cabecalho `x-correlation-id`): so acompanha a auditoria, nunca decide acesso. */
+const CORRELATION_ID = /^[A-Za-z0-9._-]{8,64}$/;
+export function correlationIdOf(headers: Record<string, unknown>): string | undefined {
+  const raw = headers['x-correlation-id'];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === 'string' && CORRELATION_ID.test(value) ? value : undefined;
+}
+
 export function registerVsiMcpRoutes(
   app: FastifyInstance,
   tools: VsiMcpTools | null,
@@ -90,8 +98,10 @@ export function registerVsiMcpRoutes(
     reply.raw.on('close', () => {
       if (!reply.raw.writableFinished) cancel.abort('CLIENT_DISCONNECTED');
     });
+    const correlationId = correlationIdOf(request.headers);
+    if (correlationId) request.log.info({ correlationId, userId: user.id, tool }, 'vsi-mcp: chamada de ferramenta correlacionada');
     try {
-      return reply.send(await tools!.call(tool, request.body, user, cancel.signal));
+      return reply.send(await tools!.call(tool, request.body, user, cancel.signal, { correlationId }));
     } catch (error) {
       if (error instanceof VsiMcpToolError)
         return reply.code(error.httpStatus).send({ message: error.message, code: error.code });

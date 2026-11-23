@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AuthUser, HostRecord, MplsVsi } from '@gmj/shared';
 import type { HostRepository } from '../../persistence/host-repository';
 import type { MplsRepository } from '../mpls-repository';
@@ -47,7 +48,8 @@ export interface VsiMcpDeps {
   consumeApproval: (approvalId: string | undefined, hostId: string, scope: string, operator: Operator) => void | Promise<void>;
   /** Valida a aprovacao SEM consumi-la (homologacao por OPERATOR). Ausente = homologacao por OPERATOR recusada. */
   peekApproval?: (approvalId: string | undefined, hostId: string, scope: string, operator: Operator) => void | Promise<void>;
-  audit: (event: { tool: VsiMcpToolName; operatorId: string; hostId: string; command: string }) => void;
+  /** `correlationId`: identificador do chamador (cabecalho `x-correlation-id`), presente so quando a chamada o trouxe. */
+  audit: (event: { tool: VsiMcpToolName; operatorId: string; hostId: string; command: string; correlationId?: string }) => void;
   /** Quem pode EXECUTAR ao vivo (ex.: so a conta do MCP dedicado). Ausente = qualquer ADMIN/OPERATOR (comportamento anterior). */
   executorAllowed?: (operator: Operator) => boolean;
   /** hostIds excluidos do diagnostico ao vivo (ex.: o roteador do AUTO). Ausente = sem exclusao. */
@@ -72,8 +74,19 @@ export class VsiMcpToolError extends Error {
 
 const EXCERPT = 1200;
 
+/** Contexto da chamada (nao altera nenhuma decisao): so acompanha a trilha de auditoria. */
+export interface VsiMcpCallContext {
+  correlationId?: string | undefined;
+}
+
 export class VsiMcpTools {
+  private readonly context = new AsyncLocalStorage<VsiMcpCallContext>();
   constructor(private readonly deps: VsiMcpDeps) {}
+
+  private emitAudit(event: { tool: VsiMcpToolName; operatorId: string; hostId: string; command: string }): void {
+    const correlationId = this.context.getStore()?.correlationId;
+    this.deps.audit(correlationId ? { ...event, correlationId } : event);
+  }
 
   private now(): Date {
     return this.deps.now?.() ?? new Date();
@@ -89,7 +102,11 @@ export class VsiMcpTools {
    * `external`: cancelamento do chamador (ex.: desconexao do cliente HTTP). Combina-se com o prazo da chamada; ao abortar, o
    * coletor derruba a conexao SSH (destroy) — cancelamento EFETIVO da sessao remota, nao apenas da chamada.
    */
-  async call(tool: VsiMcpToolName, rawInput: unknown, operator: Operator, external?: AbortSignal): Promise<ToolEnvelope> {
+  async call(tool: VsiMcpToolName, rawInput: unknown, operator: Operator, external?: AbortSignal, context: VsiMcpCallContext = {}): Promise<ToolEnvelope> {
+    return this.context.run(context, () => this.callInner(tool, rawInput, operator, external));
+  }
+
+  private async callInner(tool: VsiMcpToolName, rawInput: unknown, operator: Operator, external?: AbortSignal): Promise<ToolEnvelope> {
     const parsed = VSI_MCP_TOOLS[tool].safeParse(rawInput ?? {});
     if (!parsed.success)
       throw new VsiMcpToolError(400, 'INVALID_INPUT', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ').slice(0, 300));
@@ -286,7 +303,7 @@ export class VsiMcpTools {
       return this.liveError('list_vsi', host.id, null, e);
     }
     await this.consume(input.approvalId, host.id, approvalScope(), operator);
-    const audit = (command: string) => this.deps.audit({ tool: 'list_vsi', operatorId: operator.id, hostId: host.id, command });
+    const audit = (command: string) => this.emitAudit({ tool: 'list_vsi', operatorId: operator.id, hostId: host.id, command });
     try {
       const ops: VsiMcpOperation[] = input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }];
       const session = await this.deps.live!.collect(host, ops, { signal, audit, homologation: input.homologation === true, approvalId: input.approvalId, operatorId: operator.id, scope: approvalScope() });
@@ -393,7 +410,7 @@ export class VsiMcpTools {
     signal: AbortSignal,
   ): Promise<{ facts: EndpointFacts; evidence: ToolEvidence[]; skipped: SkippedOperation[]; sessions: number; warnings: string[] }> {
     const collector = this.deps.live!;
-    const audit = (command: string) => this.deps.audit({ tool, operatorId: operator.id, hostId: host.id, command });
+    const audit = (command: string) => this.emitAudit({ tool, operatorId: operator.id, hostId: host.id, command });
     const warnings: string[] = [];
 
     // `interfaces` so pode nomear ACs que o NetVision ja conhece para esta VSI: nao e um canal para ler

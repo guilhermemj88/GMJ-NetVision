@@ -179,7 +179,7 @@ export function McpDiagnosticPanel({
       <div className={styles.banner}>
         <span className={`${styles.badge} ${styles.badgeMcp}`}>MCP DEDICADO — novo diagnóstico</span>
         <span className={styles.muted}>
-          Executado no backend pela conta de serviço do MCP, com aprovação ADMIN de uso único. Somente leitura (comandos <code>display</code>). O navegador não recebe credencial nem acessa a porta do MCP.
+          Executado pelo MCP dedicado (conta de serviço), com aprovação ADMIN de uso único. Somente leitura (comandos <code>display</code>). Sem o MCP dedicado não há execução. O navegador não recebe credencial nem acessa a porta do MCP.
         </span>
       </div>
 

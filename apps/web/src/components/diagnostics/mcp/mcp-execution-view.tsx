@@ -123,7 +123,8 @@ export function McpExecutionView({
         <div><dt>Ferramenta</dt><dd>{TOOL_TEXT[execution.tool].title} · <code>{execution.tool}</code></dd></div>
         <div><dt>Origem dos dados</dt><dd>{live ? 'Ao vivo (SSH somente leitura)' : 'Persistido (banco; nenhum SSH)'}</dd></div>
         <div><dt>Solicitante</dt><dd>{execution.requester.username} ({execution.requester.role})</dd></div>
-        <div><dt>Executor (backend)</dt><dd>{execution.executor.username} — conta de serviço; credencial nunca sai do servidor</dd></div>
+        <div><dt>Executor (via MCP dedicado)</dt><dd>{execution.executor.username} — conta de serviço usada pelo MCP dedicado; credencial nunca sai do servidor</dd></div>
+        <div><dt>Correlação (auditoria)</dt><dd><code>{execution.correlationId}</code></dd></div>
         <div><dt>Aprovação utilizada</dt><dd>{execution.approvalId ? <code>{execution.approvalId}</code> : live ? '—' : 'não exigida (consulta persistida)'}</dd></div>
         <div><dt>Início</dt><dd>{formatUtc(execution.startedAt)}</dd></div>
         <div><dt>Fim</dt><dd>{formatUtc(execution.completedAt)}</dd></div>

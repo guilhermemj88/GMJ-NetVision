@@ -11,6 +11,7 @@ import {
   type VsiMcpWebToolName,
 } from '@gmj/shared';
 import type { VsiMcpAccessProfile } from './access-profile';
+import type { McpCallResult } from './mcp-dedicated-client';
 
 /**
  * Politica da Web para o diagnostico MCP (PURA: sem I/O). A decisao de seguranca continua no backend — esta camada so
@@ -111,6 +112,7 @@ export const OUTCOME_MESSAGES: Readonly<Record<VsiMcpWebOutcome, string>> = {
   HOST_DENIED: 'Equipamento excluído do diagnóstico VSI (HOST_DENIED).',
   HOST_NOT_AUTHORIZED: 'Equipamento sem perfil MCP vigente, ou operação fora do perfil: coleta MCP não autorizada.',
   EXECUTOR_UNAVAILABLE: 'Conta de serviço do MCP indisponível ou não autorizada a executar.',
+  MCP_UNAVAILABLE: 'MCP dedicado indisponível: nenhuma execução foi feita e não há alternativa de execução direta na API.',
   APPROVAL_MISSING: 'Aprovação ADMIN ausente: esta operação exige uma aprovação one-shot.',
   APPROVAL_EXPIRED: 'Aprovação ADMIN expirada.',
   APPROVAL_USED: 'Aprovação ADMIN já utilizada (uso único).',
@@ -201,4 +203,45 @@ export function classifyExecution(input: ClassifyInput): Classified {
     return compose(sent ? 'SSH_NO_CONCLUSIVE_EVIDENCE' : 'SSH_NOT_STARTED', firstError);
   }
   return compose('ERROR', firstError);
+}
+
+/** Recusas do PROPRIO MCP dedicado (antes de chamar a API): escopo, concorrencia, papel da conta. */
+const MCP_REFUSAL: Readonly<Record<string, VsiMcpWebOutcome>> = {
+  HOST_DENIED: 'HOST_DENIED',
+  HOST_NOT_ALLOWED: 'HOST_NOT_AUTHORIZED',
+  HOST_REQUIRED: 'INVALID_REQUEST',
+  BUSY: 'BUSY',
+  PREVIOUS_MAY_BE_ACTIVE: 'BUSY',
+  MCP_ROLE_NOT_ALLOWED: 'EXECUTOR_UNAVAILABLE',
+  INTERNAL_ERROR: 'ERROR',
+};
+
+export interface ClassifiedMcp extends Classified {
+  /** Envelope da ferramenta quando a API o devolveu ao dedicado. */
+  envelope: VsiMcpWebEnvelope | null;
+}
+
+const isEnvelope = (value: unknown): value is VsiMcpWebEnvelope =>
+  typeof value === 'object' && value !== null && typeof (value as { tool?: unknown }).tool === 'string' && typeof (value as { status?: unknown }).status === 'string' && Array.isArray((value as { evidence?: unknown }).evidence);
+
+/** Traduz o resultado devolvido pelo MCP dedicado na mesma classificacao do restante da Web. */
+export function classifyMcpResult(result: McpCallResult, ctx: { live: boolean; commandsSent: number; cancelled: boolean }): ClassifiedMcp {
+  if (ctx.cancelled) return { ...compose('CANCELLED'), envelope: null };
+  switch (result.kind) {
+    case 'MCP_REFUSED': {
+      const outcome = MCP_REFUSAL[result.code] ?? 'ERROR';
+      const detail = result.code === 'PREVIOUS_MAY_BE_ACTIVE' ? 'uma execução anterior cancelada ou expirada ainda pode estar ativa; aguarde a confirmação de ociosidade' : result.code === 'BUSY' ? 'já há uma execução ao vivo em andamento no MCP dedicado' : null;
+      return { ...compose(outcome, detail), envelope: null };
+    }
+    case 'MCP_TRANSPORT':
+      return { ...(result.code === 'API_TIMEOUT' ? compose('TIMEOUT') : result.code === 'CANCELLED' ? compose('CANCELLED') : compose('MCP_UNAVAILABLE', 'o MCP dedicado não alcançou a API')), envelope: null };
+    case 'MCP_INVALID':
+      return { ...compose('INVALID_REQUEST', result.message), envelope: null };
+    case 'FORWARDED': {
+      if (result.ok && isEnvelope(result.body)) return { ...classifyExecution({ live: ctx.live, commandsSent: ctx.commandsSent, cancelled: false, envelope: result.body }), envelope: result.body };
+      const body = (result.body ?? {}) as { code?: unknown; message?: unknown };
+      const thrown = { httpStatus: result.httpStatus, ...(typeof body.code === 'string' ? { code: body.code } : {}), ...(typeof body.message === 'string' ? { message: body.message } : {}) };
+      return { ...classifyExecution({ live: ctx.live, commandsSent: ctx.commandsSent, cancelled: false, thrown }), envelope: null };
+    }
+  }
 }

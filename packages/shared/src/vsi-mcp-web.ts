@@ -67,11 +67,21 @@ export interface VsiMcpWebToolInfo {
 export interface VsiMcpWebExecutorState {
   /** O motor MCP esta habilitado e a politica de seguranca esta completa (falha fechada). */
   engineEnabled: boolean;
-  /** A conta de servico esta cadastrada, habilitada, OPERATOR e vinculada ao guard. */
+  /**
+   * O MCP DEDICADO esta configurado e respondendo E a conta de servico esta cadastrada, habilitada, OPERATOR e vinculada ao
+   * guard. A execucao da Web SO passa pelo MCP dedicado: sem ele nao ha execucao (nenhuma alternativa direta na API).
+   */
   available: boolean;
   /** Apenas o nome da conta (nao e segredo). */
   username: string | null;
-  reason: 'ENGINE_DISABLED' | 'POLICY_INCOMPLETE' | 'SERVICE_ACCOUNT_NOT_CONFIGURED' | 'SERVICE_ACCOUNT_UNAVAILABLE' | null;
+  reason:
+    | 'ENGINE_DISABLED'
+    | 'POLICY_INCOMPLETE'
+    | 'MCP_NOT_CONFIGURED'
+    | 'MCP_UNAVAILABLE'
+    | 'SERVICE_ACCOUNT_NOT_CONFIGURED'
+    | 'SERVICE_ACCOUNT_UNAVAILABLE'
+    | null;
 }
 
 export interface VsiMcpWebHostCapability {
@@ -109,6 +119,8 @@ export type VsiMcpWebOutcome =
   | 'HOST_DENIED'
   | 'HOST_NOT_AUTHORIZED'
   | 'EXECUTOR_UNAVAILABLE'
+  /** O MCP dedicado nao esta configurado, inacessivel, recusou o token ou respondeu de forma invalida. */
+  | 'MCP_UNAVAILABLE'
   | 'APPROVAL_MISSING'
   | 'APPROVAL_EXPIRED'
   | 'APPROVAL_USED'
@@ -157,7 +169,7 @@ export interface VsiMcpWebEnvelope {
 
 export interface VsiMcpWebExecution {
   executionId: string;
-  /** Sempre MCP_DEDICADO: este contrato nao cobre o diagnostico legado. */
+  /** Sempre MCP_DEDICADO (a execucao passa pelo socket do MCP dedicado): este contrato nao cobre o legado. */
   mechanism: 'MCP_DEDICADO';
   tool: VsiMcpWebToolName;
   source: 'PERSISTED' | 'LIVE';
@@ -165,8 +177,10 @@ export interface VsiMcpWebExecution {
   vsiName: string | null;
   /** Quem pediu a execucao na interface (humano). */
   requester: { username: string; role: 'ADMIN' | 'OPERATOR' };
-  /** Identidade que executou no backend (conta de servico); so o nome. */
+  /** Identidade que executou (conta de servico, via MCP dedicado); so o nome. */
   executor: { username: string };
+  /** Correlacao de auditoria: o mesmo id acompanha a chamada ao MCP dedicado, a API e cada comando SSH enviado. */
+  correlationId: string;
   /** Apenas o identificador one-shot (uuid), nunca credencial. */
   approvalId: string | null;
   state: VsiMcpWebState;

@@ -43,6 +43,7 @@ import { registerVsiDiagnosticRoutes } from './vsi-diagnostic-routes';
 import { registerVsiMcpRoutes } from './vsi-mcp-routes';
 import { registerVsiMcpWebRoutes } from './vsi-mcp-web-routes';
 import { VsiMcpWebExecutions } from './infrastructure/mpls/vsi-mcp/web-executions';
+import { McpDedicatedClient } from './infrastructure/mpls/vsi-mcp/mcp-dedicated-client';
 import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from './vsi-service-diagnostic-routes';
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
@@ -893,12 +894,21 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     (request) => auth.userForToken(request.cookies.netvision_session),
     vsiApprovals,
   );
-  // Diagnostico VSI iniciado pela WEB sobre o MESMO motor (nenhum coletor/politica novo): a execucao usa a conta de servico
-  // do MCP resolvida aqui no backend; o navegador nao recebe credencial nem acessa a porta do dedicado.
-  const vsiMcpWebExecutions = vsiMcpTools ? new VsiMcpWebExecutions(vsiMcpTools) : null;
+  // Diagnostico VSI iniciado pela WEB atraves do MCP DEDICADO: a API apenas valida e DELEGA ao socket do dedicado (127.0.0.1:3343),
+  // que usa a conta de servico; nesta rota a API nao executa a ferramenta nem abre SSH, e nao ha alternativa direta se o dedicado cair.
+  // O token do cliente MCP vem de arquivo (credencial do systemd entregue so a este servico) e nunca vai ao navegador.
+  const mcpDedicatedClient = new McpDedicatedClient({
+    baseUrl: process.env.VSI_MCP_WEB_MCP_URL ?? 'http://127.0.0.1:3343',
+    tokenFile: process.env.VSI_MCP_WEB_CLIENT_TOKEN_FILE ?? (process.env.CREDENTIALS_DIRECTORY ? `${process.env.CREDENTIALS_DIRECTORY}/mcp-client-token` : undefined),
+  });
+  const vsiMcpWebExecutions = vsiMcpTools
+    ? new VsiMcpWebExecutions(mcpDedicatedClient, { log: { info: (obj, msg) => app.log.info(obj, msg), warn: (obj, msg) => app.log.warn(obj, msg) } })
+    : null;
+  // Trilha de comandos da API (a mesma do log `vsi-mcp: comando somente leitura`), atribuida pelo correlationId.
   if (vsiMcpWebExecutions) vsiMcpEngine.onCommand((event) => vsiMcpWebExecutions.recordCommand(event));
   registerVsiMcpWebRoutes(app, {
     executions: vsiMcpWebExecutions,
+    mcp: mcpDedicatedClient,
     approvals: vsiApprovals,
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
     resolveServiceAccount: (username) => auth.enabledUserByUsername(username),

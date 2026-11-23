@@ -79,6 +79,7 @@ const execution = (over: Partial<VsiMcpWebExecution> = {}): VsiMcpWebExecution =
   vsiName: 'VLAN3049-TOPUM',
   requester: { username: 'admin', role: 'ADMIN' },
   executor: { username: 'svc-mcp-vsi' },
+  correlationId: 'web-e0000000-0000-4000-8000-000000000001',
   approvalId: APPROVAL_ID,
   state: 'FINISHED',
   stage: 'Concluído',
@@ -194,6 +195,15 @@ describe('McpDiagnosticPanel — equipamento nao autorizado (sem fallback ao leg
 });
 
 describe('McpDiagnosticPanel — conta de servico e permissao', () => {
+  it('MCP dedicado fora do ar: avisa o motivo, sem alternativa direta, e nao inicia', async () => {
+    api.status.mockResolvedValue(status({ available: false, reason: 'MCP_UNAVAILABLE' }));
+    await mount();
+    expect(container.textContent).toContain('O MCP dedicado não está respondendo');
+    expect(container.textContent).toContain('não há alternativa direta na API');
+    expect(buttonByText('Executar pelo MCP dedicado')?.disabled).toBe(true);
+    expect(api.start).not.toHaveBeenCalled();
+  });
+
   it('conta de servico indisponivel: avisa o motivo e nao inicia', async () => {
     api.status.mockResolvedValue(status({ available: false, reason: 'SERVICE_ACCOUNT_UNAVAILABLE' }));
     await mount();
@@ -271,6 +281,7 @@ describe('McpDiagnosticPanel — aprovacao ADMIN', () => {
     ['HOST_DENIED', 'HOST_DENIED'],
     ['HOST_NOT_AUTHORIZED', 'Coleta MCP não autorizada'],
     ['EXECUTOR_UNAVAILABLE', 'Conta de serviço indisponível'],
+    ['MCP_UNAVAILABLE', 'MCP dedicado indisponível'],
   ])('recusa do backend %s e apresentada com o rotulo proprio', async (code, label) => {
     api.start.mockRejectedValue(new VsiMcpWebApiError(code === 'HOST_DENIED' ? 403 : 423, code, 'detalhe do backend'));
     await mount({ role: 'OPERATOR' });
@@ -352,7 +363,8 @@ describe('McpDiagnosticPanel — acompanhamento, resultado e erros', () => {
     expect(text).toContain('AC em uso');
     expect(text).toContain('Cliente final não avaliado');
     expect(text).toContain('abababababab…'); // sha256 truncado
-    expect(text).toContain('svc-mcp-vsi — conta de serviço');
+    expect(text).toContain('svc-mcp-vsi — conta de serviço usada pelo MCP dedicado');
+    expect(text).toContain('web-e0000000-0000-4000-8000-000000000001');
     expect(text).toContain('admin (ADMIN)');
     expect(text).toContain(APPROVAL_ID);
     expect(text).toContain('7.0 s');

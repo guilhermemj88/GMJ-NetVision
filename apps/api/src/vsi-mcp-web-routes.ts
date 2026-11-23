@@ -23,7 +23,8 @@ import { WebExecutionError, type VsiMcpWebExecutions } from './infrastructure/mp
 import { OUTCOME_MESSAGES, approvalOutcome, hostCapability, isLiveExecution, toolMode } from './infrastructure/mpls/vsi-mcp/web-policy';
 
 /**
- * Diagnostico VSI iniciado pela WEB sobre o MOTOR MCP existente (R3.3). Extensao minima da API:
+ * Diagnostico VSI iniciado pela WEB atraves do MCP DEDICADO (127.0.0.1:3343). A API e INTERMEDIARIA: valida sessao, papel, perfil/host
+ * e aprovacao e DELEGA ao dedicado; ela nao executa a ferramenta nem abre SSH neste fluxo. Rotas:
  *
  *   GET  /api/vsi-mcp/web/status                    executor (conta de servico), equipamentos autorizados, limites
  *   GET  /api/vsi-mcp/web/hosts/:hostId             situacao do equipamento e ferramentas realmente disponiveis
@@ -34,18 +35,22 @@ import { OUTCOME_MESSAGES, approvalOutcome, hostCapability, isLiveExecution, too
  *   POST /api/vsi-mcp/web/executions/:id/cancel     cancela (derruba a sessao SSH)
  *
  * SEGURANCA (deny-by-default, tudo no backend):
- *  - quem EXECUTA e a conta de servico do MCP, resolvida aqui (nunca vem do navegador); o navegador nao recebe senha,
- *    token do cliente MCP nem acesso a porta 3343, e a propria conta de servico nao alcanca estas rotas (bloqueio central R3.3);
+ *  - a execucao passa pelo socket do MCP dedicado, que se autentica na API como a conta de servico (`svc-mcp-vsi`); o token do
+ *    cliente MCP e lido de arquivo no backend. O navegador nao recebe senha, token nem acesso a porta 3343, e a propria conta de
+ *    servico nao alcanca estas rotas (bloqueio central R3.3). Dedicado indisponivel => falha explicita, SEM execucao direta;
  *  - so equipamento com perfil MCP VIGENTE e fora de VSI_MCP_DENIED_HOST_IDS; nenhuma ampliacao automatica;
  *  - ferramentas ao vivo exigem aprovacao ADMIN one-shot do host/VSI, validada (sem consumir) ANTES de abrir qualquer coisa;
  *  - `homologation`, comandos livres e ferramentas de escrita nao existem neste contrato (schema `.strict()`);
- *  - a politica da ferramenta (executor, host excluido, perfil, broker) continua sendo reavaliada pelo motor a cada chamada.
+ *  - cada camada reavalia: Web (perfil/F1A/aprovacao), MCP dedicado (allowlist/F1A/concorrencia/papel) e API (executor, host excluido, perfil, broker);
+ *  - um `correlationId` (`web-<uuid>`) liga usuario, aprovacao, chamada MCP e cada comando SSH nos logs.
  * Nada aqui toca o diagnostico legado nem as rotas /api/vsi-mcp/{status,approvals,tools}.
  */
 
 export interface VsiMcpWebRoutesDeps {
-  /** `null` = motor MCP nao criado (desligado ou politica incompleta). */
+  /** `null` = motor MCP da API nao criado (desligado ou politica incompleta): o dedicado nao teria o que chamar. */
   executions: VsiMcpWebExecutions | null;
+  /** Estado do MCP dedicado (configuracao + /health); nunca executa nada. */
+  mcp: { readonly configured: boolean; health(): Promise<boolean> };
   approvals: VsiDiagnosticApprovalStore;
   currentUser: (request: FastifyRequest) => Promise<AuthUser | null>;
   /** Resolve a identidade operacional da conta de servico pelo username exato (sem credencial). */
@@ -80,7 +85,7 @@ const executionIdParams = z.object({ id: z.uuid() }).strict();
 const hostParams = z.object({ hostId: hostIdSchema }).strict();
 const listQuery = z.object({ limit: z.coerce.number().int().min(1).max(50).optional() }).strict();
 
-type Executor = Pick<AuthUser, 'id' | 'username' | 'role'>;
+type Executor = Pick<AuthUser, 'id' | 'username'>;
 
 export function registerVsiMcpWebRoutes(app: FastifyInstance, deps: VsiMcpWebRoutesDeps): void {
   const env = deps.env ?? process.env;
@@ -112,6 +117,7 @@ export function registerVsiMcpWebRoutes(app: FastifyInstance, deps: VsiMcpWebRou
     const base = { engineEnabled: deps.executions !== null };
     if (!vsiMcpEnabled(env)) return { state: { ...base, available: false, username: null, reason: 'ENGINE_DISABLED' }, executor: null };
     if (deps.executions === null) return { state: { ...base, available: false, username: null, reason: 'POLICY_INCOMPLETE' }, executor: null };
+    if (!deps.mcp.configured) return { state: { ...base, available: false, username: null, reason: 'MCP_NOT_CONFIGURED' }, executor: null };
     if (names.length !== 1) return { state: { ...base, available: false, username: null, reason: 'SERVICE_ACCOUNT_NOT_CONFIGURED' }, executor: null };
     const username = names[0]!;
     const unavailable = { state: { ...base, available: false, username, reason: 'SERVICE_ACCOUNT_UNAVAILABLE' as const }, executor: null };
@@ -121,7 +127,9 @@ export function registerVsiMcpWebRoutes(app: FastifyInstance, deps: VsiMcpWebRou
     const ids = vsiMcpServiceAccountIds(env);
     if (ids.size > 0 && !ids.has(account.id)) return unavailable;
     if (!vsiMcpExecutorAllowed(account, env)) return unavailable;
-    return { state: { ...base, available: true, username, reason: null }, executor: { id: account.id, username: account.username, role: account.role } };
+    // O dedicado precisa estar de pe: sem ele nao ha execucao (nenhuma alternativa direta na API).
+    if (!(await deps.mcp.health())) return { state: { ...base, available: false, username, reason: 'MCP_UNAVAILABLE' as const }, executor: null };
+    return { state: { ...base, available: true, username, reason: null }, executor: { id: account.id, username: account.username } };
   }
 
   app.get('/api/vsi-mcp/web/status', async (request, reply) => {
@@ -211,7 +219,11 @@ export function registerVsiMcpWebRoutes(app: FastifyInstance, deps: VsiMcpWebRou
     if (!info || !info.available || (live && !info.liveAvailable)) return refuse(reply, 403, 'HOST_NOT_AUTHORIZED', 'A operação não está autorizada no perfil MCP deste equipamento.');
 
     const { state, executor } = await executorState();
-    if (!executor) return refuse(reply, 503, 'EXECUTOR_UNAVAILABLE', `${OUTCOME_MESSAGES.EXECUTOR_UNAVAILABLE} (${state.reason ?? 'indisponível'})`);
+    if (!executor) {
+      const mcpDown = state.reason === 'MCP_NOT_CONFIGURED' || state.reason === 'MCP_UNAVAILABLE';
+      const code = mcpDown ? 'MCP_UNAVAILABLE' : 'EXECUTOR_UNAVAILABLE';
+      return refuse(reply, 503, code, `${OUTCOME_MESSAGES[code]} (${state.reason ?? 'indisponível'})`);
+    }
 
     if (live) {
       // Aprovacao validada SEM consumir (inclusive "nao foi criada pelo executor"): a recusa chega antes de qualquer job.
@@ -227,7 +239,7 @@ export function registerVsiMcpWebRoutes(app: FastifyInstance, deps: VsiMcpWebRou
     try {
       const started = executions.start({
         requester: { id: user.id, username: user.username, role: user.role as 'ADMIN' | 'OPERATOR' },
-        executor,
+        executor: { id: executor.id, username: executor.username },
         tool: b.tool,
         source,
         hostId: b.hostId,

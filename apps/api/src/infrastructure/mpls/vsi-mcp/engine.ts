@@ -25,6 +25,7 @@ export interface VsiMcpCommandEvent {
   operatorId: string;
   hostId: string;
   command: string;
+  correlationId?: string;
 }
 
 export interface VsiMcpEngine {
