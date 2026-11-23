@@ -12,7 +12,7 @@ import { VSI_MCP_OPERATIONS } from '../../apps/api/src/infrastructure/mpls/vsi-m
 import { assessAll, coveragePolicySchema, type CoverageAssessment } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/coverage-policy';
 import { toolInfos } from '../../apps/api/src/infrastructure/mpls/vsi-mcp/web-policy';
 
-interface Row { id: string; name: string; vendor: string | null; model: string | null; deviceType: string; sshEnabled: boolean; credentialConfigured: boolean; ipv4: boolean; port: number | null; context: boolean; bgp: boolean; vsis: number; sysDescr: string | null; sshState: string | null; sshLastSuccess: string | null }
+interface Row { id: string; name: string; vendor: string | null; model: string | null; deviceType: string; sshEnabled: boolean; credentialConfigured: boolean; ipv4: boolean; port: number | null; context: boolean; bgp: boolean; vsis: number; sysDescr: string | null; sshState: string | null; sshLastSuccess: string | null; auto: number }
 const snap = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as { denied: string[]; hosts: Row[] };
 const raw = process.argv[3] ? JSON.parse(readFileSync(process.argv[3], 'utf8')) : null;
 // Sem politica: "agora" = momento da coleta do inventario (a prova de SSH vale 7 dias a partir dele).
@@ -25,7 +25,7 @@ const hosts = snap.hosts.map((h) => ({
   ssh: h.sshEnabled ? { host: h.ipv4 ? '10.0.0.1' : 'invalido', port: h.port ?? 22, username: 'u', contextCommand: h.context ? 'switch virtual-system X' : null, credentialConfigured: h.credentialConfigured } : null,
 }) as unknown as HostRecord);
 const rowOf = new Map(snap.hosts.map((h) => [h.id, h]));
-const out: CoverageAssessment[] = assessAll(hosts, (id) => ({ platform: rowOf.get(id)!.sysDescr ? { sysName: null, sysDescr: rowOf.get(id)!.sysDescr } : null, vsiSupported: rowOf.get(id)!.sshEnabled ? rowOf.get(id)!.vsis > 0 : null }), { policy, denied: new Set(snap.denied), explicitProfiles: [], now: NOW });
+const out: CoverageAssessment[] = assessAll(hosts, (id) => ({ platform: rowOf.get(id)!.sysDescr ? { sysName: null, sysDescr: rowOf.get(id)!.sysDescr } : null, vsiSupported: rowOf.get(id)!.sshEnabled ? rowOf.get(id)!.vsis > 0 : null, autoMitigation: rowOf.get(id)!.auto > 0 }), { policy, denied: new Set(snap.denied), explicitProfiles: [], now: NOW });
 
 const pad = (s: string, n: number) => (s + ' '.repeat(n)).slice(0, n);
 console.log(`${pad('equipamento', 26)} ${pad('plataforma', 34)} ${pad('status', 17)} motivo`);
@@ -37,6 +37,10 @@ const by: Record<string, number> = {};
 for (const a of out) by[`${a.status}/${a.reason}`] = (by[`${a.status}/${a.reason}`] ?? 0) + 1;
 console.log('\nTOTAIS:', JSON.stringify({ cadastrados: out.length, comSSH: snap.hosts.filter((h) => h.sshEnabled).length, elegiveis: out.filter((a) => a.status === 'ELIGIBLE').length }));
 for (const [k, v] of Object.entries(by).sort()) console.log(`  ${pad(k, 44)} ${v}`);
+const fam: Record<string, { total: number; eligible: number }> = {};
+for (const a of out) if (a.family) { const f = (fam[a.family] ??= { total: 0, eligible: 0 }); f.total += 1; if (a.status === 'ELIGIBLE') f.eligible += 1; }
+console.log('\nPOR FAMILIA (identificada): elegiveis/total');
+for (const [k, v] of Object.entries(fam).sort()) console.log(`  ${pad(k, 22)} ${v.eligible}/${v.total}`);
 console.log('\nMATRIZ (ferramentas da Web ao vivo por familia; operacoes = todas as homologadas):');
 for (const f of VSI_MCP_FAMILIES) console.log(`  ${pad(f, 20)} ${toolInfos('AUTHORIZED', [...VSI_MCP_OPERATIONS], f).filter((t) => t.liveAvailable).map((t) => t.name).join(', ') || '(nenhuma)'}`);
 console.log(`\nMCP_VSI_ALLOWED_HOST_IDS=${out.filter((a) => a.status === 'ELIGIBLE').map((a) => a.hostId).join(',')}`);

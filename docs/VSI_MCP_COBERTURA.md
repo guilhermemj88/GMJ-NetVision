@@ -30,7 +30,7 @@ existir credencial SSH **não** autoriza nada):
 | # | Porta | Fonte | Falha → status / motivo |
 |---|-------|-------|-------------------------|
 | 1 | Não está em `VSI_MCP_DENIED_HOST_IDS` | env (soberano) | BLOCKED / HOST_DENIED |
-| 2 | Não é roteador crítico (BGP monitorado) | inventário (`bgpMonitoringEnabled`) | BLOCKED / CRITICAL_BGP_HOST |
+| 2 | **Criticidade** (ver abaixo): AUTO CONTÍNUO ou `criticality.critical` → bloqueado; BGP monitorado só libera se `criticality.standard`; sem classificação ou AUTO desconhecido → fail-closed | motor de mitigação (somente leitura) + política | BLOCKED / CRITICAL_HOST; NEEDS_VALIDATION / CRITICALITY_UNCLASSIFIED |
 | 3 | SSH habilitado, credencial configurada, endpoint IPv4 | inventário | NOT_CONFIGURED / SSH_* |
 | 4 | Fabricante Huawei e tipo de equipamento compatível | inventário + `sysDescr` SNMP | NOT_SUPPORTED / VENDOR_*, DEVICE_TYPE_* |
 | 5 | Família identificada (`classifyHuaweiVersion` sobre o `sysDescr`) e suportada | inventário (SNMP) | NOT_SUPPORTED / FAMILY_* ; NEEDS_VALIDATION / FAMILY_UNIDENTIFIED |
@@ -53,6 +53,11 @@ bloqueio de comandos livres/configuração, fingerprint verificada a cada sessã
 `hostCapability` considerava "ao vivo disponível" qualquer ferramenta cujas operações constassem **no perfil**, mesmo `CANDIDATE`
 (que o motor recusa). Agora a disponibilidade ao vivo = operações no perfil **e** `HOMOLOGATED` para a família; a Web mostra o motivo
 (`OPERATION_NOT_HOMOLOGATED`).
+
+### Criticidade (decisão de 23/11)
+
+BGP monitorado **não** bloqueia sozinho. Críticos = (a) lista de exclusão `VSI_MCP_DENIED_HOST_IDS` (F1A; soberana, vence tudo, inclusive perfil explícito), (b) host com mitigação em modo **AUTO** (consultado no motor de mitigação a cada avaliação; falha da consulta = desconhecido), (c) `criticality.critical` da política. Roteador com BGP monitorado só é liberado se um humano o listar em `criticality.standard`; sem classificação confiável → `CRITICALITY_UNCLASSIFIED` (fail-closed, decisão humana). AUTO verdadeiro nunca é liberado por `standard`.
+Perfil **explícito** (o piloto) é a única fonte do host que consta no arquivo: válido vence a derivação; expirado continua expirado (`EXPLICIT_PROFILE_EXPIRED`), nunca é substituído por derivado.
 
 ## 4. Pins de fingerprint (único dado novo e irredutível)
 

@@ -11,7 +11,7 @@ import { COVERAGE_MESSAGES, assessAll, assessCoverage, coveragePolicySchema, eff
 import { classifyHuaweiVersion, homologatedOperations } from './platform';
 import { createVsiMcpProfileSource } from './profile-source';
 import { SshCredentialBroker } from './ssh-credential-broker';
-import { toolInfos } from './web-policy';
+import { hostCapability, toolInfos } from './web-policy';
 import { registerVsiMcpWebRoutes } from '../../../vsi-mcp-web-routes';
 
 // Somente dados SINTETICOS (a frota espelha a DISTRIBUICAO do inventario real, sem enderecos, usuarios nem credenciais reais).
@@ -59,7 +59,7 @@ const policy = (over: Partial<CoveragePolicy> = {}): CoveragePolicy =>
     ...over,
   });
 const ctx = (over: Partial<CoverageContext> = {}): CoverageContext => ({ policy: policy(), denied: new Set(['f1a']), explicitProfiles: [], now: NOW, ...over });
-const facts = (sysDescr: string | null, over: Record<string, unknown> = {}) => ({ platform: sysDescr ? { sysName: null, sysDescr } : null, vsiSupported: true, ...over });
+const facts = (sysDescr: string | null, over: Record<string, unknown> = {}) => ({ platform: sysDescr ? { sysName: null, sysDescr } : null, vsiSupported: true, autoMitigation: false, ...over });
 
 describe('frota sintetica (espelha o inventario): cada equipamento recebe status e MOTIVO explicitos', () => {
   const fleet: Array<[string, HostRecord, ReturnType<typeof facts>, string, string]> = [
@@ -78,7 +78,7 @@ describe('frota sintetica (espelha o inventario): cada equipamento recebe status
     ['S6730 com virtual-system (prompt nao derivavel)', H('s6730-ctx', {}, { contextCommand: 'switch virtual-system X' }), facts(SYS.S6730_R022), 'NEEDS_VALIDATION', 'CONTEXT_NOT_DERIVABLE'],
     ['S6720 (familia Huawei nao suportada)', H('s6720', { vendor: 'Huawei' }), facts(SYS.S6720), 'NOT_SUPPORTED', 'FAMILY_NOT_SUPPORTED'],
     ['OLT MA5800', H('olt', { vendor: 'Huawei', deviceType: 'olt', model: 'MA5800-X15' }), facts(null), 'NOT_SUPPORTED', 'DEVICE_TYPE_NOT_SUPPORTED'],
-    ['NE8000 de borda com BGP monitorado', H('ne8000-edge', { vendor: 'Huawei', deviceType: 'core', bgpMonitoringEnabled: true }), facts(SYS.NE8000, { vsiSupported: false }), 'BLOCKED', 'CRITICAL_BGP_HOST'],
+    ['NE8000 com BGP monitorado SEM classificacao (decisao humana)', H('ne8000-edge', { vendor: 'Huawei', deviceType: 'core', bgpMonitoringEnabled: true }), facts(SYS.NE8000, { vsiSupported: false }), 'NEEDS_VALIDATION', 'CRITICALITY_UNCLASSIFIED'],
     ['F1A (lista de exclusao)', H('f1a', { vendor: 'Huawei', deviceType: 'router', bgpMonitoringEnabled: true }), facts(SYS.NE8000), 'BLOCKED', 'HOST_DENIED'],
     ['MX204 Juniper (cadastro)', H('mx204', { vendor: 'JUNIPER', deviceType: 'router', bgpMonitoringEnabled: true }), facts(SYS.JUNOS), 'NOT_SUPPORTED', 'VENDOR_NOT_SUPPORTED'],
     ['equipamento "generic" cujo sysDescr e Juniper', H('generico-juniper', { deviceType: 'generic' }), facts(SYS.JUNOS), 'NOT_SUPPORTED', 'VENDOR_NOT_SUPPORTED'],
@@ -159,15 +159,52 @@ describe('autorizacao: credencial SSH existir NAO autoriza', () => {
     });
     expect(assessCoverage(H('f1a', { vendor: 'Huawei' }), facts(SYS.NE8000), ctx({ explicitProfiles: [explicit] }))).toMatchObject({ status: 'BLOCKED', reason: 'HOST_DENIED', profile: null });
   });
-  it('perfil explicito vigente (piloto) continua valendo e vence a derivacao; expirado cai na politica', () => {
+  it('perfil explicito vigente (piloto) continua valendo e vence a derivacao; expirado NAO cai na politica', () => {
     const explicit = vsiMcpProfileSchema.parse({
       hostId: 's6730-ok', endpoint: '10.1.2.3', port: 2222, username: 'usr-sint', context: null, fingerprint: FP('P'), initialPrompt: '<P>', expectedPrompt: '<P>', vendor: 'HUAWEI',
       family: 'S6730_V200', disablePagingTemporary: true, validFrom: ISO(NOW - 1000), expiresAt: ISO(NOW + 1e9), operations: ['VERSION', 'VSI_VERBOSE'],
     });
     expect(run({ explicitProfiles: [explicit] })).toMatchObject({ reason: 'EXPLICIT_PROFILE', profile: explicit });
+    // expirado: o arquivo de perfis continua sendo a UNICA fonte do host (nunca substituido por derivado)
     const expired = { ...explicit, expiresAt: ISO(NOW - 10) };
-    expect(run({ explicitProfiles: [expired] })).toMatchObject({ reason: 'DERIVED_PROFILE' });
+    expect(run({ explicitProfiles: [expired] })).toMatchObject({ status: 'NOT_ENROLLED', reason: 'EXPLICIT_PROFILE_EXPIRED', profile: null });
     expect(effectiveProfiles([explicit], [run({ explicitProfiles: [explicit] })])).toEqual([explicit]);
+  });
+});
+
+describe('criticidade: BGP monitorado NAO bloqueia sozinho; so classificacao explicita ou AUTO', () => {
+  const bgpHost = H('s6730-ok', { bgpMonitoringEnabled: true });
+  const crit = (c: { critical?: string[]; standard?: string[] }) => policy({ criticality: { critical: [], standard: [], ...c } });
+  const run = (host: HostRecord, over: Partial<CoverageContext> = {}, f: ReturnType<typeof facts> | Record<string, unknown> = facts(SYS.S6730_R022)) => assessCoverage(host, f as never, ctx(over));
+  it('roteador BGP comum CLASSIFICADO como standard segue para as demais portas e fica elegivel', () => {
+    expect(run(bgpHost, { policy: crit({ standard: ['s6730-ok'] }) })).toMatchObject({ status: 'ELIGIBLE', reason: 'DERIVED_PROFILE' });
+  });
+  it('BGP monitorado sem classificacao = fail-closed com decisao humana (inclusive sem politica)', () => {
+    expect(run(bgpHost)).toMatchObject({ status: 'NEEDS_VALIDATION', reason: 'CRITICALITY_UNCLASSIFIED', profile: null });
+    expect(run(bgpHost, { policy: null })).toMatchObject({ status: 'NEEDS_VALIDATION', reason: 'CRITICALITY_UNCLASSIFIED' });
+  });
+  it('sem BGP monitorado nao precisa de classificacao; critico explicito bloqueia (com ou sem BGP)', () => {
+    expect(run(H('s6730-ok'))).toMatchObject({ status: 'ELIGIBLE' });
+    expect(run(H('s6730-ok'), { policy: crit({ critical: ['s6730-ok'] }) })).toMatchObject({ status: 'BLOCKED', reason: 'CRITICAL_HOST', profile: null });
+    expect(run(bgpHost, { policy: crit({ critical: ['s6730-ok'] }) })).toMatchObject({ status: 'BLOCKED', reason: 'CRITICAL_HOST' });
+  });
+  it('AUTO CONTINUO e critico mesmo se listarem como standard; AUTO desconhecido (null/ausente) = decisao humana', () => {
+    const std = crit({ standard: ['s6730-ok'] });
+    expect(run(bgpHost, { policy: std }, facts(SYS.S6730_R022, { autoMitigation: true }))).toMatchObject({ status: 'BLOCKED', reason: 'CRITICAL_HOST' });
+    expect(run(H('s6730-ok'), {}, facts(SYS.S6730_R022, { autoMitigation: true }))).toMatchObject({ status: 'BLOCKED', reason: 'CRITICAL_HOST' });
+    expect(run(H('s6730-ok'), {}, facts(SYS.S6730_R022, { autoMitigation: null }))).toMatchObject({ status: 'NEEDS_VALIDATION', reason: 'CRITICALITY_UNCLASSIFIED' });
+    expect(run(H('s6730-ok'), {}, { platform: { sysName: null, sysDescr: SYS.S6730_R022 }, vsiSupported: true })).toMatchObject({ reason: 'CRITICALITY_UNCLASSIFIED' });
+  });
+  it('a exclusao da F1A e soberana: standard/critical/explicito nunca a reabrem', () => {
+    const f1a = H('f1a', { vendor: 'Huawei', bgpMonitoringEnabled: true });
+    expect(run(f1a, { policy: crit({ standard: ['f1a'] }) }, facts(SYS.NE8000))).toMatchObject({ status: 'BLOCKED', reason: 'HOST_DENIED', profile: null });
+  });
+  it('esquema: classificacao contraditoria e rejeitada; padrao = listas vazias', () => {
+    const base = { version: 1, validFrom: ISO(NOW), expiresAt: ISO(NOW + 86_400_000), scope: { mode: 'ALLOWLIST', hostIds: [] }, families: {}, hostKeyPins: {} };
+    expect(coveragePolicySchema.parse(base).criticality).toEqual({ critical: [], standard: [] });
+    expect(coveragePolicySchema.safeParse({ ...base, criticality: { critical: ['a'], standard: ['a'] } }).success).toBe(false);
+    expect(coveragePolicySchema.safeParse({ ...base, criticality: { critical: ['a;b'] } }).success).toBe(false);
+    expect(coveragePolicySchema.safeParse({ ...base, criticality: { outro: [] } }).success).toBe(false);
   });
 });
 
@@ -255,7 +292,7 @@ describe('fonte unica de perfis (broker e Web)', () => {
 
   it('SEM VSI_MCP_COVERAGE_FILE: comportamento IDENTICO ao anterior (so o arquivo) e o inventario nem e lido', async () => {
     const r = repos();
-    const src = createVsiMcpProfileSource({ env: { VSI_MCP_ACCESS_FILE: profFile() } as never, hosts: r, mpls: r, now: () => NOW });
+    const src = createVsiMcpProfileSource({ env: { VSI_MCP_ACCESS_FILE: profFile() } as never, hosts: r, mpls: r, autoHostIds: async () => new Set(['f1a']), now: () => NOW });
     expect(await src.profiles()).toEqual([]);
     expect(r.listHosts).not.toHaveBeenCalled();
   });
@@ -263,7 +300,7 @@ describe('fonte unica de perfis (broker e Web)', () => {
   it('COM cobertura: so o host elegivel ganha perfil; Juniper, F1A e demais ficam sem; e o inventario NUNCA abre o cofre', async () => {
     const r = repos();
     const env = { VSI_MCP_ACCESS_FILE: profFile(), VSI_MCP_COVERAGE_FILE: covFile(), VSI_MCP_DENIED_HOST_IDS: 'f1a' } as never;
-    const src = createVsiMcpProfileSource({ env, hosts: r, mpls: r, now: () => NOW });
+    const src = createVsiMcpProfileSource({ env, hosts: r, mpls: r, autoHostIds: async () => new Set(['f1a']), now: () => NOW });
     const profiles = await src.profiles();
     expect(profiles.map((p) => p.hostId)).toEqual(['s6730-ok']);
     expect(profiles[0]).toMatchObject({ initialPrompt: '<PE-SINT-01>', fingerprint: FP('A') });
@@ -279,7 +316,7 @@ describe('fonte unica de perfis (broker e Web)', () => {
     const r = repos();
     let t = NOW;
     const env = { VSI_MCP_ACCESS_FILE: profFile(), VSI_MCP_COVERAGE_FILE: covFile(), VSI_MCP_DENIED_HOST_IDS: 'f1a' } as never;
-    const src = createVsiMcpProfileSource({ env, hosts: r, mpls: r, now: () => t, ttlMs: 30_000 });
+    const src = createVsiMcpProfileSource({ env, hosts: r, mpls: r, autoHostIds: async () => new Set(['f1a']), now: () => t, ttlMs: 30_000 });
     await src.profiles();
     await src.profiles();
     expect(r.listHosts).toHaveBeenCalledTimes(1);
@@ -292,17 +329,17 @@ describe('fonte unica de perfis (broker e Web)', () => {
     const r = repos();
     r.getHostOverview.mockResolvedValue({ capabilities: { vsi: false }, discoveryState: 'UNKNOWN' } as never);
     const env = { VSI_MCP_ACCESS_FILE: profFile(), VSI_MCP_COVERAGE_FILE: covFile() } as never;
-    const a = (await createVsiMcpProfileSource({ env, hosts: r, mpls: r, now: () => NOW }).coverage()).assessments.find((x) => x.hostId === 's6730-ok')!;
+    const a = (await createVsiMcpProfileSource({ env, hosts: r, mpls: r, autoHostIds: async () => new Set(['f1a']), now: () => NOW }).coverage()).assessments.find((x) => x.hostId === 's6730-ok')!;
     expect(a.status).toBe('ELIGIBLE');
     const noPlatforms = { listHosts: r.listHosts };
-    const b = (await createVsiMcpProfileSource({ env, hosts: noPlatforms as never, mpls: r, now: () => NOW }).coverage()).assessments.find((x) => x.hostId === 's6730-ok')!;
+    const b = (await createVsiMcpProfileSource({ env, hosts: noPlatforms as never, mpls: r, autoHostIds: async () => new Set(['f1a']), now: () => NOW }).coverage()).assessments.find((x) => x.hostId === 's6730-ok')!;
     expect(b).toMatchObject({ status: 'NEEDS_VALIDATION', reason: 'FAMILY_UNIDENTIFIED' });
   });
 
   it('BROKER: perfil derivado resolve a conexao (fingerprint da politica) SEM abrir o cofre; host nao habilitado => NO_PROFILE; sem aprovacao => nunca decifra', async () => {
     const r = repos();
     const env = { VSI_MCP_ACCESS_FILE: profFile(), VSI_MCP_COVERAGE_FILE: covFile(), VSI_MCP_DENIED_HOST_IDS: 'f1a' } as never;
-    const src = createVsiMcpProfileSource({ env, hosts: r, mpls: r, now: () => NOW });
+    const src = createVsiMcpProfileSource({ env, hosts: r, mpls: r, autoHostIds: async () => new Set(['f1a']), now: () => NOW });
     const decrypt = vi.fn(async () => ({ password: 'Sint3tica-Senha-0001' }));
     const hostsById = new Map(fleetHosts().map((h) => [h.id, h]));
     const store = new VsiDiagnosticApprovalStore(dir);
@@ -324,6 +361,88 @@ describe('fonte unica de perfis (broker e Web)', () => {
     // sem aprovacao ADMIN consumida nao ha sessao nem decifra
     await expect(broker.withCredential({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 's6730-ok', approvalId: undefined, operatorId: 'x', plan }, async () => 1)).rejects.toThrow();
     expect(decrypt).not.toHaveBeenCalled();
+  });
+});
+
+describe('paridade do piloto e fail-closed da criticidade (fonte de perfis)', () => {
+  let dir = '';
+  beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'par-'))));
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const wf = (name: string, body: unknown) => {
+    const f = join(dir, name);
+    writeFileSync(f, JSON.stringify(body));
+    if (process.platform !== 'win32') chmodSync(f, 0o600);
+    return f;
+  };
+  const pilot = (over: Record<string, unknown> = {}) =>
+    vsiMcpProfileSchema.parse({
+      hostId: 's6730-ok', endpoint: '10.1.2.3', port: 2222, username: 'usr-sint', context: null, fingerprint: FP('P'), initialPrompt: '<PILOTO>', expectedPrompt: '<PILOTO>', vendor: 'HUAWEI',
+      family: 'S6730_V200', disablePagingTemporary: true, validFrom: ISO(NOW - 86_400_000), expiresAt: ISO(NOW + 6 * 86_400_000),
+      operations: ['VERSION', 'VSI_LIST', 'VSI_VERBOSE', 'VSI_MAC', 'INTERFACE_CONFIG', 'INTERFACE_STATE', 'VLAN_INFO', 'ETRUNK_BRIEF', 'ETRUNK_INFO', 'ETH_TRUNK_INFO'],
+      maxInterfaces: 8, vlans: [], carrierInterfaces: [], eTrunks: [], ...over,
+    });
+  const hostsList = () => [H('s6730-ok'), H('s6750-ok', { vendor: 'Huawei' }), H('f1a', { vendor: 'Huawei', bgpMonitoringEnabled: true })];
+  const repos = () => ({
+    listHosts: vi.fn(async () => hostsList()),
+    listDetectedPlatforms: vi.fn(async () => ({ 's6730-ok': { sysName: 'PE', sysDescr: SYS.S6730_R022 }, 's6750-ok': { sysName: 'PE2', sysDescr: SYS.S6750 }, f1a: { sysName: 'F', sysDescr: SYS.NE8000 } })),
+    getHostOverview: vi.fn(async () => ({ capabilities: { vsi: true }, discoveryState: 'COMPLETE' }) as never),
+  });
+  const covFile = () => wf('cov.json', { ...policy(), hostKeyPins: { 's6730-ok': FP('A'), 's6750-ok': FP('B') } });
+  const env = (explicit: unknown, withCoverage: boolean) =>
+    ({ VSI_MCP_ACCESS_FILE: wf('prof.json', { profiles: explicit }), VSI_MCP_DENIED_HOST_IDS: 'f1a', ...(withCoverage ? { VSI_MCP_COVERAGE_FILE: covFile() } : {}) }) as never;
+  const src = (e: never, over: Record<string, unknown> = {}) => {
+    const r = repos();
+    return createVsiMcpProfileSource({ env: e, hosts: r, mpls: r, autoHostIds: async () => new Set(['f1a']), now: () => NOW, ...over });
+  };
+
+  it('ATIVAR a cobertura nao altera o piloto: mesmo perfil (identico), mesma capacidade na Web, mesma conexao no broker; so se somam hosts novos', async () => {
+    const p = pilot();
+    const before = await src(env([p], false)).profiles();
+    const after = await src(env([p], true)).profiles();
+    expect(before).toEqual([p]);
+    expect(after[0]).toEqual(p); // o piloto continua o PRIMEIRO e identico
+    expect(after.filter((x) => x.hostId === 's6730-ok')).toHaveLength(1); // nenhum derivado duplica o piloto
+    expect(after.map((x) => x.hostId).sort()).toEqual(['s6730-ok', 's6750-ok']);
+    expect(hostCapability(after, 's6730-ok', new Set(['f1a']), NOW)).toEqual(hostCapability(before, 's6730-ok', new Set(['f1a']), NOW));
+    const hostsById = new Map(hostsList().map((h) => [h.id, h]));
+    const store = new VsiDiagnosticApprovalStore(dir);
+    const broker = (profiles: () => Promise<never[] | typeof after>) =>
+      new SshCredentialBroker({
+        hosts: { getHost: async (id: string) => hostsById.get(id) ?? null, getDecryptedSshCredentials: async () => ({ password: 'x' }) } as never,
+        profiles: profiles as never, serviceAccounts: () => new Set(['svc-mcp-vsi']), deniedHosts: () => new Set(['f1a']),
+        consumeApproval: (a, h, sc, ex) => store.consume(a, h, sc, NOW, ex), audit: () => {}, now: () => NOW,
+      });
+    const plan = { scope: 'vsi-name:VSI-TESTE', sequence: 1 as const, operations: [{ kind: 'VERSION' as const }, { kind: 'VSI_VERBOSE' as const, vsiName: 'VSI-TESTE' }] };
+    const c1 = await broker(async () => before).preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 's6730-ok', plan });
+    const c2 = await broker(async () => after).preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 's6730-ok', plan });
+    expect(c2).toEqual(c1);
+    expect(c2.digest).toBe(c1.digest);
+  });
+
+  it('piloto com perfil explicito EXPIRADO continua expirado com a cobertura ligada (nunca substituido por derivado)', async () => {
+    const expired = pilot({ validFrom: ISO(NOW - 9 * 86_400_000), expiresAt: ISO(NOW - 86_400_000) });
+    const after = await src(env([expired], true)).profiles();
+    expect(after.filter((x) => x.hostId === 's6730-ok').every((x) => Date.parse(x.expiresAt) <= NOW)).toBe(true);
+    expect(hostCapability(after, 's6730-ok', new Set(['f1a']), NOW).status).toBe('PROFILE_EXPIRED');
+  });
+
+  it('consulta de AUTO falhou ou nao foi ligada => criticidade desconhecida: NENHUM perfil derivado (so o explicito), com decisao humana na cobertura', async () => {
+    const p = pilot();
+    for (const over of [{ autoHostIds: async () => { throw new Error('banco indisponivel'); } }, { autoHostIds: undefined }]) {
+      const s = src(env([p], true), over);
+      expect((await s.profiles()).map((x) => x.hostId)).toEqual(['s6730-ok']);
+      const cov = Object.fromEntries((await s.coverage()).assessments.map((a) => [a.hostId, `${a.status}/${a.reason}`]));
+      expect(cov['s6750-ok']).toBe('NEEDS_VALIDATION/CRITICALITY_UNCLASSIFIED');
+      expect(cov.f1a).toBe('BLOCKED/HOST_DENIED');
+      expect(cov['s6730-ok']).toBe('ELIGIBLE/EXPLICIT_PROFILE');
+    }
+  });
+
+  it('host com mitigacao AUTO (alem da exclusao) e CRITICO na cobertura', async () => {
+    const s = src(env([], true), { autoHostIds: async () => new Set(['f1a', 's6750-ok']) });
+    const cov = Object.fromEntries((await s.coverage()).assessments.map((a) => [a.hostId, `${a.status}/${a.reason}`]));
+    expect(cov['s6750-ok']).toBe('BLOCKED/CRITICAL_HOST');
+    expect(cov['s6730-ok']).toBe('ELIGIBLE/DERIVED_PROFILE');
   });
 });
 

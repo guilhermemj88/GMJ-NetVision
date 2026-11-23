@@ -39,6 +39,18 @@ export const coveragePolicySchema = z
       z.object({ mode: z.literal('ALL_ELIGIBLE') }).strict(),
     ]),
     families: z.partialRecord(z.enum(VSI_MCP_FAMILIES), familyRuleSchema),
+    /**
+     * Criticidade EXPLICITA (decisao humana). `critical` = bloqueado; `standard` = confirmado como roteador comum (so isso libera um
+     * host com BGP monitorado). Host com BGP monitorado fora das duas listas = CRITICALITY_UNCLASSIFIED (fail-closed).
+     */
+    criticality: z
+      .object({
+        critical: z.array(z.string().regex(HOST_ID)).max(100).default([]),
+        standard: z.array(z.string().regex(HOST_ID)).max(100).default([]),
+      })
+      .strict()
+      .refine((c) => !c.critical.some((id) => c.standard.includes(id)), { message: 'host nao pode ser critical e standard' })
+      .default({ critical: [], standard: [] }),
     /** hostId -> fingerprint SHA256 da chave do host. Sem pin o host NAO e habilitado (nunca TOFU automatico). */
     hostKeyPins: z.record(z.string().regex(HOST_ID), z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}=?$/)),
   })
@@ -65,6 +77,11 @@ export interface CoverageFacts {
   platform?: { sysName: string | null; sysDescr: string | null } | null;
   /** Estado MPLS persistido: `false` = o equipamento nao oferece VSI; `null`/ausente = desconhecido. */
   vsiSupported?: boolean | null;
+  /**
+   * O host tem perfil de mitigacao em modo AUTO (AUTO CONTINUO)? `true` = critico (bloqueado); `false` = nao tem;
+   * `null`/ausente = DESCONHECIDO (consulta falhou ou nao foi feita) => fail-closed (decisao humana).
+   */
+  autoMitigation?: boolean | null;
 }
 
 export interface CoverageContext {
@@ -88,9 +105,11 @@ export interface CoverageAssessment {
 
 export const COVERAGE_MESSAGES: Readonly<Record<VsiMcpCoverageReason, string>> = {
   EXPLICIT_PROFILE: 'Perfil MCP explícito vigente.',
+  EXPLICIT_PROFILE_EXPIRED: 'Perfil MCP explícito expirado: o arquivo de perfis continua sendo a única fonte deste equipamento (renovar lá).',
   DERIVED_PROFILE: 'Elegível: perfil derivado do inventário pela política de cobertura vigente.',
   HOST_DENIED: 'Equipamento excluído do diagnóstico VSI (lista de exclusão; ex.: roteador do AUTO).',
-  CRITICAL_BGP_HOST: 'Roteador crítico (BGP monitorado): bloqueado até haver política específica de diagnóstico passivo.',
+  CRITICAL_HOST: 'Equipamento crítico (classificação explícita ou AUTO CONTÍNUO): diagnóstico VSI bloqueado.',
+  CRITICALITY_UNCLASSIFIED: 'Criticidade não classificada (BGP monitorado ou consulta de AUTO indisponível): exige decisão humana; bloqueado por padrão.',
   SSH_NOT_ENABLED: 'SSH não habilitado no cadastro do equipamento.',
   SSH_CREDENTIAL_MISSING: 'Sem credencial SSH cadastrada para este equipamento.',
   SSH_ENDPOINT_INVALID: 'Endereço SSH do cadastro inválido (esperado IPv4).',
@@ -132,11 +151,14 @@ const GENERIC_VENDOR = /^(?:generic|unknown|n\/d)$/i;
 export function assessCoverage(host: HostRecord, facts: CoverageFacts, ctx: CoverageContext): CoverageAssessment {
   // 0. Perfil explicito vigente vence (o piloto continua exatamente como esta). Negado continua negado antes de tudo.
   if (ctx.denied.has(host.id)) return result(host, 'BLOCKED', 'HOST_DENIED');
-  const explicit = ctx.explicitProfiles.filter((p) => p.hostId === host.id && Date.parse(p.validFrom) <= ctx.now && Date.parse(p.expiresAt) > ctx.now);
+  // O arquivo de perfis e a UNICA fonte de um host que consta nele: valido => vence; expirado => continua expirado (nunca derivado).
+  const own = ctx.explicitProfiles.filter((p) => p.hostId === host.id);
+  const explicit = own.filter((p) => Date.parse(p.validFrom) <= ctx.now && Date.parse(p.expiresAt) > ctx.now);
   if (explicit.length > 0) {
     const profile = [...explicit].sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt))[0]!;
     return result(host, 'ELIGIBLE', 'EXPLICIT_PROFILE', { family: profile.family, release: null, model: null }, profile);
   }
+  if (own.length > 0) return result(host, 'NOT_ENROLLED', 'EXPLICIT_PROFILE_EXPIRED', { family: own[0]!.family, release: null, model: null });
 
   // 1. SSH utilizavel no cadastro (a credencial em si nao e lida aqui: so se existe).
   if (!host.sshEnabled || !host.ssh) return result(host, 'NOT_CONFIGURED', 'SSH_NOT_ENABLED');
@@ -163,7 +185,11 @@ export function assessCoverage(host: HostRecord, facts: CoverageFacts, ctx: Cove
   if (!sshProven(host, ctx.now)) return result(host, 'NEEDS_VALIDATION', 'SSH_NOT_PROVEN', platform);
 
   // 3. Roteador critico e servico VSI.
-  if (host.bgpMonitoringEnabled) return result(host, 'BLOCKED', 'CRITICAL_BGP_HOST', platform);
+  // Criticidade: AUTO CONTINUO ou classificacao explicita = bloqueado; BGP monitorado so libera se confirmado 'standard'; sem
+  // classificacao confiavel (inclusive consulta de AUTO desconhecida) = fail-closed com decisao humana.
+  if (facts.autoMitigation === true || ctx.policy?.criticality.critical.includes(host.id)) return result(host, 'BLOCKED', 'CRITICAL_HOST', platform);
+  if (facts.autoMitigation !== false) return result(host, 'NEEDS_VALIDATION', 'CRITICALITY_UNCLASSIFIED', platform);
+  if (host.bgpMonitoringEnabled && !ctx.policy?.criticality.standard.includes(host.id)) return result(host, 'NEEDS_VALIDATION', 'CRITICALITY_UNCLASSIFIED', platform);
   if (facts.vsiSupported === false) return result(host, 'NOT_APPLICABLE', 'NO_VSI_SERVICE', platform);
 
   // 4. Politica de cobertura (ADMIN, expirante).

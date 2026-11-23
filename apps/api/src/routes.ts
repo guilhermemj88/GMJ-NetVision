@@ -879,7 +879,13 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   // Unico caminho do motor ate a senha SSH: reutiliza o cofre do inventario (broker).
   // Fonte UNICA de perfis (broker e Web): arquivo explicito + perfis derivados do inventario pela politica de cobertura.
   // Sem VSI_MCP_COVERAGE_FILE o resultado e identico ao anterior (so o arquivo explicito).
-  const vsiMcpProfileSource = createVsiMcpProfileSource({ env: process.env, hosts, mpls: mplsRepository });
+  const vsiMcpProfileSource = createVsiMcpProfileSource({
+    env: process.env,
+    hosts,
+    mpls: mplsRepository,
+    // Criticidade: hosts com mitigacao AUTO sao criticos (somente leitura; falha => fail-closed).
+    autoHostIds: async () => new Set((await mitigationRepository.listProfiles()).filter((p) => p.mode === 'AUTO').map((p) => p.deviceId)),
+  });
   const vsiMcpEngine = createVsiMcpEngine({
     env: process.env,
     hosts,

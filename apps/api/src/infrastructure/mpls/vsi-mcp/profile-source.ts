@@ -15,6 +15,8 @@ export interface VsiMcpProfileSourceDeps {
   env: NodeJS.ProcessEnv;
   hosts: Pick<HostRepository, 'listHosts' | 'listDetectedPlatforms'>;
   mpls: Pick<MplsRepository, 'getHostOverview'>;
+  /** Ids dos equipamentos com mitigacao AUTO (somente leitura). Falha/ausencia => criticidade desconhecida (fail-closed). */
+  autoHostIds?: () => Promise<ReadonlySet<string>>;
   now?: () => number;
   /** Cache do que vem do inventario (arquivos sao relidos a cada chamada). Padrao 30 s. */
   ttlMs?: number;
@@ -43,6 +45,12 @@ export function createVsiMcpProfileSource(deps: VsiMcpProfileSourceDeps): VsiMcp
     // So equipamentos com SSH utilizavel precisam de fatos (reduz leituras).
     const candidates = hosts.filter((h) => h.sshEnabled && h.ssh?.credentialConfigured);
     const platforms = deps.hosts.listDetectedPlatforms ? await deps.hosts.listDetectedPlatforms(candidates.map((h) => h.id)) : {};
+    let autoIds: ReadonlySet<string> | null = null;
+    try {
+      autoIds = deps.autoHostIds ? await deps.autoHostIds() : null;
+    } catch {
+      autoIds = null; // desconhecido nunca vira "nao e AUTO"
+    }
     const facts = new Map<string, CoverageFacts>();
     for (const host of candidates) {
       let vsiSupported: boolean | null = null;
@@ -52,7 +60,7 @@ export function createVsiMcpProfileSource(deps: VsiMcpProfileSourceDeps): VsiMcp
       } catch {
         vsiSupported = null; // desconhecido nunca vira "sem VSI": a coleta ao vivo decide
       }
-      facts.set(host.id, { platform: platforms[host.id] ?? null, vsiSupported });
+      facts.set(host.id, { platform: platforms[host.id] ?? null, vsiSupported, autoMitigation: autoIds === null ? null : autoIds.has(host.id) });
     }
     cached = { at: now(), hosts, facts };
     return cached;
