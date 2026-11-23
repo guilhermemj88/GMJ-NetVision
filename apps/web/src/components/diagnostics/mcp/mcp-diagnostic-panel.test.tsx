@@ -4,7 +4,7 @@ import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { VsiMcpWebExecution, VsiMcpWebHostCapability, VsiMcpWebStatus, VsiMcpWebToolInfo } from '@gmj/shared';
+import type { VsiMcpCoverageHost, VsiMcpCoverageSummary, VsiMcpWebExecution, VsiMcpWebHostCapability, VsiMcpWebStatus, VsiMcpWebToolInfo } from '@gmj/shared';
 
 const api = vi.hoisted(() => ({
   status: vi.fn(),
@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   get: vi.fn(),
   cancel: vi.fn(),
   list: vi.fn(),
+  coverage: vi.fn(),
 }));
 vi.mock('@/lib/vsi-mcp-web-api', () => {
   class VsiMcpWebApiError extends Error {
@@ -135,6 +136,7 @@ async function type(input: HTMLInputElement, value: string) {
 beforeEach(() => {
   api.status.mockResolvedValue(status());
   api.host.mockResolvedValue(authorized());
+  api.coverage.mockRejectedValue(new Error('cobertura indisponivel'));
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -445,5 +447,59 @@ describe('Cliente: so a propria origem e o contrato /api/vsi-mcp/web', () => {
     }
     const client = readFileSync(join(__dirname, '..', '..', '..', 'lib', 'vsi-mcp-web-api.ts'), 'utf8');
     expect(client).toContain("const BASE = '/api/vsi-mcp/web';");
+  });
+});
+
+describe('McpDiagnosticPanel — cobertura do inventario (equipamentos nao elegiveis aparecem com motivo claro)', () => {
+  const row = (over: Partial<VsiMcpCoverageHost> = {}): VsiMcpCoverageHost => ({
+    hostId: HOST, name: 'BHE-VTA-6730-MPLS-01', vendor: 'Huawei', model: 'S6730', family: 'S6730_V200', release: 'V200R022C00SPC500',
+    status: 'ELIGIBLE', reason: 'DERIVED_PROFILE', message: 'Elegível: perfil derivado do inventário pela política de cobertura vigente.', operations: ['VERSION'], tools: [], ...over,
+  });
+  const summary = (hosts: VsiMcpCoverageHost[]): VsiMcpCoverageSummary => ({
+    total: hosts.length, sshConfigured: hosts.length,
+    byStatus: { ELIGIBLE: hosts.filter((h) => h.status === 'ELIGIBLE').length, NOT_ENROLLED: 0, NEEDS_VALIDATION: 0, NOT_SUPPORTED: hosts.filter((h) => h.status === 'NOT_SUPPORTED').length, NOT_APPLICABLE: 0, BLOCKED: 0, NOT_CONFIGURED: 0 },
+    hosts,
+  });
+
+  it('equipamento NAO SUPORTADO: mostra a situacao e o motivo do backend, bloqueia a execucao e nao oferece alternativa', async () => {
+    api.host.mockResolvedValue(denied('NO_PROFILE'));
+    api.coverage.mockResolvedValue(summary([row({ status: 'NOT_SUPPORTED', reason: 'VENDOR_NOT_SUPPORTED', vendor: 'JUNIPER', model: 'MX204', family: null, release: null, operations: [], message: 'Fabricante sem suporte: o diagnóstico MCP só envia comandos Huawei VRP.' })]));
+    await mount();
+    const section = container.querySelector('[data-coverage-reason="VENDOR_NOT_SUPPORTED"]');
+    expect(section?.textContent).toContain('Não suportado');
+    expect(section?.textContent).toContain('só envia comandos Huawei VRP');
+    expect(container.textContent).toContain('Não suportado: Fabricante sem suporte');
+    expect(buttonByText('Executar pelo MCP dedicado')?.disabled).toBe(true);
+    expect(api.start).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('legado NÃO é usado automaticamente');
+    expect(buttonByText('Executar pelo legado')).toBeUndefined();
+  });
+
+  it('lista de cobertura: totais e uma linha por equipamento com situacao e motivo', async () => {
+    api.coverage.mockResolvedValue(summary([
+      row(),
+      row({ hostId: 'h-2', name: 'RNS-UAY-6720-MPLS-01', model: 'S6720', family: null, release: null, status: 'NOT_SUPPORTED', reason: 'FAMILY_NOT_SUPPORTED', operations: [], message: 'Família/modelo Huawei sem suporte nas ferramentas VSI (sem comandos homologados).' }),
+    ]));
+    await mount();
+    const box = container.querySelector('[data-testid="mcp-coverage"]');
+    expect(box?.textContent).toContain('1 elegível(is) de 2 equipamentos (2 com SSH)');
+    const rows = [...(box?.querySelectorAll('tr[data-coverage-host]') ?? [])];
+    expect(rows.map((r) => r.getAttribute('data-coverage-status'))).toEqual(['ELIGIBLE', 'NOT_SUPPORTED']);
+    expect(rows[1]?.textContent).toContain('RNS-UAY-6720-MPLS-01');
+    expect(rows[1]?.textContent).toContain('sem comandos homologados');
+  });
+
+  it('a cobertura e so informativa: se a consulta falhar, o painel continua decidindo pelo backend (host autorizado segue utilizavel)', async () => {
+    await mount();
+    expect(container.querySelector('[data-testid="mcp-coverage"]')).toBeNull();
+    expect(container.textContent).toContain('Autorizado para MCP');
+  });
+
+  it('ferramenta ao vivo sem homologacao na familia recebe motivo explicito', async () => {
+    api.host.mockResolvedValue(authorized({
+      tools: authorized().tools.map((t) => (t.name === 'diagnose_vsi' ? { ...t, available: false, liveAvailable: false, unavailableReason: 'OPERATION_NOT_HOMOLOGATED' as const } : t)),
+    }));
+    await mount();
+    expect(container.textContent).toContain('sem captura real homologada');
   });
 });

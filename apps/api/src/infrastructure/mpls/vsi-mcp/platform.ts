@@ -129,6 +129,12 @@ export const VSI_CAPABILITY_MATRIX: Readonly<
   },
 };
 
+/** Operacoes com captura real nesta familia (as unicas que rodam fora do modo de homologacao). */
+export function homologatedOperations(family: HuaweiFamily): VsiMcpOperationKind[] {
+  const row = VSI_CAPABILITY_MATRIX[family];
+  return (Object.keys(row) as VsiMcpOperationKind[]).filter((op) => row[op].status === 'HOMOLOGATED');
+}
+
 export interface CapabilityDecision {
   allowed: boolean;
   status: CapabilityStatus;

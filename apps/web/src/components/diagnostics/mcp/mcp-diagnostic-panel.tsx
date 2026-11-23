@@ -6,7 +6,7 @@ import { VSI_MCP_TOOL_NAMES, type VsiMcpToolName, type VsiMcpWebApproval, type V
 import { VsiMcpWebApiError, vsiMcpWebApi } from '@/lib/vsi-mcp-web-api';
 import styles from './mcp.module.css';
 import { McpExecutionView } from './mcp-execution-view';
-import { EXECUTOR_REASON, HOST_STATUS_VIEW, OUTCOME_VIEW, TOOL_TEXT, UNAVAILABLE_REASON, formatUtc } from './mcp-labels';
+import { COVERAGE_STATUS_VIEW, EXECUTOR_REASON, HOST_STATUS_VIEW, OUTCOME_VIEW, TOOL_TEXT, UNAVAILABLE_REASON, formatUtc } from './mcp-labels';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WEB_TOOLS = new Set<VsiMcpToolName>(['list_vsi', 'get_vsi_details', 'get_vsi_ac_bindings', 'get_vsi_pseudowires', 'get_vsi_mac_table', 'get_vsi_vlan_encapsulation', 'diagnose_vsi']);
@@ -39,6 +39,10 @@ export function McpDiagnosticPanel({
   const human = role === 'ADMIN' || role === 'OPERATOR';
   const status = useQuery({ queryKey: ['vsi-mcp-web-status'], queryFn: ({ signal }) => vsiMcpWebApi.status(signal), enabled: human, staleTime: 15_000, retry: false });
   const host = useQuery({ queryKey: ['vsi-mcp-web-host', hostId], queryFn: ({ signal }) => vsiMcpWebApi.host(hostId, signal), enabled: human && Boolean(hostId), staleTime: 15_000, retry: false });
+
+  // Cobertura do inventario (somente leitura): explica POR QUE um equipamento nao esta elegivel. Falha aqui nunca bloqueia nada.
+  const coverage = useQuery({ queryKey: ['vsi-mcp-web-coverage'], queryFn: ({ signal }) => vsiMcpWebApi.coverage(signal), enabled: human, staleTime: 30_000, retry: false });
+  const coverageRow = coverage.data?.hosts.find((h) => h.hostId === hostId) ?? null;
 
   const [tool, setTool] = useState<VsiMcpToolName>('diagnose_vsi');
   const [source, setSource] = useState<'PERSISTED' | 'LIVE'>('PERSISTED');
@@ -120,13 +124,13 @@ export function McpDiagnosticPanel({
     if (!human) list.push('A execução exige perfil ADMIN ou OPERATOR.');
     if (human && status.isError) list.push('Estado do diagnóstico MCP indisponível.');
     if (human && status.data && !executorOk) list.push(`Execução pelo MCP indisponível: ${status.data.executor.reason ? EXECUTOR_REASON[status.data.executor.reason] : 'motivo não informado'}`);
-    if (human && cap && !authorized) list.push(HOST_STATUS_VIEW[cap.status].detail);
+    if (human && cap && !authorized) list.push(coverageRow && coverageRow.status !== 'ELIGIBLE' ? `${COVERAGE_STATUS_VIEW[coverageRow.status].label}: ${coverageRow.message}` : HOST_STATUS_VIEW[cap.status].detail);
     if (authorized && info && !info.available) list.push(`Ferramenta indisponível neste equipamento: ${info.unavailableReason ? UNAVAILABLE_REASON[info.unavailableReason] : 'motivo não informado'}.`);
     if (authorized && info?.available && live && !info.liveAvailable) list.push('O modo ao vivo não está autorizado no perfil deste equipamento.');
     if (needsVsi && !vsiName) list.push('Selecione uma VSI.');
     if (live && !approvalId) list.push('Operação ao vivo: prepare a aprovação ADMIN (uso único) ou informe o identificador de uma aprovação válida.');
     return list;
-  }, [human, status.isError, status.data, executorOk, cap, authorized, info, live, needsVsi, vsiName, approvalId]);
+  }, [human, status.isError, status.data, executorOk, cap, authorized, coverageRow, info, live, needsVsi, vsiName, approvalId]);
   const canRun = blockers.length === 0 && !busy && !running && Boolean(info);
 
   async function prepareApproval() {
@@ -220,6 +224,39 @@ export function McpDiagnosticPanel({
             </dl>
           ) : null}
         </section>
+      ) : null}
+
+      {human && coverageRow && coverageRow.status !== 'ELIGIBLE' ? (
+        <section className={styles.card} aria-label="Cobertura do equipamento no inventário" data-coverage-status={coverageRow.status} data-coverage-reason={coverageRow.reason}>
+          <header>
+            <span className={`${styles.badge} ${styles[`tone_${COVERAGE_STATUS_VIEW[coverageRow.status].tone}`]}`}>{COVERAGE_STATUS_VIEW[coverageRow.status].label}</span>{' '}
+            <span className={styles.muted}>{[coverageRow.family, coverageRow.release, coverageRow.model].filter(Boolean).join(' · ') || 'plataforma não identificada'}</span>
+          </header>
+          <p>{coverageRow.message}</p>
+        </section>
+      ) : null}
+
+      {human && coverage.data ? (
+        <details className={styles.card} data-testid="mcp-coverage">
+          <summary>
+            Cobertura do diagnóstico MCP no inventário — {coverage.data.byStatus.ELIGIBLE} elegível(is) de {coverage.data.total} equipamentos ({coverage.data.sshConfigured} com SSH)
+          </summary>
+          <table>
+            <thead>
+              <tr><th>Equipamento</th><th>Plataforma</th><th>Situação</th><th>Motivo</th></tr>
+            </thead>
+            <tbody>
+              {coverage.data.hosts.map((h) => (
+                <tr key={h.hostId} data-coverage-host={h.hostId} data-coverage-status={h.status}>
+                  <td>{h.name}</td>
+                  <td>{[h.vendor, h.model ?? h.family, h.release].filter(Boolean).join(' · ') || '—'}</td>
+                  <td><span className={`${styles.badge} ${styles[`tone_${COVERAGE_STATUS_VIEW[h.status].tone}`]}`}>{COVERAGE_STATUS_VIEW[h.status].label}</span></td>
+                  <td>{h.message}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
       ) : null}
 
       {human && status.data && !executorOk ? (

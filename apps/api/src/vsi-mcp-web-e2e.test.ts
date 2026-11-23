@@ -287,15 +287,21 @@ describe('status, executor e capacidades do equipamento', () => {
     expect(s.executor.reason).toBe(reason);
   });
 
-  it('host autorizado: 7 ferramentas da Web disponiveis; compare_vsi_endpoints fora da Web; sem endpoint/usuario/fingerprint', async () => {
+  it('host autorizado: as 7 ferramentas da Web aparecem, mas "ao vivo" so onde a familia e HOMOLOGATED; compare fora da Web; sem endpoint/usuario/fingerprint', async () => {
     const h = await harness();
     const c = (await h.call('GET', '/api/vsi-mcp/web/hosts/h-a')).json();
     expect(c).toMatchObject({ hostId: 'h-a', status: 'AUTHORIZED', family: 'S6730_V200' });
     expect(c.operations).toHaveLength(10);
     const byName = Object.fromEntries(c.tools.map((t: { name: string }) => [t.name, t]));
     expect(Object.keys(byName)).toHaveLength(8);
-    for (const n of ['list_vsi', 'get_vsi_details', 'get_vsi_ac_bindings', 'get_vsi_pseudowires', 'get_vsi_mac_table', 'get_vsi_vlan_encapsulation', 'diagnose_vsi'])
+    // S6730 V200: VERSION/VSI_VERBOSE homologadas; VSI_LIST/VSI_MAC/INTERFACE_CONFIG ainda CANDIDATE (o motor as recusa fora da homologacao).
+    for (const n of ['get_vsi_details', 'get_vsi_pseudowires'])
       expect(byName[n], n).toMatchObject({ available: true, liveAvailable: true, unavailableReason: null });
+    for (const n of ['list_vsi', 'get_vsi_ac_bindings', 'get_vsi_mac_table', 'get_vsi_vlan_encapsulation', 'diagnose_vsi'])
+      expect(byName[n], n).toMatchObject({ liveAvailable: false, unavailableReason: 'OPERATION_NOT_HOMOLOGATED' });
+    // LIVE_OPTIONAL continua disponivel a partir do banco; LIVE_ALWAYS sem homologacao fica indisponivel.
+    expect(byName.list_vsi).toMatchObject({ available: true });
+    expect(byName.get_vsi_mac_table).toMatchObject({ available: false });
     expect(byName.compare_vsi_endpoints).toMatchObject({ available: false, unavailableReason: 'NOT_OFFERED_BY_WEB' });
     expect(JSON.stringify(c)).not.toMatch(/"endpoint"|"username"|fingerprint|password/i);
   });
@@ -619,6 +625,23 @@ describe('concorrencia, cancelamento e prazo (o MCP dedicado retem a vaga ate a 
     const r2 = await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: b.approvalId });
     expect([r1.statusCode, r2.statusCode]).toEqual([202, 409]);
     expect(r2.json().code).toBe('BUSY');
+    expect(existsSync(join(h.dir, `${b.approvalId}.consumed`))).toBe(false);
+    h.release();
+    await waitFinished(h.call, r1.json().executionId);
+  });
+
+  it('cobertura ampliada: o limite de concorrencia do dedicado e GLOBAL — 2 hosts habilitados nunca geram 2 sessoes SSH em paralelo, e a recusada nao gasta a aprovacao', async () => {
+    const h = await harness({ outputs: A_OUTPUTS, slow: true, profiles: [profile('h-a'), profile('h-b')], allowed: ['h-a', 'h-b'] });
+    const a = adminApproval(h, 'h-a', 'L2-PPPOE-3901');
+    const b = adminApproval(h, 'h-b', 'L2-PPPOE-3901');
+    const r1 = await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: a.approvalId });
+    const r2 = await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, hostId: 'h-b', approvalId: b.approvalId });
+    expect(r1.statusCode).toBe(202);
+    // Hosts diferentes: a Web aceita (o limite por host e dela), mas o DEDICADO recusa a 2a vaga (BUSY) antes de chegar a API.
+    const second = r2.statusCode === 409 ? { outcome: r2.json().code } : await waitFinished(h.call, r2.json().executionId);
+    expect(second.outcome).toBe('BUSY');
+    expect(await until(() => h.activeSessions() === 1)).toBe(true);
+    expect(h.sessions.filter((x) => x.hostId === 'h-b')).toHaveLength(0);
     expect(existsSync(join(h.dir, `${b.approvalId}.consumed`))).toBe(false);
     h.release();
     await waitFinished(h.call, r1.json().executionId);

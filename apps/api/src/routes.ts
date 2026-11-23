@@ -48,6 +48,7 @@ import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from 
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
 import { createVsiMcpEngine } from './infrastructure/mpls/vsi-mcp/engine';
+import { createVsiMcpProfileSource } from './infrastructure/mpls/vsi-mcp/profile-source';
 import {
   SERVICE_ACCOUNT_DENIED_CODE,
   decideServiceAccountRoute,
@@ -876,11 +877,15 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   // sem VSI_MCP_ENABLED=true nenhum coletor e criado e nenhum SSH e possivel. Com a flag, o motor SO nasce se a politica de
   // seguranca (executor, hosts excluidos, contas de servico, arquivo de perfis) estiver completa e consistente: falha fechada.
   // Unico caminho do motor ate a senha SSH: reutiliza o cofre do inventario (broker).
+  // Fonte UNICA de perfis (broker e Web): arquivo explicito + perfis derivados do inventario pela politica de cobertura.
+  // Sem VSI_MCP_COVERAGE_FILE o resultado e identico ao anterior (so o arquivo explicito).
+  const vsiMcpProfileSource = createVsiMcpProfileSource({ env: process.env, hosts, mpls: mplsRepository });
   const vsiMcpEngine = createVsiMcpEngine({
     env: process.env,
     hosts,
     mpls: mplsRepository,
     approvals: vsiApprovals,
+    profiles: () => vsiMcpProfileSource.profiles(),
     log: {
       info: (obj, msg) => app.log.info(obj, msg),
       warn: (obj, msg) => app.log.warn(obj, msg),
@@ -912,6 +917,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     approvals: vsiApprovals,
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
     resolveServiceAccount: (username) => auth.enabledUserByUsername(username),
+    readProfiles: () => vsiMcpProfileSource.profiles(),
+    coverage: () => vsiMcpProfileSource.coverage(),
   });
   // Diagnostico VSI por SERVICO (varios PEs). Default desligado (VSI_SERVICE_DIAGNOSTIC_ENABLED);
   // usa o MESMO VsiMcpTools acima: nenhum coletor, aprovacao ou comando novo.

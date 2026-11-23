@@ -5,6 +5,7 @@ import {
   type VsiMcpToolName,
   type VsiMcpWebEnvelope,
   type VsiMcpWebHostCapability,
+  type VsiMcpWebHostStatus,
   type VsiMcpWebOutcome,
   type VsiMcpWebToolInfo,
   type VsiMcpWebToolMode,
@@ -12,6 +13,7 @@ import {
 } from '@gmj/shared';
 import type { VsiMcpAccessProfile } from './access-profile';
 import type { McpCallResult } from './mcp-dedicated-client';
+import { homologatedOperations, type HuaweiFamily } from './platform';
 
 /**
  * Politica da Web para o diagnostico MCP (PURA: sem I/O). A decisao de seguranca continua no backend — esta camada so
@@ -55,7 +57,7 @@ export function hostCapability(
     validFrom: null,
     expiresAt: null,
     operations: [],
-    tools: toolInfos(status, []),
+    tools: toolInfos(status, [], null),
   });
   if (denied.has(hostId)) return empty('HOST_DENIED');
   const own = profiles.filter((p) => p.hostId === hostId);
@@ -72,11 +74,16 @@ export function hostCapability(
     validFrom: profile.validFrom,
     expiresAt: profile.expiresAt,
     operations,
-    tools: toolInfos('AUTHORIZED', operations),
+    tools: toolInfos('AUTHORIZED', operations, profile.family),
   };
 }
 
-function toolInfos(status: VsiMcpWebHostCapability['status'], operations: readonly VsiMcpOperationKind[]): VsiMcpWebToolInfo[] {
+/**
+ * Disponibilidade das ferramentas. O modo ao vivo exige as operacoes no PERFIL **e** que cada uma seja HOMOLOGATED na familia
+ * (o motor recusa CANDIDATE fora do modo de homologacao): a Web nao promete o que o backend vai recusar.
+ */
+export function toolInfos(status: VsiMcpWebHostStatus, operations: readonly VsiMcpOperationKind[], family: HuaweiFamily | null): VsiMcpWebToolInfo[] {
+  const homologated = new Set<VsiMcpOperationKind>(family ? homologatedOperations(family) : []);
   return VSI_MCP_TOOL_NAMES.map((name): VsiMcpWebToolInfo => {
     const requiredOperations = [...TOOL_REQUIRED_OPERATIONS[name]] as VsiMcpOperationKind[];
     const mode = toolMode(name);
@@ -84,7 +91,8 @@ function toolInfos(status: VsiMcpWebHostCapability['status'], operations: readon
       return { name, mode, requiredOperations, available: false, liveAvailable: false, unavailableReason: 'NOT_OFFERED_BY_WEB' };
     if (status !== 'AUTHORIZED')
       return { name, mode, requiredOperations, available: false, liveAvailable: false, unavailableReason: 'HOST_NOT_AUTHORIZED' };
-    const liveAvailable = requiredOperations.every((op) => operations.includes(op));
+    const inProfile = requiredOperations.every((op) => operations.includes(op));
+    const liveAvailable = inProfile && requiredOperations.every((op) => homologated.has(op));
     const available = mode === 'LIVE_OPTIONAL' ? true : liveAvailable;
     return {
       name,
@@ -92,7 +100,7 @@ function toolInfos(status: VsiMcpWebHostCapability['status'], operations: readon
       requiredOperations,
       available,
       liveAvailable,
-      unavailableReason: liveAvailable ? null : 'OPERATION_NOT_IN_PROFILE',
+      unavailableReason: liveAvailable ? null : inProfile ? 'OPERATION_NOT_HOMOLOGATED' : 'OPERATION_NOT_IN_PROFILE',
     };
   });
 }

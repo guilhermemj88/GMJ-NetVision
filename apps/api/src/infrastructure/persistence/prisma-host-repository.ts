@@ -40,6 +40,7 @@ import type {
   InterfaceStatusUpdate,
   SnmpCredentialSecret,
   SshCredentialSecret,
+  DetectedPlatform,
 } from './host-repository';
 import { normalizeLegacySnmpText } from '../snmp/snmp-text';
 import { isOpticalThresholdSource, parseOpticalThresholdsV1 } from '../topology/optical-thresholds';
@@ -157,6 +158,20 @@ export class PrismaHostRepository implements HostRepository {
         metricSamples: latest.has(item.id) ? [latest.get(item.id)!] : [],
       })),
     }));
+  }
+
+  async listDetectedPlatforms(hostIds: readonly string[]): Promise<Record<string, DetectedPlatform>> {
+    const since = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+    const out: Record<string, DetectedPlatform> = {};
+    for (const deviceId of hostIds) {
+      const sample = await this.prisma.deviceMetricSample.findFirst({
+        where: { deviceId, timestamp: { gte: since }, sysDescr: { not: null } },
+        orderBy: { timestamp: 'desc' },
+        select: { sysName: true, sysDescr: true },
+      });
+      if (sample) out[deviceId] = { sysName: sample.sysName, sysDescr: sample.sysDescr };
+    }
+    return out;
   }
 
   async searchInterfaces(query: string, limit: number): Promise<InterfaceSearchResult[]> {

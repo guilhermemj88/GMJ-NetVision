@@ -61,7 +61,63 @@ export interface VsiMcpWebToolInfo {
   /** O modo ao vivo (SSH, com aprovacao ADMIN one-shot) esta autorizado no perfil deste equipamento. */
   liveAvailable: boolean;
   /** Motivo (codigo) quando `available=false` ou, para LIVE_OPTIONAL, quando `liveAvailable=false`. */
-  unavailableReason: 'HOST_NOT_AUTHORIZED' | 'OPERATION_NOT_IN_PROFILE' | 'NOT_OFFERED_BY_WEB' | null;
+  unavailableReason: 'HOST_NOT_AUTHORIZED' | 'OPERATION_NOT_IN_PROFILE' | 'OPERATION_NOT_HOMOLOGATED' | 'NOT_OFFERED_BY_WEB' | null;
+}
+
+/**
+ * Cobertura do diagnostico MCP por equipamento do inventario (decidida SO pelo backend).
+ * ELIGIBLE = existe perfil (explicito ou derivado) vigente; os demais NUNCA abrem SSH.
+ */
+export const VSI_MCP_COVERAGE_STATUSES = ['ELIGIBLE', 'NOT_ENROLLED', 'NEEDS_VALIDATION', 'NOT_SUPPORTED', 'NOT_APPLICABLE', 'BLOCKED', 'NOT_CONFIGURED'] as const;
+export type VsiMcpCoverageStatus = (typeof VSI_MCP_COVERAGE_STATUSES)[number];
+
+export const VSI_MCP_COVERAGE_REASONS = [
+  'EXPLICIT_PROFILE',
+  'DERIVED_PROFILE',
+  'HOST_DENIED',
+  'CRITICAL_BGP_HOST',
+  'SSH_NOT_ENABLED',
+  'SSH_CREDENTIAL_MISSING',
+  'SSH_ENDPOINT_INVALID',
+  'VENDOR_NOT_SUPPORTED',
+  'DEVICE_TYPE_NOT_SUPPORTED',
+  'FAMILY_NOT_SUPPORTED',
+  'FAMILY_UNIDENTIFIED',
+  'SSH_NOT_PROVEN',
+  'NO_VSI_SERVICE',
+  'RELEASE_NOT_VALIDATED',
+  'CONTEXT_NOT_DERIVABLE',
+  'PROMPT_NOT_DERIVABLE',
+  'COVERAGE_NOT_CONFIGURED',
+  'COVERAGE_EXPIRED',
+  'FAMILY_NOT_ENABLED',
+  'NOT_IN_ALLOWLIST',
+  'HOST_KEY_NOT_PINNED',
+] as const;
+export type VsiMcpCoverageReason = (typeof VSI_MCP_COVERAGE_REASONS)[number];
+
+export interface VsiMcpCoverageHost {
+  hostId: string;
+  name: string;
+  vendor: string | null;
+  model: string | null;
+  /** Familia identificada pelo inventario/SNMP (nunca informada pelo navegador). */
+  family: string | null;
+  release: string | null;
+  status: VsiMcpCoverageStatus;
+  reason: VsiMcpCoverageReason;
+  /** Texto pt-BR fixo (sem endpoint, usuario, fingerprint nem credencial). */
+  message: string;
+  /** Operacoes read-only efetivas (perfil e HOMOLOGATED para a familia); vazio quando nao ELIGIBLE. */
+  operations: VsiMcpOperationKind[];
+  tools: VsiMcpWebToolInfo[];
+}
+
+export interface VsiMcpCoverageSummary {
+  total: number;
+  sshConfigured: number;
+  byStatus: Record<VsiMcpCoverageStatus, number>;
+  hosts: VsiMcpCoverageHost[];
 }
 
 export interface VsiMcpWebExecutorState {

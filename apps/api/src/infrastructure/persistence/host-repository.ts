@@ -138,8 +138,19 @@ export interface DeviceMetricSampleInput {
   cpuPercent?: number;
 }
 
+/** Plataforma observada pelo SNMP (somente leitura; nao e credencial). Usada pela cobertura do diagnostico MCP para identificar a familia. */
+export interface DetectedPlatform {
+  sysName: string | null;
+  sysDescr: string | null;
+}
+
 export interface HostRepository {
   listHosts(): Promise<HostRecord[]>;
+  /**
+   * Ultimo `sysName`/`sysDescr` observado por equipamento (ultimos 7 dias; ausente = nunca observado). Opcional: repositorios
+   * sem amostras SNMP nao identificam familia (a cobertura trata como nao verificada, nunca como suportada).
+   */
+  listDetectedPlatforms?(hostIds: readonly string[]): Promise<Record<string, DetectedPlatform>>;
   searchInterfaces(query: string, limit: number): Promise<InterfaceSearchResult[]>;
   getHost(hostId: string): Promise<HostRecord | null>;
   createHost(input: CreateHostInput, interfaces?: NetworkInterface[]): Promise<HostRecord>;

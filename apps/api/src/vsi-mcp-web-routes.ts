@@ -4,6 +4,10 @@ import {
   VSI_MCP_TOOL_NAMES,
   VSI_MCP_WEB_TOOL_NAMES,
   type AuthUser,
+  type VsiMcpCoverageHost,
+  type VsiMcpCoverageStatus,
+  type VsiMcpCoverageSummary,
+  VSI_MCP_COVERAGE_STATUSES,
   type VsiMcpWebExecutorState,
   type VsiMcpWebOutcome,
   type VsiMcpWebStatus,
@@ -18,9 +22,11 @@ import {
   vsiMcpServiceAccounts,
   type VsiMcpAccessProfile,
 } from './infrastructure/mpls/vsi-mcp/access-profile';
+import { COVERAGE_MESSAGES } from './infrastructure/mpls/vsi-mcp/coverage-policy';
+import type { VsiMcpCoverageSnapshot } from './infrastructure/mpls/vsi-mcp/profile-source';
 import { isVsiMcpServiceAccount, vsiMcpServiceAccountIds } from './infrastructure/mpls/vsi-mcp/service-account-guard';
 import { WebExecutionError, type VsiMcpWebExecutions } from './infrastructure/mpls/vsi-mcp/web-executions';
-import { OUTCOME_MESSAGES, approvalOutcome, hostCapability, isLiveExecution, toolMode } from './infrastructure/mpls/vsi-mcp/web-policy';
+import { OUTCOME_MESSAGES, approvalOutcome, hostCapability, isLiveExecution, toolInfos, toolMode } from './infrastructure/mpls/vsi-mcp/web-policy';
 
 /**
  * Diagnostico VSI iniciado pela WEB atraves do MCP DEDICADO (127.0.0.1:3343). A API e INTERMEDIARIA: valida sessao, papel, perfil/host
@@ -28,6 +34,7 @@ import { OUTCOME_MESSAGES, approvalOutcome, hostCapability, isLiveExecution, too
  *
  *   GET  /api/vsi-mcp/web/status                    executor (conta de servico), equipamentos autorizados, limites
  *   GET  /api/vsi-mcp/web/hosts/:hostId             situacao do equipamento e ferramentas realmente disponiveis
+ *   GET  /api/vsi-mcp/web/coverage                  cobertura por equipamento do inventario (elegivel / nao suportado + motivo)
  *   POST /api/vsi-mcp/web/approvals                 ADMIN: aprovacao one-shot SOMENTE para equipamento autorizado
  *   POST /api/vsi-mcp/web/executions                ADMIN/OPERATOR: inicia a ferramenta (202 + executionId)
  *   GET  /api/vsi-mcp/web/executions                resumo das execucoes (proprias; ADMIN ve todas)
@@ -58,6 +65,8 @@ export interface VsiMcpWebRoutesDeps {
   env?: NodeJS.ProcessEnv;
   /** Substituivel em teste; padrao le o arquivo de perfis do MCP (`VSI_MCP_ACCESS_FILE`). */
   readProfiles?: () => Promise<readonly VsiMcpAccessProfile[]>;
+  /** Avaliacao de cobertura por equipamento (fonte unica de perfis: `createVsiMcpProfileSource`). Ausente = rota 404. */
+  coverage?: () => Promise<VsiMcpCoverageSnapshot>;
   now?: () => number;
 }
 
@@ -158,6 +167,38 @@ export function registerVsiMcpWebRoutes(app: FastifyInstance, deps: VsiMcpWebRou
     if (!params.success) return refuse(reply, 400, 'INVALID_REQUEST');
     return reply.header('Cache-Control', 'no-store').send(hostCapability(await profiles(), params.data.hostId, vsiMcpDeniedHosts(env), now()));
   });
+
+  if (deps.coverage) {
+    const coverage = deps.coverage;
+    app.get('/api/vsi-mcp/web/coverage', async (request, reply) => {
+      const user = await authorize(request, reply, ['ADMIN', 'OPERATOR']);
+      if (!user) return reply;
+      const { hosts, assessments } = await coverage();
+      const byId = new Map(hosts.map((h) => [h.id, h]));
+      const rows: VsiMcpCoverageHost[] = assessments.map((a) => {
+        const host = byId.get(a.hostId)!;
+        const eligible = a.status === 'ELIGIBLE' && a.profile !== null;
+        const family = a.profile?.family ?? null;
+        return {
+          hostId: a.hostId,
+          name: host.name,
+          vendor: host.vendor || null,
+          model: a.model ?? (host.model || null),
+          family: a.family,
+          release: a.release,
+          status: a.status,
+          reason: a.reason,
+          message: COVERAGE_MESSAGES[a.reason],
+          operations: eligible ? [...a.profile!.operations] : [],
+          tools: toolInfos(eligible ? 'AUTHORIZED' : vsiMcpDeniedHosts(env).has(a.hostId) ? 'HOST_DENIED' : 'NO_PROFILE', eligible ? a.profile!.operations : [], family as never),
+        };
+      });
+      const byStatus = Object.fromEntries(VSI_MCP_COVERAGE_STATUSES.map((s) => [s, 0])) as Record<VsiMcpCoverageStatus, number>;
+      for (const row of rows) byStatus[row.status] += 1;
+      const body: VsiMcpCoverageSummary = { total: rows.length, sshConfigured: hosts.filter((h) => h.sshEnabled).length, byStatus, hosts: rows };
+      return reply.header('Cache-Control', 'no-store').send(body);
+    });
+  }
 
   if (deps.executions === null) {
     const disabled = async (_request: FastifyRequest, reply: FastifyReply) =>

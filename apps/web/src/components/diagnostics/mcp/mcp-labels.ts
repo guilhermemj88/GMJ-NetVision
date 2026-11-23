@@ -1,4 +1,5 @@
 import type {
+  VsiMcpCoverageStatus,
   VsiMcpToolName,
   VsiMcpWebExecutorState,
   VsiMcpWebHostStatus,
@@ -64,6 +65,7 @@ export const EXECUTOR_REASON: Record<NonNullable<VsiMcpWebExecutorState['reason'
 export const UNAVAILABLE_REASON: Record<NonNullable<VsiMcpWebToolInfo['unavailableReason']>, string> = {
   HOST_NOT_AUTHORIZED: 'equipamento sem perfil MCP vigente',
   OPERATION_NOT_IN_PROFILE: 'operação ausente do perfil deste equipamento',
+  OPERATION_NOT_HOMOLOGATED: 'operação ainda sem captura real homologada para a família deste equipamento (o motor a recusaria)',
   NOT_OFFERED_BY_WEB: 'ainda não oferecida pela interface (exige duas pontas autorizadas e duas aprovações)',
 };
 
@@ -77,3 +79,14 @@ export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—';
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
 }
+
+/** Cobertura do inventario: o texto detalhado vem do backend (`message`); aqui so o rotulo e o tom do status. */
+export const COVERAGE_STATUS_VIEW: Record<VsiMcpCoverageStatus, { label: string; tone: Tone }> = {
+  ELIGIBLE: { label: 'Elegível', tone: 'ok' },
+  NOT_ENROLLED: { label: 'Compatível, não habilitado', tone: 'warn' },
+  NEEDS_VALIDATION: { label: 'Requer validação', tone: 'warn' },
+  NOT_SUPPORTED: { label: 'Não suportado', tone: 'bad' },
+  NOT_APPLICABLE: { label: 'Sem VSI/MPLS', tone: 'info' },
+  BLOCKED: { label: 'Bloqueado', tone: 'bad' },
+  NOT_CONFIGURED: { label: 'SSH não configurado', tone: 'neutral' },
+};

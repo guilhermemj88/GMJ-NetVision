@@ -1,7 +1,7 @@
 import type { HostRepository } from '../../persistence/host-repository';
 import type { MplsRepository } from '../mpls-repository';
 import type { VsiDiagnosticApprovalStore } from '../vsi-diagnostic-approval';
-import { readVsiMcpProfiles, vsiMcpDeniedHosts, vsiMcpExecutorAllowed, vsiMcpServiceAccounts } from './access-profile';
+import { readVsiMcpProfiles, vsiMcpDeniedHosts, vsiMcpExecutorAllowed, vsiMcpServiceAccounts, type VsiMcpAccessProfile } from './access-profile';
 import { SshVsiMcpLiveCollector } from './live-collector';
 import { evaluateVsiMcpPolicy, type VsiMcpPolicy } from './policy';
 import { SshCredentialBroker } from './ssh-credential-broker';
@@ -46,6 +46,8 @@ export interface VsiMcpEngineDeps {
   mpls: Pick<MplsRepository, 'listVsis'>;
   approvals: VsiDiagnosticApprovalStore;
   log: VsiMcpEngineLog;
+  /** Fonte de perfis (padrao: so o arquivo explicito). Em producao: `createVsiMcpProfileSource().profiles` (explicito + derivado do inventario). */
+  profiles?: () => Promise<VsiMcpAccessProfile[]>;
 }
 
 export function createVsiMcpEngine(deps: VsiMcpEngineDeps): VsiMcpEngine {
@@ -64,7 +66,7 @@ export function createVsiMcpEngine(deps: VsiMcpEngineDeps): VsiMcpEngine {
   const broker = new SshCredentialBroker({
     hosts: deps.hosts,
     // Fonte AUTORITATIVA dos perfis: o broker le o arquivo; o coletor nao entrega nem escolhe perfil.
-    profiles: () => readVsiMcpProfiles(env.VSI_MCP_ACCESS_FILE),
+    profiles: deps.profiles ?? (() => readVsiMcpProfiles(env.VSI_MCP_ACCESS_FILE)),
     consumeApproval: (approvalId, hostId, scope, executor) => deps.approvals.consume(approvalId, hostId, scope, Date.now(), executor),
     serviceAccounts: () => vsiMcpServiceAccounts(env),
     deniedHosts: () => vsiMcpDeniedHosts(env),

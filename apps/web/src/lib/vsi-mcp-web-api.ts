@@ -1,4 +1,5 @@
 import type {
+  VsiMcpCoverageSummary,
   VsiMcpWebApproval,
   VsiMcpWebExecution,
   VsiMcpWebExecutionRequest,
@@ -44,6 +45,7 @@ async function call<T>(path: string, init?: { method?: 'GET' | 'POST'; body?: un
 
 export const vsiMcpWebApi = {
   status: (signal?: AbortSignal) => call<VsiMcpWebStatus>('/status', signal ? { signal } : {}),
+  coverage: (signal?: AbortSignal) => call<VsiMcpCoverageSummary>('/coverage', signal ? { signal } : {}),
   host: (hostId: string, signal?: AbortSignal) => call<VsiMcpWebHostCapability>(`/hosts/${encodeURIComponent(hostId)}`, signal ? { signal } : {}),
   createApproval: (input: { hostId: string; vsiName?: string; ttlSeconds?: number }) => call<VsiMcpWebApproval>('/approvals', { method: 'POST', body: input }),
   start: (input: VsiMcpWebExecutionRequest) => call<VsiMcpWebExecution>('/executions', { method: 'POST', body: input }),
