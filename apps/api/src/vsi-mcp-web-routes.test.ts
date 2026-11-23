@@ -56,6 +56,10 @@ interface Options {
   family?: 'S6730_V200' | 'NE8000_V800';
   /** Coleta lenta: so conclui quando `release()` for chamado ou o sinal abortar (simula SSH em andamento). */
   slow?: boolean;
+  /** Prazo duro da execucao (padrao 100 s). */
+  hardDeadlineMs?: number;
+  /** `getHost` lanca uma excecao com texto sensivel (nao pode chegar ao navegador). */
+  hostLookupThrows?: boolean;
 }
 
 async function harness(opt: Options = {}) {
@@ -82,7 +86,12 @@ async function harness(opt: Options = {}) {
     : fake.collector;
   let executions: VsiMcpWebExecutions | null = null;
   const tools = new VsiMcpTools({
-    hosts: { getHost: async (id) => (id === 'h-a' || id === 'h-b' ? host(id, id === 'h-a' ? 'PE-A' : 'PE-B') : null) },
+    hosts: {
+      getHost: async (id) => {
+        if (opt.hostLookupThrows) throw new Error('SEGREDO-DO-BANCO postgres://u:p@10.0.0.9/db');
+        return id === 'h-a' || id === 'h-b' ? host(id, id === 'h-a' ? 'PE-A' : 'PE-B') : null;
+      },
+    },
     mpls: { listVsis: async () => (opt.vsis ?? []) as never },
     live: collector,
     consumeApproval: (approvalId, hostId, scope, operator) => void approvals.consume(approvalId, hostId, scope, Date.now(), operator.username),
@@ -91,7 +100,7 @@ async function harness(opt: Options = {}) {
     executorAllowed: (operator) => vsiMcpExecutorAllowed(operator, env),
     hostDenied: (hostId) => vsiMcpDeniedHosts(env).has(hostId),
   });
-  executions = opt.engineOn === false ? null : new VsiMcpWebExecutions(tools);
+  executions = opt.engineOn === false ? null : new VsiMcpWebExecutions(tools, opt.hardDeadlineMs === undefined ? {} : { hardDeadlineMs: opt.hardDeadlineMs });
   const app = Fastify();
   servers.push(app);
   registerVsiMcpWebRoutes(app, {
@@ -415,6 +424,28 @@ describe('consulta, cancelamento e privacidade das execucoes', () => {
     expect(done.message).toMatch(/cancelad/i);
     const again = (await h.call('POST', `/api/vsi-mcp/web/executions/${started.executionId}/cancel`)).json();
     expect(again.outcome).toBe(done.outcome);
+  });
+});
+
+describe('prazo e erros inesperados', () => {
+  it('estouro do prazo => TIMEOUT (a sessao e abortada e o equipamento e liberado para nova execucao)', async () => {
+    const h = await harness({ outputs: A_OUTPUTS, slow: true, hardDeadlineMs: 60 });
+    const ap = adminApproval(h, 'h-a', 'L2-PPPOE-3901');
+    const started = await h.call('POST', '/api/vsi-mcp/web/executions', { tool: 'get_vsi_details', hostId: 'h-a', vsiName: 'L2-PPPOE-3901', source: 'LIVE', approvalId: ap.approvalId });
+    const done = await waitFinished(h.call, started.json().executionId);
+    expect(done.outcome).toBe('TIMEOUT');
+    expect(done.message).toMatch(/Tempo limite/);
+    // sem job preso: o mesmo equipamento aceita outra execucao
+    const again = await h.call('POST', '/api/vsi-mcp/web/executions', { tool: 'get_vsi_details', hostId: 'h-a', vsiName: 'NAO' });
+    expect(again.statusCode).toBe(202);
+  });
+
+  it('excecao inesperada do motor => ERROR generico; nada do texto interno (segredo/URL) chega ao navegador', async () => {
+    const h = await harness({ hostLookupThrows: true });
+    const started = await h.call('POST', '/api/vsi-mcp/web/executions', { tool: 'get_vsi_details', hostId: 'h-a', vsiName: 'X' });
+    const done = await waitFinished(h.call, started.json().executionId);
+    expect(done.outcome).toBe('ERROR');
+    expect(JSON.stringify(done)).not.toMatch(/SEGREDO|postgres:|10.0.0.9/);
   });
 });
 

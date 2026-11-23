@@ -79,7 +79,9 @@ export class VsiMcpWebExecutions {
   /** Ligado ao gancho de auditoria do motor: atribui cada comando enviado a execucao em curso do equipamento. */
   recordCommand(event: { tool: VsiMcpToolName; operatorId: string; hostId: string; command: string }): void {
     for (const job of this.jobs.values()) {
-      if (job.state === 'FINISHED' || job.start.hostId !== event.hostId || job.start.executor.id !== event.operatorId) continue;
+      // Mesmo equipamento, mesma identidade executora E mesma ferramenta: reduz atribuicao indevida se outro cliente MCP
+      // (a conta de servico tambem serve o MCP dedicado) estiver usando o equipamento.
+      if (job.state === 'FINISHED' || job.start.hostId !== event.hostId || job.start.executor.id !== event.operatorId || job.start.tool !== event.tool) continue;
       job.commandsSent.push({ command: event.command, at: new Date(this.now()).toISOString() });
       job.stage = `Executando no equipamento: ${event.command}`;
       return;
