@@ -66,6 +66,18 @@ export class AuthService {
     return user ? toAuthUser(user) : null;
   }
 
+  /**
+   * Identidade operacional de uma conta HABILITADA, pelo username EXATO (sem senha, sem sessao, sem hash).
+   * Usado so pelo backend para resolver a conta de servico do MCP (ex.: `svc-mcp-vsi`) que executa diagnosticos
+   * iniciados pela Web: o navegador nunca recebe credencial dessa conta.
+   */
+  async enabledUserByUsername(username: string): Promise<AuthUser | null> {
+    const wanted = username.trim();
+    const user = await this.repository.findUserByLogin(wanted);
+    if (!user || !user.enabled || user.username !== wanted) return null;
+    return toAuthUser(user);
+  }
+
   async logout(token: string | undefined): Promise<void> {
     if (token) await this.repository.deleteSession(token);
   }

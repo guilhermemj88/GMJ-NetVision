@@ -41,6 +41,8 @@ import { registerHostRoutes } from './host-routes';
 import { registerMplsRoutes } from './mpls-routes';
 import { registerVsiDiagnosticRoutes } from './vsi-diagnostic-routes';
 import { registerVsiMcpRoutes } from './vsi-mcp-routes';
+import { registerVsiMcpWebRoutes } from './vsi-mcp-web-routes';
+import { VsiMcpWebExecutions } from './infrastructure/mpls/vsi-mcp/web-executions';
 import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from './vsi-service-diagnostic-routes';
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
@@ -891,6 +893,16 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     (request) => auth.userForToken(request.cookies.netvision_session),
     vsiApprovals,
   );
+  // Diagnostico VSI iniciado pela WEB sobre o MESMO motor (nenhum coletor/politica novo): a execucao usa a conta de servico
+  // do MCP resolvida aqui no backend; o navegador nao recebe credencial nem acessa a porta do dedicado.
+  const vsiMcpWebExecutions = vsiMcpTools ? new VsiMcpWebExecutions(vsiMcpTools) : null;
+  if (vsiMcpWebExecutions) vsiMcpEngine.onCommand((event) => vsiMcpWebExecutions.recordCommand(event));
+  registerVsiMcpWebRoutes(app, {
+    executions: vsiMcpWebExecutions,
+    approvals: vsiApprovals,
+    currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
+    resolveServiceAccount: (username) => auth.enabledUserByUsername(username),
+  });
   // Diagnostico VSI por SERVICO (varios PEs). Default desligado (VSI_SERVICE_DIAGNOSTIC_ENABLED);
   // usa o MESMO VsiMcpTools acima: nenhum coletor, aprovacao ou comando novo.
   registerVsiServiceDiagnosticRoutes(
