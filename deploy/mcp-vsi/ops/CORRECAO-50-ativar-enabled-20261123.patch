@@ -1,0 +1,11 @@
+--- a/50-ativar-r33-mcp-vsi.sh
++++ b/50-ativar-r33-mcp-vsi.sh
+@@ -83,7 +83,7 @@
+ [ ! -e "$PROFILE_FILE" ] && pass "perfil do piloto ainda inexistente (sera gerado agora: validade conta a partir desta janela)" || fail "$PROFILE_FILE ja existe"
+ ROW=$(db_ro "select id||'|'||role::text||'|'||enabled from \"User\" where username='$SVC_USER'")
+ if [ "$(echo "$ROW" | grep -c .)" = 1 ]; then SVC_ID=$(echo "$ROW" | cut -d'|' -f1); SROLE=$(echo "$ROW" | cut -d'|' -f2); SEN=$(echo "$ROW" | cut -d'|' -f3)
+-  { [ "$SROLE" = OPERATOR ] && [ "$SEN" = t ]; } && pass "conta $SVC_USER: papel OPERATOR, habilitada (id persistente lido do banco)" || fail "conta $SVC_USER com papel '$SROLE'/enabled='$SEN' (esperado OPERATOR/t)"
++  { [ "$SROLE" = OPERATOR ] && { [ "$SEN" = t ] || [ "$SEN" = true ]; }; } && pass "conta $SVC_USER: papel OPERATOR, habilitada (id persistente lido do banco)" || fail "conta $SVC_USER com papel '$SROLE'/enabled='$SEN' (esperado OPERATOR/t)"
+   echo "$SVC_ID" | grep -qE '^[A-Za-z0-9_-]{8,64}$' && pass "id persistente da conta em formato valido" || fail "id da conta invalido"
+ else SVC_ID=""; fail "conta $SVC_USER inexistente ou duplicada (linhas: $(echo "$ROW" | grep -c .))"; fi
+ for f in api-password client-token; do
