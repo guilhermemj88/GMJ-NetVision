@@ -707,3 +707,50 @@ describe('legado independente', () => {
     expect(web).not.toMatch(/vsi-diagnostic-routes|vsi-diagnostic-service/);
   });
 });
+
+describe('aprovacao ADMIN unica: nunca reaproveitada apos timeout, cancelamento ou queda de conexao', () => {
+  const liveCalls = (h: Harness) => h.apiRequests.filter((r) => r.url.includes('/tools/get_vsi_details')).length;
+  it('TIMEOUT: a aprovacao ja consumida pelo job nao serve de novo e nenhuma 2a coleta e iniciada', async () => {
+    const h = await harness({ outputs: A_OUTPUTS, slow: true, hardDeadlineMs: 700 });
+    const ap = adminApproval(h, 'h-a', 'L2-PPPOE-3901');
+    const started = (await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: ap.approvalId })).json();
+    expect(await until(() => h.activeSessions() === 1)).toBe(true); // a API ja CONSUMIU a aprovacao e iniciou a coleta (pedida pelo dedicado)
+    expect((await waitFinished(h.call, started.executionId)).outcome).toBe('TIMEOUT');
+    expect(await until(() => h.activeSessions() === 0)).toBe(true);
+    const reuse = await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: ap.approvalId });
+    expect(reuse.statusCode).toBe(423);
+    expect(reuse.json().code).toBe('APPROVAL_USED');
+    expect(liveCalls(h)).toBe(1); // exatamente UMA coleta pedida a API, nunca duplicada
+  });
+
+  it('QUEDA DE CONEXAO com o dedicado no meio da coleta: a aprovacao esta consumida (423), nenhum novo SSH, e com o dedicado fora a resposta e controlada', async () => {
+    const h = await harness({ outputs: A_OUTPUTS, slow: true });
+    const ap = adminApproval(h, 'h-a', 'L2-PPPOE-3901');
+    const started = (await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: ap.approvalId })).json();
+    expect(await until(() => h.activeSessions() === 1)).toBe(true);
+    await h.dedicated.close(); // o dedicado cai com a execucao em andamento (conexao perdida)
+    const done = await waitFinished(h.call, started.executionId);
+    expect(['MCP_UNAVAILABLE', 'ERROR', 'CANCELLED', 'TIMEOUT']).toContain(done.outcome); // terminou de forma controlada, sem ficar presa
+    // com o dedicado fora a Web recusa antes (503); a prova de que a aprovacao esta CONSUMIDA vem do proprio cofre de aprovacoes
+    expect(() => h.approvals.peek(ap.approvalId, 'h-a', approvalScope('L2-PPPOE-3901'), Date.now(), 'qualquer')).toThrow();
+    expect((await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: ap.approvalId })).statusCode).toBeGreaterThanOrEqual(400);
+    // nem uma NOVA aprovacao consegue uma 2a coleta enquanto o dedicado esta fora: falha controlada, sem fallback na API
+    const fresh = adminApproval(h, 'h-a', 'L2-PPPOE-3901');
+    const again = await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: fresh.approvalId });
+    if (again.statusCode === 202) expect((await waitFinished(h.call, again.json().executionId)).outcome).toBe('MCP_UNAVAILABLE');
+    else expect([409, 503]).toContain(again.statusCode);
+    expect(liveCalls(h)).toBe(1); // jamais uma 2a coleta (a API nao tem caminho direto)
+    h.release();
+  });
+
+  it('CANCELAMENTO: a aprovacao do job cancelado nunca serve de novo (ja coberto acima) e a vaga retida impede coleta duplicada', async () => {
+    const h = await harness({ outputs: A_OUTPUTS, slow: true });
+    const ap = adminApproval(h, 'h-a', 'L2-PPPOE-3901');
+    const started = (await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: ap.approvalId })).json();
+    expect(await until(() => h.activeSessions() === 1)).toBe(true);
+    await h.call('POST', `/api/vsi-mcp/web/executions/${started.executionId}/cancel`);
+    expect((await waitFinished(h.call, started.executionId)).outcome).toBe('CANCELLED');
+    expect((await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: ap.approvalId })).json().code).toBe('APPROVAL_USED');
+    expect(liveCalls(h)).toBe(1);
+  });
+});
