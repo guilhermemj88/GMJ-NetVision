@@ -40,6 +40,10 @@ import { config } from './config';
 import { registerHostRoutes } from './host-routes';
 import { registerMplsRoutes } from './mpls-routes';
 import { registerVsiDiagnosticRoutes } from './vsi-diagnostic-routes';
+import { registerVsiDiagnosticBatchRoutes } from './vsi-diagnostic-batch-routes';
+import { readEffectiveVsiAccessProfiles, vsiDiagnosticBatchEnabled } from './infrastructure/mpls/vsi-diagnostic-batch/effective-profiles';
+import { VsiDiagnosticBatchStore } from './infrastructure/mpls/vsi-diagnostic-batch/store';
+import { createBatchInventorySource } from './infrastructure/mpls/vsi-diagnostic-batch/inventory-source';
 import { registerVsiMcpRoutes } from './vsi-mcp-routes';
 import { registerVsiMcpWebRoutes } from './vsi-mcp-web-routes';
 import { VsiMcpWebExecutions } from './infrastructure/mpls/vsi-mcp/web-executions';
@@ -48,7 +52,7 @@ import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from 
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
 import { createVsiMcpEngine } from './infrastructure/mpls/vsi-mcp/engine';
-import { vsiMcpDeniedHosts } from './infrastructure/mpls/vsi-mcp/access-profile';
+import { readVsiMcpProfiles, vsiMcpDeniedHosts } from './infrastructure/mpls/vsi-mcp/access-profile';
 import { createVsiMcpProfileSource } from './infrastructure/mpls/vsi-mcp/profile-source';
 import {
   SERVICE_ACCOUNT_DENIED_CODE,
@@ -861,7 +865,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   const vsiDiagnostics = new VsiDiagnosticService(
     hosts,
     mplsRepository,
-    new InventoryVsiDiagnosticRunner(hosts),
+    // Perfis efetivos = arquivo manual + lote (lote desligado => IDENTICO ao arquivo manual).
+    new InventoryVsiDiagnosticRunner(hosts, () => readEffectiveVsiAccessProfiles(process.env)),
     (event) => app.log.info(event, 'vsi-diagnostic: comando somente leitura'),
     (hostId, vsiId, approvalId) => {
       vsiApprovals.consume(approvalId, hostId, vsiId);
@@ -890,6 +895,22 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     // Criticidade: hosts com mitigacao AUTO sao criticos (somente leitura; falha => fail-closed).
     autoHostIds: async () => new Set((await mitigationRepository.listProfiles()).filter((p) => p.mode === 'AUTO').map((p) => p.deviceId)),
   });
+  // Autorizacao em LOTE do diagnostico humano (ADMIN; flag desligada por padrao: sem ela nenhuma rota e nenhum arquivo existem).
+  if (vsiDiagnosticBatchEnabled(process.env)) {
+    registerVsiDiagnosticBatchRoutes(app, {
+      currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
+      store: new VsiDiagnosticBatchStore(process.env.VSI_DIAGNOSTIC_BATCH_DIR!.trim(), { isHostDenied: (hostId) => vsiMcpDeniedHosts(process.env).has(hostId) }),
+      inventory: createBatchInventorySource({
+        hosts,
+        mpls: mplsRepository,
+        autoHostIds: async () => new Set((await mitigationRepository.listProfiles()).filter((p) => p.mode === 'AUTO').map((p) => p.deviceId)),
+      }),
+      // Chaves ja confirmadas pelo MCP (perfil explicito): leitura apenas; o perfil MCP nunca e alterado.
+      extraTrustedKeys: async () =>
+        (await readVsiMcpProfiles(process.env.VSI_MCP_ACCESS_FILE)).map((p) => ({ hostId: p.hostId, endpoint: p.endpoint, port: p.port, fingerprint: p.fingerprint, source: 'MCP_PROFILE' as const })),
+      log: (obj, msg) => app.log.info(obj, msg),
+    });
+  }
   const vsiMcpEngine = createVsiMcpEngine({
     env: process.env,
     hosts,
