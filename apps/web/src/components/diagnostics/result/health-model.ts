@@ -254,6 +254,58 @@ export function endpointLabels(endpoint: VsiDiagnosticEndpoint | null): string {
   return `${peer.inboundLabel ?? '—'} / ${peer.outboundLabel ?? '—'}`;
 }
 
+export interface DiscoveryView {
+  headline: string;
+  tone: Tone;
+  summary: string;
+  rows: Array<{ label: string; value: string }>;
+}
+
+const DISCOVERY_OUTCOME: Record<string, { headline: string; tone: Tone }> = {
+  INDEXED_REMOTE_CONFIRMED: { headline: 'PE remoto confirmado pelo inventário e pela coleta', tone: 'ok' },
+  LIVE_REMOTE_DISCOVERED: { headline: 'PE remoto descoberto pela coleta real do PE local', tone: 'ok' },
+  NO_PEER_OBSERVED: { headline: 'Nenhum peer PW observado — conclusão limitada ao PE local', tone: 'attention' },
+  MULTIPLE_PEERS: { headline: 'Mais de um peer PW — nenhum PE remoto foi escolhido automaticamente', tone: 'attention' },
+  REMOTE_NOT_IN_INVENTORY: { headline: 'Peer observado sem equipamento único no inventário', tone: 'attention' },
+  REMOTE_NOT_AUTHORIZED: { headline: 'PE remoto descoberto, sem autorização de diagnóstico', tone: 'attention' },
+  REMOTE_EXCLUDED: { headline: 'PE remoto na lista de exclusão — não consultado', tone: 'attention' },
+  REMOTE_VSI_NOT_CONFIRMED: { headline: 'Identidade da VSI remota não confirmada', tone: 'attention' },
+  LOCAL_EXCLUDED: { headline: 'PE local na lista de exclusão — nenhum SSH iniciado', tone: 'attention' },
+  PENDING: { headline: 'Descoberta em andamento', tone: 'neutral' },
+};
+
+const PERSISTED_INDEX: Record<string, string> = {
+  UNIQUE_RESOLVED: 'um PW único, resolvido no inventário',
+  ABSENT: 'nenhum PW indexado (limitação de evidência, não impedimento)',
+  AMBIGUOUS: 'mais de um PW indexado (a evidência ao vivo decide)',
+  UNRESOLVED: 'PW indexado sem equipamento único correspondente',
+};
+
+/** Etapa de descoberta progressiva do PE remoto; null quando o resultado e de um motor/versao sem o campo. */
+export function buildDiscoveryView(result: VsiDiagnosticResult): DiscoveryView | null {
+  const d = result.discovery;
+  if (!d) return null;
+  const outcome = DISCOVERY_OUTCOME[d.outcome] ?? { headline: d.outcome, tone: 'neutral' as Tone };
+  const rows = [
+    { label: 'Índice persistido de PW', value: PERSISTED_INDEX[d.persistedIndex] ?? d.persistedIndex },
+    {
+      label: 'Peers observados ao vivo',
+      value:
+        d.livePeers.length === 0
+          ? 'nenhum'
+          : d.livePeers
+              .map((p) => (p.hostName ? `${p.address} → ${p.hostName}` : `${p.address} → sem equipamento único no inventário`))
+              .join('; '),
+    },
+  ];
+  if (d.persistedPeers.length > 0)
+    rows.push({
+      label: 'Peers no inventário',
+      value: d.persistedPeers.map((p) => p.address).join('; '),
+    });
+  return { headline: outcome.headline, tone: outcome.tone, summary: outcome.headline, rows };
+}
+
 /** Rotulos transitorios enquanto o job roda; o valor de backend nao muda. */
 export function remotePeerLabel(result: VsiDiagnosticResult): string {
   const remote = result.remotes[0];

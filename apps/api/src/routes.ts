@@ -48,6 +48,7 @@ import { registerVsiServiceDiagnosticRoutes, vsiServiceDiagnosticEnabled } from 
 import { VsiServiceDiagnosticService } from './infrastructure/mpls/vsi-service/service';
 import { vsiServiceResultArchive } from './infrastructure/mpls/vsi-service/archive';
 import { createVsiMcpEngine } from './infrastructure/mpls/vsi-mcp/engine';
+import { vsiMcpDeniedHosts } from './infrastructure/mpls/vsi-mcp/access-profile';
 import { createVsiMcpProfileSource } from './infrastructure/mpls/vsi-mcp/profile-source';
 import {
   SERVICE_ACCOUNT_DENIED_CODE,
@@ -865,6 +866,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     (hostId, vsiId, approvalId) => {
       vsiApprovals.consume(approvalId, hostId, vsiId);
     },
+    // Lista de exclusao (ex.: F1A) vale tambem para o diagnostico humano, no PE local e em qualquer PE remoto descoberto.
+    (hostId) => vsiMcpDeniedHosts(process.env).has(hostId),
   );
   registerVsiDiagnosticRoutes(
     app,

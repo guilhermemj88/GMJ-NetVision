@@ -39,6 +39,16 @@ function fixture(
     remotePwMissing?: boolean;
     remoteLabelMismatch?: boolean;
     remoteCliErrorAt?: string;
+    /** Equipamentos excluidos do diagnostico (ex.: F1A). */
+    denied?: string[];
+    /** Nenhum PW indexado no PE local (ex.: S6750 sem PW por SNMP). */
+    noIndexedPw?: boolean;
+    /** O PE local observa um 2o peer ao vivo. */
+    secondLivePeer?: string;
+    /** A validacao do PE remoto e negada (sem perfil de diagnostico). */
+    remoteNotAuthorized?: boolean;
+    /** Sem peer PW ao vivo no PE local. */
+    noLivePeer?: boolean;
   } = {},
 ) {
   const a = {
@@ -91,6 +101,7 @@ function fixture(
     bv = make(b, a);
   const reciprocalPw = bv.pws[0]!;
   bv.pws = []; // Remote SNMP misses PW; only live reciprocity proves it.
+  if (options.noIndexedPw) av.pws = [];
   const hosts = {
     getHost: vi.fn(async (id: string) => [a, b].find((h) => h.id === id) ?? null),
     listHosts: async () => [a, b],
@@ -172,6 +183,15 @@ function fixture(
         let stdout = file(d, kind!);
         if (d === 'REMOTE' && options.peerMismatch && kind === 'vsi')
           stdout = stdout.replace(/(Peer Ip Address\s*:\s*)[\d.]+/, '${1}192.0.2.99');
+        if (d === 'LOCAL' && kind === 'vsi' && options.secondLivePeer)
+          stdout = stdout.replace(
+            /(\n<[^>\n]+>\s*)$/,
+            `\n   *Peer Ip Address        : ${options.secondLivePeer}\n    PW State               : up\n    Local VC Label         : 40944\n    Remote VC Label        : 1016585\n$1`,
+          );
+        if (d === 'LOCAL' && kind === 'vsi' && options.noLivePeer)
+          stdout =
+            stdout.slice(0, stdout.indexOf('**PW Information:')) +
+            `**PW Information:\n<${h.name}>\n`;
         if (options.acDown && d === 'LOCAL' && kind === 'interface')
           stdout = stdout.replace('UP', 'DOWN');
         if (options.pwDown && d === 'REMOTE' && kind === 'vsi')
@@ -236,13 +256,16 @@ function fixture(
     },
   );
   const beforeStart = vi.fn();
-  const validate = vi.fn(async () => {});
+  const validate = vi.fn(async (h: HostRecord) => {
+    if (options.remoteNotAuthorized && h.id === 'B') throw new Error('SSH_DIAGNOSTIC_NOT_AUTHORIZED');
+  });
   const service = new VsiDiagnosticService(
     hosts,
     mpls,
     { run, collectEndpoint, validate },
     () => {},
     beforeStart,
+    (id) => (options.denied ?? []).includes(id),
   );
   close.push(() => service.close());
   return {
@@ -527,14 +550,23 @@ describe('capability-aware native VSI inventory precheck with an offline SSH run
   it('a conflicting remoteHostId does not fall back to peer IP', async () => {
     const f = fixture();
     f.av.pws[0]!.remoteHostId = 'unknown';
-    expect((await finish(f)).overallStatus).toBe('INSUFFICIENT_DATA');
-    expect(f.collectEndpoint).not.toHaveBeenCalled();
+    const result = await finish(f);
+    expect(result.overallStatus).toBe('INSUFFICIENT_DATA');
+    // Descoberta progressiva: so o PE local e lido; o PE remoto conflitante nunca recebe SSH nem probe.
+    expect(f.collectEndpoint).toHaveBeenCalledTimes(1);
+    expect(f.collectEndpoint.mock.calls[0]![0].id).toBe(f.a.id);
+    expect(result.discovery?.outcome).toBe('REMOTE_NOT_IN_INVENTORY');
+    expect(f.run).not.toHaveBeenCalled();
   });
   it('a duplicated inventory peer IP blocks despite a populated remoteHostId', async () => {
     const f = fixture();
     f.hosts.listHosts = async () => [f.a, f.b, { ...f.b, id: 'duplicate' }];
-    expect((await finish(f)).overallStatus).toBe('INSUFFICIENT_DATA');
-    expect(f.collectEndpoint).not.toHaveBeenCalled();
+    const result = await finish(f);
+    expect(result.overallStatus).toBe('INSUFFICIENT_DATA');
+    expect(f.collectEndpoint).toHaveBeenCalledTimes(1);
+    expect(result.discovery?.outcome).toBe('REMOTE_NOT_IN_INVENTORY');
+    expect(result.remotes).toEqual([]);
+    expect(f.run).not.toHaveBeenCalled();
   });
   it('live SSH without the expected PW cannot inherit health or labels from the local PE', async () => {
     const f = fixture({ remotePwMissing: true }),
@@ -795,5 +827,141 @@ describe('closed commands and authenticated native API', () => {
     ).toBe(400);
     expect(f.collectEndpoint).not.toHaveBeenCalled();
     expect((await app.inject({ method: 'POST', url, payload: {} })).statusCode).toBe(202);
+  });
+});
+
+describe('progressive discovery: missing PW index is an evidence limitation, never a universal blocker', () => {
+  it('no indexed PW anywhere (S6750 case): collects the local PE first, discovers the remote from the LIVE peer and correlates', async () => {
+    const f = fixture({ noIndexedPw: true }),
+      r = await finish(f);
+    expect(f.av.pws).toEqual([]);
+    expect(r.discovery).toMatchObject({
+      outcome: 'LIVE_REMOTE_DISCOVERED',
+      persistedIndex: 'ABSENT',
+      selectedHostId: 'B',
+    });
+    expect(r.discovery!.livePeers).toEqual([
+      { address: '10.100.101.255', hostId: 'B', hostName: 'BHE-VTA-S6750-MPLS-01' },
+    ]);
+    expect(r.warnings.some((w) => w.startsWith('PW_INDEX_ABSENT'))).toBe(true);
+    expect(r.warnings.some((w) => w.startsWith('REMOTE_DISCOVERED_LIVE'))).toBe(true);
+    // Local lido ANTES do remoto; remoto so depois de comprovado por evidencia real.
+    expect(f.collectEndpoint.mock.calls.map((c) => c[0].id)).toEqual(['A', 'B']);
+    expect(r.remotes).toHaveLength(1);
+    expect(r.remotes[0]!.association).toBe('EXACT_INVENTORY_IP');
+    expect(r.overallStatus).toBe('OK');
+    expect(r.underlayClassification).toBe('UNDERLAY_REACHABLE');
+    expect(r.probes).toHaveLength(2);
+  });
+  it('the SSH commands are the same read-only set as the indexed path (no extra or configuration command)', async () => {
+    const indexed = fixture(),
+      discovered = fixture({ noIndexedPw: true });
+    await finish(indexed);
+    await finish(discovered);
+    expect(discovered.audit).toEqual(indexed.audit);
+    expect(discovered.audit.every((a) => /^(display|ping|screen-length)\b/.test(a.command))).toBe(
+      true,
+    );
+  });
+  it('more than one indexed PW no longer ends the diagnosis: live evidence decides', async () => {
+    const f = fixture();
+    f.av.pws = [
+      f.av.pws[0]!,
+      { ...f.av.pws[0]!, remoteIp: '192.0.2.77', remoteHostId: null, pwId: 26 },
+    ] as typeof f.av.pws;
+    const r = await finish(f);
+    expect(r.discovery!.persistedIndex).toBe('AMBIGUOUS');
+    expect(f.collectEndpoint).toHaveBeenCalled();
+    expect(r.discovery!.outcome).toBe('LIVE_REMOTE_DISCOVERED');
+  });
+  it('without any peer (live or indexed) it stays local-only and inconclusive; no remote or probe is invented', async () => {
+    const f = fixture({ noIndexedPw: true, noLivePeer: true }),
+      r = await finish(f);
+    expect(r.discovery!.outcome).toBe('NO_PEER_OBSERVED');
+    expect(f.collectEndpoint).toHaveBeenCalledTimes(1);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(r.remotes).toEqual([]);
+    expect(r.overallStatus).toBe('INSUFFICIENT_DATA');
+    expect(r.summary).toContain('nenhum peer PW');
+    expect(r.evidence.some((e) => e.hostId === 'A' && e.command?.startsWith('display vsi'))).toBe(
+      true,
+    );
+  });
+  it('two live peers: no automatic choice of a remote PE; local evidence preserved', async () => {
+    const f = fixture({ noIndexedPw: true, secondLivePeer: '10.100.101.77' }),
+      r = await finish(f);
+    expect(r.discovery!.outcome).toBe('MULTIPLE_PEERS');
+    expect(r.discovery!.livePeers.map((p) => p.address).sort()).toEqual([
+      '10.100.101.255',
+      '10.100.101.77',
+    ]);
+    expect(f.collectEndpoint).toHaveBeenCalledTimes(1);
+    expect(r.remotes).toEqual([]);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(r.overallStatus).toBe('INSUFFICIENT_DATA');
+  });
+  it('live peer absent from the inventory is not guessed: REMOTE_NOT_IN_INVENTORY, no SSH to anything else', async () => {
+    const f = fixture({ noIndexedPw: true });
+    f.hosts.listHosts = async () => [f.a];
+    const r = await finish(f);
+    expect(r.discovery!.outcome).toBe('REMOTE_NOT_IN_INVENTORY');
+    expect(r.discovery!.livePeers[0]!.hostId).toBeNull();
+    expect(f.collectEndpoint).toHaveBeenCalledTimes(1);
+    expect(f.run).not.toHaveBeenCalled();
+  });
+  it('remote discovered but without diagnostic authorization: nothing is sent to it (no fallback around the policy)', async () => {
+    const f = fixture({ noIndexedPw: true, remoteNotAuthorized: true }),
+      r = await finish(f);
+    expect(r.discovery!.outcome).toBe('REMOTE_NOT_AUTHORIZED');
+    expect(r.discovery!.selectedHostId).toBe('B');
+    expect(f.collectEndpoint.mock.calls.map((c) => c[0].id)).toEqual(['A']);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.audit.every((a) => a.host === 'A')).toBe(true);
+    expect(r.overallStatus).toBe('INSUFFICIENT_DATA');
+    expect(r.summary).toContain('não tem autorização');
+  });
+  it('excluded remote PE (F1A-style) discovered live never receives validation or SSH', async () => {
+    const f = fixture({ noIndexedPw: true, denied: ['B'] }),
+      r = await finish(f);
+    expect(r.discovery!.outcome).toBe('REMOTE_EXCLUDED');
+    expect(f.validate.mock.calls.some((c) => (c[0] as HostRecord).id === 'B')).toBe(false);
+    expect(f.collectEndpoint.mock.calls.map((c) => c[0].id)).toEqual(['A']);
+    expect(f.audit.every((a) => a.host === 'A')).toBe(true);
+  });
+  it('excluded remote PE that is INDEXED is also stopped before any SSH to either PE', async () => {
+    const f = fixture({ denied: ['B'] }),
+      r = await finish(f);
+    expect(r.discovery!.outcome).toBe('REMOTE_EXCLUDED');
+    expect(f.collectEndpoint).not.toHaveBeenCalled();
+    expect(f.validate).not.toHaveBeenCalled();
+  });
+  it('excluded LOCAL PE is refused at start: 403, approval not consumed, nothing queued', async () => {
+    const f = fixture({ denied: ['A'] });
+    await expect(f.service.start('A', 'A-vsi', actor)).rejects.toMatchObject({ statusCode: 403 });
+    expect(f.beforeStart).not.toHaveBeenCalled();
+    expect(f.collectEndpoint).not.toHaveBeenCalled();
+  });
+  it('VSI UP locally with an unconfirmed remote is not reported as a working service', async () => {
+    const f = fixture({ noIndexedPw: true, noLivePeer: true }),
+      r = await finish(f);
+    expect(r.checks.some((c) => c.label === 'VSI atual' && c.status === 'OK')).toBe(true);
+    expect(r.overallStatus).not.toBe('OK');
+    expect(r.summary).not.toContain('não indicaram falha');
+  });
+  it('cancel while discovering never starts a remote SSH', async () => {
+    const f = fixture({ noIndexedPw: true });
+    const original = f.collectEndpoint.getMockImplementation()!;
+    let started = false;
+    f.collectEndpoint.mockImplementation(async (...args) => {
+      started = true;
+      await new Promise((r) => setTimeout(r, 15));
+      return original(...args);
+    });
+    const job = await f.service.start(f.a.id, f.av.id, actor);
+    for (let i = 0; i < 50 && !started; i++) await new Promise((r) => setTimeout(r, 1));
+    f.service.cancel(job.diagnosticId, f.a.id, f.av.id, actor);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(f.service.get(job.diagnosticId, f.a.id, f.av.id).state).toBe('CANCELLED');
+    expect(f.collectEndpoint.mock.calls.some((c) => c[0].id === 'B')).toBe(false);
   });
 });

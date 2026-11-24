@@ -433,3 +433,47 @@ describe('Evidence drawer e segredos', () => {
     );
   });
 });
+
+describe('VsiDiagnosticResultView — descoberta progressiva do PE remoto', () => {
+  it('sem o campo discovery (motor/versao anterior) nao mostra a secao', async () => {
+    await render(base);
+    expect(summaryOf('Descoberta do PE remoto') ?? null).toBeNull();
+  });
+
+  it('PE remoto descoberto ao vivo: mostra o indice ausente como limitacao e o peer associado ao equipamento', async () => {
+    const text = await render({
+      ...base,
+      discovery: {
+        outcome: 'LIVE_REMOTE_DISCOVERED',
+        persistedIndex: 'ABSENT',
+        persistedPeers: [],
+        livePeers: [{ address: '10.100.101.255', hostId: 'B', hostName: 'BHE-VTA-S6750-MPLS-01' }],
+        selectedHostId: 'B',
+      },
+    });
+    expect(summaryOf('Descoberta do PE remoto')).not.toBeNull();
+    expect(text).toContain('PE remoto descoberto pela coleta real do PE local');
+    expect(text).toContain('limitação de evidência, não impedimento');
+    expect(text).toContain('10.100.101.255 → BHE-VTA-S6750-MPLS-01');
+  });
+
+  it('peer sem equipamento unico no inventario e varios peers: nao inventa PE remoto', async () => {
+    const text = await render({
+      ...base,
+      remotes: [],
+      discovery: {
+        outcome: 'MULTIPLE_PEERS',
+        persistedIndex: 'AMBIGUOUS',
+        persistedPeers: [{ address: '192.0.2.77', hostId: null }],
+        livePeers: [
+          { address: '10.100.101.255', hostId: 'B', hostName: 'BHE-VTA-S6750-MPLS-01' },
+          { address: '10.100.101.77', hostId: null, hostName: null },
+        ],
+        selectedHostId: null,
+      },
+    });
+    expect(text).toContain('nenhum PE remoto foi escolhido automaticamente');
+    expect(text).toContain('10.100.101.77 → sem equipamento único no inventário');
+    expect(text).toContain('PE remoto não identificado');
+  });
+});

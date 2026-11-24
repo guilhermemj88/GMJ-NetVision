@@ -49,3 +49,14 @@
 .badgeLegacy { background: rgba(234, 179, 8, 0.16); border-color: rgba(234, 179, 8, 0.55); }
 /* O CSS global da aplicacao estiliza inputs; os radios/checkbox da ferramenta voltam ao tamanho nativo. */
 .tool input[type='radio'], .row input[type='radio'] { width: 16px; height: 16px; min-width: 16px; padding: 0; margin: 2px 0 0; flex: none; appearance: auto; }
+
+.adminArea {
+  margin-top: 24px;
+  padding: 12px 16px;
+  border: 1px dashed var(--border, #8a94a6);
+  border-radius: 8px;
+}
+.adminArea > summary {
+  cursor: pointer;
+  font-weight: 600;
+}

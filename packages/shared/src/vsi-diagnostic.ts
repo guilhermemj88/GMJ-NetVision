@@ -97,6 +97,30 @@ export interface VsiDiagnosticEndpointAccess {
 export interface VsiDiagnosticExecutionContext {
   endpoints: VsiDiagnosticEndpointAccess[];
 }
+/**
+ * Descoberta PROGRESSIVA do PE remoto (inventario incompleto = limitacao de evidencia, nao impedimento). Nunca presume um PE remoto:
+ * so aparece em `selectedHostId` o equipamento comprovado por evidencia real e associado de forma unica ao inventario.
+ */
+export type VsiDiscoveryOutcome =
+  | 'PENDING'
+  | 'INDEXED_REMOTE_CONFIRMED'
+  | 'LIVE_REMOTE_DISCOVERED'
+  | 'NO_PEER_OBSERVED'
+  | 'MULTIPLE_PEERS'
+  | 'REMOTE_NOT_IN_INVENTORY'
+  | 'REMOTE_NOT_AUTHORIZED'
+  | 'REMOTE_EXCLUDED'
+  | 'REMOTE_VSI_NOT_CONFIRMED'
+  | 'LOCAL_EXCLUDED';
+export interface VsiDiagnosticDiscovery {
+  outcome: VsiDiscoveryOutcome;
+  /** Situacao do indice persistido de PW da VSI local (so informativa: nao bloqueia a investigacao). */
+  persistedIndex: 'UNIQUE_RESOLVED' | 'ABSENT' | 'AMBIGUOUS' | 'UNRESOLVED';
+  persistedPeers: Array<{ address: string; hostId: string | null }>;
+  /** Peers observados ao vivo no PE local (CLI desta execucao) e a associacao unica ao inventario, quando existe. */
+  livePeers: Array<{ address: string; hostId: string | null; hostName: string | null }>;
+  selectedHostId: string | null;
+}
 export interface VsiDiagnosticResult {
   diagnosticId: string;
   hostId: string;
@@ -124,6 +148,7 @@ export interface VsiDiagnosticResult {
   warnings: string[];
   nextTests: string[];
   executionContext?: VsiDiagnosticExecutionContext;
+  discovery?: VsiDiagnosticDiscovery;
 }
 export const VSI_DIAGNOSTIC_LIMITS = Object.freeze({
   concurrency: 1,

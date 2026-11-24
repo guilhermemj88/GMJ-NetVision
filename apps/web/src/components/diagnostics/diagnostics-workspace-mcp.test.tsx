@@ -61,7 +61,15 @@ async function choose(select: HTMLSelectElement, value: string) {
   });
   await settle();
 }
-const tabs = () => [...container.querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
+const adminArea = () => container.querySelector('details[aria-label="Administração do MCP para agentes"]') as HTMLDetailsElement | null;
+async function openAdmin() {
+  await act(async () => {
+    const details = adminArea()!;
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+  });
+  await settle();
+}
 
 beforeEach(() => {
   api.getVsiDiagnosticStatus.mockResolvedValue({ diagnosticEnabled: true, diagnosticTrust: 'AVAILABLE' });
@@ -88,30 +96,65 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-describe('Diagnostico VSI — mecanismo explicito', () => {
-  it('abre no MCP DEDICADO (novo) e oferece o LEGADO como alternativa identificada; o legado nao aparece ate ser escolhido', async () => {
-    await render();
-    const [mcpTab, legacyTab] = tabs();
-    expect(mcpTab?.textContent).toBe('MCP DEDICADO — novo diagnóstico');
-    expect(legacyTab?.textContent).toBe('LEGADO — diagnóstico anterior');
-    expect(mcpTab?.getAttribute('aria-selected')).toBe('true');
-    expect(legacyTab?.getAttribute('aria-selected')).toBe('false');
-    expect(container.textContent).not.toContain('Preparar janela');
-    expect(container.textContent).toContain('Selecione o equipamento para verificar a autorização MCP');
-  });
-
-  it('anota os equipamentos: com perfil MCP vs sem perfil (decisao do backend)', async () => {
-    await render();
-    const options = [...container.querySelectorAll('select')[0]!.querySelectorAll('option')].map((o) => o.textContent);
-    expect(options).toContain('BHE-VTA-6730-MPLS-01 · MCP autorizado');
-    expect(options).toContain('BHE-VTA-S6750-MPLS-01 · sem perfil MCP');
-    expect(options).toContain('BHE-VTA-F1A-BGP-01 · sem perfil MCP');
-  });
-
-  it('host autorizado: ferramentas reais e botao de execucao; VSI selecionada aparece como parametro', async () => {
-    await render();
+describe('Diagnostico VSI/VPLS — humano separado do MCP para agentes', () => {
+  it('a experiencia principal e o diagnostico humano: sem abas, sem ferramentas MCP, botao "Executar diagnóstico VSI"', async () => {
+    await render('OPERATOR');
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(0);
+    expect(container.textContent).not.toContain('LEGADO');
+    expect(container.textContent).not.toContain('MCP DEDICADO');
     await choose(container.querySelectorAll('select')[0] as HTMLSelectElement, 'host-pilot');
     await choose(container.querySelectorAll('select')[1] as HTMLSelectElement, 'vsi-1');
+    expect(container.querySelectorAll('input[name="mcp-tool"]')).toHaveLength(0);
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Executar diagnóstico VSI')).toBe(true);
+    expect(container.textContent).toContain('Inventário incompleto limita a conclusão, mas não impede a investigação');
+  });
+
+  it('a lista de equipamentos do operador nao carrega anotacoes do MCP e o diagnostico humano nao consulta o MCP', async () => {
+    await render('ADMIN');
+    const options = [...container.querySelectorAll('select')[0]!.querySelectorAll('option')].map((o) => o.textContent);
+    expect(options).toContain('BHE-VTA-6730-MPLS-01');
+    expect(options.some((o) => /MCP/.test(o ?? ''))).toBe(false);
+    expect(mcp.status).not.toHaveBeenCalled();
+    expect(mcp.host).not.toHaveBeenCalled();
+  });
+
+  it('indisponibilidade do MCP nao afeta o diagnostico humano (independencia)', async () => {
+    mcp.status.mockRejectedValue(new Error('MCP indisponivel'));
+    mcp.host.mockRejectedValue(new Error('MCP indisponivel'));
+    await render('ADMIN');
+    await choose(container.querySelectorAll('select')[0] as HTMLSelectElement, 'host-pilot');
+    await choose(container.querySelectorAll('select')[1] as HTMLSelectElement, 'vsi-1');
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Executar diagnóstico VSI')).toBe(true);
+    expect(container.textContent).not.toContain('MCP indisponivel');
+  });
+
+  it.each(['OPERATOR', 'VIEWER'] as const)('%s nao ve a area administrativa do MCP', async (role) => {
+    await render(role);
+    expect(adminArea()).toBeNull();
+    expect(container.textContent).not.toContain('Administração');
+  });
+
+  it('ADMIN ve a area administrativa fechada; nenhuma consulta ao MCP ate abri-la', async () => {
+    await render('ADMIN');
+    expect(adminArea()).not.toBeNull();
+    expect(adminArea()!.open).toBe(false);
+    expect(container.textContent).toContain('Administração · testes do MCP dedicado (agentes de IA)');
+    expect(mcp.status).not.toHaveBeenCalled();
+    expect(mcp.host).not.toHaveBeenCalled();
+    expect(container.querySelectorAll('select')).toHaveLength(2);
+  });
+
+  it('area administrativa aberta: seletores proprios com anotacao de perfil e as 8 ferramentas preservadas', async () => {
+    await render('ADMIN');
+    await openAdmin();
+    expect(mcp.status).toHaveBeenCalled();
+    const selects = container.querySelectorAll('select');
+    expect(selects).toHaveLength(4);
+    const options = [...selects[2]!.querySelectorAll('option')].map((o) => o.textContent);
+    expect(options).toContain('BHE-VTA-6730-MPLS-01 · MCP autorizado');
+    expect(options).toContain('BHE-VTA-S6750-MPLS-01 · sem perfil MCP');
+    await choose(selects[2] as HTMLSelectElement, 'host-pilot');
+    await choose(container.querySelectorAll('select')[3] as HTMLSelectElement, 'vsi-1');
     expect(container.textContent).toContain('Autorizado para MCP');
     expect(container.querySelectorAll('input[name="mcp-tool"]')).toHaveLength(8);
     expect(mcp.host).toHaveBeenCalledWith('host-pilot', expect.anything());
@@ -120,42 +163,14 @@ describe('Diagnostico VSI — mecanismo explicito', () => {
   it.each([
     ['host-s6750', 'Sem perfil MCP', 'Coleta MCP não autorizada'],
     ['host-f1a', 'HOST_DENIED', 'excluído do diagnóstico VSI'],
-  ])('%s: mostra "%s" sem trocar para o legado e sem nenhuma requisicao de execucao', async (hostId, label, detail) => {
-    await render();
-    await choose(container.querySelectorAll('select')[0] as HTMLSelectElement, hostId);
-    expect(tabs()[0]?.getAttribute('aria-selected')).toBe('true'); // continua no MCP: nenhum fallback silencioso
+  ])('admin: %s mostra "%s" e nenhuma requisicao de execucao (sem fallback)', async (hostId, label, detail) => {
+    await render('ADMIN');
+    await openAdmin();
+    await choose(container.querySelectorAll('select')[2] as HTMLSelectElement, hostId);
     expect(container.textContent).toContain(label);
     expect(container.textContent).toContain(detail);
-    expect(container.textContent).not.toContain('Preparar janela');
     expect(mcp.start).not.toHaveBeenCalled();
     expect(mcp.createApproval).not.toHaveBeenCalled();
-    expect(rawFetch).not.toHaveBeenCalled(); // nem o legado nem qualquer endpoint foi chamado
-  });
-
-  it('LEGADO: identificado como LEGADO, mantem o painel anterior e nao dispara nada ao ser aberto', async () => {
-    await render();
-    await choose(container.querySelectorAll('select')[0] as HTMLSelectElement, 'host-pilot');
-    await choose(container.querySelectorAll('select')[1] as HTMLSelectElement, 'vsi-1');
-    await act(async () => tabs()[1]!.click());
-    await settle();
-    expect(tabs()[1]?.getAttribute('aria-selected')).toBe('true');
-    expect(container.textContent).toContain('LEGADO — diagnóstico anterior');
-    expect(container.textContent).toContain('Depende de PW indexado');
-    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Preparar janela')).toBe(true);
-    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Diagnosticar')).toBe(true);
     expect(rawFetch).not.toHaveBeenCalled();
-    expect(mcp.start).not.toHaveBeenCalled();
-    // voltar ao MCP nao carrega o legado
-    await act(async () => tabs()[0]!.click());
-    await settle();
-    expect(container.textContent).not.toContain('Preparar janela');
-  });
-
-  it('VIEWER: nao consulta o backend MCP e ve a restricao', async () => {
-    await render('VIEWER');
-    await choose(container.querySelectorAll('select')[0] as HTMLSelectElement, 'host-pilot');
-    expect(mcp.status).not.toHaveBeenCalled();
-    expect(mcp.host).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('exige perfil ADMIN ou OPERATOR');
   });
 });

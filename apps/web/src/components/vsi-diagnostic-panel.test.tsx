@@ -48,13 +48,13 @@ function button(text: string) {
 }
 
 async function armar() {
-  const alvo = button('Preparar janela') ?? button('Renovar janela');
+  const alvo = button('Autorizar execução') ?? button('Renovar autorização');
   expect(alvo).toBeDefined();
   await act(async () => alvo!.click());
 }
 
 async function diagnosticar() {
-  const alvo = button('Diagnosticar');
+  const alvo = button('Executar diagnóstico VSI');
   expect(alvo).toBeDefined();
   await act(async () => alvo!.click());
 }
@@ -85,8 +85,8 @@ describe('VSI diagnose action', () => {
   it('exige janela one-shot: sem armar nao dispara nada', async () => {
     await act(async () => root.render(<VsiDiagnosticPanel hostId="UNIT" vsiId="VSI-1" diagnosticEnabled />));
     expect(fetch).not.toHaveBeenCalled();
-    expect(button('Preparar janela')).toBeDefined();
-    const diagnostico = button('Diagnosticar') as HTMLButtonElement;
+    expect(button('Autorizar execução')).toBeDefined();
+    const diagnostico = button('Executar diagnóstico VSI') as HTMLButtonElement;
     expect(diagnostico.disabled).toBe(true);
     await act(async () => diagnostico.click());
     expect(fetch).not.toHaveBeenCalled();
@@ -96,8 +96,8 @@ describe('VSI diagnose action', () => {
     await act(async () => root.render(<VsiDiagnosticPanel hostId="UNIT" vsiId="VSI-1" diagnosticEnabled />));
     await armar();
     expect(fetch).toHaveBeenCalledWith(APPROVAL_URL, expect.objectContaining({ method: 'POST' }));
-    expect(container.textContent).toContain('Janela one-shot válida');
-    expect(button('Renovar janela')).toBeDefined();
+    expect(container.textContent).toContain('Autorização one-shot válida');
+    expect(button('Renovar autorização')).toBeDefined();
     await diagnosticar();
     expect(fetch).toHaveBeenCalledWith(
       DIAGNOSE_URL,
@@ -107,8 +107,8 @@ describe('VSI diagnose action', () => {
         body: JSON.stringify({ approvalId: APPROVAL_ID }),
       }),
     );
-    expect(button('Preparar janela')).toBeDefined();
-    expect(button('Renovar janela')).toBeUndefined();
+    expect(button('Autorizar execução')).toBeDefined();
+    expect(button('Renovar autorização')).toBeUndefined();
   });
 
   it('shows SNMP observability limitations without changing confirmed live health', async () => {
@@ -245,11 +245,11 @@ describe('VSI diagnose action', () => {
       root.render(<VsiDiagnosticPanel hostId="UNIT" vsiId="VSI-1" diagnosticEnabled={false} />),
     );
     expect(container.textContent).toContain('Diagnóstico VSI desativado');
-    for (const label of ['Preparar janela', 'Diagnosticar']) {
+    for (const label of ['Autorizar execução', 'Executar diagnóstico VSI']) {
       expect((button(label) as HTMLButtonElement).disabled).toBe(true);
     }
-    await act(async () => (button('Preparar janela') as HTMLButtonElement).click());
-    await act(async () => (button('Diagnosticar') as HTMLButtonElement).click());
+    await act(async () => (button('Autorizar execução') as HTMLButtonElement).click());
+    await act(async () => (button('Executar diagnóstico VSI') as HTMLButtonElement).click());
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -259,9 +259,9 @@ describe('VSI diagnose action', () => {
         <VsiDiagnosticPanel hostId="UNIT" vsiId="VSI-1" diagnosticEnabled canArm={false} />,
       ),
     );
-    expect((button('Preparar janela') as HTMLButtonElement).disabled).toBe(true);
-    expect((button('Diagnosticar') as HTMLButtonElement).disabled).toBe(true);
-    await act(async () => (button('Preparar janela') as HTMLButtonElement).click());
+    expect((button('Autorizar execução') as HTMLButtonElement).disabled).toBe(true);
+    expect((button('Executar diagnóstico VSI') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => (button('Autorizar execução') as HTMLButtonElement).click());
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -271,8 +271,8 @@ describe('VSI diagnose action', () => {
     );
     await act(async () => root.render(<VsiDiagnosticPanel hostId="UNIT" vsiId="VSI-1" diagnosticEnabled />));
     await armar();
-    expect((button('Diagnosticar') as HTMLButtonElement).disabled).toBe(true);
-    expect(container.textContent).not.toContain('Janela one-shot válida');
+    expect((button('Executar diagnóstico VSI') as HTMLButtonElement).disabled).toBe(true);
+    expect(container.textContent).not.toContain('Autorização one-shot válida');
   });
 
   it('ADMIN continua podendo preparar a janela e diagnosticar', async () => {
@@ -281,9 +281,9 @@ describe('VSI diagnose action', () => {
         <VsiDiagnosticPanel hostId="UNIT" vsiId="VSI-1" diagnosticEnabled canArm canExecute />,
       ),
     );
-    expect((button('Preparar janela') as HTMLButtonElement).disabled).toBe(false);
+    expect((button('Autorizar execução') as HTMLButtonElement).disabled).toBe(false);
     await armar();
-    expect((button('Diagnosticar') as HTMLButtonElement).disabled).toBe(false);
+    expect((button('Executar diagnóstico VSI') as HTMLButtonElement).disabled).toBe(false);
     await diagnosticar();
     expect(fetch).toHaveBeenCalledWith(DIAGNOSE_URL, expect.objectContaining({ method: 'POST' }));
   });
@@ -297,8 +297,8 @@ describe('VSI diagnose action', () => {
     await armar();
     await diagnosticar();
     expect(container.textContent).toContain('Aprovacao expirada');
-    expect(button('Preparar janela')).toBeDefined();
-    expect(button('Renovar janela')).toBeUndefined();
+    expect(button('Autorizar execução')).toBeDefined();
+    expect(button('Renovar autorização')).toBeUndefined();
   });
 });
 

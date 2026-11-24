@@ -12,6 +12,7 @@ import { EvidenceDrawer } from './evidence-drawer';
 import { HealthCards } from './health-cards';
 import {
   buildExecutionContext,
+  buildDiscoveryView,
   buildHealthCards,
   buildSections,
   durationLabel,
@@ -140,7 +141,7 @@ function Section({
   tone: Tone;
   summary: string;
   children: ReactNode;
-  variant?: 'context' | 'limitations';
+  variant?: 'context' | 'limitations' | 'discovery';
 }) {
   const variantClass = variant ? styles[`section_${variant}`] : '';
   return (
@@ -165,6 +166,7 @@ export function VsiDiagnosticResultView({ result }: { result: VsiDiagnosticResul
   const sections = buildSections(result);
   const cards = buildHealthCards(result);
   const context = buildExecutionContext(result);
+  const discovery = buildDiscoveryView(result);
   const limitations = result.warnings.map(limitationText);
   const nextTests = operationalNextTests(result.nextTests);
   const probes = result.probes ?? [];
@@ -321,6 +323,28 @@ export function VsiDiagnosticResultView({ result }: { result: VsiDiagnosticResul
                 <p className={styles.empty}>nenhum probe executado nesta execução</p>
               )}
             </Section>
+
+            {discovery ? (
+              <Section
+                title="Descoberta do PE remoto"
+                tone={discovery.tone}
+                summary={discovery.summary}
+                variant="discovery"
+              >
+                <dl className={styles.discoveryList}>
+                  {discovery.rows.map((row) => (
+                    <div key={row.label}>
+                      <dt>{row.label}</dt>
+                      <dd>{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <p className={styles.empty}>
+                  O PE remoto só é consultado quando comprovado por evidência real, associado a um
+                  único equipamento do inventário e autorizado para diagnóstico.
+                </p>
+              </Section>
+            ) : null}
 
             <Section
               title="Contexto de execução"

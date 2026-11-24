@@ -103,7 +103,7 @@ export function VsiDiagnosticPanel({
   async function start() {
     if (!diagnosticEnabled || !canExecute) return;
     if (!approvalValid) {
-      setError('Prepare a janela one-shot antes de diagnosticar.');
+      setError('Autorize a execução (janela one-shot) antes de executar o diagnóstico.');
       return;
     }
     setBusy(true);
@@ -134,7 +134,7 @@ export function VsiDiagnosticPanel({
         disabled={busy || Boolean(running) || !diagnosticEnabled || !canArm}
         onClick={() => void arm()}
       >
-        {approvalValid ? 'Renovar janela' : 'Preparar janela'}
+        {approvalValid ? 'Renovar autorização' : 'Autorizar execução'}
       </Button>
       <Button
         disabled={
@@ -142,9 +142,12 @@ export function VsiDiagnosticPanel({
         }
         onClick={() => void start()}
       >
-        {busy || running ? 'Diagnóstico em andamento...' : 'Diagnosticar'}
+        {busy || running ? 'Diagnóstico em andamento...' : 'Executar diagnóstico VSI'}
       </Button>
-      {approvalValid && <p role="status">Janela one-shot válida por {approvalLeft}s.</p>}
+      {approvalValid && <p role="status">Autorização one-shot válida por {approvalLeft}s.</p>}
+      {!canArm && !approvalValid && diagnosticEnabled && (
+        <p role="note">A autorização de cada execução é concedida por um administrador.</p>
+      )}
       {error && <p role="alert">{error}</p>}
       {result && (
         <div aria-live="polite">

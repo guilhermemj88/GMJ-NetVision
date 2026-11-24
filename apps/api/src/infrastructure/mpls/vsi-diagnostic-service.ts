@@ -9,6 +9,7 @@ import {
   type VsiDiagnosticStatus as Status,
   type VsiDiagnosticEndpoint as Endpoint,
   type VsiDiagnosticExecutionContext as ExecutionContext,
+  type VsiDiagnosticDiscovery,
 } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import type { MplsRepository } from './mpls-repository';
@@ -65,6 +66,19 @@ async function abortable<T>(signal: AbortSignal, promise: Promise<T>): Promise<T
     signal.removeEventListener('abort', abort);
   }
 }
+/** Resumo honesto quando a investigacao terminou por LIMITE DE EVIDENCIA na descoberta do PE remoto (a coleta local foi feita). */
+function discoverySummary(d: VsiDiagnosticDiscovery | undefined): string | null {
+  const text: Partial<Record<VsiDiagnosticDiscovery['outcome'], string>> = {
+    NO_PEER_OBSERVED: 'O PE local foi consultado, mas nenhum peer PW foi observado: não há PE remoto a investigar. Conclusão limitada ao PE local.',
+    MULTIPLE_PEERS: 'O PE local foi consultado e há mais de um peer PW: o NetVision não escolhe um PE remoto automaticamente. Conclusão limitada ao PE local; peers listados na descoberta.',
+    REMOTE_NOT_IN_INVENTORY: 'O PE local foi consultado e o peer PW foi observado, mas não corresponde a um equipamento do inventário. O PE remoto não foi presumido; conclusão limitada ao PE local.',
+    REMOTE_NOT_AUTHORIZED: 'O PE local foi consultado e o PE remoto foi descoberto, mas ele não tem autorização de diagnóstico. Nada foi enviado a ele; conclusão limitada ao PE local.',
+    REMOTE_EXCLUDED: 'O PE local foi consultado; o PE remoto descoberto está na lista de exclusão do diagnóstico e não foi consultado. Conclusão limitada ao PE local.',
+    REMOTE_VSI_NOT_CONFIRMED: 'O PE remoto foi descoberto, mas a identidade da VSI remota não pôde ser confirmada. Conclusão limitada ao PE local.',
+    LOCAL_EXCLUDED: 'O PE local está na lista de exclusão do diagnóstico; nenhum SSH foi iniciado.',
+  };
+  return d ? (text[d.outcome] ?? null) : null;
+}
 export class VsiDiagnosticService {
   private readonly jobs = new Map<string, Job>();
   private readonly reserved = new Set<string>();
@@ -82,6 +96,8 @@ export class VsiDiagnosticService {
       command: string;
     }) => void = () => {},
     private readonly beforeStart: (hostId: string, vsiId: string, approvalId?: string) => void = () => {},
+    /** Equipamentos excluidos do diagnostico (ex.: F1A): nunca recebem SSH, nem como PE local nem como PE remoto descoberto. */
+    private readonly isHostDenied?: (hostId: string) => boolean,
   ) {}
   async start(
     hostId: string,
@@ -91,6 +107,8 @@ export class VsiDiagnosticService {
   ): Promise<Result> {
     if (!['ADMIN', 'OPERATOR'].includes(operator.role))
       throw new VsiDiagnosticError('Execução exige ADMIN ou OPERATOR', 403);
+    // Excluido (ex.: F1A): recusa ANTES de consumir a aprovacao one-shot e de qualquer SSH.
+    if (this.isHostDenied?.(hostId)) throw new VsiDiagnosticError('Equipamento excluído do diagnóstico VSI', 403);
     this.beforeStart(hostId, vsiId, approvalId);
     if (this.closing) throw new VsiDiagnosticError('Serviço encerrando', 503);
     const key = JSON.stringify([hostId, vsiId]);
@@ -254,7 +272,8 @@ export class VsiDiagnosticService {
       r.summary = failed.length
         ? 'Falhas observadas; consultar checks e evidências para localizar o componente.'
         : missing
-          ? 'Dados insuficientes para concluir o serviço. Evidências persistidas e consultas concluídas estão discriminadas.'
+          ? discoverySummary(r.discovery) ??
+            'Dados insuficientes para concluir o serviço. Evidências persistidas e consultas concluídas estão discriminadas.'
           : warning
             ? 'Há anomalias ou divergências; consultar evidências e limitações.'
             : 'Os testes obrigatórios concluídos não indicaram falha no serviço investigado.';
@@ -397,22 +416,24 @@ export class VsiDiagnosticService {
     job.wireCommands++;
     this.hostAccess(job, host).sent.push(command);
   }
-  private async collectFresh(job: Job, host: HostRecord, vsi: MplsVsi, endpoint: Endpoint) {
+  private async collectFresh(job: Job, host: HostRecord, vsi: MplsVsi | { name: string }, endpoint: Endpoint) {
     const r = job.result;
+    const persistedVsi = 'lastSeenAt' in vsi ? vsi : null;
+    if (persistedVsi)
     r.evidence.push({
       id: randomUUID(),
       diagnosticId: r.diagnosticId,
       hostId: host.id,
       source: 'PERSISTED_SNMP',
-      observedAt: vsi.lastSeenAt,
+      observedAt: persistedVsi!.lastSeenAt,
       collectedAt: new Date().toISOString(),
       command: null,
       output: JSON.stringify({
         name: vsi.name,
-        rd: vsi.rd,
-        status: vsi.status,
-        acs: vsi.acs,
-        pws: vsi.pws,
+        rd: persistedVsi!.rd,
+        status: persistedVsi!.status,
+        acs: persistedVsi!.acs,
+        pws: persistedVsi!.pws,
       }),
     });
     this.stage(
@@ -510,7 +531,7 @@ export class VsiDiagnosticService {
       facts?.status === 'UP' ? 'OK' : facts?.status === 'DOWN' ? 'FAILED' : 'INSUFFICIENT_DATA',
       `VSI ${vsi.name}: ${facts?.status ?? 'não confirmada'}.`,
     );
-    if (facts && facts.status !== vsi.status)
+    if (facts && persistedVsi && facts.status !== persistedVsi.status)
       this.check(
         r,
         host.id,
@@ -577,178 +598,205 @@ export class VsiDiagnosticService {
     try {
       this.stage(job, 'Preparando diagnóstico e validando os PEs');
       const hosts = await abortable(job.controller.signal, this.hosts.listHosts());
-      const indexed = job.vsi.pws.length === 1 ? job.vsi.pws[0] : null;
+      // DESCOBERTA PROGRESSIVA: inventario incompleto e LIMITACAO DE EVIDENCIA, nao impedimento. Persistido -> PE local (SSH) ->
+      // candidato remoto a partir de evidencia REAL -> PE remoto (so se autorizado) -> correlacao. Nunca presume um PE remoto.
+      const discovery: VsiDiagnosticDiscovery = (r.discovery = {
+        outcome: 'PENDING',
+        persistedIndex: 'ABSENT',
+        persistedPeers: [],
+        livePeers: [],
+        selectedHostId: null,
+      });
+      const byAddress = (address: string) => hosts.filter((h) => h.ip === address || h.managementIp === address);
+      discovery.persistedPeers = job.vsi.pws.map((p) => ({
+        address: p.remoteIp,
+        hostId: p.remoteHostId ?? (byAddress(p.remoteIp).length === 1 ? byAddress(p.remoteIp)[0]!.id : null),
+      }));
+      const stopHere = (host: HostRecord, category: 'PW' | 'VSI', title: string, outcome: VsiDiagnosticDiscovery['outcome'], message: string) => {
+        discovery.outcome = outcome;
+        this.check(r, host.id, category, title, 'INSUFFICIENT_DATA', message);
+        this.complete(job);
+      };
+      if (this.isHostDenied?.(job.host.id)) {
+        stopHere(job.host, 'VSI', 'PE local', 'LOCAL_EXCLUDED', 'PE local na lista de exclusão do diagnóstico (ex.: roteador do AUTO). Nenhum SSH foi iniciado.');
+        return;
+      }
+      const indexed = job.vsi.pws.length === 1 ? job.vsi.pws[0]! : null;
       const indexedHosts = indexed
         ? indexed.remoteHostId
           ? hosts.filter((h) => h.id === indexed.remoteHostId)
-          : hosts.filter((h) => h.ip === indexed.remoteIp || h.managementIp === indexed.remoteIp)
+          : byAddress(indexed.remoteIp)
         : [];
-      const peerHosts = indexed
-        ? hosts.filter((h) => h.ip === indexed.remoteIp || h.managementIp === indexed.remoteIp)
-        : [];
-      if (
-        indexedHosts.length !== 1 ||
-        indexedHosts[0]!.id === job.host.id ||
-        peerHosts.length !== 1 ||
-        peerHosts[0]!.id !== indexedHosts[0]!.id
-      ) {
-        this.check(
-          r,
-          job.host.id,
-          'PW',
-          'Índice inicial',
-          'INSUFFICIENT_DATA',
-          'É necessário um único candidato remoto no inventário antes do SSH.',
-        );
-        this.complete(job);
-        return;
-      }
-      // Re-read the indexed service and capability before either SSH collection.
-      const indexedRemote = indexedHosts[0]!;
-      const localOverview = await abortable(
-        job.controller.signal,
-        this.mpls.getHostOverview(job.host.id),
-      );
-      const remoteOverview = await abortable(
-        job.controller.signal,
-        this.mpls.getHostOverview(indexedRemote.id),
-      );
-      const localVsis = localOverview.vsis.filter(
-        (v) => v.id === job.vsi.id && v.hostId === job.host.id && v.name === job.vsi.name,
-      );
-      const remoteVsis = remoteOverview.vsis.filter(
-        (v) => v.hostId === indexedRemote.id && v.name === job.vsi.name,
-      );
-      if (localVsis.length !== 1 || remoteVsis.length !== 1)
-        throw new VsiInventoryError('PERSISTED_VSI_IDENTITY_MISMATCH');
-      const currentLocal = localVsis[0]!,
-        indexedRemoteVsi = remoteVsis[0]!;
-      if (
-        currentLocal.pws.length !== job.vsi.pws.length ||
-        currentLocal.pws.some(
-          (pw, i) =>
-            pw.remoteIp !== job.vsi.pws[i]?.remoteIp ||
-            pw.remoteHostId !== job.vsi.pws[i]?.remoteHostId,
-        )
-      )
-        throw new VsiInventoryError('INVENTORY_CHANGED');
-      for (const [host, peer, vsi, overview, side] of [
-        [job.host, indexedRemote, currentLocal, localOverview, 'LOCAL'],
-        [indexedRemote, job.host, indexedRemoteVsi, remoteOverview, 'REMOTE'],
-      ] as const) {
-        const limitation = precheckVsiInventory({
-          host,
-          peer,
-          vsi,
-          overview,
-          expectedName: job.vsi.name,
-          now: Date.now(),
-        });
-        if (limitation) {
-          r.warnings.push(
-            `${side}_PW_SNMP_UNAVAILABLE: PW SNMP indisponível no PE ${host.name}; validação será realizada pelo diagnóstico SSH.`,
-          );
-          r.evidence.push({
-            id: randomUUID(),
-            diagnosticId: r.diagnosticId,
-            hostId: host.id,
-            source: 'PERSISTED_SNMP',
-            observedAt: limitation.observedAt,
-            collectedAt: new Date().toISOString(),
-            command: null,
-            output: JSON.stringify({ ...limitation, vsiName: vsi.name, pws: vsi.pws }),
-          });
+      const peerHosts = indexed ? byAddress(indexed.remoteIp) : [];
+      const uniqueIndex =
+        indexed !== null &&
+        indexedHosts.length === 1 &&
+        indexedHosts[0]!.id !== job.host.id &&
+        peerHosts.length === 1 &&
+        peerHosts[0]!.id === indexedHosts[0]!.id;
+      discovery.persistedIndex = uniqueIndex
+        ? 'UNIQUE_RESOLVED'
+        : job.vsi.pws.length === 0
+          ? 'ABSENT'
+          : job.vsi.pws.length > 1
+            ? 'AMBIGUOUS'
+            : 'UNRESOLVED';
+      let indexedRemote: HostRecord | null = null;
+      let indexedRemoteVsi: MplsVsi | null = null;
+      if (uniqueIndex) {
+        // Caminho INDEXADO (inalterado): re-le servico e capacidade e valida os DOIS PEs antes de qualquer CLI.
+        indexedRemote = indexedHosts[0]!;
+        if (this.isHostDenied?.(indexedRemote.id)) {
+          stopHere(indexedRemote, 'PW', 'PE remoto', 'REMOTE_EXCLUDED', 'PE remoto indexado está na lista de exclusão do diagnóstico. Nenhum SSH foi iniciado.');
+          return;
         }
+        const localOverview = await abortable(job.controller.signal, this.mpls.getHostOverview(job.host.id));
+        const remoteOverview = await abortable(job.controller.signal, this.mpls.getHostOverview(indexedRemote.id));
+        const localVsis = localOverview.vsis.filter(
+          (v) => v.id === job.vsi.id && v.hostId === job.host.id && v.name === job.vsi.name,
+        );
+        const remoteVsis = remoteOverview.vsis.filter((v) => v.hostId === indexedRemote!.id && v.name === job.vsi.name);
+        if (localVsis.length !== 1 || remoteVsis.length !== 1)
+          throw new VsiInventoryError('PERSISTED_VSI_IDENTITY_MISMATCH');
+        const currentLocal = localVsis[0]!;
+        indexedRemoteVsi = remoteVsis[0]!;
+        if (
+          currentLocal.pws.length !== job.vsi.pws.length ||
+          currentLocal.pws.some(
+            (pw, i) => pw.remoteIp !== job.vsi.pws[i]?.remoteIp || pw.remoteHostId !== job.vsi.pws[i]?.remoteHostId,
+          )
+        )
+          throw new VsiInventoryError('INVENTORY_CHANGED');
+        for (const [host, peer, vsi, overview, side] of [
+          [job.host, indexedRemote, currentLocal, localOverview, 'LOCAL'],
+          [indexedRemote, job.host, indexedRemoteVsi, remoteOverview, 'REMOTE'],
+        ] as const) {
+          const limitation = precheckVsiInventory({ host, peer, vsi, overview, expectedName: job.vsi.name, now: Date.now() });
+          if (limitation) {
+            r.warnings.push(
+              `${side}_PW_SNMP_UNAVAILABLE: PW SNMP indisponível no PE ${host.name}; validação será realizada pelo diagnóstico SSH.`,
+            );
+            r.evidence.push({
+              id: randomUUID(),
+              diagnosticId: r.diagnosticId,
+              hostId: host.id,
+              source: 'PERSISTED_SNMP',
+              observedAt: limitation.observedAt,
+              collectedAt: new Date().toISOString(),
+              command: null,
+              output: JSON.stringify({ ...limitation, vsiName: vsi.name, pws: vsi.pws }),
+            });
+          }
+        }
+        job.vsi = currentLocal;
+        await abortable(job.controller.signal, this.ssh.validate(job.host, job.controller.signal));
+        await abortable(job.controller.signal, this.ssh.validate(indexedRemote, job.controller.signal));
+      } else {
+        r.warnings.push(
+          `PW_INDEX_${discovery.persistedIndex}: o inventário não tem um único PW indexado e resolvido para esta VSI. Isso é uma limitação de evidência, não um impedimento: o PE remoto será descoberto a partir da coleta real do PE local.`,
+        );
+        await abortable(job.controller.signal, this.ssh.validate(job.host, job.controller.signal));
       }
-      job.vsi = currentLocal;
-      await abortable(job.controller.signal, this.ssh.validate(job.host, job.controller.signal));
-      await abortable(
-        job.controller.signal,
-        this.ssh.validate(indexedHosts[0]!, job.controller.signal),
-      );
       const local = await this.collectFresh(job, job.host, job.vsi, r.local);
       const addresses = [...new Set((local.facts?.peers ?? []).map((p) => p.address))];
+      discovery.livePeers = addresses.map((address) => {
+        const found = byAddress(address);
+        return { address, hostId: found.length === 1 ? found[0]!.id : null, hostName: found.length === 1 ? found[0]!.name : null };
+      });
       const candidates = addresses.length ? addresses : job.vsi.pws.map((p) => p.remoteIp);
       if (candidates.length !== 1) {
-        this.check(
-          r,
-          job.host.id,
+        const listed = candidates.length ? ` Peers considerados: ${candidates.join(', ')}.` : '';
+        stopHere(
+          job.host,
           'PW',
           'PE remoto',
-          'INSUFFICIENT_DATA',
-          'É necessário um único peer comprovável; nenhum probe foi executado.',
+          candidates.length === 0 ? 'NO_PEER_OBSERVED' : 'MULTIPLE_PEERS',
+          (candidates.length === 0
+            ? 'Nenhum peer PW foi observado ao vivo nem consta no inventário: não há PE remoto a investigar. '
+            : 'Há mais de um peer PW comprovável: o NetVision não escolhe um PE remoto automaticamente. ') +
+            `As evidências do PE local foram preservadas; nenhum probe foi executado.${listed}`,
         );
-        this.complete(job);
         return;
       }
       const peer = candidates[0]!;
       const persisted = job.vsi.pws.filter((p) => p.remoteIp === peer);
-      const matches =
-        persisted.length === 1 && persisted[0]!.remoteHostId
-          ? hosts.filter((h) => h.id === persisted[0]!.remoteHostId)
-          : hosts.filter((h) => h.managementIp === peer || h.ip === peer);
+      // O IP do peer observado ao vivo DEVE mapear a exatamente um equipamento; um remoteHostId persistido so confirma, nunca desempata.
+      const matches = byAddress(peer);
+      const persistedHostId = persisted.length === 1 ? persisted[0]!.remoteHostId : null;
       if (
         matches.length !== 1 ||
         matches[0]!.id === job.host.id ||
-        matches[0]!.id !== indexedHosts[0]!.id
+        (persistedHostId && persistedHostId !== matches[0]!.id) ||
+        (indexedRemote && matches[0]!.id !== indexedRemote.id)
       ) {
-        this.check(
-          r,
-          job.host.id,
+        stopHere(
+          job.host,
           'PW',
           'PE remoto',
-          'INSUFFICIENT_DATA',
-          'Host remoto desconhecido ou associação ambígua.',
+          'REMOTE_NOT_IN_INVENTORY',
+          `Peer ${peer} observado, mas sem associação única a um equipamento do inventário (IP/gerência). O PE remoto não será presumido; as evidências do PE local foram preservadas.`,
         );
-        this.complete(job);
         return;
       }
       const remote = matches[0]!;
-      const vsis = [indexedRemoteVsi];
-      const selection = selectRemoteCandidate(
-        vsis.map((v) => ({
-          hostId: v.hostId,
-          name: v.name,
-          rd: v.rd,
-          signalingType: v.signalingType,
-          pws: v.pws,
-        })),
-        remote.id,
-        {
-          name: job.vsi.name,
-          rd: local.facts?.rd ?? job.vsi.rd,
-          signaling: local.facts?.signaling ?? job.vsi.signalingType,
-          address: r.local.loopback?.address ?? '',
-        },
-      );
-      const selected = selection.candidate
-        ? vsis.filter(
-            (v) => v.name === selection.candidate!.name && v.rd === selection.candidate!.rd,
-          )
-        : [];
-      if (selected.length !== 1) {
-        this.check(
-          r,
-          remote.id,
-          'VSI',
-          'VSI remota',
-          'INSUFFICIENT_DATA',
-          'Candidato remoto por RD/sinalização ausente ou ambíguo.',
-        );
-        this.complete(job);
+      discovery.selectedHostId = remote.id;
+      if (this.isHostDenied?.(remote.id)) {
+        stopHere(remote, 'PW', 'PE remoto', 'REMOTE_EXCLUDED', `PE remoto ${remote.name} está na lista de exclusão do diagnóstico (ex.: roteador do AUTO). Nenhum SSH foi enviado a ele.`);
         return;
       }
-      const remoteVsi = selected[0]!;
+      if (!indexedRemote) {
+        // Descoberto ao vivo: so e consultado se tiver autorizacao de diagnostico (perfil) — a mesma exigida no caminho indexado.
+        try {
+          await abortable(job.controller.signal, this.ssh.validate(remote, job.controller.signal));
+        } catch (error) {
+          const code = this.safeCode(error);
+          if (code === 'INVENTORY_CHANGED' || code === 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH' || job.controller.signal.aborted) throw error;
+          stopHere(remote, 'PW', 'PE remoto', 'REMOTE_NOT_AUTHORIZED', `PE remoto ${remote.name} descoberto (peer ${peer}), mas sem autorização/perfil de diagnóstico (${code}). Nenhum SSH foi enviado a ele; evidências do PE local preservadas.`);
+          return;
+        }
+        r.warnings.push(`REMOTE_DISCOVERED_LIVE: PE remoto ${remote.name} (peer ${peer}) descoberto pela coleta real do PE local, sem PW indexado no inventário.`);
+      }
+      discovery.outcome = indexedRemote ? 'INDEXED_REMOTE_CONFIRMED' : 'LIVE_REMOTE_DISCOVERED';
+      let remoteVsi: MplsVsi | null = indexedRemoteVsi;
+      if (!remoteVsi) {
+        const remoteOverview = await abortable(job.controller.signal, this.mpls.getHostOverview(remote.id));
+        const sameName = remoteOverview.vsis.filter((v) => v.hostId === remote.id && v.name === job.vsi.name);
+        if (sameName.length > 1) {
+          stopHere(remote, 'VSI', 'VSI remota', 'REMOTE_VSI_NOT_CONFIRMED', 'Mais de uma VSI de mesmo nome no PE remoto: identidade ambígua; nenhum SSH foi enviado ao PE remoto.');
+          return;
+        }
+        remoteVsi = sameName[0] ?? null;
+        if (!remoteVsi)
+          r.warnings.push(
+            `REMOTE_VSI_NOT_INVENTORIED: a VSI ${job.vsi.name} não consta no inventário do PE remoto ${remote.name}; a identidade será comprovada somente pela coleta real (reciprocidade de peer e labels).`,
+          );
+      }
+      if (remoteVsi) {
+        const selection = selectRemoteCandidate(
+          [remoteVsi].map((v) => ({ hostId: v.hostId, name: v.name, rd: v.rd, signalingType: v.signalingType, pws: v.pws })),
+          remote.id,
+          {
+            name: job.vsi.name,
+            rd: local.facts?.rd ?? job.vsi.rd,
+            signaling: local.facts?.signaling ?? job.vsi.signalingType,
+            address: r.local.loopback?.address ?? '',
+          },
+        );
+        if (!selection.candidate || remoteVsi.name !== selection.candidate.name || remoteVsi.rd !== selection.candidate.rd) {
+          stopHere(remote, 'VSI', 'VSI remota', 'REMOTE_VSI_NOT_CONFIRMED', 'Candidato remoto por RD/sinalização ausente ou ambíguo.');
+          return;
+        }
+      }
       const endpoint: Endpoint = {
         hostId: remote.id,
         name: remote.name,
-        vsiId: remoteVsi.id,
-        vsiName: remoteVsi.name,
+        vsiId: remoteVsi?.id ?? '',
+        vsiName: job.vsi.name,
         loopback: null,
         association: persisted[0]?.remoteHostId ? 'PERSISTED_REMOTE_ID' : 'EXACT_INVENTORY_IP',
       };
       r.remotes.push(endpoint);
-      const other = await this.collectFresh(job, remote, remoteVsi, endpoint);
+      const other = await this.collectFresh(job, remote, remoteVsi ?? { name: job.vsi.name }, endpoint);
       if (
         !local.captures ||
         !other.captures ||
@@ -782,7 +830,7 @@ export class VsiDiagnosticService {
         },
         {
           evidence: other.captures.vsi,
-          name: remoteVsi.name,
+          name: job.vsi.name,
           prompt: `<${remote.name}>`,
           loopback: observeMplsLoopback(
             other.captures.ldp,

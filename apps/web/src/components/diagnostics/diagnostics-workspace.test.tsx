@@ -15,7 +15,7 @@ const auth = vi.hoisted(() => ({ useAuth: vi.fn() }));
 
 vi.mock('@/lib/api', () => api);
 vi.mock('@/app/providers', () => auth);
-// O novo fluxo MCP tem testes proprios; aqui so se prova que o LEGADO continua intacto (sem requests extras).
+// O MCP (area administrativa) tem testes proprios; aqui se prova o diagnostico HUMANO, sem requests extras de MCP.
 vi.mock('@/lib/vsi-mcp-web-api', () => ({
   vsiMcpWebApi: { status: vi.fn(async () => ({ authorizedHostIds: [] })), host: vi.fn(), createApproval: vi.fn(), start: vi.fn(), get: vi.fn(), cancel: vi.fn(), list: vi.fn() },
   VsiMcpWebApiError: class extends Error {},
@@ -87,10 +87,6 @@ async function renderAs(role: 'ADMIN' | 'VIEWER'): Promise<void> {
     );
   });
   await settle();
-  // O mecanismo padrao e o MCP; estes testes cobrem o LEGADO, selecionado explicitamente.
-  const legacyTab = [...container.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent?.startsWith('LEGADO')) as HTMLButtonElement;
-  await act(async () => legacyTab.click());
-  await settle();
 }
 
 beforeEach(() => {
@@ -128,11 +124,11 @@ describe('DiagnosticsWorkspace — gate de runtime', () => {
     await choose(container.querySelectorAll('select')[1] as HTMLSelectElement, 'vsi-1');
 
     expect(container.textContent).toContain('Diagnóstico VSI desativado');
-    expect(byText('Preparar janela')?.disabled).toBe(true);
-    expect(byText('Diagnosticar')?.disabled).toBe(true);
+    expect(byText('Autorizar execução')?.disabled).toBe(true);
+    expect(byText('Executar diagnóstico VSI')?.disabled).toBe(true);
 
-    await act(async () => byText('Preparar janela')?.click());
-    await act(async () => byText('Diagnosticar')?.click());
+    await act(async () => byText('Autorizar execução')?.click());
+    await act(async () => byText('Executar diagnóstico VSI')?.click());
     expect(deviceFetch).not.toHaveBeenCalled();
   });
 
@@ -149,16 +145,16 @@ describe('DiagnosticsWorkspace — gate de runtime', () => {
     await choose(selects[0] as HTMLSelectElement, 'host-1');
     await choose(container.querySelectorAll('select')[1] as HTMLSelectElement, 'vsi-1');
 
-    expect(byText('Preparar janela')?.disabled).toBe(false);
-    expect(byText('Diagnosticar')?.disabled).toBe(true);
+    expect(byText('Autorizar execução')?.disabled).toBe(false);
+    expect(byText('Executar diagnóstico VSI')?.disabled).toBe(true);
 
-    await act(async () => byText('Preparar janela')?.click());
+    await act(async () => byText('Autorizar execução')?.click());
     expect(deviceFetch).toHaveBeenCalledWith(
       '/api/hosts/host-1/mpls/vsis/vsi-1/diagnostic-approvals',
       expect.objectContaining({ method: 'POST' }),
     );
-    expect(container.textContent).toContain('Janela one-shot válida');
-    expect(byText('Diagnosticar')?.disabled).toBe(false);
+    expect(container.textContent).toContain('Autorização one-shot válida');
+    expect(byText('Executar diagnóstico VSI')?.disabled).toBe(false);
     expect(deviceFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -171,9 +167,9 @@ describe('DiagnosticsWorkspace — gate de runtime', () => {
     const selects = container.querySelectorAll('select');
     await choose(selects[0] as HTMLSelectElement, 'host-1');
     await choose(container.querySelectorAll('select')[1] as HTMLSelectElement, 'vsi-1');
-    expect(byText('Preparar janela')?.disabled).toBe(true);
-    expect(byText('Diagnosticar')?.disabled).toBe(true);
-    await act(async () => byText('Preparar janela')?.click());
+    expect(byText('Autorizar execução')?.disabled).toBe(true);
+    expect(byText('Executar diagnóstico VSI')?.disabled).toBe(true);
+    await act(async () => byText('Autorizar execução')?.click());
     expect(deviceFetch).not.toHaveBeenCalled();
   });
 });
