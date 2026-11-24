@@ -38,3 +38,7 @@ npx tsx ../../tools/vsi-mcp-coverage/pin-capture.ts --targets alvos.json --out c
 ```
 
 Sem `--execute` só imprime o plano. `--authorization` é obrigatório para executar. Testes: `apps/api/src/pin-capture.test.ts` (somente loopback e chaves geradas no teste).
+
+## Auxiliar de conversão (C1.1)
+
+`tools/vsi-mcp-coverage/pubkey-fingerprint.ts` calcula, **offline**, a fingerprint no formato do verificador a partir da chave pública como o equipamento a exibe (linha OpenSSH, PEM, DER base64/hex ou ponto EC bruto `04‖X‖Y`) e compara com o candidato (`IGUAL`/`DIFERENTE`). Testes em `apps/api/src/pubkey-fingerprint.test.ts` (chaves geradas no teste). Fontes independentes já pesquisadas na C1.1: `known_hosts` do servidor (sem entradas para os 12 hosts), backups de configuração de equipamentos (inexistentes) e histórico local (só os dois hosts BHE-VTA).
