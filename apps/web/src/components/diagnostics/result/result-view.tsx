@@ -10,6 +10,8 @@ import type {
 } from '@gmj/shared';
 import { EvidenceDrawer } from './evidence-drawer';
 import { HealthCards } from './health-cards';
+import { MacLearningPanel } from './mac-learning';
+import { buildMacSection } from './mac-model';
 import {
   buildExecutionContext,
   buildDiscoveryView,
@@ -170,6 +172,7 @@ export function VsiDiagnosticResultView({ result }: { result: VsiDiagnosticResul
   const limitations = result.warnings.map(limitationText);
   const nextTests = operationalNextTests(result.nextTests);
   const probes = result.probes ?? [];
+  const macSection = result.macLearning ? buildMacSection(result.macLearning) : null;
   const observedPeers = [result.local, ...(remote ? [remote] : [])].flatMap((endpoint) =>
     (endpoint.observedVsi?.peers ?? []).map((peer) => ({ endpoint: endpoint.name, peer })),
   );
@@ -323,6 +326,16 @@ export function VsiDiagnosticResultView({ result }: { result: VsiDiagnosticResul
                 <p className={styles.empty}>nenhum probe executado nesta execução</p>
               )}
             </Section>
+
+            {result.macLearning && macSection ? (
+              <Section title="Aprendizado MAC — VSI" tone={macSection.tone} summary={macSection.summary}>
+                <MacLearningPanel
+                  mac={result.macLearning}
+                  evidence={result.evidence}
+                  onOpenEvidence={setSelected}
+                />
+              </Section>
+            ) : null}
 
             {discovery ? (
               <Section

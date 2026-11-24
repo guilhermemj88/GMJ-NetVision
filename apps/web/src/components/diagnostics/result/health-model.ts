@@ -362,12 +362,24 @@ export interface ExecutionContextView {
   privilegeLevel: string;
 }
 
+/** Motivo explicito (vindo do backend) pelo qual a autorizacao nao ficou confirmada; a UI nao infere nada. */
+const NOT_CONFIRMED_REASON: Record<string, string> = {
+  COLLECTION_INCOMPLETE: 'a coleta principal de VSI/PW/AC não foi concluída',
+  PROBE_NOT_AUTHORIZED:
+    'o ping foi RECUSADO pelo perfil de acesso antes de qualquer SSH (PROBE_NOT_AUTHORIZED: par solicitado fora do par aprovado); nenhum comando foi enviado para o ping',
+  PROBE_NOT_RECOGNIZED: 'o ping foi enviado, mas a saída não foi reconhecida',
+  PROBE_NOT_RUN: 'o ping não chegou a ser executado',
+  COMMAND_NOT_ACCEPTED: 'algum comando enviado voltou sem evidência válida',
+};
+
 function authorizationOf(endpoint: VsiDiagnosticEndpointAccess): string {
   const counted = `${endpoint.acceptedCommands}/${endpoint.executedCommands}`;
   if (endpoint.commandAuthorization === 'CONFIRMED_FOR_EXECUTED_COMMANDS')
     return `${endpoint.name}: confirmada para os ${endpoint.executedCommands} comandos executados (${counted}).`;
   if (endpoint.commandAuthorization === 'NOT_EXECUTED')
     return `${endpoint.name}: nenhum comando executado nesta execução.`;
+  const reason = endpoint.notConfirmedReason ? NOT_CONFIRMED_REASON[endpoint.notConfirmedReason] : undefined;
+  if (reason) return `${endpoint.name}: não confirmada — ${reason} (${counted} comandos com evidência válida).`;
   return endpoint.acceptedCommands < endpoint.executedCommands
     ? `${endpoint.name}: não confirmada (${counted} comandos com evidência válida).`
     : `${endpoint.name}: não confirmada; nem todos os comandos necessários foram executados (${counted} com evidência válida).`;
@@ -418,13 +430,20 @@ export function buildExecutionContext(result: VsiDiagnosticResult): ExecutionCon
           ? 'Confirmada para os comandos executados nesta execução'
           : endpoint.commandAuthorization === 'NOT_EXECUTED'
             ? 'Nenhum comando executado nesta execução'
-            : 'Não confirmada nesta execução',
+            : endpoint.notConfirmedReason && NOT_CONFIRMED_REASON[endpoint.notConfirmedReason]
+              ? `Não confirmada nesta execução: ${NOT_CONFIRMED_REASON[endpoint.notConfirmedReason]}`
+              : 'Não confirmada nesta execução',
       commands:
-        endpoint.executedCommands === 0
+        (endpoint.executedCommands === 0
           ? 'nenhum comando enviado'
           : `${endpoint.executedCommands} comando${endpoint.executedCommands === 1 ? '' : 's'} enviado${
               endpoint.executedCommands === 1 ? '' : 's'
-            } · ${endpoint.acceptedCommands} com evidência válida`,
+            } · ${endpoint.acceptedCommands} com evidência válida`) +
+        (endpoint.macCommandsExecuted
+          ? ` · Aprendizado MAC (à parte): ${endpoint.macCommandsExecuted} enviado${
+              endpoint.macCommandsExecuted === 1 ? '' : 's'
+            } · ${endpoint.macCommandsAccepted ?? 0} com evidência válida`
+          : ''),
     })),
     netvision,
     deviceAccess:

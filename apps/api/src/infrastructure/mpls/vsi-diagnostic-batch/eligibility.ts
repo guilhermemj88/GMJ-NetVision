@@ -18,7 +18,11 @@ export const HUMAN_HOMOLOGATED_PLATFORMS = Object.freeze({
 } as const);
 export type HumanPlatform = keyof typeof HUMAN_HOMOLOGATED_PLATFORMS;
 
-/** Operacoes EXATAS que `validate()` do runner exige; todas somente leitura. TRACE e TRUNK nunca entram. */
+/**
+ * Operacoes dos perfis do lote; todas somente leitura. TRACE e TRUNK nunca entram. As 6 primeiras sao as que `validate()` do runner
+ * exige; `MAC` (aprendizado MAC da VSI selecionada, etapa informativa) e a 7a: um perfil antigo de 6 operacoes continua valido
+ * (a etapa MAC responde NOT_AUTHORIZED) e so passa a ter MAC por uma NOVA aprovacao (acao UPDATE do plano), nunca automaticamente.
+ */
 export const HUMAN_BATCH_OPERATIONS = Object.freeze([
   'VERSION',
   'LSR',
@@ -26,6 +30,7 @@ export const HUMAN_BATCH_OPERATIONS = Object.freeze([
   'VSI',
   'INTERFACE',
   'PING',
+  'MAC',
 ] as const);
 
 export type BatchReason =
@@ -216,6 +221,16 @@ export function assessHumanDiagnostic(host: BatchHost, facts: CoverageFacts, ctx
 }
 
 /** Campos do perfil que dependem do inventario (usados para detectar divergencia com um perfil existente). */
-export function profileIdentity(p: Pick<VsiAccessProfile, 'endpoint' | 'port' | 'username' | 'platform' | 'expectedPrompt'>) {
-  return { endpoint: p.endpoint, port: p.port, username: p.username, platform: p.platform ?? null, expectedPrompt: p.expectedPrompt };
+export function profileIdentity(
+  p: Pick<VsiAccessProfile, 'endpoint' | 'port' | 'username' | 'platform' | 'expectedPrompt'> & { operations: readonly string[] },
+) {
+  return {
+    endpoint: p.endpoint,
+    port: p.port,
+    username: p.username,
+    platform: p.platform ?? null,
+    expectedPrompt: p.expectedPrompt,
+    // Ordem-insensivel: o que importa e o CONJUNTO de operacoes autorizadas.
+    operations: [...p.operations].sort(),
+  };
 }

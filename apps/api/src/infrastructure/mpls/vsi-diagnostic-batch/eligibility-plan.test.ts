@@ -15,7 +15,7 @@ describe('elegibilidade do diagnóstico humano em lote', () => {
       const a = assessHumanDiagnostic(mkHost('h1'), okFacts(sys), ctx());
       expect(a).toMatchObject({ eligible: true, primaryReason: null, platform });
     }
-    expect([...HUMAN_BATCH_OPERATIONS]).toEqual(['VERSION', 'LSR', 'LOOPBACKS', 'VSI', 'INTERFACE', 'PING']);
+    expect([...HUMAN_BATCH_OPERATIONS]).toEqual(['VERSION', 'LSR', 'LOOPBACKS', 'VSI', 'INTERFACE', 'PING', 'MAC']);
     expect(HUMAN_BATCH_OPERATIONS).not.toContain('TRACE');
   });
 

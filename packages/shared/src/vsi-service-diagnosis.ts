@@ -168,7 +168,7 @@ export interface VsiEndpointInput {
 }
 export interface VsiEngineCheck {
   id: string;
-  layer: 'etrunk' | 'lag' | 'vsi' | 'ac' | 'pw' | 'underlay' | 'interface';
+  layer: 'etrunk' | 'lag' | 'vsi' | 'ac' | 'pw' | 'underlay' | 'interface' | 'mac';
   label: string;
   status: 'OK' | 'WARNING' | 'FAILED' | 'INSUFFICIENT_DATA';
   message: string;
