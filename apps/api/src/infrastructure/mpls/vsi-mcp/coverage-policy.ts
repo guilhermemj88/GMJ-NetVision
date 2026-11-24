@@ -5,7 +5,7 @@ import type { HostRecord, VsiMcpCoverageReason, VsiMcpCoverageStatus } from '@gm
 import { isDiagnosticSshContext } from '../../ssh/ssh-context';
 import { VSI_MCP_FAMILIES, vsiMcpProfileSchema, type VsiMcpAccessProfile } from './access-profile';
 import { VSI_MCP_OPERATIONS, type VsiMcpOperationKind } from './command-policy';
-import { classifyHuaweiVersion, homologatedOperations } from './platform';
+import { VSI_CAPABILITY_MATRIX, classifyHuaweiVersion, homologatedOperations } from './platform';
 
 /**
  * Cobertura do diagnostico MCP por INVENTARIO (docs/VSI_MCP_COBERTURA.md). PURO: sem I/O (exceto `readCoveragePolicy`).
@@ -51,6 +51,24 @@ export const coveragePolicySchema = z
       .strict()
       .refine((c) => !c.critical.some((id) => c.standard.includes(id)), { message: 'host nao pode ser critical e standard' })
       .default({ critical: [], standard: [] }),
+    /**
+     * Concessoes de HOMOLOGACAO por host: acrescentam ao perfil derivado operacoes CANDIDATE da familia (e os escopos fechados de
+     * VLAN). So valem para host que passa TODAS as portas (inclusive allowlist e fingerprint) e o motor so as executa com
+     * `homologation=true` + aprovacao ADMIN de uso unico; nunca viram operacao normal nem aparecem como ferramenta ao vivo na Web.
+     */
+    homologation: z
+      .array(
+        z
+          .object({
+            hostId: z.string().regex(HOST_ID),
+            operations: z.array(z.enum(VSI_MCP_OPERATIONS)).min(1).max(VSI_MCP_OPERATIONS.length),
+            vlans: z.array(z.number().int().min(1).max(4094)).max(8).default([]),
+          })
+          .strict(),
+      )
+      .max(20)
+      .refine((g) => new Set(g.map((x) => x.hostId)).size === g.length, { message: 'hostId repetido em homologation' })
+      .default([]),
     /** hostId -> fingerprint SHA256 da chave do host. Sem pin o host NAO e habilitado (nunca TOFU automatico). */
     hostKeyPins: z.record(z.string().regex(HOST_ID), z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}=?$/)),
   })
@@ -214,7 +232,10 @@ export function assessCoverage(host: HostRecord, facts: CoverageFacts, ctx: Cove
   // 7. Perfil derivado: operacoes = politica ∩ HOMOLOGATED da familia (CANDIDATE nunca entra por politica).
   const homologated = new Set<VsiMcpOperationKind>(homologatedOperations(family));
   const wanted = new Set<VsiMcpOperationKind>(['VERSION', ...(rule.operations ?? [...homologated])]);
-  const operations = VSI_MCP_OPERATIONS.filter((op) => wanted.has(op) && homologated.has(op));
+  const grant = policy.homologation.find((g) => g.hostId === host.id);
+  // Concessao: so operacoes CANDIDATE da familia (NOT_SUPPORTED e as ja homologadas nao entram por aqui).
+  const granted = new Set<VsiMcpOperationKind>((grant?.operations ?? []).filter((op) => VSI_CAPABILITY_MATRIX[family][op].status === 'CANDIDATE'));
+  const operations = VSI_MCP_OPERATIONS.filter((op) => (wanted.has(op) && homologated.has(op)) || granted.has(op));
   const parsed = vsiMcpProfileSchema.safeParse({
     hostId: host.id,
     endpoint: host.ssh.host,
@@ -231,7 +252,7 @@ export function assessCoverage(host: HostRecord, facts: CoverageFacts, ctx: Cove
     expiresAt: policy.expiresAt,
     operations,
     maxInterfaces: rule.maxInterfaces,
-    vlans: [],
+    vlans: grant?.vlans ?? [],
     carrierInterfaces: [],
     eTrunks: [],
   });

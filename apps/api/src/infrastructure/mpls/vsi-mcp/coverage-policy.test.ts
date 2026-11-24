@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthUser, HostRecord, VsiMcpCoverageSummary } from '@gmj/shared';
 import { VsiDiagnosticApprovalStore } from '../vsi-diagnostic-approval';
-import { VSI_MCP_FAMILIES, VsiMcpProfileError, matchVsiMcpProfile, vsiMcpProfileSchema } from './access-profile';
+import { VSI_MCP_FAMILIES, VsiMcpProfileError, checkVsiMcpScope, matchVsiMcpProfile, vsiMcpProfileSchema } from './access-profile';
 import { VSI_MCP_OPERATIONS, type VsiMcpOperationKind } from './command-policy';
 import { COVERAGE_MESSAGES, assessAll, assessCoverage, coveragePolicySchema, effectiveProfiles, readCoveragePolicy, type CoverageContext, type CoveragePolicy } from './coverage-policy';
 import { classifyHuaweiVersion, homologatedOperations } from './platform';
@@ -205,6 +205,69 @@ describe('criticidade: BGP monitorado NAO bloqueia sozinho; so classificacao exp
     expect(coveragePolicySchema.safeParse({ ...base, criticality: { critical: ['a'], standard: ['a'] } }).success).toBe(false);
     expect(coveragePolicySchema.safeParse({ ...base, criticality: { critical: ['a;b'] } }).success).toBe(false);
     expect(coveragePolicySchema.safeParse({ ...base, criticality: { outro: [] } }).success).toBe(false);
+  });
+});
+
+describe('homologacao: concessoes por host (operacoes CANDIDATE so para host que passa TODAS as portas)', () => {
+  const grantPolicy = (homologation: unknown) => policy({ homologation } as never);
+  const base = (id: string) => ({ hostId: id, operations: ['VSI_LIST'] });
+  it('S6750: VSI_LIST concedida entra no perfil, mas a Web NAO a oferece ao vivo e o host sem concessao nao a recebe', () => {
+    const pol = grantPolicy([base('s6750-ok')]);
+    const withGrant = assessCoverage(H('s6750-ok', { vendor: 'Huawei' }), facts(SYS.S6750), ctx({ policy: pol })).profile!;
+    expect(withGrant.operations).toContain('VSI_LIST');
+    expect(toolInfos('AUTHORIZED', withGrant.operations, 'S6750_YUNSHAN_V600').find((t) => t.name === 'list_vsi')).toMatchObject({ liveAvailable: false, unavailableReason: 'OPERATION_NOT_HOMOLOGATED' });
+    const without = assessCoverage(H('s6750-ok', { vendor: 'Huawei' }), facts(SYS.S6750), ctx()).profile!;
+    expect(without.operations).not.toContain('VSI_LIST');
+  });
+  it('S6730: VLAN_INFO concedida com escopo fechado de VLAN (so a listada)', () => {
+    const pol = grantPolicy([{ hostId: 's6730-ok', operations: ['VSI_LIST', 'VLAN_INFO'], vlans: [4005] }]);
+    const host = H('s6730-ok');
+    const p = assessCoverage(host, facts(SYS.S6730_R022), ctx({ policy: pol })).profile!;
+    expect(p.operations).toEqual(expect.arrayContaining(['VSI_LIST', 'VLAN_INFO']));
+    expect(p.vlans).toEqual([4005]);
+    expect(() => checkVsiMcpScope(p, [{ kind: 'VLAN_INFO', vlanId: 4005 }])).not.toThrow();
+    expect(() => checkVsiMcpScope(p, [{ kind: 'VLAN_INFO', vlanId: 4006 }])).toThrow(VsiMcpProfileError);
+  });
+  it('concessao de operacao ja homologada nao duplica; concessao de outro host nao vaza', () => {
+    const pol = grantPolicy([{ hostId: 'outro', operations: ['VSI_LIST'] }, { hostId: 's6730-ok', operations: ['VERSION', 'VSI_VERBOSE'] }]);
+    const p = assessCoverage(H('s6730-ok'), facts(SYS.S6730_R022), ctx({ policy: pol })).profile!;
+    expect(p.operations).toEqual(['VERSION', 'VSI_VERBOSE', 'INTERFACE_STATE', 'ETRUNK_BRIEF', 'ETRUNK_INFO', 'ETH_TRUNK_INFO']);
+  });
+  it('a concessao NAO contorna nenhuma porta: sem pin, fora da allowlist, release nao validada, SSH nao comprovado => sem perfil', () => {
+    const g = [base('s6730-nopin'), base('s6730-fora'), base('s6730-r021'), base('s6730-cfg')];
+    const pol = grantPolicy(g);
+    expect(assessCoverage(H('s6730-nopin'), facts(SYS.S6730_R022), ctx({ policy: pol }))).toMatchObject({ reason: 'HOST_KEY_NOT_PINNED', profile: null });
+    expect(assessCoverage(H('s6730-fora'), facts(SYS.S6730_R022), ctx({ policy: pol }))).toMatchObject({ reason: 'NOT_IN_ALLOWLIST', profile: null });
+    expect(assessCoverage(H('s6730-r021'), facts(SYS.S6730_R021), ctx({ policy: pol }))).toMatchObject({ reason: 'RELEASE_NOT_VALIDATED', profile: null });
+    const cfg = H('s6730-cfg', { sourceHealth: { SSH: { state: 'CONFIGURED', lastSuccess: null, lastFailure: null, lastErrorSafe: null } } });
+    expect(assessCoverage(cfg, facts(SYS.S6730_R022), ctx({ policy: pol }))).toMatchObject({ reason: 'SSH_NOT_PROVEN', profile: null });
+    const f1a = H('f1a', { vendor: 'Huawei' });
+    expect(assessCoverage(f1a, facts(SYS.NE8000), ctx({ policy: grantPolicy([base('f1a')]) }))).toMatchObject({ reason: 'HOST_DENIED', profile: null });
+  });
+  it('esquema: hostId repetido e operacao inexistente sao rejeitados', () => {
+    expect(() => grantPolicy([base('a'), base('a')])).toThrow();
+    expect(() => grantPolicy([{ hostId: 'a', operations: ['DELETE_ALL'] }])).toThrow();
+    expect(() => grantPolicy([{ hostId: 'a', operations: ['VSI_LIST'], vlans: [5000] }])).toThrow();
+  });
+  it('BROKER: o plano de descoberta com VSI_LIST so e aceito para o host com concessao', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hom-'));
+    try {
+      const hosts = [H('s6750-ok', { vendor: 'Huawei' }), H('s6750-2', { vendor: 'Huawei' })];
+      const pol = grantPolicy([base('s6750-ok')]);
+      const profiles = [pol].flatMap((pp) => assessAll(hosts, () => facts(SYS.S6750), ctx({ policy: { ...pp, scope: { mode: 'ALL_ELIGIBLE' as const }, hostKeyPins: { 's6750-ok': FP('B'), 's6750-2': FP('C') } } })).map((a) => a.profile!).filter(Boolean));
+      const byId = new Map(hosts.map((h) => [h.id, h]));
+      const store = new VsiDiagnosticApprovalStore(dir);
+      const broker = new SshCredentialBroker({
+        hosts: { getHost: async (id: string) => byId.get(id) ?? null, getDecryptedSshCredentials: async () => ({ password: 'x' }) } as never,
+        profiles: async () => profiles, serviceAccounts: () => new Set(['svc-mcp-vsi']), deniedHosts: () => new Set(['f1a']),
+        consumeApproval: (a, h, sc, ex) => store.consume(a, h, sc, NOW, ex), audit: () => {}, now: () => NOW,
+      });
+      const plan = { scope: 'vsi-host:discovery', sequence: 1 as const, operations: [{ kind: 'VERSION' as const }, { kind: 'VSI_LIST' as const }] };
+      await expect(broker.preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 's6750-ok', plan })).resolves.toMatchObject({ fingerprint: FP('B') });
+      await expect(broker.preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: 's6750-2', plan })).rejects.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
