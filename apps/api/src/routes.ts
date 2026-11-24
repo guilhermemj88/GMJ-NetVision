@@ -874,6 +874,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     vsiDiagnostics,
     (request) => auth.userForToken(request.cookies.netvision_session),
     vsiApprovals,
+    (hostId) => vsiMcpDeniedHosts(process.env).has(hostId),
   );
   app.addHook('onClose', () => vsiDiagnostics.close());
   // Diagnostico VSI/MPLS por MCP (extensao do diagnostico acima). Default desligado:

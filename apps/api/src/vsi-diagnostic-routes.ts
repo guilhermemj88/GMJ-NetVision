@@ -41,6 +41,8 @@ export function registerVsiDiagnosticRoutes(
   service: VsiDiagnosticService,
   currentUser: (request: FastifyRequest) => Promise<AuthUser | null>,
   approvals: VsiDiagnosticApprovalStore,
+  /** Equipamentos excluidos do diagnostico (ex.: F1A): nunca recebem aprovacao nem execucao. */
+  isHostDenied?: (hostId: string) => boolean,
 ) {
   /**
    * Estado do recurso para a UI. Registrada ANTES do gate: precisa responder tanto
@@ -85,6 +87,8 @@ export function registerVsiDiagnosticRoutes(
     if (user.role !== 'ADMIN')
       throw new VsiDiagnosticError('Criação de aprovação exige ADMIN', 403);
     const { hostId, vsiId } = params.parse(request.params);
+    if (isHostDenied?.(hostId))
+      throw new VsiDiagnosticError('Equipamento excluído do diagnóstico VSI', 403);
     const body = z
       .object({ ttlSeconds: z.number().int().min(30).max(900).optional() })
       .strict()
@@ -100,6 +104,9 @@ export function registerVsiDiagnosticRoutes(
       .strict()
       .parse(request.body ?? {});
     const { hostId, vsiId } = params.parse(request.params);
+    // Recusa ANTES de qualquer consumo de aprovacao ou SSH (defesa em profundidade: o servico tambem recusa).
+    if (isHostDenied?.(hostId))
+      throw new VsiDiagnosticError('Equipamento excluído do diagnóstico VSI', 403);
     return reply.code(202).send(await service.start(hostId, vsiId, user, body.approvalId));
   });
   const jobParams = params.extend({ diagnosticId: z.uuid() });

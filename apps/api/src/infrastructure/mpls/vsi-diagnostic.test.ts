@@ -2,7 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 
 // Gate default=false: este arquivo exercita o caminho HABILITADO (identidade/autorizacao).
 process.env.VSI_DIAGNOSTIC_ENABLED = 'true';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import Fastify from 'fastify';
 import {
@@ -963,5 +963,136 @@ describe('progressive discovery: missing PW index is an evidence limitation, nev
     await new Promise((r) => setTimeout(r, 40));
     expect(f.service.get(job.diagnosticId, f.a.id, f.av.id).state).toBe('CANCELLED');
     expect(f.collectEndpoint.mock.calls.some((c) => c[0].id === 'B')).toBe(false);
+  });
+});
+
+describe('authorization gates of the human diagnosis (real approval store, real route wiring, offline transport)', () => {
+  /** Mesma ligacao de producao: a aprovacao e consumida em beforeStart; a exclusao e consultada antes. */
+  function wired(options: Parameters<typeof fixture>[0] = {}, denied: string[] = []) {
+    const f = fixture(options);
+    const dir = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/vsi-gates-`);
+    const approvals = new VsiDiagnosticApprovalStore(dir);
+    const service = new VsiDiagnosticService(
+      f.hosts,
+      f.mpls,
+      { run: f.run, collectEndpoint: f.collectEndpoint, validate: f.validate },
+      () => {},
+      (hostId, vsiId, approvalId) => {
+        approvals.consume(approvalId, hostId, vsiId);
+      },
+      (id) => denied.includes(id),
+    );
+    close.push(() => service.close());
+    const app = Fastify();
+    let user: AuthUser | null = {
+      ...actor,
+      email: 'a@example.invalid',
+      name: 'admin',
+      id: 'admin-1',
+      username: 'admin',
+      role: 'ADMIN',
+    };
+    registerVsiDiagnosticRoutes(app, service, async () => user, approvals, (id) => denied.includes(id));
+    app.setErrorHandler((e, _q, r) =>
+      r
+        .code(e instanceof VsiDiagnosticError ? e.statusCode : 400)
+        .send({ message: e instanceof VsiDiagnosticError ? e.message : 'safe' }),
+    );
+    close.push(() => app.close());
+    const base = (host: string, vsi: string) => `/api/hosts/${host}/mpls/vsis/${vsi}`;
+    return {
+      f,
+      approvals,
+      dir,
+      app,
+      base,
+      setRole: (role: AuthUser['role']) => (user = { ...user!, role }),
+      arm: async (host = 'A', vsi = 'A-vsi') =>
+        (await app.inject({ method: 'POST', url: `${base(host, vsi)}/diagnostic-approvals`, payload: {} })),
+      run: async (approvalId?: string, host = 'A', vsi = 'A-vsi') =>
+        app.inject({
+          method: 'POST',
+          url: `${base(host, vsi)}/diagnose`,
+          payload: approvalId ? { approvalId } : {},
+        }),
+    };
+  }
+  const noSsh = (f: ReturnType<typeof fixture>) => {
+    expect(f.validate).not.toHaveBeenCalled();
+    expect(f.collectEndpoint).not.toHaveBeenCalled();
+    expect(f.run).not.toHaveBeenCalled();
+  };
+  it('no approval: refused (423) and no SSH at all', async () => {
+    const w = wired();
+    const res = await w.run();
+    expect(res.statusCode).toBe(423);
+    noSsh(w.f);
+  });
+  it('unknown, wrong-scope and expired approvals never reach SSH', async () => {
+    const w = wired();
+    expect((await w.run('00000000-0000-4000-8000-000000000000')).statusCode).toBe(423);
+    const other = w.approvals.create({ hostId: 'B', vsiId: 'B-vsi', createdBy: 'admin' });
+    expect((await w.run(other.approvalId)).statusCode).toBe(423);
+    const expired = w.approvals.create({ hostId: 'A', vsiId: 'A-vsi', createdBy: 'admin', now: Date.now() - 3_600_000 });
+    expect((await w.run(expired.approvalId)).statusCode).toBe(423);
+    noSsh(w.f);
+  });
+  it('valid approval: runs once; the approval is one-shot (reuse refused, no second SSH)', async () => {
+    const w = wired({ noIndexedPw: true });
+    const armed = await w.arm();
+    expect(armed.statusCode).toBe(201);
+    const { approvalId } = armed.json();
+    const first = await w.run(approvalId);
+    expect(first.statusCode).toBe(202);
+    for (let n = 0; n < 300 && !w.f.collectEndpoint.mock.calls.length; n++)
+      await new Promise((r) => setTimeout(r, 1));
+    const calls = w.f.collectEndpoint.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    expect((await w.run(approvalId)).statusCode).toBe(423);
+    expect(w.f.collectEndpoint.mock.calls.length).toBeGreaterThanOrEqual(calls);
+  });
+  it('only ADMIN arms; OPERATOR cannot create an approval and VIEWER cannot execute', async () => {
+    const w = wired();
+    w.setRole('OPERATOR');
+    expect((await w.arm()).statusCode).toBe(403);
+    w.setRole('VIEWER');
+    expect((await w.run('x')).statusCode).toBe(403);
+    noSsh(w.f);
+  });
+  it('F1A-style excluded host: arming is refused (403) and nothing is written to the approvals dir', async () => {
+    const w = wired({}, ['A']);
+    const res = await w.arm('A', 'A-vsi');
+    expect(res.statusCode).toBe(403);
+    expect(readdirSync(w.dir)).toEqual([]);
+  });
+  it('F1A-style excluded host: a previously valid approval is refused BEFORE being consumed, with no SSH', async () => {
+    const w = wired({}, ['A']);
+    // aprovacao valida criada diretamente no store (ex.: emitida antes da exclusao entrar em vigor)
+    const approval = w.approvals.create({ hostId: 'A', vsiId: 'A-vsi', createdBy: 'admin' });
+    const res = await w.run(approval.approvalId);
+    expect(res.statusCode).toBe(403);
+    expect(readdirSync(w.dir).some((n) => n.endsWith('.consumed'))).toBe(false);
+    // e continua valida (nao foi gasta): um peek nao lanca
+    expect(() => w.approvals.peek(approval.approvalId, 'A', 'A-vsi')).not.toThrow();
+    noSsh(w.f);
+  });
+  it('excluded remote discovered live: the approval was consumed for the LOCAL run only and nothing reaches the remote', async () => {
+    const w = wired({ noIndexedPw: true }, ['B']);
+    const { approvalId } = (await w.arm()).json();
+    expect((await w.run(approvalId)).statusCode).toBe(202);
+    for (let n = 0; n < 300 && w.f.collectEndpoint.mock.calls.length < 1; n++)
+      await new Promise((r) => setTimeout(r, 1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(w.f.collectEndpoint.mock.calls.map((c) => c[0].id)).toEqual(['A']);
+    expect(w.f.audit.every((a) => a.host === 'A')).toBe(true);
+  });
+  it('every device command of an authorized human run is read-only and goes through the executor only', async () => {
+    const w = wired({ noIndexedPw: true });
+    const { approvalId } = (await w.arm()).json();
+    await w.run(approvalId);
+    for (let n = 0; n < 300 && w.f.audit.length < 14; n++) await new Promise((r) => setTimeout(r, 2));
+    expect(w.f.audit.length).toBe(14);
+    expect(w.f.audit.every((a) => /^(display|ping|screen-length)\b/.test(a.command))).toBe(true);
+    expect(w.f.audit.some((a) => /\b(system-view|undo|commit|reset|save|bgp|ip route|mitigat)/i.test(a.command))).toBe(false);
   });
 });
