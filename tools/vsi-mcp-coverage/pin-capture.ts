@@ -118,4 +118,4 @@ async function main(): Promise<void> {
   );
   for (const c of out) console.log(`${c.hostId} ${c.status} ${c.algorithm ?? '-'} ${c.fingerprint ?? c.error ?? ''}`);
 }
-if (process.argv[1] && /pin-capture\.ts$/.test(process.argv[1])) void main();
+if (process.argv[1] && /pin-capture\.(ts|cjs|mjs)$/.test(process.argv[1])) void main();
