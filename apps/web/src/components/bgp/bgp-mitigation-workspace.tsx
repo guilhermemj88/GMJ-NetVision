@@ -14,6 +14,7 @@ import type {
 } from '@gmj/shared';
 import { MitigationFastBridgeFacts } from './mitigation-fast-bridge';
 import { MitigationAutoAllPanel } from './mitigation-auto-all';
+import { JuniperDdosLiberarPanel } from './juniper-ddos-liberar-panel';
 import { Search } from 'lucide-react';
 import { MitigationDirectionReviewPanel } from './mitigation-direction-review';
 import { MitigationTelemetryFacts, telemetryReasonLabel } from './mitigation-telemetry';
@@ -685,6 +686,9 @@ export function BgpMitigationWorkspace() {
           value={formatDateTime(discovery?.discoveredAt ?? health.data?.lastDiscoveryAt ?? null)}
         />
       </div>
+
+      {/* Consulta SOMENTE LEITURA ao ddos_liberar.py do Juniper (independente do AUTO). */}
+      <JuniperDdosLiberarPanel />
 
       {databaseWarning && (
         <div className="mitigation-notice mitigation-notice--info" role="status">

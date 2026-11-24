@@ -1,0 +1,119 @@
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.title h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  letter-spacing: 0.04em;
+}
+.title small,
+.meta,
+.hint {
+  color: var(--muted);
+}
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 0.85rem;
+}
+.meta code {
+  color: var(--text);
+}
+.badge {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+}
+.badgeOk {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+.badgeFailed {
+  border-color: var(--red);
+  color: var(--red);
+}
+.badgeBlocked,
+.badgeNever {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.notice {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  font-size: 0.85rem;
+}
+.error {
+  border-left-color: var(--red);
+}
+.notice ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.tableWrap {
+  overflow-x: auto;
+}
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+.table th,
+.table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+}
+.table th {
+  color: var(--muted);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+/* Valores do script: sempre literais, mesma cor para qualquer SITUACAO. */
+.literal {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.raw {
+  max-height: 320px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  font-size: 0.8rem;
+  white-space: pre;
+}
+.details summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+@media (max-width: 600px) {
+  .header {
+    flex-direction: column;
+  }
+}

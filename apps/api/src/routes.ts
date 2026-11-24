@@ -190,6 +190,12 @@ import {
   PrismaMitigationSchemaProbe,
 } from './infrastructure/bgp/mitigation/mitigation-schema-probe';
 import { registerMitigationRoutes } from './mitigation-routes';
+import { registerJuniperDdosLiberarRoutes } from './juniper-ddos-liberar-routes';
+import {
+  JuniperDdosLiberarService,
+  loadJuniperDdosLiberarConfigSafe,
+} from './infrastructure/ddos/juniper-ddos-liberar-service';
+import { createJunosExecSessionFactory } from './infrastructure/ddos/junos-exec-session';
 import { diagnoseMitigationTelemetry } from './infrastructure/bgp/mitigation/mitigation-telemetry';
 import { PrismaMitigationTelemetryReader } from './infrastructure/bgp/mitigation/prisma-mitigation-telemetry-reader';
 import {
@@ -536,6 +542,8 @@ interface RouteRegistrationOptions {
   credentialEncryptionKey?: string | null;
   requireAuth?: boolean;
   simulatedFastTrafficScript?: FastSimulationScript;
+  /** Testes: injeta o serviço do `ddos_liberar` (padrão: lido do ENV, desligado). */
+  juniperDdosLiberar?: JuniperDdosLiberarService;
 }
 
 /** ENV numerica opcional: ausente/vazia vira `undefined` (usa default). */
@@ -2406,6 +2414,24 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       envDirections: autoDirections,
       approvedFamilyPairs,
     },
+  });
+  // Secao DoS/DDoS: consulta SOMENTE LEITURA ao `op ddos_liberar.py` do Juniper.
+  // Modulo independente: nao toca mitigacao/AUTO/executor; desligado por padrao;
+  // so executa por pedido manual (sem polling, sem execucao na subida).
+  const juniperDdosLiberarConfig = loadJuniperDdosLiberarConfigSafe();
+  if (juniperDdosLiberarConfig.configError) {
+    app.log.error({ error: juniperDdosLiberarConfig.configError }, 'ddos_liberar: configuracao invalida, consulta bloqueada');
+  }
+  registerJuniperDdosLiberarRoutes(app, {
+    service:
+      options.juniperDdosLiberar ??
+      new JuniperDdosLiberarService({
+        config: juniperDdosLiberarConfig,
+        hosts,
+        session: createJunosExecSessionFactory({ timeoutMs: 45_000, readyTimeoutMs: 10_000, maxOutputBytes: 1024 * 1024 }),
+        log: app.log,
+      }),
+    currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
   });
   registerMediaRoutes(app, {
     media: mediaService,

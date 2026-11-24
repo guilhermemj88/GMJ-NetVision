@@ -1,0 +1,167 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import Fastify from 'fastify';
+import { describe, expect, it, vi } from 'vitest';
+import type { AuthUser, HostRecord } from '@gmj/shared';
+import { makeHost } from './test-fixtures';
+import { registerJuniperDdosLiberarRoutes } from './juniper-ddos-liberar-routes';
+import {
+  JuniperDdosLiberarService,
+  type JuniperDdosLiberarConfig,
+  type JuniperDdosLiberarHosts,
+} from './infrastructure/ddos/juniper-ddos-liberar-service';
+import { DEFAULT_DDOS_LIBERAR_SCRIPT_PATH } from './infrastructure/ddos/juniper-ddos-liberar-parser';
+import {
+  DDOS_LIBERAR_PIPE_OUTPUT,
+  OPERATOR_ROWS,
+  REVIEWED_SHA,
+  checksumOutput,
+} from './infrastructure/ddos/juniper-ddos-liberar.fixtures';
+import type { JunosExecSessionFactory } from './infrastructure/ddos/junos-exec-session';
+
+const user = (role: AuthUser['role']): AuthUser => ({ id: `u-${role}`, username: role.toLowerCase(), email: '', name: role, role });
+
+function build(options: { config?: Partial<JuniperDdosLiberarConfig>; role?: AuthUser['role'] | null } = {}) {
+  const commands: string[] = [];
+  const session: JunosExecSessionFactory = async (_target, work) =>
+    work(async (command) => {
+      commands.push(command);
+      return {
+        command,
+        stdout: command.startsWith('file checksum')
+          ? checksumOutput(DEFAULT_DDOS_LIBERAR_SCRIPT_PATH, REVIEWED_SHA)
+          : DDOS_LIBERAR_PIPE_OUTPUT,
+        stderr: '',
+        exitCode: 0,
+      };
+    });
+  const device: HostRecord = makeHost({
+    id: 'host-mx204',
+    hostname: 'BHE-VTA-MX204-BGP-01',
+    vendor: 'Juniper',
+    model: 'MX204',
+    sshEnabled: true,
+    ssh: { host: '192.0.2.204', port: 22, username: 'n', credentialConfigured: true, authenticationType: 'PASSWORD' },
+  });
+  const hosts = {
+    getHost: vi.fn().mockResolvedValue(device),
+    getDecryptedSshCredentials: vi.fn().mockResolvedValue({ username: 'n', password: 'p' }),
+  } as unknown as JuniperDdosLiberarHosts;
+  const service = new JuniperDdosLiberarService({
+    config: {
+      enabled: true,
+      deviceId: 'host-mx204',
+      reviewedScriptSha256: REVIEWED_SHA,
+      scriptPath: DEFAULT_DDOS_LIBERAR_SCRIPT_PATH,
+      hostKeySha256: null,
+      cooldownMs: 30_000,
+      evidenceBytes: 65_536,
+      ...options.config,
+    },
+    hosts,
+    session,
+  });
+  const app = Fastify();
+  const role = options.role === undefined ? 'OPERATOR' : options.role;
+  registerJuniperDdosLiberarRoutes(app, {
+    service,
+    currentUser: async () => (role ? user(role) : null),
+  });
+  return { app, commands };
+}
+
+describe('rotas ddos_liberar', () => {
+  it('GET devolve o estado sem abrir SSH', async () => {
+    const { app, commands } = build();
+    const response = await app.inject({ method: 'GET', url: '/api/bgp/mitigation/juniper-liberar' });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ state: 'NEVER_COLLECTED', command: 'op ddos_liberar.py' });
+    expect(commands).toEqual([]);
+  });
+
+  it('POST refresh (OPERATOR) coleta e devolve as linhas', async () => {
+    const { app, commands } = build();
+    const response = await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().lastSuccess.parse.rows).toEqual(OPERATOR_ROWS);
+    expect(commands.at(-1)).toBe('op ddos_liberar.py');
+  });
+
+  it('POST sem corpo também funciona', async () => {
+    const { app } = build({ role: 'ADMIN' });
+    const response = await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh' });
+    expect(response.statusCode).toBe(200);
+  });
+
+  it.each([
+    [{ cliente: 'CETRO' }],
+    [{ command: 'op ddos_liberar.py cliente CETRO' }],
+    [{ args: ['cliente', 'CETRO'] }],
+    [{ deviceId: 'outro' }],
+  ])('POST com qualquer parâmetro é recusado (400) e nada é executado: %j', async (payload) => {
+    const { app, commands } = build({ role: 'ADMIN' });
+    const response = await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().code).toBe('NO_PARAMETERS_ACCEPTED');
+    expect(commands).toEqual([]);
+  });
+
+  it('VIEWER não dispara coleta (403); sem sessão = 401', async () => {
+    const viewer = build({ role: 'VIEWER' });
+    expect((await viewer.app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} })).statusCode).toBe(403);
+    expect(viewer.commands).toEqual([]);
+    const anonymous = build({ role: null });
+    expect((await anonymous.app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} })).statusCode).toBe(401);
+  });
+
+  it('bloqueado: 409 com os motivos e nada é executado', async () => {
+    const { app, commands } = build({ config: { enabled: false, reviewedScriptSha256: null } });
+    const response = await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'JUNIPER_LIBERAR_BLOCKED', reasons: ['DISABLED', 'SCRIPT_NOT_REVIEWED'] });
+    expect(commands).toEqual([]);
+  });
+
+  it('segunda atualização dentro do intervalo mínimo: 429 com retry-after', async () => {
+    const { app } = build();
+    await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} });
+    const response = await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} });
+    expect(response.statusCode).toBe(429);
+    expect(Number(response.headers['retry-after'])).toBeGreaterThan(0);
+  });
+});
+
+describe('ddos_liberar: isolamento (código)', () => {
+  const SRC = resolve(__dirname);
+  const FILES = [
+    'juniper-ddos-liberar-routes.ts',
+    'infrastructure/ddos/juniper-ddos-liberar-parser.ts',
+    'infrastructure/ddos/juniper-ddos-liberar-service.ts',
+    'infrastructure/ddos/junos-exec-session.ts',
+  ];
+  const code = (file: string) =>
+    readFileSync(resolve(SRC, file), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+
+  it.each(FILES)('%s não importa mitigação, AUTO, executor, MCP ou administração BGP', (file) => {
+    const imports = [...code(file).matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]!);
+    expect(imports.filter((path) => /(mitigation|auto|executor|bgp-admin|huawei|command-service|mcp|lifecycle)/i.test(path))).toEqual([]);
+  });
+
+  it.each(FILES)('%s não contém literal de comando Junos de escrita nem a forma `cliente`', (file) => {
+    const literals = [...code(file).matchAll(/(['"`])((?:\\.|(?!\1).)*)\1/g)].map((match) => match[2]!);
+    const forbidden = literals.filter(
+      (text) =>
+        /^\s*(configure|edit|commit|rollback|request|clear|delete|load|restart|set|file (?:delete|copy|rename))\b/i.test(text) ||
+        /ddos_liberar(?:\.py)?\s+cliente/i.test(text),
+    );
+    expect(forbidden).toEqual([]);
+  });
+
+  it('o único `op` do código é o comando constante sem argumentos', () => {
+    const shared = readFileSync(resolve(SRC, '../../../packages/shared/src/juniper-ddos-liberar.ts'), 'utf8');
+    expect([...shared.matchAll(/'op [^']*'/g)].map((match) => match[0])).toEqual(["'op ddos_liberar.py'"]);
+    for (const file of FILES) expect(code(file)).not.toMatch(/['"`]op /);
+  });
+});
