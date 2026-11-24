@@ -8,6 +8,17 @@ import {
   confirmedDiagnosticPreparation,
 } from './diagnostic-session-preparation';
 
+/** Nome do algoritmo no blob SSH da chave publica do servidor (uint32 + string); so informativo para o registro TOFU. */
+function hostKeyAlgorithm(key: Buffer): string {
+  try {
+    const length = key.readUInt32BE(0);
+    const name = key.subarray(4, 4 + length).toString('latin1');
+    return /^[A-Za-z0-9@._-]{1,64}$/.test(name) ? name : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 const diagnosticLoginNotice = 'Info: Lastest accessed IP: -  Time: -  Password will expire in: -';
 
 /**
@@ -91,7 +102,18 @@ interface SshClientOptions {
   promptIdleMs?: number;
   /** Opt-in on-demand diagnostics; legacy/configuration callers are unchanged. */
   diagnostic?: {
-    fingerprint: string;
+    /** Chave de host fixada (pin). Exatamente UM entre `fingerprint` e `hostKeyTrust`. */
+    fingerprint?: string;
+    /**
+     * TOFU do diagnostico humano em lote: o veredito vem do armazem de chaves (grava na 1a vez, exige identica depois). O callback
+     * roda no handshake, ANTES de qualquer senha; se falhar/negar, a conexao e recusada (fail-closed). Nao e usado pelo MCP.
+     */
+    hostKeyTrust?: {
+      verifyOrRecord(presented: {
+        fingerprint: string;
+        algorithm: string;
+      }): Promise<'RECORDED' | 'MATCH' | 'MISMATCH' | 'ENDPOINT_MISMATCH'>;
+    };
     initialPrompt: string;
     expectedPrompt: string;
     allowedCommands: readonly string[];
@@ -127,7 +149,9 @@ export class SshClientImpl implements SshClient {
       (this.options.exitMode === 'return-quit' ||
         (this.options.contextCommand != null &&
           !isDiagnosticSshContext(this.options.contextCommand)) ||
-        !/^SHA256:[A-Za-z0-9+/]{43}=?$/.test(diagnostic.fingerprint) ||
+        (diagnostic.hostKeyTrust
+          ? diagnostic.fingerprint !== undefined
+          : !/^SHA256:[A-Za-z0-9+/]{43}=?$/.test(diagnostic.fingerprint ?? '')) ||
         ![diagnostic.initialPrompt, diagnostic.expectedPrompt].every((p) =>
           /^<[A-Za-z0-9_.:-]{1,120}>$/.test(p),
         ) ||
@@ -150,6 +174,7 @@ export class SshClientImpl implements SshClient {
       this.options.contextCommand,
     );
     let diagnosticKeyRejected = false;
+    let diagnosticKeyStoreFailed = false;
     const connection = new Client();
     const config: ConnectConfig = {
       host,
@@ -162,11 +187,28 @@ export class SshClientImpl implements SshClient {
       ...(diagnostic
         ? {
             tryKeyboard: false,
-            hostVerifier: (key: Buffer) => {
-              const actual = Buffer.from(
-                'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, ''),
-              );
-              const expected = Buffer.from(diagnostic.fingerprint.replace(/=+$/, ''));
+            hostVerifier: (key: Buffer, verify: (permitted: boolean) => void) => {
+              const presented =
+                'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
+              const trust = diagnostic.hostKeyTrust;
+              if (trust) {
+                // TOFU (so diagnostico humano em lote): veredito assincrono do armazem; retorno indefinido = ssh2 aguarda `verify`.
+                trust
+                  .verifyOrRecord({ fingerprint: presented, algorithm: hostKeyAlgorithm(key) })
+                  .then((verdict) => {
+                    diagnosticKeyRejected =
+                      verdict === 'MISMATCH' || verdict === 'ENDPOINT_MISMATCH';
+                    verify(!diagnosticKeyRejected);
+                  })
+                  .catch(() => {
+                    // Sem poder consultar/gravar a chave: recusa (nunca conecta sem conseguir registrar).
+                    diagnosticKeyStoreFailed = true;
+                    verify(false);
+                  });
+                return undefined;
+              }
+              const actual = Buffer.from(presented);
+              const expected = Buffer.from((diagnostic.fingerprint ?? '').replace(/=+$/, ''));
               const matches =
                 actual.length === expected.length && timingSafeEqual(actual, expected);
               diagnosticKeyRejected = !matches;
@@ -185,7 +227,9 @@ export class SshClientImpl implements SshClient {
       rejectConnectionFailure(
         diagnosticKeyRejected
           ? new Error('SSH_DIAGNOSTIC_HOST_KEY_MISMATCH')
-          : this.safeError(error),
+          : diagnosticKeyStoreFailed
+            ? new Error('SSH_DIAGNOSTIC_HOST_KEY_STORE_UNAVAILABLE')
+            : this.safeError(error),
       );
     });
     const abort = () => {

@@ -3,7 +3,7 @@ import type { AuthUser } from '@gmj/shared';
 import { z } from 'zod';
 import { vsiMcpDeniedHosts } from './infrastructure/mpls/vsi-mcp/access-profile';
 import { readVsiAccessProfiles, type VsiAccessProfile } from './infrastructure/mpls/vsi-diagnostic-ssh';
-import { buildBatchPlan, type TrustedHostKey } from './infrastructure/mpls/vsi-diagnostic-batch/plan';
+import { buildBatchPlan, type HostKeyPolicy, type TrustedHostKey } from './infrastructure/mpls/vsi-diagnostic-batch/plan';
 import { BatchError, VsiDiagnosticBatchStore } from './infrastructure/mpls/vsi-diagnostic-batch/store';
 import type { BatchInventorySource } from './infrastructure/mpls/vsi-diagnostic-batch/inventory-source';
 import { vsiDiagnosticBatchEnabled } from './infrastructure/mpls/vsi-diagnostic-batch/effective-profiles';
@@ -28,7 +28,16 @@ const ttl = z.coerce.number().int().min(1).max(30).default(7);
 const hostId = z.string().min(1).max(100);
 
 function fromProfiles(profiles: readonly VsiAccessProfile[], source: TrustedHostKey['source']): TrustedHostKey[] {
-  return profiles.map((p) => ({ hostId: p.hostId, endpoint: p.endpoint, port: p.port, fingerprint: p.fingerprint, source }));
+  // Perfil TOFU nao tem chave fixada: nunca vira "chave confiavel" de outra fonte.
+  return profiles.flatMap((p) => (p.fingerprint && p.hostKeyPolicy === undefined ? [{ hostId: p.hostId, endpoint: p.endpoint, port: p.port, fingerprint: p.fingerprint, source }] : []));
+}
+
+/**
+ * Politica da chave de host dos perfis do LOTE: TOFU (decisao do responsavel, padrao) ou CONFIRMED (confirmacao manual do ADMIN).
+ * Vale so para o diagnostico humano; o MCP dedicado nao le esta variavel.
+ */
+export function vsiDiagnosticHostKeyPolicy(env: NodeJS.ProcessEnv = process.env): HostKeyPolicy {
+  return (env.VSI_DIAGNOSTIC_HOST_KEY_POLICY ?? 'TOFU').trim().toUpperCase() === 'CONFIRMED' ? 'CONFIRMED' : 'TOFU';
 }
 
 export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: BatchRouteDeps) {
@@ -55,6 +64,8 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
       manualProfiles: manual,
       batchProfiles,
       trustedKeys,
+      hostKeyPolicy: vsiDiagnosticHostKeyPolicy(env),
+      knownHostKeys: await deps.store.readKnownHostKeys(),
       ttlDays,
     });
   };
@@ -70,6 +81,18 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
   app.get('/api/diagnostics/batch', async (request) => {
     await admin(request);
     return (await deps.store.list()).map((b) => ({ batchId: b.batchId, createdAt: b.createdAt, approvedBy: b.approvedBy, status: b.status, planHash: b.planHash, hosts: b.hosts.length, pendingHostKey: b.hosts.filter((h) => h.state === 'PENDING_HOST_KEY').length, active: b.hosts.filter((h) => h.state === 'ACTIVE').length }));
+  });
+  // Chaves de host aprendidas pelo TOFU (somente impressoes digitais publicas) e revogacao EXPLICITA.
+  app.get('/api/diagnostics/batch/host-keys', async (request) => {
+    await admin(request);
+    return deps.store.readKnownHostKeys();
+  });
+  app.post('/api/diagnostics/batch/host-keys/revoke', async (request) => {
+    const user = await admin(request);
+    const body = z.object({ hostId, reason: z.string().min(1).max(240) }).strict().parse(request.body ?? {});
+    const known = await deps.store.revokeKnownHostKey({ hostId: body.hostId, revokedBy: user.username, reason: body.reason, now: now() });
+    log({ hostId: body.hostId, by: user.username }, 'vsi-diagnostic-batch: chave TOFU revogada');
+    return known;
   });
   app.get('/api/diagnostics/batch/audit', async (request) => {
     await admin(request);

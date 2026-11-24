@@ -43,8 +43,20 @@ export interface DraftProfile {
 export type BatchAction = 'GRANT' | 'RENEW' | 'UPDATE' | 'REVOKE' | 'KEEP' | 'MANUAL' | 'EXCLUDED';
 export const ACTIONABLE_ACTIONS: ReadonlySet<BatchAction> = new Set(['GRANT', 'RENEW', 'UPDATE', 'REVOKE']);
 
+/** Chave de host JA registrada pelo TOFU (armazem do lote). So metadados: o plano nunca a usa como "confiavel" de outra fonte. */
+export interface KnownHostKeyInfo {
+  hostId: string;
+  endpoint: string;
+  port: number;
+  fingerprint: string;
+  firstSeenAt: string;
+  mismatches: number;
+}
+export type HostKeyPolicy = 'CONFIRMED' | 'TOFU';
+
 export interface HostKeyState {
-  state: 'TRUSTED' | 'NEEDS_CONFIRMATION' | 'NOT_APPLICABLE';
+  /** `TOFU` = sem chave previa: a 1a conexao SSH autorizada grava a chave; depois so a identica e aceita. */
+  state: 'TRUSTED' | 'TOFU' | 'NEEDS_CONFIRMATION' | 'NOT_APPLICABLE';
   source: TrustedKeySource | null;
   fingerprint: string | null;
   note: string | null;
@@ -62,7 +74,7 @@ export interface PlanItem {
   assessment: HumanAssessment;
   draft: DraftProfile | null;
   hostKey: HostKeyState;
-  /** `ACTIVE_ON_APPROVAL` = ja tem chave confiavel; `PENDING_HOST_KEY` = so ativa depois da confirmacao da chave. */
+  /** `ACTIVE_ON_APPROVAL` = chave confiavel ou politica TOFU; `PENDING_HOST_KEY` = so ativa depois da confirmacao da chave. */
   activation: 'ACTIVE_ON_APPROVAL' | 'PENDING_HOST_KEY' | 'NONE';
   existing: { source: 'MANUAL' | 'BATCH' | null; validUntil: string | null };
   diff: DiffEntry[];
@@ -82,6 +94,8 @@ export interface BatchPlan {
     withoutCommandSupport: Array<{ hostId: string; name: string; reason: BatchReason }>;
     hostKeyTrusted: number;
     hostKeyNeedsConfirmation: number;
+    /** Acionaveis cuja chave sera aprendida na 1a conexao autorizada (politica TOFU). */
+    hostKeyTofu: number;
   };
   items: PlanItem[];
 }
@@ -95,6 +109,14 @@ export interface PlanInput {
   /** Perfis hoje ativos DESTE mecanismo de lote. */
   batchProfiles: readonly VsiAccessProfile[];
   trustedKeys: readonly TrustedHostKey[];
+  /**
+   * Politica da chave de host. `CONFIRMED` (padrao da biblioteca) exige confirmacao do ADMIN quando nao ha chave confiavel;
+   * `TOFU` (decisao do responsavel) ativa o perfil na aprovacao e aprende a chave na 1a conexao autorizada. Fontes que DIVERGEM
+   * e endpoint diferente do registrado SEMPRE exigem confirmacao manual, em qualquer politica.
+   */
+  hostKeyPolicy?: HostKeyPolicy;
+  /** Chaves ja aprendidas pelo TOFU (armazem do lote). */
+  knownHostKeys?: readonly KnownHostKeyInfo[];
   ttlDays: number;
   /** Janela, antes da expiracao, em que um perfil do lote passa a propor RENOVACAO. */
   renewBeforeMs?: number;
@@ -131,7 +153,34 @@ function draftOf(host: BatchHost, a: HumanAssessment): DraftProfile {
 
 const KEY_PRIORITY: Record<TrustedKeySource, number> = { BATCH_PROFILE: 0, HUMAN_PROFILE: 1, H2_POLICY_PIN: 2, MCP_PROFILE: 3 };
 
-function hostKeyFor(draft: DraftProfile, keys: readonly TrustedHostKey[]): HostKeyState {
+function tofuKeyFor(draft: DraftProfile, known: readonly KnownHostKeyInfo[]): HostKeyState {
+  const k = known.find((x) => x.hostId === draft.hostId);
+  if (k && (k.endpoint !== draft.endpoint || k.port !== draft.port))
+    return {
+      state: 'NEEDS_CONFIRMATION',
+      source: null,
+      fingerprint: null,
+      note: `Chave já registrada (TOFU) para OUTRO endpoint (${k.endpoint}:${k.port}): o TOFU nunca religa sozinho; revogar a chave explicitamente ou confirmar manualmente.`,
+    };
+  if (k)
+    return {
+      state: 'TOFU',
+      source: null,
+      fingerprint: null,
+      note:
+        k.mismatches > 0
+          ? `ALERTA: ${k.mismatches} tentativa(s) com chave diferente da registrada em ${k.firstSeenAt}; as conexões seguem bloqueadas.`
+          : `Chave já aprendida em ${k.firstSeenAt}: conexões seguintes exigem correspondência exata.`,
+    };
+  return { state: 'TOFU', source: null, fingerprint: null, note: 'Sem chave prévia: a 1ª conexão SSH autorizada será registrada (TOFU).' };
+}
+
+function hostKeyFor(
+  draft: DraftProfile,
+  keys: readonly TrustedHostKey[],
+  policy: HostKeyPolicy = 'CONFIRMED',
+  known: readonly KnownHostKeyInfo[] = [],
+): HostKeyState {
   const same = keys.filter((k) => k.hostId === draft.hostId && k.endpoint === draft.endpoint && k.port === draft.port);
   const distinct = [...new Set(same.map((k) => k.fingerprint))];
   if (distinct.length > 1)
@@ -140,6 +189,7 @@ function hostKeyFor(draft: DraftProfile, keys: readonly TrustedHostKey[]): HostK
     const best = [...same].sort((a, b) => KEY_PRIORITY[a.source] - KEY_PRIORITY[b.source])[0]!;
     return { state: 'TRUSTED', source: best.source, fingerprint: best.fingerprint, note: null };
   }
+  if (policy === 'TOFU') return tofuKeyFor(draft, known);
   return { state: 'NEEDS_CONFIRMATION', source: null, fingerprint: null, note: 'Chave SSH ainda não confirmada por fonte independente.' };
 }
 
@@ -189,8 +239,10 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
       continue;
     }
     const draft = draftOf(host, assessment);
-    let hostKey = hostKeyFor(draft, input.trustedKeys);
-    const activation = (hk: HostKeyState) => (hk.state === 'TRUSTED' ? 'ACTIVE_ON_APPROVAL' : 'PENDING_HOST_KEY');
+    const policy = input.hostKeyPolicy ?? 'CONFIRMED';
+    const known = input.knownHostKeys ?? [];
+    let hostKey = hostKeyFor(draft, input.trustedKeys, policy, known);
+    const activation = (hk: HostKeyState) => (hk.state === 'TRUSTED' || hk.state === 'TOFU' ? 'ACTIVE_ON_APPROVAL' : 'PENDING_HOST_KEY');
     if (!current) {
       items.push(item('GRANT', { draft, hostKey, activation: activation(hostKey), existing }));
       continue;
@@ -203,11 +255,13 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
       .map((k) => ({ field: k, from: before[k], to: after[k] }));
     if (diff.length > 0) {
       // Mudou endpoint/porta/usuario/plataforma/prompt: a chave anterior nao vale para outro endpoint.
-      hostKey = hostKeyFor(draft, input.trustedKeys);
+      hostKey = hostKeyFor(draft, input.trustedKeys, policy, known);
       items.push(item('UPDATE', { draft, hostKey, activation: activation(hostKey), diff, existing, note: 'Cadastro do inventário divergiu do perfil vigente do lote.' }));
       continue;
     }
-    hostKey = { state: 'TRUSTED', source: 'BATCH_PROFILE', fingerprint: current.fingerprint, note: null };
+    hostKey = current.fingerprint
+      ? { state: 'TRUSTED', source: 'BATCH_PROFILE', fingerprint: current.fingerprint, note: null }
+      : tofuKeyFor(draft, known);
     const remaining = Date.parse(current.expiresAt) - now;
     items.push(
       remaining <= renewBefore
@@ -223,6 +277,7 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
   let eligible = 0;
   let trusted = 0;
   let needs = 0;
+  let tofu = 0;
   for (const it of items) {
     byAction[it.action] = (byAction[it.action] ?? 0) + 1;
     if (it.assessment.eligible) eligible++;
@@ -235,6 +290,7 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
     }
     if (it.hostKey.state === 'TRUSTED' && it.actionable) trusted++;
     if (it.hostKey.state === 'NEEDS_CONFIRMATION' && it.actionable) needs++;
+    if (it.hostKey.state === 'TOFU' && it.actionable) tofu++;
   }
   const canonical = items.map((it) => ({
     h: it.hostId,
@@ -248,7 +304,7 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
     generatedAt: new Date(now).toISOString(),
     ttlDays,
     planHash,
-    summary: { total: items.length, eligible, notEligible: items.length - eligible, byReason, byAction, withoutCommandSupport, hostKeyTrusted: trusted, hostKeyNeedsConfirmation: needs },
+    summary: { total: items.length, eligible, notEligible: items.length - eligible, byReason, byAction, withoutCommandSupport, hostKeyTrusted: trusted, hostKeyNeedsConfirmation: needs, hostKeyTofu: tofu },
     items,
   };
 }

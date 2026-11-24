@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { appendFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { parseVsiAccessProfile, type VsiAccessProfile } from '../vsi-diagnostic-ssh';
+import { parseVsiAccessProfile, type DiagnosticHostKeyTrust, type HostKeyVerdict, type VsiAccessProfile } from '../vsi-diagnostic-ssh';
 import { ACTIONABLE_ACTIONS, type BatchAction, type BatchPlan, type DraftProfile, type TrustedKeySource } from './plan';
 
 /**
@@ -22,6 +22,8 @@ export class BatchError extends Error {
       | 'HOST_NOT_IN_BATCH'
       | 'NOT_PENDING_HOST_KEY'
       | 'FINGERPRINT_INVALID'
+      | 'HOST_KEY_NOT_FOUND'
+      | 'HOST_KEY_NOT_AUTHORIZED'
       | 'APPROVAL_EXPIRED'
       | 'INVALID_PROFILE'
       | 'TOO_MANY_HOSTS'
@@ -42,7 +44,7 @@ export interface BatchHostRecord {
   action: BatchAction;
   draft: DraftProfile | null;
   state: BatchHostState;
-  hostKey: { fingerprint: string | null; source: TrustedKeySource | 'CONFIRMED_BY_ADMIN' | null; confirmedBy?: string; confirmedAt?: string; method?: HostKeyMethod };
+  hostKey: { fingerprint: string | null; source: TrustedKeySource | 'CONFIRMED_BY_ADMIN' | 'TOFU' | null; confirmedBy?: string; confirmedAt?: string; method?: HostKeyMethod };
   validFrom: string | null;
   expiresAt: string | null;
   /** Perfil do lote que esta aprovacao substituiu (para a reversao restaurar). */
@@ -70,12 +72,40 @@ const EMPTY: ProfilesFile = { version: 1, profiles: [], provenance: {} };
 export const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}=?$/;
 const PENDING_MAX_MS = 14 * 24 * 3600 * 1000;
 
+/** Chave de host aprendida pelo TOFU (uma por equipamento, presa ao endpoint:porta). NUNCA e atualizada automaticamente. */
+export interface KnownHostKey {
+  hostId: string;
+  endpoint: string;
+  port: number;
+  fingerprint: string;
+  algorithm: string;
+  firstSeenAt: string;
+  mismatches: number;
+  lastMismatchAt?: string;
+  lastMismatchFingerprint?: string;
+}
+export interface HostKeySecurityAlert {
+  kind: 'HOST_KEY_CHANGED' | 'HOST_KEY_ENDPOINT_CHANGED';
+  hostId: string;
+  endpoint: string;
+  port: number;
+  expectedFingerprint: string;
+  presentedFingerprint: string;
+  at: string;
+}
+interface KnownKeysFile {
+  version: 1;
+  keys: Record<string, KnownHostKey>;
+}
+
 export interface BatchStoreOptions {
   /** Defesa em profundidade: equipamentos excluidos nunca ganham perfil, mesmo com plano adulterado. */
   isHostDenied?: (hostId: string) => boolean;
+  /** Alerta de seguranca (chave de host mudou): alem da trilha de auditoria, o chamador pode logar/notificar. */
+  onSecurityAlert?: (alert: HostKeySecurityAlert) => void;
 }
 
-export class VsiDiagnosticBatchStore {
+export class VsiDiagnosticBatchStore implements DiagnosticHostKeyTrust {
   private chain: Promise<unknown> = Promise.resolve();
   constructor(
     private readonly dir: string,
@@ -89,6 +119,9 @@ export class VsiDiagnosticBatchStore {
   }
   private get profilesPath() {
     return join(this.dir, 'profiles.json');
+  }
+  private get knownKeysPath() {
+    return join(this.dir, 'host-keys.json');
   }
   private get auditPath() {
     return join(this.dir, 'audit.jsonl');
@@ -179,9 +212,10 @@ export class VsiDiagnosticBatchStore {
     }
   }
 
-  private toProfile(draft: DraftProfile, fingerprint: string, validFrom: string, expiresAt: string): VsiAccessProfile {
+  /** `fingerprint === null` = politica TOFU (a chave e aprendida na 1a conexao autorizada). */
+  private toProfile(draft: DraftProfile, fingerprint: string | null, validFrom: string, expiresAt: string): VsiAccessProfile {
     try {
-      return parseVsiAccessProfile({ ...draft, fingerprint, validFrom, expiresAt });
+      return parseVsiAccessProfile({ ...draft, ...(fingerprint ? { fingerprint } : { hostKeyPolicy: 'TOFU' }), validFrom, expiresAt });
     } catch {
       throw new BatchError('INVALID_PROFILE', `Perfil derivado inválido para ${draft.hostId}`, 422);
     }
@@ -240,6 +274,11 @@ export class VsiDiagnosticBatchStore {
           current.set(item.hostId, this.toProfile(draft, item.hostKey.fingerprint, validFrom, expiresAt));
           supersede.add(item.hostId);
           hosts.push({ hostId: item.hostId, name: item.name, action: item.action, draft, state: 'ACTIVE', hostKey: { fingerprint: item.hostKey.fingerprint, source: item.hostKey.source }, validFrom, expiresAt, replaced });
+        } else if (item.hostKey.state === 'TOFU') {
+          // TOFU (decisao do responsavel): ativa agora; a chave e aprendida na 1a conexao SSH autorizada e dali em diante exigida igual.
+          current.set(item.hostId, this.toProfile(draft, null, validFrom, expiresAt));
+          supersede.add(item.hostId);
+          hosts.push({ hostId: item.hostId, name: item.name, action: item.action, draft, state: 'ACTIVE', hostKey: { fingerprint: null, source: 'TOFU' }, validFrom, expiresAt, replaced });
         } else {
           // Sem chave confiavel: o perfil NAO ativa (e o perfil anterior, se divergente, tambem sai: endpoint mudou).
           if (item.action === 'UPDATE') {
@@ -293,6 +332,99 @@ export class VsiDiagnosticBatchStore {
       await this.atomic(this.profilesPath, JSON.stringify({ version: 1, profiles, provenance: { ...file.provenance, [input.hostId]: { batchId: record.batchId, at: validFrom } } }, null, 2));
       await this.appendAudit({ action: 'HOST_KEY_CONFIRMED', actor: input.confirmedBy, batchId: record.batchId, hostId: input.hostId, method: input.method, fingerprint: input.fingerprint });
       return record;
+    });
+  }
+
+  // ------------------------------------------------------------------------------------------------ TOFU
+  private async readKnownKeysFile(): Promise<KnownKeysFile> {
+    try {
+      const parsed = JSON.parse(await readFile(this.knownKeysPath, 'utf8')) as Partial<KnownKeysFile>;
+      const keys: Record<string, KnownHostKey> = {};
+      for (const [id, k] of Object.entries(parsed.keys ?? {})) {
+        if (k && k.hostId === id && FINGERPRINT.test(k.fingerprint) && typeof k.endpoint === 'string' && Number.isInteger(k.port)) keys[id] = k;
+      }
+      return { version: 1, keys };
+    } catch (error) {
+      // Arquivo ausente = nenhuma chave aprendida. Arquivo ILEGIVEL/corrompido NAO pode virar "nenhuma chave" (reabriria o TOFU).
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, keys: {} };
+      throw new Error('HOST_KEY_STORE_CORRUPT');
+    }
+  }
+  /** Chaves aprendidas (somente metadados publicos: impressao digital de chave publica). */
+  async readKnownHostKeys(): Promise<KnownHostKey[]> {
+    try {
+      return Object.values((await this.readKnownKeysFile()).keys).sort((a, b) => a.hostId.localeCompare(b.hostId));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * TOFU do diagnostico humano. Chamado no handshake, ANTES de qualquer senha:
+   *  - sem chave registrada para o host => grava (host + endpoint + porta) e libera (RECORDED); so se o host tem perfil TOFU ATIVO no lote;
+   *  - com chave registrada => exige correspondencia EXATA (MATCH); chave diferente => MISMATCH + alerta, sem nunca sobrescrever;
+   *  - chave registrada para OUTRO endpoint/porta => ENDPOINT_MISMATCH + alerta (nao religa sozinho);
+   *  - qualquer falha de leitura/escrita lanca (o cliente SSH recusa a conexao: fail-closed).
+   */
+  verifyOrRecord(input: { hostId: string; endpoint: string; port: number; fingerprint: string; algorithm: string; now?: number }): Promise<HostKeyVerdict> {
+    return this.serial(async () => {
+      const at = new Date(input.now ?? Date.now()).toISOString();
+      if (this.options.isHostDenied?.(input.hostId)) throw new BatchError('HOST_DENIED', 'Equipamento excluído do diagnóstico VSI', 403);
+      if (!FINGERPRINT.test(input.fingerprint)) throw new BatchError('FINGERPRINT_INVALID', 'Impressão digital inválida', 400);
+      const presented = input.fingerprint.replace(/=+$/, '');
+      const file = await this.readKnownKeysFile();
+      const known = file.keys[input.hostId];
+      if (!known) {
+        const profile = (await this.readProfiles()).find(
+          (p) => p.hostId === input.hostId && p.hostKeyPolicy === 'TOFU' && p.endpoint === input.endpoint && p.port === input.port && Date.parse(p.validFrom) <= Date.parse(at) && Date.parse(p.expiresAt) > Date.parse(at),
+        );
+        if (!profile) throw new BatchError('HOST_KEY_NOT_AUTHORIZED', 'Sem perfil TOFU vigente do lote para este equipamento', 403);
+        await this.ensure();
+        const entry: KnownHostKey = { hostId: input.hostId, endpoint: input.endpoint, port: input.port, fingerprint: presented, algorithm: input.algorithm, firstSeenAt: at, mismatches: 0 };
+        await this.atomic(this.knownKeysPath, JSON.stringify({ version: 1, keys: { ...file.keys, [input.hostId]: entry } }, null, 2));
+        await this.appendAudit({ action: 'HOST_KEY_FIRST_USE', actor: 'tofu', hostId: input.hostId, endpoint: input.endpoint, port: input.port, algorithm: input.algorithm, fingerprint: presented });
+        return 'RECORDED';
+      }
+      const expected = known.fingerprint.replace(/=+$/, '');
+      const sameEndpoint = known.endpoint === input.endpoint && known.port === input.port;
+      const sameKey = expected.length === presented.length && timingSafeEqual(Buffer.from(expected), Buffer.from(presented));
+      if (sameEndpoint && sameKey) return 'MATCH';
+      const kind: HostKeySecurityAlert['kind'] = sameEndpoint ? 'HOST_KEY_CHANGED' : 'HOST_KEY_ENDPOINT_CHANGED';
+      const alert: HostKeySecurityAlert = { kind, hostId: input.hostId, endpoint: input.endpoint, port: input.port, expectedFingerprint: expected, presentedFingerprint: presented, at };
+      try {
+        // A chave gravada NUNCA e alterada: so o contador/ultimo alerta. Falha ao registrar nao pode liberar a conexao.
+        known.mismatches += 1;
+        known.lastMismatchAt = at;
+        known.lastMismatchFingerprint = presented;
+        await this.atomic(this.knownKeysPath, JSON.stringify({ version: 1, keys: { ...file.keys, [input.hostId]: known } }, null, 2));
+        await this.appendAudit({ action: 'HOST_KEY_ALERT', severity: 'SECURITY', actor: 'tofu', ...alert });
+      } catch {
+        /* alerta best-effort; o bloqueio abaixo independe dele */
+      }
+      try {
+        this.options.onSecurityAlert?.(alert);
+      } catch {
+        /* callback do chamador nunca altera o veredito */
+      }
+      return sameEndpoint ? 'MISMATCH' : 'ENDPOINT_MISMATCH';
+    });
+  }
+
+  /**
+   * Revogacao EXPLICITA (ADMIN, com justificativa e auditoria) da chave aprendida de um host: unico caminho para trocar uma chave
+   * (equipamento substituido). O proximo uso autorizado aprende a chave nova. Nada disso acontece automaticamente.
+   */
+  revokeKnownHostKey(input: { hostId: string; revokedBy: string; reason: string; now?: number }): Promise<KnownHostKey> {
+    return this.serial(async () => {
+      const reason = input.reason.trim();
+      if (reason.length < 10 || reason.length > 240) throw new BatchError('REASON_REQUIRED', 'Justificativa obrigatória (10 a 240 caracteres)', 400);
+      const file = await this.readKnownKeysFile();
+      const known = file.keys[input.hostId];
+      if (!known) throw new BatchError('HOST_KEY_NOT_FOUND', 'Não há chave TOFU registrada para este equipamento', 404);
+      const { [input.hostId]: _removed, ...rest } = file.keys;
+      await this.atomic(this.knownKeysPath, JSON.stringify({ version: 1, keys: rest }, null, 2));
+      await this.appendAudit({ action: 'HOST_KEY_REVOKED', actor: input.revokedBy, hostId: input.hostId, endpoint: known.endpoint, port: known.port, fingerprint: known.fingerprint, reason });
+      return known;
     });
   }
 

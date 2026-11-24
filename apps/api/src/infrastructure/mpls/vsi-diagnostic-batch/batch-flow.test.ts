@@ -55,6 +55,8 @@ async function setup(opts: { batchEnabled?: boolean } = {}) {
     VSI_DIAGNOSTIC_BATCH_DIR: dir,
     VSI_DIAGNOSTIC_ACCESS_FILE: manualFile,
     VSI_MCP_DENIED_HOST_IDS: 'F1A',
+    // Estes testes cobrem o caminho de confirmacao manual da chave; o TOFU (padrao do lote) e coberto em host-key-tofu.test.ts.
+    VSI_DIAGNOSTIC_HOST_KEY_POLICY: 'CONFIRMED',
   } as NodeJS.ProcessEnv;
   const decrypt = vi.fn(async () => ({ password: 'NAO-DEVE-SER-LIDA' }));
   const store = new VsiDiagnosticBatchStore(dir, { isHostDenied: (id) => id === 'F1A' });

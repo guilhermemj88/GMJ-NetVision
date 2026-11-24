@@ -40,14 +40,23 @@ export interface VsiDiagnosticRunner {
     audit: (command: string) => void,
   ): Promise<string>;
 }
-const profileSchema = z
+const profileObject = z
   .object({
     hostId: z.string(),
     endpoint: z.string(),
     port: z.number().int().min(1).max(65535),
     username: z.string(),
     context: z.string().refine(isDiagnosticSshContext).nullable(),
-    fingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}=?$/),
+    /** Chave de host fixada (pin). Exatamente UM entre `fingerprint` e `hostKeyPolicy: 'TOFU'`. */
+    fingerprint: z
+      .string()
+      .regex(/^SHA256:[A-Za-z0-9+/]{43}=?$/)
+      .optional(),
+    /**
+     * TOFU (decisao do responsavel; SOMENTE diagnostico humano em lote): a chave apresentada na 1a conexao autorizada e gravada no
+     * armazem de chaves do lote e dali em diante exigida identica. So o arquivo de perfis do LOTE pode conter este valor.
+     */
+    hostKeyPolicy: z.literal('TOFU').optional(),
     initialPrompt: z.string().regex(/^<[A-Za-z0-9_.:-]{1,120}>$/),
     expectedPrompt: z.string().regex(/^<[A-Za-z0-9_.:-]{1,120}>$/),
     routingContext: z.literal('GLOBAL'),
@@ -68,7 +77,16 @@ const profileSchema = z
     operations: z.array(z.enum(VSI_OPERATION_KINDS)).min(1).max(8),
   })
   .strict();
-export type VsiAccessProfile = z.infer<typeof profileSchema>;
+const profileSchema = profileObject.refine(
+  (p) => (p.fingerprint !== undefined) !== (p.hostKeyPolicy === 'TOFU'),
+  { message: 'HOST_KEY_POLICY_INVALID' },
+);
+/** Arquivo MANUAL: sempre com chave fixada; TOFU nunca vale aqui (so no armazem do lote). */
+const pinnedProfileSchema = profileSchema.refine(
+  (p) => p.hostKeyPolicy === undefined && p.fingerprint !== undefined,
+  { message: 'MANUAL_PROFILE_REQUIRES_PIN' },
+);
+export type VsiAccessProfile = z.infer<typeof profileObject>;
 export const parseVsiAccessProfile = (value: unknown): VsiAccessProfile =>
   profileSchema.parse(value);
 export async function readVsiAccessProfiles(
@@ -85,12 +103,27 @@ export async function readVsiAccessProfiles(
     )
       return [];
     return z
-      .object({ profiles: z.array(profileSchema).max(100) })
+      .object({ profiles: z.array(pinnedProfileSchema).max(100) })
       .strict()
       .parse(JSON.parse(await readFile(filename, 'utf8'))).profiles;
   } catch {
     return [];
   }
+}
+/**
+ * Veredito do armazem de chaves de host (TOFU) para a chave apresentada pelo equipamento.
+ * RECORDED = primeira vez (gravada); MATCH = identica a gravada; MISMATCH = chave diferente da gravada (bloquear + alerta);
+ * ENDPOINT_MISMATCH = o host tem chave gravada para OUTRO endpoint/porta (bloquear + alerta; nunca religa sozinho).
+ */
+export type HostKeyVerdict = 'RECORDED' | 'MATCH' | 'MISMATCH' | 'ENDPOINT_MISMATCH';
+export interface DiagnosticHostKeyTrust {
+  verifyOrRecord(input: {
+    hostId: string;
+    endpoint: string;
+    port: number;
+    fingerprint: string;
+    algorithm: string;
+  }): Promise<HostKeyVerdict>;
 }
 /** Existing server vault and existing SSH client; no parallel inventory or SSH implementation. */
 export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
@@ -98,7 +131,28 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
     private readonly hosts: Pick<HostRepository, 'getDecryptedSshCredentials' | 'getHost'>,
     private readonly profiles: () => Promise<VsiAccessProfile[]> = () =>
       readVsiAccessProfiles(process.env.VSI_DIAGNOSTIC_ACCESS_FILE),
+    /** Somente para perfis do LOTE com `hostKeyPolicy: 'TOFU'`; sem ele, perfil TOFU nunca conecta (fail-closed). */
+    private readonly hostKeyTrust?: DiagnosticHostKeyTrust,
   ) {}
+  private hostKeyOptions(host: HostRecord, profile: VsiAccessProfile) {
+    if (profile.hostKeyPolicy !== 'TOFU') {
+      if (!profile.fingerprint) throw new Error('INVALID_CONTEXT_PROFILE');
+      return { fingerprint: profile.fingerprint };
+    }
+    const trust = this.hostKeyTrust;
+    if (!trust || profile.fingerprint !== undefined) throw new Error('HOST_KEY_TRUST_UNAVAILABLE');
+    return {
+      hostKeyTrust: {
+        verifyOrRecord: (presented: { fingerprint: string; algorithm: string }) =>
+          trust.verifyOrRecord({
+            hostId: host.id,
+            endpoint: profile.endpoint,
+            port: profile.port,
+            ...presented,
+          }),
+      },
+    };
+  }
   async run(
     host: HostRecord,
     operation: VsiOperation,
@@ -152,7 +206,7 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
         shellTimeoutMs: VSI_DIAGNOSTIC_LIMITS.commandMs,
         commandIdleMs: VSI_DIAGNOSTIC_LIMITS.commandMs,
         diagnostic: {
-          fingerprint: profile.fingerprint,
+          ...this.hostKeyOptions(host, profile),
           initialPrompt: profile.initialPrompt,
           expectedPrompt: profile.expectedPrompt,
           allowedCommands: [command],
@@ -227,6 +281,9 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
     );
     if (matches.length !== 1) throw new Error('VALIDATED_COMMAND_PROFILE_REQUIRED');
     const profile = parseVsiAccessProfile(matches[0]);
+    // Falha ANTES de ler credenciais: perfil TOFU sem armazem de chaves nunca conecta.
+    if (profile.hostKeyPolicy === 'TOFU' && !this.hostKeyTrust)
+      throw new Error('HOST_KEY_TRUST_UNAVAILABLE');
     return profile;
   }
 
@@ -286,7 +343,7 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
         shellTimeoutMs: 12000,
         commandIdleMs: 12000,
         diagnostic: {
-          fingerprint: profile.fingerprint,
+          ...this.hostKeyOptions(host, profile),
           initialPrompt: profile.initialPrompt,
           expectedPrompt: profile.expectedPrompt,
           allowedCommands: allowed,

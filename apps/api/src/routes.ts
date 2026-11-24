@@ -862,11 +862,20 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     autoAllProtection: autoAllProtectionFor,
   });
   const vsiApprovals = new VsiDiagnosticApprovalStore();
+  // Armazem do LOTE (perfis + chaves de host TOFU + auditoria). UMA instancia so (mesma fila de escrita) para o runner e as rotas;
+  // lote desligado => nenhuma instancia e o comportamento e o anterior.
+  const vsiBatchStore = vsiDiagnosticBatchEnabled(process.env)
+    ? new VsiDiagnosticBatchStore(process.env.VSI_DIAGNOSTIC_BATCH_DIR!.trim(), {
+        isHostDenied: (hostId) => vsiMcpDeniedHosts(process.env).has(hostId),
+        onSecurityAlert: (alert) => app.log.error(alert, 'vsi-diagnostic: ALERTA DE SEGURANCA — chave SSH do equipamento mudou; conexao bloqueada'),
+      })
+    : null;
   const vsiDiagnostics = new VsiDiagnosticService(
     hosts,
     mplsRepository,
     // Perfis efetivos = arquivo manual + lote (lote desligado => IDENTICO ao arquivo manual).
-    new InventoryVsiDiagnosticRunner(hosts, () => readEffectiveVsiAccessProfiles(process.env)),
+    // 3o argumento: armazem TOFU (so perfis do lote com hostKeyPolicy TOFU o usam; o MCP dedicado nao passa por aqui).
+    new InventoryVsiDiagnosticRunner(hosts, () => readEffectiveVsiAccessProfiles(process.env), vsiBatchStore ?? undefined),
     (event) => app.log.info(event, 'vsi-diagnostic: comando somente leitura'),
     (hostId, vsiId, approvalId) => {
       vsiApprovals.consume(approvalId, hostId, vsiId);
@@ -896,10 +905,10 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     autoHostIds: async () => new Set((await mitigationRepository.listProfiles()).filter((p) => p.mode === 'AUTO').map((p) => p.deviceId)),
   });
   // Autorizacao em LOTE do diagnostico humano (ADMIN; flag desligada por padrao: sem ela nenhuma rota e nenhum arquivo existem).
-  if (vsiDiagnosticBatchEnabled(process.env)) {
+  if (vsiBatchStore) {
     registerVsiDiagnosticBatchRoutes(app, {
       currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
-      store: new VsiDiagnosticBatchStore(process.env.VSI_DIAGNOSTIC_BATCH_DIR!.trim(), { isHostDenied: (hostId) => vsiMcpDeniedHosts(process.env).has(hostId) }),
+      store: vsiBatchStore,
       inventory: createBatchInventorySource({
         hosts,
         mpls: mplsRepository,
