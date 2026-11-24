@@ -10,6 +10,7 @@ import {
   JuniperDdosLiberarBlockedError,
   JuniperDdosLiberarCooldownError,
   JuniperDdosLiberarService,
+  diffDdosLiberarRows,
   loadJuniperDdosLiberarConfig,
   loadJuniperDdosLiberarConfigSafe,
   type JuniperDdosLiberarConfig,
@@ -335,5 +336,79 @@ describe('ddos_liberar: coleta manual por chave', () => {
     for (let index = 0; index < 5; index++) await svc.status();
     expect(fake.targets).toEqual([]);
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe('ddos_liberar: situação alterada entre coletas', () => {
+  const row = (cliente: string, situacao: string, modo = 'desviar', iface = `ae0.${cliente.length}`) => ({
+    cliente,
+    interface: iface,
+    modo,
+    situacao,
+  });
+
+  it('diff literal: situação, modo, cliente novo e removido', () => {
+    const before = [row('CETRO', 'normal'), row('SUPERNET', 'normal'), row('TITAMNET', 'normal', 'observar')];
+    const after = [
+      row('CETRO', 'DESVIADO (mitigacao)'),
+      row('SUPERNET', 'normal'),
+      row('TITAMNET', 'normal', 'desviar'),
+      row('NOVO', 'normal'),
+    ];
+    expect(diffDdosLiberarRows(before, after)).toEqual([
+      { cliente: 'CETRO', interface: 'ae0.5', kind: 'SITUACAO', from: 'normal', to: 'DESVIADO (mitigacao)' },
+      { cliente: 'TITAMNET', interface: 'ae0.8', kind: 'MODO', from: 'observar', to: 'desviar' },
+      { cliente: 'NOVO', interface: 'ae0.4', kind: 'ADDED', from: null, to: 'normal' },
+    ]);
+    expect(diffDdosLiberarRows(after, before)).toContainEqual({
+      cliente: 'NOVO',
+      interface: 'ae0.4',
+      kind: 'REMOVED',
+      from: 'normal',
+      to: null,
+    });
+    expect(diffDdosLiberarRows(before, before)).toEqual([]);
+  });
+
+  it('status mostra a mudança só a partir da segunda coleta, comparando com a anterior', async () => {
+    let now = 9_000_000;
+    let output = DDOS_LIBERAR_REAL_OUTPUT;
+    const fake = fakeSession((command) => (command.startsWith('file checksum') ? happy(command) : { stdout: output }));
+    const svc = service(fake, { now: () => now });
+    const first = await svc.refresh({ username: 'op' });
+    expect(first.changes).toBeNull();
+
+    now += 31_000;
+    output = DDOS_LIBERAR_REAL_OUTPUT.replace(/^(CETRO\s+ae0\.3530\s+desviar\s+)normal$/m, '$1DESVIADO (mitigacao)');
+    expect(output).not.toBe(DDOS_LIBERAR_REAL_OUTPUT);
+    const second = await svc.refresh({ username: 'op' });
+    expect(second.changes).toEqual({
+      comparedWith: first.lastSuccess!.finishedAt,
+      items: [{ cliente: 'CETRO', interface: 'ae0.3530', kind: 'SITUACAO', from: 'normal', to: 'DESVIADO (mitigacao)' }],
+    });
+    expect(second.lastSuccess?.parse.rows.find((item) => item.cliente === 'CETRO')?.situacao).toBe('DESVIADO (mitigacao)');
+  });
+
+  it('falha depois de uma mudança não apaga a comparação nem o último resultado bom', async () => {
+    let now = 9_000_000;
+    let fail = false;
+    const fake = fakeSession((command) => (fail ? new JunosExecError('SSH_UNAVAILABLE', 'x') : happy(command)));
+    const svc = service(fake, { now: () => now });
+    await svc.refresh({ username: 'op' });
+    now += 31_000;
+    await svc.refresh({ username: 'op' });
+    now += 31_000;
+    fail = true;
+    const status = await svc.refresh({ username: 'op' });
+    expect(status.state).toBe('FAILED');
+    expect(status.changes?.items).toEqual([]);
+    expect(status.lastSuccess).not.toBeNull();
+  });
+
+  it('saída vazia do script: OUTPUT_UNRECOGNIZED (nenhum cliente inventado)', async () => {
+    const fake = fakeSession((command) => (command.startsWith('file checksum') ? happy(command) : { stdout: '' }));
+    const status = await service(fake).refresh({ username: 'op' });
+    expect(status.lastFailure?.code).toBe('OUTPUT_UNRECOGNIZED');
+    expect(status.lastSuccess).toBeNull();
   });
 });

@@ -6,12 +6,15 @@ import {
   JuniperDdosLiberarCooldownError,
   type JuniperDdosLiberarService,
 } from './infrastructure/ddos/juniper-ddos-liberar-service';
+import type { JuniperDdosLiberarTrafficService } from './infrastructure/ddos/juniper-ddos-liberar-traffic';
 
 /**
  * Seção DoS/DDoS → consulta SOMENTE LEITURA ao `ddos_liberar.py` do Juniper.
  *
  *  - GET  .../juniper-liberar          estado + último resultado (NUNCA abre SSH);
- *  - POST .../juniper-liberar/refresh  atualização manual (ADMIN/OPERATOR).
+ *  - POST .../juniper-liberar/refresh  atualização manual (ADMIN/OPERATOR);
+ *  - GET  .../juniper-liberar/traffic  tráfego SNMP JÁ coletado pelo poller existente
+ *    para as interfaces da última coleta (só banco: não abre SNMP nem SSH).
  *
  * O POST não recebe parâmetro algum: corpo ausente ou `{}`. Qualquer campo
  * (por exemplo `cliente`) é recusado — não existe caminho para o modo do
@@ -26,12 +29,17 @@ export function registerJuniperDdosLiberarRoutes(
   app: FastifyInstance,
   dependencies: {
     service: JuniperDdosLiberarService;
+    traffic?: JuniperDdosLiberarTrafficService;
     currentUser?: (request: FastifyRequest) => Promise<AuthUser | null>;
   },
 ): void {
-  const { service, currentUser } = dependencies;
+  const { service, traffic, currentUser } = dependencies;
 
   app.get('/api/bgp/mitigation/juniper-liberar', async () => service.status());
+
+  app.get('/api/bgp/mitigation/juniper-liberar/traffic', async (_request, reply) =>
+    traffic ? traffic.traffic() : reply.code(404).send({ message: 'Tráfego SNMP não configurado' }),
+  );
 
   app.post('/api/bgp/mitigation/juniper-liberar/refresh', async (request: FastifyRequest, reply: FastifyReply) => {
     const body = request.body ?? {};

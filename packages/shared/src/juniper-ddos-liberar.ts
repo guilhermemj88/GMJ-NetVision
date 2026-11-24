@@ -12,6 +12,8 @@
  */
 
 /** A única chamada permitida, byte a byte. */
+import type { NetworkInterface } from './types';
+
 export const JUNIPER_DDOS_LIBERAR_COMMAND = 'op ddos_liberar.py' as const;
 
 /** Uma linha da tabela, exatamente como o script imprimiu (só `trim`). */
@@ -133,4 +135,103 @@ export interface JuniperDdosLiberarStatusDto {
   lastFailure: JuniperDdosLiberarFailureDto | null;
   /** Última tentativa (sucesso ou falha), para "última coleta". */
   lastAttemptAt: string | null;
+  /**
+   * Diferenças entre as duas últimas coletas bem-sucedidas (SITUACAO/MODO
+   * alterados, cliente novo ou removido). null = ainda não há duas coletas.
+   */
+  changes: JuniperDdosLiberarChangesDto | null;
+}
+
+export interface JuniperDdosLiberarChangeDto {
+  cliente: string;
+  interface: string;
+  kind: 'SITUACAO' | 'MODO' | 'ADDED' | 'REMOVED';
+  /** Valor literal anterior / atual (null para ADDED/REMOVED conforme o caso). */
+  from: string | null;
+  to: string | null;
+}
+
+export interface JuniperDdosLiberarChangesDto {
+  /** `finishedAt` da coleta anterior usada na comparação. */
+  comparedWith: string;
+  items: JuniperDdosLiberarChangeDto[];
+}
+
+// ---------------------------------------------------------------------------
+// Tráfego SNMP (leitura do que o poller SNMP EXISTENTE já gravou; sem polling novo)
+// ---------------------------------------------------------------------------
+
+/**
+ * Situação da fonte SNMP do MX204 no inventário:
+ *  - OK: equipamento encontrado, Juniper, SNMP habilitado e identidade conferida;
+ *  - NOT_CONFIGURED: `DDOS_JUNIPER_LIBERAR_SNMP_DEVICE_ID` não definido;
+ *  - DEVICE_NOT_FOUND / DEVICE_NOT_JUNIPER: inventário não confere;
+ *  - DEVICE_IDENTITY_UNCONFIRMED: o IP do inventário (SSH/SNMP) não é o
+ *    endereço SSH da consulta — o tráfego NÃO é associado;
+ *  - SNMP_DISABLED: o host não é coletado pelo poller SNMP.
+ */
+export type JuniperDdosLiberarSnmpSourceState =
+  | 'OK'
+  | 'NOT_CONFIGURED'
+  | 'DEVICE_NOT_FOUND'
+  | 'DEVICE_NOT_JUNIPER'
+  | 'DEVICE_IDENTITY_UNCONFIRMED'
+  | 'SNMP_DISABLED';
+
+/**
+ * Correspondência entre a INTERFACE impressa pelo script e a interface SNMP:
+ *  - MATCHED: exatamente uma interface do MX204 com `ifName` idêntico;
+ *  - NOT_FOUND: nenhuma interface com esse nome (sem tráfego associado);
+ *  - AMBIGUOUS: mais de uma (sem tráfego associado);
+ *  - NO_INTERFACE: o script não informou interface (`-`, cliente "sem macro");
+ *  - SOURCE_UNAVAILABLE: a fonte SNMP não está OK.
+ */
+export type JuniperDdosLiberarInterfaceMatch =
+  | 'MATCHED'
+  | 'NOT_FOUND'
+  | 'AMBIGUOUS'
+  | 'NO_INTERFACE'
+  | 'SOURCE_UNAVAILABLE';
+
+/**
+ * Confiabilidade do tráfego associado:
+ *  - FRESH: última amostra válida dentro da janela de atualização;
+ *  - STALE: há amostra, mas mais antiga que a janela (valor exibido como desatualizado);
+ *  - NO_SAMPLES: interface encontrada, sem amostra SNMP válida;
+ *  - NOT_ASSOCIATED: correspondência não confirmada (ver `match`).
+ */
+export type JuniperDdosLiberarTrafficQuality = 'FRESH' | 'STALE' | 'NO_SAMPLES' | 'NOT_ASSOCIATED';
+
+export interface JuniperDdosLiberarTrafficRowDto {
+  /** Valores literais da última coleta do script. */
+  cliente: string;
+  interface: string;
+  modo: string;
+  situacao: string;
+  match: JuniperDdosLiberarInterfaceMatch;
+  quality: JuniperDdosLiberarTrafficQuality;
+  /** Interface SNMP associada (somente com `match = MATCHED`). */
+  snmpInterface: NetworkInterface | null;
+  /** bits/s na perspectiva do MX204: RX = entra no MX pela interface; TX = sai. */
+  rxBps: number | null;
+  txBps: number | null;
+  /** Horário da última amostra SNMP válida da interface. */
+  sampleAt: string | null;
+}
+
+export interface JuniperDdosLiberarTrafficDto {
+  generatedAt: string;
+  source: {
+    state: JuniperDdosLiberarSnmpSourceState;
+    deviceId: string | null;
+    hostname: string | null;
+    /** Intervalo do poller SNMP existente (não há polling próprio deste painel). */
+    pollIntervalSeconds: number;
+    pollingEnabled: boolean;
+    /** Amostra mais antiga que isto (segundos) = desatualizada. */
+    staleAfterSeconds: number;
+  };
+  /** `finishedAt` da coleta SSH cujas linhas foram usadas; null = nenhuma coleta ainda. */
+  basedOnCollectionAt: string | null;
+  rows: JuniperDdosLiberarTrafficRowDto[];
 }

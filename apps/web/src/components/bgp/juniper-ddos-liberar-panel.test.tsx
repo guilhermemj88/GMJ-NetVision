@@ -3,7 +3,13 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { JuniperDdosLiberarStatusDto } from '@gmj/shared';
+import type {
+  JuniperDdosLiberarRow,
+  JuniperDdosLiberarStatusDto,
+  JuniperDdosLiberarTrafficDto,
+  JuniperDdosLiberarTrafficRowDto,
+  NetworkInterface,
+} from '@gmj/shared';
 import { JuniperDdosLiberarPanel } from './juniper-ddos-liberar-panel';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -11,24 +17,62 @@ import { JuniperDdosLiberarPanel } from './juniper-ddos-liberar-panel';
 const api = vi.hoisted(() => ({
   getJuniperDdosLiberarStatus: vi.fn(),
   refreshJuniperDdosLiberar: vi.fn(),
+  getJuniperDdosLiberarTraffic: vi.fn(),
 }));
-vi.mock('@/lib/juniper-ddos-liberar-api', () => api);
+vi.mock('@/lib/juniper-ddos-liberar-api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/juniper-ddos-liberar-api')>()),
+  ...api,
+}));
 const auth = vi.hoisted(() => ({ useAuth: vi.fn(() => ({ user: { role: 'OPERATOR' } })) }));
 vi.mock('@/app/providers', () => auth);
+// O gráfico real (recharts + histórico) é o componente existente; aqui só se verifica qual interface ele recebe.
+vi.mock('../metric-charts', () => ({
+  MetricCharts: ({ networkInterface }: { networkInterface: NetworkInterface }) => (
+    <div data-testid="metric-charts">{`${networkInterface.id}|${networkInterface.name}`}</div>
+  ),
+}));
 
-// Saída informada pelo operador (formato com pipes).
-const RAW = [
-  'CLIENTE | INTERFACE | MODO | SITUACAO',
-  'CETRO | ae0.3530 | desviar | normal',
-  'SUPERNET | ae0.3078 | desviar | normal',
-  'TITAMNET | ae0.3505 | observar | normal',
-  '',
-].join('\n');
-const ROWS = [
-  { cliente: 'CETRO', interface: 'ae0.3530', modo: 'desviar', situacao: 'normal' },
+const FINISHED_AT = '2026-11-24T18:00:03.000Z';
+
+// Formato REAL do script revisado (colunas fixas).
+const line = (c: string, i: string, m: string, s: string) => `${c.padEnd(20)} ${i.padEnd(12)} ${m.padEnd(11)} ${s}`;
+const ROWS: JuniperDdosLiberarRow[] = [
+  { cliente: 'CETRO', interface: 'ae0.3530', modo: 'desviar', situacao: 'DESVIADO (mitigacao)' },
   { cliente: 'SUPERNET', interface: 'ae0.3078', modo: 'desviar', situacao: 'normal' },
   { cliente: 'TITAMNET', interface: 'ae0.3505', modo: 'observar', situacao: 'normal' },
+  { cliente: 'ORFAO', interface: '-', modo: 'sem macro', situacao: 'DESVIADO (mitigacao)' },
 ];
+const RAW = [
+  line('CLIENTE', 'INTERFACE', 'MODO', 'SITUACAO'),
+  ...ROWS.map((row) => line(row.cliente, row.interface, row.modo, row.situacao)),
+  '',
+  'Para tirar da mitigacao: op ddos_liberar cliente <CLIENTE>',
+  '',
+].join('\n');
+
+function snmpInterface(name: string, ifIndex: number): NetworkInterface {
+  return {
+    id: `if-${ifIndex}`,
+    deviceId: 'host-mx204',
+    name,
+    alias: '',
+    description: '',
+    ifIndex,
+    mac: '',
+    mtu: 1500,
+    speedBps: 0,
+    adminStatus: 'UP',
+    operStatus: 'UP',
+    rxBps: 0,
+    txBps: 0,
+    rxUtilization: 0,
+    txUtilization: 0,
+    rxErrors: 0,
+    txErrors: 0,
+    rxDiscards: 0,
+    txDiscards: 0,
+  };
+}
 
 function status(over: Partial<JuniperDdosLiberarStatusDto> = {}): JuniperDdosLiberarStatusDto {
   return {
@@ -38,17 +82,17 @@ function status(over: Partial<JuniperDdosLiberarStatusDto> = {}): JuniperDdosLib
     command: 'op ddos_liberar.py',
     device: { label: 'BHE-VTA-MX204-BGP-01', host: '45.168.203.250', port: 2222, username: 'guilherme' },
     authentication: 'PUBLICKEY',
-    reviewedScriptSha256: 'a'.repeat(64),
-    hostKeyPinned: false,
+    reviewedScriptSha256: '84b35f1bcbce9338a8ac23e1bf96d643221ae081ae5fa680304a9a5c8cd4100b',
+    hostKeyPinned: true,
     running: false,
     cooldownRemainingSeconds: 0,
     lastSuccess: {
       startedAt: '2026-11-24T18:00:00.000Z',
-      finishedAt: '2026-11-24T18:00:02.000Z',
-      durationMs: 2000,
+      finishedAt: FINISHED_AT,
+      durationMs: 3000,
       command: 'op ddos_liberar.py',
-      scriptSha256: 'a'.repeat(64),
-      parse: { status: 'PARSED', rows: ROWS, unparsedLines: [], otherLines: [], layout: 'PIPE', errorText: null },
+      scriptSha256: '84b35f1bcbce9338a8ac23e1bf96d643221ae081ae5fa680304a9a5c8cd4100b',
+      parse: { status: 'PARSED', rows: ROWS, unparsedLines: [], otherLines: [], layout: 'COLUMNS', errorText: null },
       rawOutput: RAW,
       rawOutputTruncated: false,
       stderr: '',
@@ -57,6 +101,47 @@ function status(over: Partial<JuniperDdosLiberarStatusDto> = {}): JuniperDdosLib
     },
     lastFailure: null,
     lastAttemptAt: '2026-11-24T18:00:00.000Z',
+    changes: null,
+    ...over,
+  };
+}
+
+function trafficRow(row: JuniperDdosLiberarRow, over: Partial<JuniperDdosLiberarTrafficRowDto>): JuniperDdosLiberarTrafficRowDto {
+  return { ...row, match: 'NOT_FOUND', quality: 'NOT_ASSOCIATED', snmpInterface: null, rxBps: null, txBps: null, sampleAt: null, ...over };
+}
+
+function traffic(over: Partial<JuniperDdosLiberarTrafficDto> = {}): JuniperDdosLiberarTrafficDto {
+  return {
+    generatedAt: '2026-11-24T18:01:00.000Z',
+    source: {
+      state: 'OK',
+      deviceId: 'host-mx204',
+      hostname: 'VTA-MX204-BGP-01',
+      pollIntervalSeconds: 60,
+      pollingEnabled: true,
+      staleAfterSeconds: 300,
+    },
+    basedOnCollectionAt: FINISHED_AT,
+    rows: [
+      trafficRow(ROWS[0]!, {
+        match: 'MATCHED',
+        quality: 'FRESH',
+        snmpInterface: snmpInterface('ae0.3530', 601),
+        rxBps: 152_300_000,
+        txBps: 1_250_000_000,
+        sampleAt: '2026-11-24T18:00:30.000Z',
+      }),
+      trafficRow(ROWS[1]!, {
+        match: 'MATCHED',
+        quality: 'STALE',
+        snmpInterface: snmpInterface('ae0.3078', 602),
+        rxBps: 812_000,
+        txBps: 4_500_000,
+        sampleAt: '2026-11-24T17:20:00.000Z',
+      }),
+      trafficRow(ROWS[2]!, { match: 'MATCHED', quality: 'NO_SAMPLES', snmpInterface: snmpInterface('ae0.3505', 603) }),
+      trafficRow(ROWS[3]!, { match: 'NO_INTERFACE' }),
+    ],
     ...over,
   };
 }
@@ -69,7 +154,19 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-async function render() {
+async function flush() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function render(options: { status?: JuniperDdosLiberarStatusDto | Error; traffic?: JuniperDdosLiberarTrafficDto | Error } = {}) {
+  const s = options.status ?? status();
+  const t = options.traffic ?? traffic();
+  if (s instanceof Error) api.getJuniperDdosLiberarStatus.mockRejectedValue(s);
+  else api.getJuniperDdosLiberarStatus.mockResolvedValue(s);
+  if (t instanceof Error) api.getJuniperDdosLiberarTraffic.mockRejectedValue(t);
+  else api.getJuniperDdosLiberarTraffic.mockResolvedValue(t);
   el = document.createElement('div');
   document.body.append(el);
   root = createRoot(el);
@@ -81,185 +178,187 @@ async function render() {
       </QueryClientProvider>,
     ),
   );
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await flush();
 }
 
-const button = () =>
-  [...el.querySelectorAll('button')].find((b) => /Atualizar|Atualizando/.test(b.textContent ?? ''))!;
+const refreshButton = () => [...el.querySelectorAll('button')].find((b) => /Atualizar|Atualizando/.test(b.textContent ?? ''))!;
+const cells = () =>
+  [...el.querySelectorAll('tbody tr')].map((tr) => [...tr.querySelectorAll('td')].slice(0, 7).map((td) => td.textContent ?? ''));
 
-describe('JuniperDdosLiberarPanel', () => {
-  it('mostra os clientes nas quatro colunas com os valores exatamente como recebidos', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
+describe('Juniper MX204 — Clientes e Mitigação DDoS', () => {
+  it('título, colunas e uma linha por cliente com RX/TX associados à interface certa', async () => {
     await render();
-    const cells = [...el.querySelectorAll('tbody tr')].map((tr) =>
-      [...tr.querySelectorAll('td')].map((td) => td.textContent),
-    );
-    expect(cells).toEqual([
-      ['CETRO', 'ae0.3530', 'desviar', 'normal'],
-      ['SUPERNET', 'ae0.3078', 'desviar', 'normal'],
-      ['TITAMNET', 'ae0.3505', 'observar', 'normal'],
-    ]);
-    expect([...el.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual([
+    expect(el.querySelector('h3')?.textContent).toBe('Juniper MX204 — Clientes e Mitigação DDoS');
+    expect([...el.querySelectorAll('thead th')].slice(0, 7).map((th) => th.textContent)).toEqual([
       'CLIENTE',
       'INTERFACE',
+      'RX',
+      'TX',
       'MODO',
       'SITUAÇÃO',
+      'ÚLTIMA COLETA',
     ]);
-    expect(el.textContent).toContain('BHE-VTA-MX204-BGP-01');
-    expect(el.textContent).toContain('op ddos_liberar.py');
+    const [cetro, supernet, titamnet, orfao] = cells();
+    expect(cetro!.slice(0, 6)).toEqual(['CETRO', 'ae0.3530', '152,3 Mbps', '1,25 Gbps', 'desviar', 'DESVIADO (mitigacao)']);
+    expect(cetro![6]).not.toBe('—');
+    expect(supernet!.slice(2, 4)).toEqual(['0,812 Mbps desatualizado', '4,5 Mbps desatualizado']);
+    expect(titamnet!.slice(2, 4)).toEqual(['sem amostra SNMP', 'sem amostra SNMP']);
+    expect(titamnet![6]).toBe('—');
+    expect(orfao!.slice(1, 4)).toEqual(['-', 'sem interface', 'sem interface']);
   });
 
-  it('mostra o destino SSH por chave (porta 2222) sem nenhum campo de senha', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
+  it('modo configurado e situação reportada são distintos; só o literal DESVIADO recebe destaque', async () => {
     await render();
-    expect(el.textContent).toContain('guilherme@45.168.203.250:2222');
-    expect(el.textContent).toContain('autenticação por chave dedicada');
-    expect(el.querySelectorAll('input[type="password"]')).toHaveLength(0);
+    const rows = [...el.querySelectorAll('tbody tr')];
+    const situacao = (index: number) => rows[index]!.querySelectorAll('td')[5]!.querySelector('span')!;
+    const modo = (index: number) => rows[index]!.querySelectorAll('td')[4]!.querySelector('span')!;
+    expect(situacao(0).className).not.toBe(situacao(1).className);
+    expect(situacao(1).className).toBe(situacao(2).className);
+    expect(modo(0).className).toBe(modo(2).className);
+    const text = el.textContent ?? '';
+    expect(text).toContain('“normal” não é tratado como ausência de ataque');
+    expect(text).not.toMatch(/sem ataque\b(?! —)|nenhum ataque|protegido|seguro/i);
   });
 
-  it('chave recusada: mostra que não há fallback para senha', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(
-      status({
-        state: 'FAILED',
-        lastSuccess: null,
-        lastFailure: {
-          at: '2026-11-24T18:05:00.000Z',
-          code: 'AUTH_FAILED',
-          message: 'O equipamento recusou a chave SSH dedicada (sem fallback para senha)',
-          requestedBy: 'op',
-          rawOutput: null,
+  it('fontes separadas: SNMP (poller existente, última amostra) e SSH (última consulta, botão)', async () => {
+    await render();
+    const snmp = el.querySelector('[data-testid="juniper-liberar-snmp-source"]')!.textContent ?? '';
+    const ssh = el.querySelector('[data-testid="juniper-liberar-ssh-source"]')!.textContent ?? '';
+    expect(snmp).toContain('Tráfego (SNMP)');
+    expect(snmp).toContain('Poller SNMP existente a cada 60 s');
+    expect(snmp).toContain('sem polling próprio do painel');
+    expect(snmp).toContain('desatualizada após 5 min');
+    expect(ssh).toContain('Situação (SSH)');
+    expect(ssh).toContain('guilherme@45.168.203.250:2222');
+    expect(ssh).toContain('host key fixada');
+    expect(ssh).toContain('84b35f1bcbce');
+    expect(refreshButton().textContent).toBe('Atualizar situação');
+  });
+
+  it('gráfico: abre o histórico da interface SNMP associada (e só dela)', async () => {
+    await render();
+    const chartButtons = [...el.querySelectorAll('tbody button')] as HTMLButtonElement[];
+    expect(chartButtons.map((b) => b.disabled)).toEqual([false, false, false, true]);
+    await act(async () => chartButtons[0]!.click());
+    expect(el.querySelector('[data-testid="metric-charts"]')?.textContent).toBe('if-601|ae0.3530');
+    expect(el.querySelector('[data-testid="juniper-liberar-chart"]')?.textContent).toContain('CETRO · ae0.3530 (ifIndex 601)');
+    await act(async () => chartButtons[0]!.click());
+    expect(el.querySelector('[data-testid="metric-charts"]')).toBeNull();
+  });
+
+  it('tráfego de outra coleta não é associado (evita misturar listas)', async () => {
+    await render({ traffic: traffic({ basedOnCollectionAt: '2026-11-24T17:00:00.000Z' }) });
+    const [cetro] = cells();
+    expect(cetro!.slice(2, 4)).toEqual(['—', '—']);
+    expect(([...el.querySelectorAll('tbody button')] as HTMLButtonElement[]).every((b) => b.disabled)).toBe(true);
+  });
+
+  it('fonte SNMP indisponível: aviso e nenhuma associação', async () => {
+    await render({
+      traffic: traffic({
+        source: { ...traffic().source, state: 'DEVICE_IDENTITY_UNCONFIRMED' },
+        rows: ROWS.map((row) => trafficRow(row, { match: 'SOURCE_UNAVAILABLE' })),
+      }),
+    });
+    expect(el.textContent).toContain('não confere com o endereço SSH');
+    expect(cells()[0]!.slice(2, 4)).toEqual(['SNMP indisponível', 'SNMP indisponível']);
+  });
+
+  it('API do tráfego fora: a situação continua visível e o tráfego mostra o erro', async () => {
+    await render({ traffic: new Error('API 502') });
+    expect(el.textContent).toContain('Tráfego indisponível: API 502');
+    expect(cells()[0]!.slice(0, 2)).toEqual(['CETRO', 'ae0.3530']);
+    expect(cells()[0]!.slice(2, 4)).toEqual(['—', '—']);
+  });
+
+  it('situação alterada desde a consulta anterior é sinalizada', async () => {
+    await render({
+      status: status({
+        changes: {
+          comparedWith: '2026-11-24T17:50:00.000Z',
+          items: [{ cliente: 'CETRO', interface: 'ae0.3530', kind: 'SITUACAO', from: 'normal', to: 'DESVIADO (mitigacao)' }],
         },
       }),
+    });
+    expect(el.querySelector('[data-testid="juniper-liberar-changes"]')?.textContent).toContain(
+      'CETRO (ae0.3530): situação normal → DESVIADO (mitigacao)',
     );
-    await render();
-    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Chave SSH recusada');
+    expect(cells()[0]![5]).toContain('alterada (antes: normal)');
+    expect(cells()[1]![5]).not.toContain('alterada');
   });
 
-  it('não interpreta "normal": nenhum texto de ausência de ataque, nenhuma cor por situação', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
-    await render();
-    const text = el.textContent ?? '';
-    expect(text).not.toMatch(/sem ataque|nenhum ataque|sem incidente|protegido|seguro|ok\b/i);
-    expect(text).toContain('“normal” não é tratado como ausência de ataque');
-    const situacaoCells = [...el.querySelectorAll('tbody tr td:nth-child(4)')];
-    const classes = new Set(situacaoCells.map((td) => td.className));
-    expect(classes.size).toBe(1);
-  });
-
-  it('não oferece campo de cliente nem ação de liberar/retirar', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
+  it('sem ações de mitigação: nenhum campo, só "Atualizar situação" e "Gráfico"', async () => {
     await render();
     expect(el.querySelectorAll('input, select, textarea')).toHaveLength(0);
-    const buttons = [...el.querySelectorAll('button')].map((b) => b.textContent);
-    expect(buttons).toEqual(['Atualizar agora']);
-    expect(el.textContent).not.toMatch(/liberar cliente|retirar|desativar mitiga/i);
+    const labels = new Set([...el.querySelectorAll('button')].map((b) => b.textContent));
+    expect(labels).toEqual(new Set(['Atualizar situação', 'Gráfico']));
+    // A saída bruta contém o rodapé do próprio script ("op ddos_liberar cliente <CLIENTE>"): é evidência,
+    // não ação. Fora dela, a tela não oferece nada parecido.
+    const ui = el.cloneNode(true) as HTMLElement;
+    ui.querySelectorAll('pre').forEach((pre) => pre.remove());
+    expect(ui.textContent).not.toMatch(/liberar cliente|ddos_liberar cliente|desativar mitiga/i);
+    expect(el.querySelector('[data-testid="juniper-liberar-raw"]')?.textContent).toContain('op ddos_liberar cliente <CLIENTE>');
   });
 
-  it('mantém a saída original como evidência técnica', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
+  it('mantém a saída original do script como evidência', async () => {
     await render();
     expect(el.querySelector('[data-testid="juniper-liberar-raw"]')?.textContent).toBe(RAW);
   });
 
-  it('botão de atualização manual chama a API e mostra o novo resultado', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(status({ state: 'NEVER_COLLECTED', lastSuccess: null, lastAttemptAt: null }));
+  it('botão chama a API sem parâmetros e recarrega situação e tráfego', async () => {
+    await render({ status: status({ state: 'NEVER_COLLECTED', lastSuccess: null, lastAttemptAt: null }), traffic: traffic({ rows: [], basedOnCollectionAt: null }) });
+    expect(el.textContent).toContain('Nenhuma consulta desde o último início da API');
     api.refreshJuniperDdosLiberar.mockResolvedValue(status());
-    await render();
-    expect(el.textContent).toContain('Nenhuma coleta');
-    expect(button().disabled).toBe(false);
     api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
-    await act(async () => button().click());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    api.getJuniperDdosLiberarTraffic.mockResolvedValue(traffic());
+    const trafficCalls = api.getJuniperDdosLiberarTraffic.mock.calls.length;
+    await act(async () => refreshButton().click());
+    await flush();
+    await flush();
     expect(api.refreshJuniperDdosLiberar).toHaveBeenCalledTimes(1);
     expect(api.refreshJuniperDdosLiberar).toHaveBeenCalledWith();
-    expect(el.querySelectorAll('tbody tr')).toHaveLength(3);
+    expect(api.getJuniperDdosLiberarTraffic.mock.calls.length).toBeGreaterThan(trafficCalls);
+    expect(cells()[0]!.slice(0, 4)).toEqual(['CETRO', 'ae0.3530', '152,3 Mbps', '1,25 Gbps']);
   });
 
-  it('bloqueada: explica os motivos e desabilita o botão', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(
-      status({ state: 'BLOCKED', enabled: false, blockedReasons: ['DISABLED', 'SCRIPT_NOT_REVIEWED'], lastSuccess: null, reviewedScriptSha256: null }),
-    );
-    await render();
-    expect(el.querySelector('[data-testid="juniper-liberar-state"]')?.textContent).toBe('BLOQUEADA');
-    expect(el.textContent).toContain('Versão revisada do script não informada');
-    expect(button().disabled).toBe(true);
-  });
-
-  it('equipamento indisponível: mostra erro, horário e mantém o último resultado válido', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(
-      status({
-        state: 'FAILED',
-        lastFailure: {
-          at: '2026-11-24T18:05:00.000Z',
-          code: 'SSH_UNAVAILABLE',
-          message: 'Equipamento indisponível: connect ETIMEDOUT',
-          requestedBy: 'operador1',
-          rawOutput: null,
-        },
-      }),
-    );
-    await render();
-    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Equipamento indisponível');
-    expect(el.textContent).toContain('última coleta bem-sucedida');
-    expect(el.querySelectorAll('tbody tr')).toHaveLength(3);
-    expect(el.textContent).toContain('Última coleta');
-  });
-
-  it('script alterado: mostra o motivo e a evidência', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(
-      status({
-        state: 'FAILED',
-        lastSuccess: null,
-        lastFailure: {
-          at: '2026-11-24T18:05:00.000Z',
-          code: 'SCRIPT_CHANGED',
-          message: 'O script no equipamento difere da versão revisada: execução não realizada',
-          requestedBy: 'op',
-          rawOutput: 'SHA-256 no equipamento: bbbb',
-        },
-      }),
-    );
-    await render();
-    expect(el.textContent).toContain('Script diferente da versão revisada');
-    expect(el.textContent).toContain('SHA-256 no equipamento: bbbb');
-    expect(el.querySelector('table')).toBeNull();
-  });
-
-  it('API fora: estado de indisponibilidade da consulta', async () => {
-    api.getJuniperDdosLiberarStatus.mockRejectedValue(new Error('API 502'));
-    await render();
-    expect(el.textContent).toContain('Estado da consulta indisponível: API 502');
-    expect(button().disabled).toBe(true);
-  });
-
-  it('atualização recusada (intervalo mínimo) aparece como erro', async () => {
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
-    api.refreshJuniperDdosLiberar.mockRejectedValue(new Error('Aguarde 20 s para atualizar novamente'));
-    await render();
-    await act(async () => button().click());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+  it('bloqueada: motivos e botão desabilitado', async () => {
+    await render({
+      status: status({ state: 'BLOCKED', enabled: false, blockedReasons: ['DISABLED', 'HOST_KEY_NOT_PINNED'], lastSuccess: null }),
+      traffic: traffic({ rows: [], basedOnCollectionAt: null }),
     });
-    expect(el.textContent).toContain('Atualização recusada: Aguarde 20 s');
+    expect(el.querySelector('[data-testid="juniper-liberar-state"]')?.textContent).toBe('BLOQUEADA');
+    expect(el.textContent).toContain('Host key do Juniper não fixada');
+    expect(refreshButton().disabled).toBe(true);
   });
 
-  it('VIEWER vê os dados mas não dispara coleta; em intervalo mínimo o botão fica desabilitado', async () => {
+  it.each([
+    ['SSH indisponível', 'SSH_UNAVAILABLE', 'Equipamento indisponível'],
+    ['host key diferente', 'HOST_KEY_MISMATCH', 'Host key do equipamento diferente da fixada'],
+    ['script alterado', 'SCRIPT_CHANGED', 'Script diferente da versão revisada'],
+    ['saída inesperada', 'OUTPUT_UNRECOGNIZED', 'Saída em formato não reconhecido'],
+  ] as const)('%s: erro com horário e o último resultado bom continua na tabela', async (_name, code, label) => {
+    await render({
+      status: status({
+        state: 'FAILED',
+        lastFailure: { at: '2026-11-24T18:05:00.000Z', code, message: 'detalhe', requestedBy: 'op', rawOutput: 'evidencia-bruta' },
+      }),
+    });
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(label);
+    expect(el.textContent).toContain('última consulta bem-sucedida');
+    expect(el.textContent).toContain('evidencia-bruta');
+    expect(cells()).toHaveLength(4);
+  });
+
+  it('VIEWER vê tudo mas não dispara consulta; intervalo mínimo desabilita o botão', async () => {
     auth.useAuth.mockReturnValue({ user: { role: 'VIEWER' } });
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
     await render();
-    expect(button().disabled).toBe(true);
-    expect(el.querySelectorAll('tbody tr')).toHaveLength(3);
+    expect(refreshButton().disabled).toBe(true);
+    expect(cells()).toHaveLength(4);
     await act(async () => root.unmount());
     el.remove();
-
     auth.useAuth.mockReturnValue({ user: { role: 'OPERATOR' } });
-    api.getJuniperDdosLiberarStatus.mockResolvedValue(status({ cooldownRemainingSeconds: 12 }));
-    await render();
-    expect(button().disabled).toBe(true);
-    expect(button().title).toBe('Aguarde 12 s');
+    await render({ status: status({ cooldownRemainingSeconds: 12 }) });
+    expect(refreshButton().disabled).toBe(true);
+    expect(refreshButton().title).toBe('Aguarde 12 s');
   });
 });

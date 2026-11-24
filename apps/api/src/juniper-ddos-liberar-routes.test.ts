@@ -3,7 +3,9 @@ import { resolve } from 'node:path';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import type { AuthUser } from '@gmj/shared';
+import { makeHost, makeInterface } from './test-fixtures';
 import { registerJuniperDdosLiberarRoutes } from './juniper-ddos-liberar-routes';
+import { JuniperDdosLiberarTrafficService } from './infrastructure/ddos/juniper-ddos-liberar-traffic';
 import {
   JuniperDdosLiberarService,
   type JuniperDdosLiberarConfig,
@@ -51,10 +53,35 @@ function build(options: { config?: Partial<JuniperDdosLiberarConfig>; role?: Aut
     readPrivateKey: async () => Buffer.from('chave-de-teste'),
     session,
   });
+  const getHost = async () =>
+    makeHost({
+      id: 'host-mx204',
+      hostname: 'VTA-MX204-BGP-01',
+      vendor: 'JUNIPER',
+      managementIp: '192.0.2.204',
+      interfaces: [
+        makeInterface({
+          id: 'if-601',
+          deviceId: 'host-mx204',
+          name: 'ae0.3530',
+          ifIndex: 601,
+          rxBps: 1_000_000,
+          txBps: 2_000_000,
+          telemetryAvailable: true,
+          telemetryUpdatedAt: new Date().toISOString(),
+        }),
+      ],
+    });
+  const traffic = new JuniperDdosLiberarTrafficService({
+    config: { snmpDeviceId: 'host-mx204', sshHost: '192.0.2.204', pollIntervalSeconds: 60, pollingEnabled: true, staleAfterMs: 300_000 },
+    liberar: service,
+    hosts: { getHost },
+  });
   const app = Fastify();
   const role = options.role === undefined ? 'OPERATOR' : options.role;
   registerJuniperDdosLiberarRoutes(app, {
     service,
+    traffic,
     currentUser: async () => (role ? user(role) : null),
   });
   return { app, commands };
@@ -113,6 +140,35 @@ describe('rotas ddos_liberar', () => {
     expect(commands).toEqual([]);
   });
 
+  it('GET traffic: antes da 1ª coleta não há linhas; depois associa CETRO → ae0.3530 sem abrir SSH no GET', async () => {
+    const { app, commands } = build();
+    const before = await app.inject({ method: 'GET', url: '/api/bgp/mitigation/juniper-liberar/traffic' });
+    expect(before.statusCode).toBe(200);
+    expect(before.json()).toMatchObject({ source: { state: 'OK' }, rows: [], basedOnCollectionAt: null });
+    expect(commands).toEqual([]);
+
+    await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} });
+    const executed = commands.length;
+    const after = (await app.inject({ method: 'GET', url: '/api/bgp/mitigation/juniper-liberar/traffic' })).json();
+    expect(commands.length).toBe(executed);
+    const cetro = after.rows.find((row: { cliente: string }) => row.cliente === 'CETRO');
+    expect(cetro).toMatchObject({ interface: 'ae0.3530', match: 'MATCHED', quality: 'FRESH', rxBps: 1_000_000, txBps: 2_000_000 });
+    const supernet = after.rows.find((row: { cliente: string }) => row.cliente === 'SUPERNET');
+    expect(supernet).toMatchObject({ match: 'NOT_FOUND', rxBps: null });
+  });
+
+  it('GET traffic sem o serviço configurado: 404', async () => {
+    const app = Fastify();
+    const service = new JuniperDdosLiberarService({
+      config: {} as never,
+      session: async () => {
+        throw new Error('x');
+      },
+    });
+    registerJuniperDdosLiberarRoutes(app, { service });
+    expect((await app.inject({ method: 'GET', url: '/api/bgp/mitigation/juniper-liberar/traffic' })).statusCode).toBe(404);
+  });
+
   it('segunda atualização dentro do intervalo mínimo: 429 com retry-after', async () => {
     const { app } = build();
     await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} });
@@ -130,7 +186,10 @@ describe('ddos_liberar: isolamento (código)', () => {
     'infrastructure/ddos/juniper-ddos-liberar-service.ts',
     'infrastructure/ddos/junos-exec-session.ts',
     'infrastructure/ddos/ssh-private-key-file.ts',
+    'infrastructure/ddos/juniper-ddos-liberar-traffic.ts',
   ];
+  /** Arquivos do caminho SSH: não leem nem o inventário. */
+  const SSH_FILES = FILES.filter((file) => !file.endsWith('-traffic.ts') && !file.endsWith('-routes.ts'));
   const code = (file: string) =>
     readFileSync(resolve(SRC, file), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -151,11 +210,17 @@ describe('ddos_liberar: isolamento (código)', () => {
     expect(forbidden).toEqual([]);
   });
 
-  it.each(FILES)('%s não usa o cofre de senhas, o inventário nem autenticação por senha', (file) => {
+  it.each(SSH_FILES)('%s não usa o cofre de senhas, o inventário nem autenticação por senha', (file) => {
     const source = code(file);
     expect(source).not.toMatch(/getDecryptedSshCredentials|host-repository|HostRepository|persistence\//);
     expect(source).not.toMatch(/\bpassword\s*:/);
     expect(source).not.toMatch(/['"](?:password|keyboard-interactive|agent)['"]/);
+  });
+
+  it('o tráfego só lê o inventário: sem cofre, SNMP, SSH ou escrita', () => {
+    const source = code('infrastructure/ddos/juniper-ddos-liberar-traffic.ts');
+    expect(source).not.toMatch(/getDecryptedSshCredentials|getSnmpCommunity|snmp-service|net-snmp|ssh2|junos-exec-session/);
+    expect(source).not.toMatch(/\b(?:create|update|upsert|delete|replace)[A-Z]\w*\(/);
   });
 
   it('a sessão só oferece publickey e fixa a host key Ed25519', () => {

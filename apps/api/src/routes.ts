@@ -196,6 +196,10 @@ import {
   loadJuniperDdosLiberarConfigSafe,
 } from './infrastructure/ddos/juniper-ddos-liberar-service';
 import { createJunosExecSessionFactory } from './infrastructure/ddos/junos-exec-session';
+import {
+  JuniperDdosLiberarTrafficService,
+  loadJuniperDdosLiberarTrafficConfig,
+} from './infrastructure/ddos/juniper-ddos-liberar-traffic';
 import { diagnoseMitigationTelemetry } from './infrastructure/bgp/mitigation/mitigation-telemetry';
 import { PrismaMitigationTelemetryReader } from './infrastructure/bgp/mitigation/prisma-mitigation-telemetry-reader';
 import {
@@ -2422,15 +2426,30 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   if (juniperDdosLiberarConfig.configError) {
     app.log.error({ error: juniperDdosLiberarConfig.configError }, 'ddos_liberar: configuracao invalida, consulta bloqueada');
   }
+  const juniperDdosLiberarService =
+    options.juniperDdosLiberar ??
+    new JuniperDdosLiberarService({
+      config: juniperDdosLiberarConfig,
+      // Autenticação só por chave dedicada (arquivo): sem inventário e sem cofre de senhas.
+      session: createJunosExecSessionFactory({ timeoutMs: 45_000, readyTimeoutMs: 10_000, maxOutputBytes: 1024 * 1024 }),
+      log: app.log,
+    });
+  // Tráfego dos clientes: só LÊ o que o poller SNMP existente gravou (sem polling novo).
+  const juniperDdosLiberarTrafficConfig = loadJuniperDdosLiberarTrafficConfig(process.env, {
+    sshHost: juniperDdosLiberarConfig.sshHost,
+    pollIntervalSeconds: config.SNMP_POLL_INTERVAL_SECONDS,
+    pollingEnabled: !config.DEMO_MODE && config.SNMP_POLLING_ENABLED,
+  });
+  if (juniperDdosLiberarTrafficConfig.configError) {
+    app.log.error({ error: juniperDdosLiberarTrafficConfig.configError }, 'ddos_liberar: SNMP do painel nao configurado');
+  }
   registerJuniperDdosLiberarRoutes(app, {
-    service:
-      options.juniperDdosLiberar ??
-      new JuniperDdosLiberarService({
-        config: juniperDdosLiberarConfig,
-        // Autenticação só por chave dedicada (arquivo): sem inventário e sem cofre de senhas.
-        session: createJunosExecSessionFactory({ timeoutMs: 45_000, readyTimeoutMs: 10_000, maxOutputBytes: 1024 * 1024 }),
-        log: app.log,
-      }),
+    service: juniperDdosLiberarService,
+    traffic: new JuniperDdosLiberarTrafficService({
+      config: juniperDdosLiberarTrafficConfig,
+      liberar: juniperDdosLiberarService,
+      hosts,
+    }),
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
   });
   registerMediaRoutes(app, {

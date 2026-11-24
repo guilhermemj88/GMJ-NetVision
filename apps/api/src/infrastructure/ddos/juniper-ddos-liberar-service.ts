@@ -2,7 +2,10 @@ import { isIP } from 'node:net';
 import {
   JUNIPER_DDOS_LIBERAR_COMMAND,
   type JuniperDdosLiberarBlockedReason,
+  type JuniperDdosLiberarChangeDto,
+  type JuniperDdosLiberarChangesDto,
   type JuniperDdosLiberarCollectionDto,
+  type JuniperDdosLiberarRow,
   type JuniperDdosLiberarErrorCode,
   type JuniperDdosLiberarFailureDto,
   type JuniperDdosLiberarStatusDto,
@@ -232,9 +235,43 @@ interface Requester {
   username: string;
 }
 
+/**
+ * Diferenças entre duas coletas, comparando os valores LITERAIS por
+ * (cliente, interface). Nada é interpretado: só "era X, agora é Y".
+ */
+export function diffDdosLiberarRows(
+  previous: readonly JuniperDdosLiberarRow[],
+  current: readonly JuniperDdosLiberarRow[],
+): JuniperDdosLiberarChangeDto[] {
+  const key = (row: JuniperDdosLiberarRow) => `${row.cliente} ${row.interface}`;
+  const before = new Map(previous.map((row) => [key(row), row]));
+  const after = new Map(current.map((row) => [key(row), row]));
+  const items: JuniperDdosLiberarChangeDto[] = [];
+  for (const row of current) {
+    const old = before.get(key(row));
+    if (!old) {
+      items.push({ cliente: row.cliente, interface: row.interface, kind: 'ADDED', from: null, to: row.situacao });
+      continue;
+    }
+    if (old.situacao !== row.situacao) {
+      items.push({ cliente: row.cliente, interface: row.interface, kind: 'SITUACAO', from: old.situacao, to: row.situacao });
+    }
+    if (old.modo !== row.modo) {
+      items.push({ cliente: row.cliente, interface: row.interface, kind: 'MODO', from: old.modo, to: row.modo });
+    }
+  }
+  for (const row of previous) {
+    if (!after.has(key(row))) {
+      items.push({ cliente: row.cliente, interface: row.interface, kind: 'REMOVED', from: row.situacao, to: null });
+    }
+  }
+  return items;
+}
+
 export class JuniperDdosLiberarService {
   private lastSuccess: JuniperDdosLiberarCollectionDto | null = null;
   private lastFailure: JuniperDdosLiberarFailureDto | null = null;
+  private changes: JuniperDdosLiberarChangesDto | null = null;
   private lastAttemptStartedMs: number | null = null;
   private lastAttemptAt: string | null = null;
   private inFlight: Promise<JuniperDdosLiberarStatusDto> | null = null;
@@ -285,6 +322,7 @@ export class JuniperDdosLiberarService {
       lastSuccess: this.lastSuccess,
       lastFailure: this.lastFailure,
       lastAttemptAt: this.lastAttemptAt,
+      changes: this.changes,
     };
   }
 
@@ -320,6 +358,13 @@ export class JuniperDdosLiberarService {
     this.lastAttemptAt = startedAt;
     try {
       const collection = await this.runCollection(startedMs, requestedBy);
+      const previous = this.lastSuccess;
+      if (previous) {
+        this.changes = {
+          comparedWith: previous.finishedAt,
+          items: diffDdosLiberarRows(previous.parse.rows, collection.parse.rows),
+        };
+      }
       this.lastSuccess = collection;
       this.dependencies.log?.info(
         {

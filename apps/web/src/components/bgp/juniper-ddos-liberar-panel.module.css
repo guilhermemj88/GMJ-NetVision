@@ -112,6 +112,110 @@
   cursor: pointer;
   font-size: 0.85rem;
 }
+.sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 8px;
+}
+.source {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  font-size: 0.82rem;
+}
+.source code {
+  color: var(--text);
+}
+.sourceHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sourceHeader button {
+  margin-left: auto;
+}
+.muted {
+  color: var(--muted);
+}
+.errorText {
+  color: var(--red);
+}
+/* Tráfego com amostra antiga: valor esmaecido + rótulo explícito. */
+.stale {
+  color: var(--muted);
+}
+.staleTag {
+  color: var(--amber);
+}
+/* MODO (configurado): etiqueta neutra. */
+.modo {
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+  padding: 0 6px;
+}
+/* SITUAÇÃO (reportada): só o literal de desvio recebe destaque; nenhum valor é traduzido. */
+.situacao {
+  padding: 0 2px;
+}
+.situacaoDesviado {
+  border: 1px solid var(--red);
+  border-radius: 4px;
+  padding: 0 6px;
+  color: var(--red);
+  font-weight: 600;
+}
+.changed {
+  color: var(--amber);
+}
+.selected td {
+  background: var(--panel-2);
+}
+.actionButton {
+  border: 1px solid var(--cyan);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cyan);
+  padding: 3px 12px;
+  font-size: 0.8rem;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+.actionButton:disabled {
+  border-color: var(--line);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.linkButton {
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 8px;
+  color: var(--cyan);
+  cursor: pointer;
+  font-size: 0.78rem;
+}
+.linkButton:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.chart {
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  padding: 8px;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 @media (max-width: 600px) {
   .header {
     flex-direction: column;
