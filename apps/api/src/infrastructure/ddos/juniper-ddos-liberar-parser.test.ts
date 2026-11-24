@@ -4,6 +4,9 @@ import {
   DDOS_LIBERAR_COLUMNS_OUTPUT,
   DDOS_LIBERAR_PIPE_FRAMED_OUTPUT,
   DDOS_LIBERAR_PIPE_OUTPUT,
+  DDOS_LIBERAR_REAL_EMPTY_OUTPUT,
+  DDOS_LIBERAR_REAL_OUTPUT,
+  DDOS_LIBERAR_REAL_ROWS,
   OPERATOR_ROWS,
 } from './juniper-ddos-liberar.fixtures';
 import {
@@ -25,6 +28,27 @@ describe('ddos_liberar: parser das quatro colunas', () => {
     expect(parsed.layout).toBe(layout);
     expect(parsed.rows).toEqual(OPERATOR_ROWS);
     expect(parsed.unparsedLines).toEqual([]);
+  });
+
+  it('formato REAL do script revisado: colunas de largura fixa, valores com espaço e campos na largura cheia', () => {
+    const parsed = parseDdosLiberarOutput(DDOS_LIBERAR_REAL_OUTPUT);
+    expect(parsed.status).toBe('PARSED');
+    expect(parsed.layout).toBe('COLUMNS');
+    expect(parsed.rows).toEqual(DDOS_LIBERAR_REAL_ROWS);
+    expect(parsed.unparsedLines).toEqual([]);
+    // O rodapé do script fica preservado como texto, sem virar ação no NetVision.
+    expect(parsed.otherLines).toEqual(['Para tirar da mitigacao: op ddos_liberar cliente <CLIENTE>']);
+  });
+
+  it('formato REAL sem clientes: "Nenhum cliente cadastrado." é EMPTY, sem linha não interpretada', () => {
+    const parsed = parseDdosLiberarOutput(DDOS_LIBERAR_REAL_EMPTY_OUTPUT);
+    expect(parsed.status).toBe('EMPTY');
+    expect(parsed.rows).toEqual([]);
+    expect(parsed.unparsedLines).toEqual([]);
+    expect(parsed.otherLines).toEqual([
+      'Nenhum cliente cadastrado.',
+      'Para tirar da mitigacao: op ddos_liberar cliente <CLIENTE>',
+    ]);
   });
 
   it('não traduz nem interpreta valores: `normal`, `desviar`, `observar` continuam literais', () => {

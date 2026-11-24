@@ -3,13 +3,29 @@
 Branch `feature/ddos-juniper-liberar-consulta`, base `2c4dd70` (API/Web em produção na IMPLANTAR em 24/11/2026).
 Desenvolvimento **local**: sem SSH, sem deploy, sem restart.
 
-## Veredito sobre o script
+## Veredito sobre o script (atualizado 24/11/2026)
 
-**Não foi possível comprovar que `op ddos_liberar.py` sem argumentos é somente leitura.**
-O conteúdo do script está apenas no MX204 (`/var/db/scripts/op/ddos_liberar.py`, a confirmar). Não há cópia
-no repositório nem nas pastas locais, e SSH real não foi autorizado nesta etapa.
+**Revisado: a chamada sem argumentos é somente leitura** para a versão
+`SHA256 (/var/db/scripts/op/ddos_liberar.py) = 84b35f1bcbce9338a8ac23e1bf96d643221ae081ae5fa680304a9a5c8cd4100b`.
 
-Por isso a execução fica **BLOQUEADA no código**. Ela só é liberada com as três condições abaixo juntas:
+Leitura autorizada pelo operador, feita só com `file checksum sha-256` e `file show` (conta `guilherme`,
+`45.168.203.250:2222`, host key verificada). O script **não** foi executado. Cópia da evidência (fora do Git):
+`C:\projetos\artifacts\ddos-juniper-liberar\`.
+
+Ramo sem argumentos (`pedido` vazio): `Device()` local → `get_config` do banco **ephemeral** `ddos`
+(policy `DDOS-GUARD`) → `get_config` de `interfaces` (macros `DDOS-GUARD`) → `mostrar()` (só `print`) → `return`.
+Não lê stdin, não grava arquivo e não chama `Config`. `Config(...).load("delete ... term <cliente>")` +
+`commit()` existem **apenas** no ramo com `cliente`, que a allowlist e as rotas recusam.
+
+Formato real da saída: colunas de largura fixa (`{:<20} {:<12} {:<11} SITUACAO`). Valores possíveis:
+SITUACAO `normal` ou `DESVIADO (mitigacao)`, MODO `observar`/`desviar`/`desativado`/`sem macro`. Sem clientes,
+o script imprime `Nenhum cliente cadastrado.`. O rodapé `Para tirar da mitigacao: ...` fica só na evidência.
+Fixtures e testes do parser foram atualizados para esse formato.
+
+Observação: no inventário o MX204 está com porta **22**, que não responde a partir do IMPLANTAR. O SSH atende na
+**2222** (por isso o estado `SSH transport failed`). A correção do cadastro é um passo à parte.
+
+A execução continua **BLOQUEADA por padrão no código**. Ela só é liberada com as três condições abaixo juntas:
 
 | Variável | Papel |
 |---|---|

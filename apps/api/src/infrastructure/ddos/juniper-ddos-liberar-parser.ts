@@ -134,6 +134,7 @@ function columnRow(line: string, offsets: readonly number[]): JuniperDdosLiberar
 }
 
 const ERROR_LINE = /^\s*(?:error:|Traceback \(most recent call last\))/i;
+const NO_CLIENTS_LINE = /^\s*Nenhum cliente cadastrado\.\s*$/;
 
 /**
  * Lê a saída de `op ddos_liberar.py`.
@@ -168,6 +169,12 @@ export function parseDdosLiberarOutput(output: string): JuniperDdosLiberarParseR
       continue;
     }
     if (isSeparatorLine(line)) continue;
+    // Mensagem literal do script quando não há cliente: não é linha de tabela.
+    if (rows.length === 0 && NO_CLIENTS_LINE.test(line)) {
+      tableEnded = true;
+      otherLines.push(line);
+      continue;
+    }
 
     if (header.layout === 'PIPE') {
       if (!line.includes('|')) {
