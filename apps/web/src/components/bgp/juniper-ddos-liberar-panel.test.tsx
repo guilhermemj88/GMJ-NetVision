@@ -36,7 +36,8 @@ function status(over: Partial<JuniperDdosLiberarStatusDto> = {}): JuniperDdosLib
     enabled: true,
     blockedReasons: [],
     command: 'op ddos_liberar.py',
-    device: { id: 'host-mx204', hostname: 'BHE-VTA-MX204-BGP-01' },
+    device: { label: 'BHE-VTA-MX204-BGP-01', host: '45.168.203.250', port: 2222, username: 'guilherme' },
+    authentication: 'PUBLICKEY',
     reviewedScriptSha256: 'a'.repeat(64),
     hostKeyPinned: false,
     running: false,
@@ -110,6 +111,32 @@ describe('JuniperDdosLiberarPanel', () => {
     expect(el.textContent).toContain('op ddos_liberar.py');
   });
 
+  it('mostra o destino SSH por chave (porta 2222) sem nenhum campo de senha', async () => {
+    api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
+    await render();
+    expect(el.textContent).toContain('guilherme@45.168.203.250:2222');
+    expect(el.textContent).toContain('autenticação por chave dedicada');
+    expect(el.querySelectorAll('input[type="password"]')).toHaveLength(0);
+  });
+
+  it('chave recusada: mostra que não há fallback para senha', async () => {
+    api.getJuniperDdosLiberarStatus.mockResolvedValue(
+      status({
+        state: 'FAILED',
+        lastSuccess: null,
+        lastFailure: {
+          at: '2026-11-24T18:05:00.000Z',
+          code: 'AUTH_FAILED',
+          message: 'O equipamento recusou a chave SSH dedicada (sem fallback para senha)',
+          requestedBy: 'op',
+          rawOutput: null,
+        },
+      }),
+    );
+    await render();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Chave SSH recusada');
+  });
+
   it('não interpreta "normal": nenhum texto de ausência de ataque, nenhuma cor por situação', async () => {
     api.getJuniperDdosLiberarStatus.mockResolvedValue(status());
     await render();
@@ -158,7 +185,7 @@ describe('JuniperDdosLiberarPanel', () => {
     );
     await render();
     expect(el.querySelector('[data-testid="juniper-liberar-state"]')?.textContent).toBe('BLOQUEADA');
-    expect(el.textContent).toContain('Conteúdo do script ainda não revisado');
+    expect(el.textContent).toContain('Versão revisada do script não informada');
     expect(button().disabled).toBe(true);
   });
 

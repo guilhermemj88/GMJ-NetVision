@@ -1,14 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import Fastify from 'fastify';
-import { describe, expect, it, vi } from 'vitest';
-import type { AuthUser, HostRecord } from '@gmj/shared';
-import { makeHost } from './test-fixtures';
+import { describe, expect, it } from 'vitest';
+import type { AuthUser } from '@gmj/shared';
 import { registerJuniperDdosLiberarRoutes } from './juniper-ddos-liberar-routes';
 import {
   JuniperDdosLiberarService,
   type JuniperDdosLiberarConfig,
-  type JuniperDdosLiberarHosts,
 } from './infrastructure/ddos/juniper-ddos-liberar-service';
 import { DEFAULT_DDOS_LIBERAR_SCRIPT_PATH } from './infrastructure/ddos/juniper-ddos-liberar-parser';
 import {
@@ -35,30 +33,22 @@ function build(options: { config?: Partial<JuniperDdosLiberarConfig>; role?: Aut
         exitCode: 0,
       };
     });
-  const device: HostRecord = makeHost({
-    id: 'host-mx204',
-    hostname: 'BHE-VTA-MX204-BGP-01',
-    vendor: 'Juniper',
-    model: 'MX204',
-    sshEnabled: true,
-    ssh: { host: '192.0.2.204', port: 22, username: 'n', credentialConfigured: true, authenticationType: 'PASSWORD' },
-  });
-  const hosts = {
-    getHost: vi.fn().mockResolvedValue(device),
-    getDecryptedSshCredentials: vi.fn().mockResolvedValue({ username: 'n', password: 'p' }),
-  } as unknown as JuniperDdosLiberarHosts;
   const service = new JuniperDdosLiberarService({
     config: {
       enabled: true,
-      deviceId: 'host-mx204',
+      deviceLabel: 'BHE-VTA-MX204-BGP-01',
+      sshHost: '192.0.2.204',
+      sshPort: 2222,
+      sshUsername: 'netvision',
+      privateKeyPath: '/etc/netvision/keys/mx204-ddos/id_ed25519',
       reviewedScriptSha256: REVIEWED_SHA,
       scriptPath: DEFAULT_DDOS_LIBERAR_SCRIPT_PATH,
-      hostKeySha256: null,
+      hostKeySha256: `SHA256:${'A'.repeat(43)}`,
       cooldownMs: 30_000,
       evidenceBytes: 65_536,
       ...options.config,
     },
-    hosts,
+    readPrivateKey: async () => Buffer.from('chave-de-teste'),
     session,
   });
   const app = Fastify();
@@ -98,6 +88,7 @@ describe('rotas ddos_liberar', () => {
     [{ command: 'op ddos_liberar.py cliente CETRO' }],
     [{ args: ['cliente', 'CETRO'] }],
     [{ deviceId: 'outro' }],
+    [{ host: '203.0.113.9', port: 22 }],
   ])('POST com qualquer parâmetro é recusado (400) e nada é executado: %j', async (payload) => {
     const { app, commands } = build({ role: 'ADMIN' });
     const response = await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload });
@@ -138,6 +129,7 @@ describe('ddos_liberar: isolamento (código)', () => {
     'infrastructure/ddos/juniper-ddos-liberar-parser.ts',
     'infrastructure/ddos/juniper-ddos-liberar-service.ts',
     'infrastructure/ddos/junos-exec-session.ts',
+    'infrastructure/ddos/ssh-private-key-file.ts',
   ];
   const code = (file: string) =>
     readFileSync(resolve(SRC, file), 'utf8')
@@ -157,6 +149,21 @@ describe('ddos_liberar: isolamento (código)', () => {
         /ddos_liberar(?:\.py)?\s+cliente/i.test(text),
     );
     expect(forbidden).toEqual([]);
+  });
+
+  it.each(FILES)('%s não usa o cofre de senhas, o inventário nem autenticação por senha', (file) => {
+    const source = code(file);
+    expect(source).not.toMatch(/getDecryptedSshCredentials|host-repository|HostRepository|persistence\//);
+    expect(source).not.toMatch(/\bpassword\s*:/);
+    expect(source).not.toMatch(/['"](?:password|keyboard-interactive|agent)['"]/);
+  });
+
+  it('a sessão só oferece publickey e fixa a host key Ed25519', () => {
+    const source = code('infrastructure/ddos/junos-exec-session.ts');
+    expect(source).toMatch(/authHandler:\s*\['publickey'\]/);
+    expect(source).toMatch(/tryKeyboard:\s*false/);
+    expect(source).toMatch(/\['ssh-ed25519'\]/);
+    expect(source).toMatch(/hostVerifier:/);
   });
 
   it('o único `op` do código é o comando constante sem argumentos', () => {

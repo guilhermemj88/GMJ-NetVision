@@ -57,11 +57,10 @@ export interface JuniperDdosLiberarParseResult {
 export type JuniperDdosLiberarState = 'BLOCKED' | 'NEVER_COLLECTED' | 'OK' | 'FAILED';
 
 export type JuniperDdosLiberarErrorCode =
-  | 'DEVICE_NOT_CONFIGURED'
-  | 'DEVICE_NOT_FOUND'
-  | 'DEVICE_NOT_JUNIPER'
-  | 'SSH_NOT_CONFIGURED'
-  | 'CREDENTIAL_MISSING'
+  /** Arquivo da chave privada ausente, ilegível, com permissão aberta, cifrado ou de outro tipo. */
+  | 'PRIVATE_KEY_UNAVAILABLE'
+  /** O equipamento recusou a chave (não há fallback para senha). */
+  | 'AUTH_FAILED'
   | 'HOST_KEY_MISMATCH'
   | 'SSH_UNAVAILABLE'
   | 'TIMEOUT'
@@ -75,10 +74,14 @@ export type JuniperDdosLiberarErrorCode =
 export type JuniperDdosLiberarBlockedReason =
   /** `DDOS_JUNIPER_LIBERAR_ENABLED` diferente de `true`. */
   | 'DISABLED'
-  /** Conteúdo do script ainda não revisado: falta o SHA-256 da versão aprovada. */
+  /** Falta `DDOS_JUNIPER_LIBERAR_SCRIPT_SHA256` (hash da versão revisada). */
   | 'SCRIPT_NOT_REVIEWED'
-  /** Equipamento não definido (`DDOS_JUNIPER_LIBERAR_DEVICE_ID`). */
-  | 'DEVICE_NOT_CONFIGURED'
+  /** Falta endereço ou usuário SSH (`..._SSH_HOST` / `..._SSH_USERNAME`). */
+  | 'TARGET_NOT_CONFIGURED'
+  /** Falta o caminho da chave privada dedicada (`..._SSH_PRIVATE_KEY_PATH`). */
+  | 'PRIVATE_KEY_NOT_CONFIGURED'
+  /** Falta a impressão digital da host key (`..._HOST_KEY_SHA256`): sem ela não há conexão. */
+  | 'HOST_KEY_NOT_PINNED'
   /** Alguma variável `DDOS_JUNIPER_LIBERAR_*` malformada (a API sobe, a consulta fica bloqueada). */
   | 'CONFIG_INVALID';
 
@@ -92,7 +95,7 @@ export interface JuniperDdosLiberarCollectionDto {
   /** SHA-256 do script no equipamento, conferido ANTES da execução. */
   scriptSha256: string | null;
   parse: JuniperDdosLiberarParseResult;
-  /** Saída original (evidência técnica), limitada e com a senha removida. */
+  /** Saída original (evidência técnica), limitada. */
   rawOutput: string;
   rawOutputTruncated: boolean;
   /** stderr do canal SSH, quando houver (limitado). */
@@ -115,7 +118,10 @@ export interface JuniperDdosLiberarStatusDto {
   enabled: boolean;
   blockedReasons: JuniperDdosLiberarBlockedReason[];
   command: typeof JUNIPER_DDOS_LIBERAR_COMMAND;
-  device: { id: string | null; hostname: string | null };
+  /** Destino SSH configurado (não vem do inventário nem do cofre de senhas). */
+  device: { label: string; host: string | null; port: number; username: string | null };
+  /** Sempre autenticação por chave dedicada; não existe fallback para senha. */
+  authentication: 'PUBLICKEY';
   /** SHA-256 da versão REVISADA do script (pin); null = não revisada. */
   reviewedScriptSha256: string | null;
   hostKeyPinned: boolean;

@@ -46,9 +46,6 @@ describe('F-05: consumidores do cofre de credenciais SSH', () => {
       // FORA do broker (nao migrados nesta etapa)
       'infrastructure/bgp/huawei-bgp-ssh.ts': 1, // BGP/mitigacao
       'infrastructure/bgp/juniper-junos-bgp-ssh.ts': 1, // BGP Juniper: descoberta e rotas anunciadas, SOMENTE LEITURA (5 comandos `show`)
-      // Secao DoS/DDoS: `op ddos_liberar.py` SEM argumentos + `file checksum` do script (allowlist exata, canal exec, stdin fechado).
-      // Desligado por padrao; so executa com o SHA-256 da versao REVISADA do script. [F-05: requer aprovacao consciente]
-      'infrastructure/ddos/juniper-ddos-liberar-service.ts': 1,
       'infrastructure/mpls/huawei-vsi-ssh.ts': 1, // VSI/VPLS+VPWS/LDP Huawei, SOMENTE LEITURA (`display`, sempre atras de assertReadOnlyCommand)
       'infrastructure/mpls/vsi-diagnostic-ssh.ts': 2, // diagnostico VSI LEGADO (ativo em producao)
       'infrastructure/ssh/optical-threshold-service.ts': 1, // limiares opticos

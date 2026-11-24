@@ -2427,7 +2427,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       options.juniperDdosLiberar ??
       new JuniperDdosLiberarService({
         config: juniperDdosLiberarConfig,
-        hosts,
+        // Autenticação só por chave dedicada (arquivo): sem inventário e sem cofre de senhas.
         session: createJunosExecSessionFactory({ timeoutMs: 45_000, readyTimeoutMs: 10_000, maxOutputBytes: 1024 * 1024 }),
         log: app.log,
       }),

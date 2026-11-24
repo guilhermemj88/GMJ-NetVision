@@ -25,37 +25,42 @@ Fixtures e testes do parser foram atualizados para esse formato.
 Observação: no inventário o MX204 está com porta **22**, que não responde a partir do IMPLANTAR. O SSH atende na
 **2222** (por isso o estado `SSH transport failed`). A correção do cadastro é um passo à parte.
 
-A execução continua **BLOQUEADA por padrão no código**. Ela só é liberada com as três condições abaixo juntas:
+A execução continua **BLOQUEADA por padrão no código**.
 
-| Variável | Papel |
-|---|---|
-| `DDOS_JUNIPER_LIBERAR_ENABLED=true` | Liga a função. Qualquer outro valor desliga. |
-| `DDOS_JUNIPER_LIBERAR_DEVICE_ID=<id do MX204 no inventário>` | Define o equipamento, que precisa ser Juniper e ter SSH e credencial. |
-| `DDOS_JUNIPER_LIBERAR_SCRIPT_SHA256=<64 hex>` | SHA-256 da versão **revisada** do script. |
+### Autenticação por chave dedicada (sem cofre de senhas)
 
-Opcionais: `DDOS_JUNIPER_LIBERAR_HOST_KEY_SHA256` (pin da chave SSH, `SHA256:<base64>`),
-`DDOS_JUNIPER_LIBERAR_SCRIPT_PATH` (só `/var/db|/var/run|/config` + `/scripts/op/ddos_liberar.py`) e
-`DDOS_JUNIPER_LIBERAR_COOLDOWN_SECONDS` (10–3600; o padrão é 30).
-Uma variável malformada não derruba a API: a consulta fica bloqueada com o motivo `CONFIG_INVALID`.
+A consulta **não usa o inventário nem o cofre de credenciais** do NetVision (`getDecryptedSshCredentials`).
+Ela autentica **somente por chave Ed25519 dedicada**, lida de um arquivo no servidor; o cliente ssh2 só oferece
+`publickey` (sem senha, sem keyboard-interactive, sem agente), então **não há fallback para senha**. A host key é
+obrigatória: só `ssh-ed25519` é negociado e a impressão digital precisa bater com a fixada. Com isso o item F-05
+deixa de se aplicar (o consumidor foi retirado do teste de governança).
+
+O SHA-256 revisado também está **fixado no código** (`REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256`); a variável de
+ambiente precisa ser igual a ele. Uma nova versão do script exige nova revisão **e** nova release.
+
+| Variável | Valor para o MX204 | Obrigatória |
+|---|---|---|
+| `DDOS_JUNIPER_LIBERAR_ENABLED` | `true` | sim |
+| `DDOS_JUNIPER_LIBERAR_SCRIPT_SHA256` | `84b35f1bcbce9338a8ac23e1bf96d643221ae081ae5fa680304a9a5c8cd4100b` | sim |
+| `DDOS_JUNIPER_LIBERAR_SSH_HOST` | `45.168.203.250` | sim |
+| `DDOS_JUNIPER_LIBERAR_SSH_PORT` | `2222` (padrão; não usa a porta 22 do inventário) | não |
+| `DDOS_JUNIPER_LIBERAR_SSH_USERNAME` | `guilherme` (`root` é recusado) | sim |
+| `DDOS_JUNIPER_LIBERAR_SSH_PRIVATE_KEY_PATH` | caminho **absoluto** da chave (só o caminho; conteúdo é recusado) | sim |
+| `DDOS_JUNIPER_LIBERAR_HOST_KEY_SHA256` | `SHA256:j/Wt/UTm9xujIUPP//bPpRiB1FFrFp8J3aj56Rz7NZs` | sim |
+| `DDOS_JUNIPER_LIBERAR_DEVICE_LABEL` | nome exibido (padrão `BHE-VTA-MX204-BGP-01`) | não |
+| `DDOS_JUNIPER_LIBERAR_SCRIPT_PATH` | padrão `/var/db/scripts/op/ddos_liberar.py` | não |
+| `DDOS_JUNIPER_LIBERAR_COOLDOWN_SECONDS` | 10–3600, padrão 30 | não |
+
+`DDOS_JUNIPER_LIBERAR_DEVICE_ID` (versão anterior) não existe mais e é ignorada.
+Uma variável malformada não derruba a API: a consulta fica bloqueada com `CONFIG_INVALID`.
+
+**Arquivo da chave** (conferido a cada coleta, antes de conectar): caminho absoluto, arquivo regular, **sem link
+simbólico**, modo **0600 ou 0400** (nada para grupo/outros), dono = usuário do processo da API (ou root), até
+16 KiB, Ed25519 **sem passphrase**. Diretório recomendado 0700. A chave fica em memória só durante a sessão
+(o buffer é zerado ao final) e nunca aparece em log, erro ou evidência.
 
 Antes de **cada** execução, a API roda `file checksum sha-256 <script>`. Se o hash for diferente do revisado,
-o script **não é executado** (`SCRIPT_CHANGED`). Assim, a revisão humana vale para a versão exata que roda.
-
-### Como liberar (etapa futura, cada passo com autorização própria)
-
-1. Ler o script no MX204, em sessão manual e só com leitura:
-   `file show /var/db/scripts/op/ddos_liberar.py` e `file checksum sha-256 /var/db/scripts/op/ddos_liberar.py`.
-   Para conferir o caminho: `show configuration system scripts op`.
-2. Revisar o ramo **sem argumentos** e confirmar que ele **não**:
-   - usa `jnpr.junos.utils.config.Config`, `load`/`commit`/`rollback`, nem RPCs `load-configuration`,
-     `commit-configuration`, `open-configuration` ou `lock-configuration`;
-   - chama `request ...`, `clear ...`, `set ...` ou `cli("configure ...")`;
-   - grava arquivo (`open(..., 'w'/'a')`, `file copy`/`delete`) nem executa `subprocess`/`os.system`;
-   - lê `input()`/`jcs.get_input` (a chamada usa stdin fechado, mas isso precisa ser verificado);
-   - escreve community BGP ou policy, nem dispara notificação externa.
-3. Gravar o SHA-256 revisado em `DDOS_JUNIPER_LIBERAR_SCRIPT_SHA256` e preencher as demais variáveis num drop-in.
-4. Fazer a primeira coleta real só com autorização e, depois dela, substituir a fixture pela saída real
-   (o formato exato ainda não foi capturado).
+o script **não é executado** (`SCRIPT_CHANGED`).
 
 ## O que foi implementado
 
@@ -70,7 +75,7 @@ o script **não é executado** (`SCRIPT_CHANGED`). Assim, a revisão humana vale
   O corpo deve ser vazio ou `{}`; qualquer campo (`cliente`, `command` etc.) recebe 400.
   Responde 409 se a consulta estiver bloqueada e 429 durante o intervalo mínimo;
 - uma coleta por vez (pedidos simultâneos compartilham a mesma), sem polling e sem execução na subida da API;
-- resultado só em memória: sem migration e sem escrita em banco. A senha é removida da evidência, que fica
+- resultado só em memória: sem migration e sem escrita em banco. A evidência fica
   limitada a 64 KiB;
 - o parser lê as 4 colunas (tabela com `|`, com moldura ou alinhada por espaço; aceita SITUAÇÃO com acento)
   e preserva os valores. Sem o cabeçalho exato, nada é extraído (`OUTPUT_UNRECOGNIZED`). `error:` ou
@@ -103,11 +108,12 @@ o script **não é executado** (`SCRIPT_CHANGED`). Assim, a revisão humana vale
 
 ## Pontos que exigem decisão
 
-1. **F-05 (governança do cofre de credenciais):** a consulta é um novo consumidor de
-   `getDecryptedSshCredentials`. Ela foi registrada em `credential-governance.test.ts`, mas precisa de
-   **aprovação consciente**, como nas inclusões anteriores.
-2. **KEX/algoritmos do MX204:** não foi testado. O commit de KEX SHA-1 (27d131b) não foi portado; a primeira
-   conexão real pode falhar na negociação, e nesse caso o erro aparece como `SSH_UNAVAILABLE`.
-3. **Classe de login RADIUS:** precisa permitir `op` (e `file checksum`) ao usuário do NetVision.
-4. **Pin da chave SSH:** é opcional. Sem ele vale o mesmo padrão do Juniper BGP atual (sem verificação de host).
-5. **Formato real da saída:** a fixture foi reconstruída a partir do exemplo fornecido.
+1. **Chave para o processo da API:** a identidade atual está em `/home/guilherme/.netvision-keys/mx204-ddos/`
+   (dono `guilherme`). O processo `netvision-api` roda com outro usuário; é preciso instalar uma cópia com dono
+   desse usuário (ex.: `/etc/netvision/keys/mx204-ddos/id_ed25519`, dir 0700, arquivo 0600) — ou gerar uma nova
+   chave só para a API e autorizá-la no Junos. Essa cópia é uma mudança no servidor e precisa de autorização.
+2. **ssh2 × MX204:** o acesso por chave foi comprovado com OpenSSH; a negociação da biblioteca ssh2 (KEX, cifra,
+   assinatura Ed25519) ainda não foi testada no equipamento.
+3. **Nome do comando:** o script se documenta como `op ddos_liberar`; a chamada permitida é `op ddos_liberar.py`.
+   Confirmar na primeira coleta (se o Junos recusar, aparece `COMMAND_ERROR`, sem efeito colateral).
+4. **Classe de login:** a conta precisa de permissão para `op` e `file checksum` (já tem `file show`/`file checksum`).

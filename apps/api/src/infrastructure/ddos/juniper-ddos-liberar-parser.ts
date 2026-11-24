@@ -31,6 +31,15 @@ const SCRIPT_PATH = /^\/(?:var\/db|var\/run|config)\/scripts\/op\/ddos_liberar\.
 
 export const DEFAULT_DDOS_LIBERAR_SCRIPT_PATH = '/var/db/scripts/op/ddos_liberar.py';
 
+/**
+ * SHA-256 da ÚNICA versão do script cujo conteúdo foi revisado (lida no MX204 em
+ * 24/11/2026 com `file show` + `file checksum`): sem argumentos, só `get_config`
+ * e `print`. Outra versão exige nova revisão E nova release — a variável de
+ * ambiente precisa ser igual a este valor.
+ */
+export const REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256 =
+  '84b35f1bcbce9338a8ac23e1bf96d643221ae081ae5fa680304a9a5c8cd4100b';
+
 export function assertDdosLiberarScriptPath(path: string): string {
   if (!SCRIPT_PATH.test(path)) {
     throw new JuniperDdosLiberarCommandError('Caminho do script ddos_liberar.py fora da allowlist');

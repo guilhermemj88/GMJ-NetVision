@@ -1,3 +1,5 @@
+import { REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256 } from './juniper-ddos-liberar-parser';
+
 /**
  * Fixtures do `op ddos_liberar.py` (BHE-VTA-MX204-BGP-01).
  *
@@ -88,8 +90,8 @@ export const DDOS_LIBERAR_REAL_EMPTY_OUTPUT = [
   '',
 ].join('\n');
 
-/** Saída de `file checksum sha-256` do Junos. */
-export const REVIEWED_SHA = 'a'.repeat(64);
+/** Saída de `file checksum sha-256` do Junos. O hash revisado é o fixado no código. */
+export const REVIEWED_SHA = REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256;
 export function checksumOutput(path: string, sha: string): string {
   return `SHA256 (${path}) = ${sha}\n`;
 }

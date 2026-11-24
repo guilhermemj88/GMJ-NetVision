@@ -1,17 +1,16 @@
+import { isIP } from 'node:net';
 import {
   JUNIPER_DDOS_LIBERAR_COMMAND,
-  type HostRecord,
   type JuniperDdosLiberarBlockedReason,
   type JuniperDdosLiberarCollectionDto,
   type JuniperDdosLiberarErrorCode,
   type JuniperDdosLiberarFailureDto,
   type JuniperDdosLiberarStatusDto,
 } from '@gmj/shared';
-import type { HostRepository } from '../persistence/host-repository';
-import { isJuniperVendor } from '../ssh/ssh-driver-select';
 import {
   DEFAULT_DDOS_LIBERAR_SCRIPT_PATH,
   JuniperDdosLiberarCommandError,
+  REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256,
   assertDdosLiberarCommand,
   assertDdosLiberarScriptPath,
   buildDdosLiberarChecksumCommand,
@@ -19,14 +18,18 @@ import {
   parseJunosSha256,
 } from './juniper-ddos-liberar-parser';
 import { JunosExecError, type JunosExecSessionFactory } from './junos-exec-session';
+import { PrivateKeyFileError, assertPrivateKeyPath, readDedicatedPrivateKey } from './ssh-private-key-file';
 
 /**
  * Consulta SOMENTE LEITURA ao `ddos_liberar.py` do Juniper (seção DoS/DDoS).
  *
  * Garantias:
- *  - DESLIGADA por padrão. Só executa com as três condições juntas:
- *    `DDOS_JUNIPER_LIBERAR_ENABLED=true`, equipamento definido e o SHA-256 da
- *    versão do script cujo conteúdo foi REVISADO (`..._SCRIPT_SHA256`);
+ *  - DESLIGADA por padrão. Só executa com tudo configurado: `..._ENABLED=true`,
+ *    o SHA-256 da versão REVISADA do script (igual ao fixado no código), o
+ *    destino SSH, o caminho da chave dedicada e a host key fixada;
+ *  - autenticação SOMENTE por chave Ed25519 dedicada (arquivo no servidor).
+ *    Não usa o inventário nem o cofre de senhas do NetVision, e não existe
+ *    fallback para senha;
  *  - antes de cada execução confere o hash do script no equipamento; se o
  *    arquivo mudou, NÃO executa (`SCRIPT_CHANGED`);
  *  - envia apenas `op ddos_liberar.py` (sem argumentos), por canal exec com
@@ -37,13 +40,22 @@ import { JunosExecError, type JunosExecSessionFactory } from './junos-exec-sessi
  *  - não importa nada de mitigação/AUTO/executor e não altera estado de rede.
  */
 
+export const DEFAULT_DDOS_LIBERAR_SSH_PORT = 2222;
+export const DEFAULT_DDOS_LIBERAR_DEVICE_LABEL = 'BHE-VTA-MX204-BGP-01';
+
 export interface JuniperDdosLiberarConfig {
   enabled: boolean;
-  deviceId: string | null;
-  /** SHA-256 (hex minúsculo) da versão revisada do script; null = não revisada. */
+  /** Nome exibido na tela (não é usado para localizar o equipamento). */
+  deviceLabel: string;
+  sshHost: string | null;
+  sshPort: number;
+  sshUsername: string | null;
+  /** Caminho ABSOLUTO da chave privada Ed25519 dedicada (o conteúdo nunca fica na configuração). */
+  privateKeyPath: string | null;
+  /** SHA-256 (hex minúsculo) da versão revisada do script; null = não informada. */
   reviewedScriptSha256: string | null;
   scriptPath: string;
-  /** `SHA256:<base64>` da chave SSH do equipamento; null = não fixada. */
+  /** `SHA256:<base64>` da host key Ed25519 do equipamento; null = não fixada (bloqueia). */
   hostKeySha256: string | null;
   cooldownMs: number;
   /** Limite da evidência guardada/exibida (a saída inteira ainda é lida até `maxOutputBytes` do executor). */
@@ -59,44 +71,92 @@ export class JuniperDdosLiberarConfigError extends Error {
   }
 }
 
-function boundedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+function boundedInt(name: string, raw: string | undefined, fallback: number, min: number, max: number): number {
   if (raw === undefined || raw.trim() === '') return fallback;
   const value = Number(raw);
   if (!Number.isInteger(value) || value < min || value > max) {
-    throw new JuniperDdosLiberarConfigError(`Valor fora da faixa ${min}..${max}: ${raw}`);
+    throw new JuniperDdosLiberarConfigError(`${name} fora da faixa ${min}..${max}`);
   }
   return value;
 }
 
-/** Lê a configuração do ambiente. Valor malformado = erro na subida (falha fechada e visível). */
+const HOSTNAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+const JUNOS_USERNAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** Lê a configuração do ambiente. Valor malformado = erro (falha fechada e visível). */
 export function loadJuniperDdosLiberarConfig(
   env: Record<string, string | undefined> = process.env,
 ): JuniperDdosLiberarConfig {
-  const sha = env.DDOS_JUNIPER_LIBERAR_SCRIPT_SHA256?.trim() || null;
-  if (sha !== null && !/^[0-9a-fA-F]{64}$/.test(sha)) {
+  const value = (name: string): string | null => env[name]?.trim() || null;
+
+  const sha = value('DDOS_JUNIPER_LIBERAR_SCRIPT_SHA256')?.toLowerCase() ?? null;
+  if (sha !== null && !/^[0-9a-f]{64}$/.test(sha)) {
     throw new JuniperDdosLiberarConfigError('DDOS_JUNIPER_LIBERAR_SCRIPT_SHA256 deve ter 64 hexadecimais');
   }
-  const hostKey = env.DDOS_JUNIPER_LIBERAR_HOST_KEY_SHA256?.trim() || null;
+  if (sha !== null && sha !== REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256) {
+    throw new JuniperDdosLiberarConfigError(
+      'DDOS_JUNIPER_LIBERAR_SCRIPT_SHA256 não corresponde à versão revisada nesta release',
+    );
+  }
+
+  const hostKey = value('DDOS_JUNIPER_LIBERAR_HOST_KEY_SHA256');
   if (hostKey !== null && !/^SHA256:[A-Za-z0-9+/]{43}=?$/.test(hostKey)) {
     throw new JuniperDdosLiberarConfigError('DDOS_JUNIPER_LIBERAR_HOST_KEY_SHA256 deve ser SHA256:<base64>');
   }
-  const scriptPath = env.DDOS_JUNIPER_LIBERAR_SCRIPT_PATH?.trim() || DEFAULT_DDOS_LIBERAR_SCRIPT_PATH;
+
+  const scriptPath = value('DDOS_JUNIPER_LIBERAR_SCRIPT_PATH') ?? DEFAULT_DDOS_LIBERAR_SCRIPT_PATH;
   try {
     assertDdosLiberarScriptPath(scriptPath);
   } catch {
     throw new JuniperDdosLiberarConfigError('DDOS_JUNIPER_LIBERAR_SCRIPT_PATH fora da allowlist');
   }
-  const deviceId = env.DDOS_JUNIPER_LIBERAR_DEVICE_ID?.trim() || null;
-  if (deviceId !== null && !/^[A-Za-z0-9_.:-]{1,160}$/.test(deviceId)) {
-    throw new JuniperDdosLiberarConfigError('DDOS_JUNIPER_LIBERAR_DEVICE_ID inválido');
+
+  const sshHost = value('DDOS_JUNIPER_LIBERAR_SSH_HOST');
+  if (sshHost !== null && isIP(sshHost) === 0 && !HOSTNAME.test(sshHost)) {
+    throw new JuniperDdosLiberarConfigError('DDOS_JUNIPER_LIBERAR_SSH_HOST inválido');
   }
+
+  const sshUsername = value('DDOS_JUNIPER_LIBERAR_SSH_USERNAME');
+  if (sshUsername !== null && !JUNOS_USERNAME.test(sshUsername)) {
+    throw new JuniperDdosLiberarConfigError('DDOS_JUNIPER_LIBERAR_SSH_USERNAME inválido');
+  }
+  if (sshUsername === 'root') {
+    throw new JuniperDdosLiberarConfigError('DDOS_JUNIPER_LIBERAR_SSH_USERNAME não pode ser root');
+  }
+
+  const privateKeyPath = value('DDOS_JUNIPER_LIBERAR_SSH_PRIVATE_KEY_PATH');
+  if (privateKeyPath !== null) {
+    if (/-----BEGIN|PRIVATE KEY/.test(privateKeyPath) || privateKeyPath.length > 1024) {
+      // Proteção contra colar o CONTEÚDO da chave na variável: só o caminho é aceito.
+      throw new JuniperDdosLiberarConfigError(
+        'DDOS_JUNIPER_LIBERAR_SSH_PRIVATE_KEY_PATH deve conter só o caminho do arquivo',
+      );
+    }
+    try {
+      assertPrivateKeyPath(privateKeyPath);
+    } catch {
+      throw new JuniperDdosLiberarConfigError('DDOS_JUNIPER_LIBERAR_SSH_PRIVATE_KEY_PATH deve ser absoluto');
+    }
+  }
+
+  const deviceLabel = value('DDOS_JUNIPER_LIBERAR_DEVICE_LABEL') ?? DEFAULT_DDOS_LIBERAR_DEVICE_LABEL;
+  if (!/^[A-Za-z0-9 ._:-]{1,80}$/.test(deviceLabel)) {
+    throw new JuniperDdosLiberarConfigError('DDOS_JUNIPER_LIBERAR_DEVICE_LABEL inválido');
+  }
+
   return {
     enabled: env.DDOS_JUNIPER_LIBERAR_ENABLED === 'true',
-    deviceId,
-    reviewedScriptSha256: sha?.toLowerCase() ?? null,
+    deviceLabel,
+    sshHost,
+    sshPort: boundedInt('DDOS_JUNIPER_LIBERAR_SSH_PORT', env.DDOS_JUNIPER_LIBERAR_SSH_PORT, DEFAULT_DDOS_LIBERAR_SSH_PORT, 1, 65_535),
+    sshUsername,
+    privateKeyPath,
+    reviewedScriptSha256: sha,
     scriptPath,
     hostKeySha256: hostKey,
-    cooldownMs: boundedInt(env.DDOS_JUNIPER_LIBERAR_COOLDOWN_SECONDS, 30, 10, 3_600) * 1_000,
+    cooldownMs:
+      boundedInt('DDOS_JUNIPER_LIBERAR_COOLDOWN_SECONDS', env.DDOS_JUNIPER_LIBERAR_COOLDOWN_SECONDS, 30, 10, 3_600) *
+      1_000,
     evidenceBytes: 64 * 1024,
   };
 }
@@ -113,7 +173,11 @@ export function loadJuniperDdosLiberarConfigSafe(
   } catch (error) {
     return {
       enabled: false,
-      deviceId: null,
+      deviceLabel: DEFAULT_DDOS_LIBERAR_DEVICE_LABEL,
+      sshHost: null,
+      sshPort: DEFAULT_DDOS_LIBERAR_SSH_PORT,
+      sshUsername: null,
+      privateKeyPath: null,
       reviewedScriptSha256: null,
       scriptPath: DEFAULT_DDOS_LIBERAR_SCRIPT_PATH,
       hostKeySha256: null,
@@ -128,12 +192,12 @@ export function blockedReasonsOf(config: JuniperDdosLiberarConfig): JuniperDdosL
   const reasons: JuniperDdosLiberarBlockedReason[] = [];
   if (config.configError) reasons.push('CONFIG_INVALID');
   if (!config.enabled) reasons.push('DISABLED');
-  if (!config.reviewedScriptSha256) reasons.push('SCRIPT_NOT_REVIEWED');
-  if (!config.deviceId) reasons.push('DEVICE_NOT_CONFIGURED');
+  if (config.reviewedScriptSha256 !== REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256) reasons.push('SCRIPT_NOT_REVIEWED');
+  if (!config.sshHost || !config.sshUsername) reasons.push('TARGET_NOT_CONFIGURED');
+  if (!config.privateKeyPath) reasons.push('PRIVATE_KEY_NOT_CONFIGURED');
+  if (!config.hostKeySha256) reasons.push('HOST_KEY_NOT_PINNED');
   return reasons;
 }
-
-export type JuniperDdosLiberarHosts = Pick<HostRepository, 'getHost' | 'getDecryptedSshCredentials'>;
 
 export interface JuniperDdosLiberarLogger {
   info(fields: Record<string, unknown>, message: string): void;
@@ -178,8 +242,9 @@ export class JuniperDdosLiberarService {
   constructor(
     private readonly dependencies: {
       config: JuniperDdosLiberarConfig;
-      hosts: JuniperDdosLiberarHosts;
       session: JunosExecSessionFactory;
+      /** Leitura da chave privada (padrão: arquivo, com as checagens de permissão). */
+      readPrivateKey?: (path: string) => Promise<Buffer>;
       now?: () => number;
       log?: JuniperDdosLiberarLogger;
     },
@@ -189,14 +254,10 @@ export class JuniperDdosLiberarService {
     return this.dependencies.now?.() ?? Date.now();
   }
 
-  /** Estado atual — NUNCA abre SSH. */
+  /** Estado atual — NUNCA abre SSH nem lê a chave. */
   async status(): Promise<JuniperDdosLiberarStatusDto> {
     const { config } = this.dependencies;
     const blockedReasons = blockedReasonsOf(config);
-    let hostname: string | null = null;
-    if (config.deviceId) {
-      hostname = (await this.dependencies.hosts.getHost(config.deviceId).catch(() => null))?.hostname ?? null;
-    }
     const state: JuniperDdosLiberarStatusDto['state'] =
       blockedReasons.length > 0
         ? 'BLOCKED'
@@ -210,7 +271,13 @@ export class JuniperDdosLiberarService {
       enabled: config.enabled,
       blockedReasons,
       command: JUNIPER_DDOS_LIBERAR_COMMAND,
-      device: { id: config.deviceId, hostname },
+      device: {
+        label: config.deviceLabel,
+        host: config.sshHost,
+        port: config.sshPort,
+        username: config.sshUsername,
+      },
+      authentication: 'PUBLICKEY',
       reviewedScriptSha256: config.reviewedScriptSha256,
       hostKeyPinned: config.hostKeySha256 !== null,
       running: this.inFlight !== null,
@@ -284,42 +351,34 @@ export class JuniperDdosLiberarService {
     }
   }
 
-  private async resolveTarget(): Promise<{ device: HostRecord; password: string }> {
-    const { config, hosts } = this.dependencies;
-    if (!config.deviceId) throw new CollectionFailure('DEVICE_NOT_CONFIGURED', 'Equipamento não definido');
-    const device = await hosts.getHost(config.deviceId);
-    if (!device) throw new CollectionFailure('DEVICE_NOT_FOUND', 'Equipamento não encontrado no inventário');
-    if (!isJuniperVendor(device.vendor)) {
-      throw new CollectionFailure('DEVICE_NOT_JUNIPER', 'O equipamento configurado não é Juniper');
+  private async readKey(): Promise<Buffer> {
+    const { config } = this.dependencies;
+    const read = this.dependencies.readPrivateKey ?? ((path: string) => readDedicatedPrivateKey(path));
+    try {
+      return await read(config.privateKeyPath!);
+    } catch (error) {
+      throw new CollectionFailure(
+        'PRIVATE_KEY_UNAVAILABLE',
+        error instanceof PrivateKeyFileError ? error.message : 'Chave privada dedicada indisponível',
+      );
     }
-    if (!device.sshEnabled || !device.ssh?.host || !device.ssh.username) {
-      throw new CollectionFailure('SSH_NOT_CONFIGURED', 'SSH não está habilitado para este equipamento');
-    }
-    if (device.ssh.contextCommand && device.ssh.contextCommand.trim() !== '') {
-      // Comando de contexto é recurso do VRP; num Junos seria texto extra enviado ao equipamento.
-      throw new CollectionFailure('SSH_NOT_CONFIGURED', 'Equipamento com comando de contexto SSH: recusado');
-    }
-    const credentials = await hosts.getDecryptedSshCredentials(device.id);
-    if (!credentials?.password) throw new CollectionFailure('CREDENTIAL_MISSING', 'Credencial SSH não configurada');
-    return { device, password: credentials.password };
   }
 
   private async runCollection(startedMs: number, requestedBy: string | null): Promise<JuniperDdosLiberarCollectionDto> {
     const { config, session } = this.dependencies;
-    const { device, password } = await this.resolveTarget();
-    const redact = (text: string): string => (password ? text.split(password).join('[REMOVIDO]') : text);
     const checksumCommand = buildDdosLiberarChecksumCommand(config.scriptPath);
     assertDdosLiberarCommand(checksumCommand);
     assertDdosLiberarCommand(JUNIPER_DDOS_LIBERAR_COMMAND);
+    const privateKey = await this.readKey();
 
     try {
       return await session(
         {
-          host: device.ssh!.host,
-          port: device.ssh!.port,
-          username: device.ssh!.username,
-          password,
-          hostKeySha256: config.hostKeySha256,
+          host: config.sshHost!,
+          port: config.sshPort,
+          username: config.sshUsername!,
+          privateKey,
+          hostKeySha256: config.hostKeySha256!,
         },
         async (exec) => {
           // 1) Prova de que o script é a versão revisada.
@@ -329,33 +388,28 @@ export class JuniperDdosLiberarService {
             throw new CollectionFailure(
               'SCRIPT_CHECKSUM_UNAVAILABLE',
               'Não foi possível conferir o hash do script: execução não realizada',
-              this.evidence(redact(checksum.stdout + checksum.stderr)).text,
+              this.evidence(checksum.stdout + checksum.stderr).text,
             );
           }
-          if (actualSha !== config.reviewedScriptSha256) {
+          if (actualSha !== config.reviewedScriptSha256 || actualSha !== REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256) {
             throw new CollectionFailure(
               'SCRIPT_CHANGED',
               'O script no equipamento difere da versão revisada: execução não realizada',
-              `SHA-256 no equipamento: ${actualSha}\nSHA-256 revisado: ${config.reviewedScriptSha256}`,
+              `SHA-256 no equipamento: ${actualSha}\nSHA-256 revisado: ${REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256}`,
             );
           }
 
           // 2) A única chamada do script: sem argumentos.
           const result = await exec(JUNIPER_DDOS_LIBERAR_COMMAND);
-          const stdout = redact(result.stdout);
-          const evidence = this.evidence(stdout);
-          const parse = parseDdosLiberarOutput(stdout);
+          const evidence = this.evidence(result.stdout);
+          const parse = parseDdosLiberarOutput(result.stdout);
           if (parse.status === 'COMMAND_ERROR') {
-            throw new CollectionFailure(
-              'COMMAND_ERROR',
-              parse.errorText ?? 'O script reportou erro',
-              evidence.text,
-            );
+            throw new CollectionFailure('COMMAND_ERROR', parse.errorText ?? 'O script reportou erro', evidence.text);
           }
           if (parse.status === 'UNRECOGNIZED') {
             throw new CollectionFailure(
               'OUTPUT_UNRECOGNIZED',
-              'Saída sem o cabeçalho CLIENTE | INTERFACE | MODO | SITUACAO',
+              'Saída sem o cabeçalho CLIENTE INTERFACE MODO SITUACAO',
               evidence.text,
             );
           }
@@ -369,7 +423,7 @@ export class JuniperDdosLiberarService {
             parse,
             rawOutput: evidence.text,
             rawOutputTruncated: evidence.truncated,
-            stderr: this.evidence(redact(result.stderr)).text.slice(0, 4_096),
+            stderr: this.evidence(result.stderr).text.slice(0, 4_096),
             exitCode: result.exitCode,
             requestedBy,
           };
@@ -380,13 +434,16 @@ export class JuniperDdosLiberarService {
       if (error instanceof JunosExecError) {
         throw new CollectionFailure(
           error.code,
-          error.code === 'SSH_UNAVAILABLE' ? `Equipamento indisponível: ${redact(error.message)}` : redact(error.message),
+          error.code === 'SSH_UNAVAILABLE' ? `Equipamento indisponível: ${error.message}` : error.message,
         );
       }
       if (error instanceof JuniperDdosLiberarCommandError) {
         throw new CollectionFailure('INTERNAL_ERROR', error.message);
       }
       throw new CollectionFailure('INTERNAL_ERROR', 'Falha interna na consulta');
+    } finally {
+      // A chave não fica em memória além da sessão.
+      privateKey.fill(0);
     }
   }
 

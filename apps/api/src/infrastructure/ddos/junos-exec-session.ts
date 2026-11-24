@@ -15,15 +15,23 @@ import { assertDdosLiberarCommand } from './juniper-ddos-liberar-parser';
  *
  * Cada comando passa pela allowlist fechada (`assertDdosLiberarCommand`) aqui
  * dentro, além de já ter passado no serviço (defesa em profundidade).
+ *
+ * Autenticação: SOMENTE chave pública (Ed25519 dedicada). O cliente não tem
+ * senha, não tenta `keyboard-interactive`, não usa agente e não tem fallback:
+ * se o equipamento recusar a chave, a sessão falha com `AUTH_FAILED`.
+ *
+ * Host key: verificação ESTRITA e obrigatória. Só o algoritmo `ssh-ed25519` é
+ * negociado e a impressão digital precisa ser igual à fixada.
  */
 
 export interface JunosExecTarget {
   host: string;
   port: number;
   username: string;
-  password: string;
-  /** `SHA256:<base64 sem padding>` da chave do host; null = não fixada. */
-  hostKeySha256: string | null;
+  /** Conteúdo da chave privada Ed25519 (lido do arquivo no momento da coleta). */
+  privateKey: Buffer;
+  /** `SHA256:<base64 sem padding>` da host key Ed25519 do equipamento (obrigatório). */
+  hostKeySha256: string;
 }
 
 export interface JunosExecResult {
@@ -34,6 +42,7 @@ export interface JunosExecResult {
 }
 
 export type JunosExecErrorCode =
+  | 'AUTH_FAILED'
   | 'HOST_KEY_MISMATCH'
   | 'SSH_UNAVAILABLE'
   | 'TIMEOUT'
@@ -58,6 +67,9 @@ export interface JunosExecSessionOptions {
 }
 
 export type JunosExec = (command: string) => Promise<JunosExecResult>;
+
+/** Única host key aceita: a fixada é Ed25519 (impede o servidor de oferecer outro tipo). */
+const HOST_KEY_ALGORITHMS = ['ssh-ed25519'] as const;
 
 /** Abre UMA conexão, entrega um `exec` controlado ao chamador e sempre fecha ao final. */
 export type JunosExecSessionFactory = <T>(
@@ -94,35 +106,42 @@ export function createJunosExecSessionFactory(options: JunosExecSessionOptions):
       connection.destroy();
     }, options.timeoutMs);
 
-    connection.on('error', (error) => {
+    connection.on('error', (error: Error & { level?: string }) => {
       failSession(
         hostKeyRejected
           ? new JunosExecError('HOST_KEY_MISMATCH', 'Chave SSH do equipamento diferente da fixada')
-          : new JunosExecError('SSH_UNAVAILABLE', safeMessage(error)),
+          : error.level === 'client-authentication'
+            ? new JunosExecError('AUTH_FAILED', 'O equipamento recusou a chave SSH dedicada (sem fallback para senha)')
+            : new JunosExecError('SSH_UNAVAILABLE', safeMessage(error)),
       );
     });
     connection.once('close', () =>
       failSession(new JunosExecError('SSH_UNAVAILABLE', 'Conexão SSH encerrada pelo equipamento')),
     );
 
+    if (!target.hostKeySha256) {
+      clearTimeout(timer);
+      throw new JunosExecError('HOST_KEY_MISMATCH', 'Host key do equipamento não fixada: conexão recusada');
+    }
+    const pinnedHostKey = target.hostKeySha256;
     const config: ConnectConfig = {
       host: target.host,
       port: target.port,
       username: target.username,
-      password: target.password,
+      privateKey: target.privateKey,
+      // Só publickey: nenhum outro método é tentado (nem `none`, senha ou teclado).
+      authHandler: ['publickey'],
+      tryKeyboard: false,
+      // sem `agent`: nenhuma identidade além da chave dedicada.
       readyTimeout: options.readyTimeoutMs,
       keepaliveInterval: 5_000,
       keepaliveCountMax: 2,
-      tryKeyboard: false,
-      ...(target.hostKeySha256
-        ? {
-            hostVerifier: (key: Buffer) => {
-              const matches = sameFingerprint(fingerprintOf(key), target.hostKeySha256!);
-              hostKeyRejected = !matches;
-              return matches;
-            },
-          }
-        : {}),
+      algorithms: { serverHostKey: [...HOST_KEY_ALGORITHMS] },
+      hostVerifier: (key: Buffer) => {
+        const matches = sameFingerprint(fingerprintOf(key), pinnedHostKey);
+        hostKeyRejected = !matches;
+        return matches;
+      },
     };
 
     const exec: JunosExec = (command) => {
@@ -169,9 +188,14 @@ export function createJunosExecSessionFactory(options: JunosExecSessionOptions):
 
     try {
       await Promise.race([
-        new Promise<void>((resolve) => {
+        new Promise<void>((resolve, reject) => {
           connection.once('ready', resolve);
-          connection.connect(config);
+          try {
+            connection.connect(config);
+          } catch {
+            // O ssh2 recusa a chave localmente (formato/cifrada). A mensagem dele não é repassada.
+            reject(new JunosExecError('AUTH_FAILED', 'Chave privada dedicada recusada pelo cliente SSH'));
+          }
         }),
         sessionFailure,
       ]);

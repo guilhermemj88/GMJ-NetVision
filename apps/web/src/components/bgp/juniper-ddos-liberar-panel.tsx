@@ -29,18 +29,17 @@ const QUERY_KEY = ['mitigation', 'juniper-liberar'] as const;
 const BLOCKED_LABELS: Record<JuniperDdosLiberarBlockedReason, string> = {
   DISABLED: 'Execução desligada na API (DDOS_JUNIPER_LIBERAR_ENABLED).',
   SCRIPT_NOT_REVIEWED:
-    'Conteúdo do script ainda não revisado: sem o SHA-256 da versão aprovada, a chamada não é executada.',
-  DEVICE_NOT_CONFIGURED: 'Equipamento Juniper não definido (DDOS_JUNIPER_LIBERAR_DEVICE_ID).',
+    'Versão revisada do script não informada: sem o SHA-256 aprovado, a chamada não é executada.',
+  TARGET_NOT_CONFIGURED: 'Endereço ou usuário SSH do Juniper não definidos.',
+  PRIVATE_KEY_NOT_CONFIGURED: 'Chave SSH dedicada não definida (DDOS_JUNIPER_LIBERAR_SSH_PRIVATE_KEY_PATH).',
+  HOST_KEY_NOT_PINNED: 'Host key do Juniper não fixada: sem ela a API não conecta.',
   CONFIG_INVALID: 'Configuração DDOS_JUNIPER_LIBERAR_* inválida na API.',
 };
 
 const ERROR_LABELS: Record<JuniperDdosLiberarErrorCode, string> = {
-  DEVICE_NOT_CONFIGURED: 'Equipamento não definido',
-  DEVICE_NOT_FOUND: 'Equipamento não encontrado no inventário',
-  DEVICE_NOT_JUNIPER: 'Equipamento configurado não é Juniper',
-  SSH_NOT_CONFIGURED: 'SSH não configurado para o equipamento',
-  CREDENTIAL_MISSING: 'Credencial SSH ausente',
-  HOST_KEY_MISMATCH: 'Chave SSH do equipamento diferente da fixada',
+  PRIVATE_KEY_UNAVAILABLE: 'Chave SSH dedicada indisponível no servidor',
+  AUTH_FAILED: 'Chave SSH recusada (não há fallback para senha)',
+  HOST_KEY_MISMATCH: 'Host key do equipamento diferente da fixada',
   SSH_UNAVAILABLE: 'Equipamento indisponível',
   TIMEOUT: 'Tempo esgotado',
   OUTPUT_TOO_LARGE: 'Saída acima do limite',
@@ -105,7 +104,7 @@ export function JuniperDdosLiberarPanel() {
         <div className={styles.title}>
           <h3>JUNIPER · SCRIPT ddos_liberar.py</h3>
           <small>
-            {data?.device.hostname ?? 'BHE-VTA-MX204-BGP-01'} · consulta somente leitura ·{' '}
+            {data?.device.label ?? 'BHE-VTA-MX204-BGP-01'} · consulta somente leitura ·{' '}
             <code>{data?.command ?? 'op ddos_liberar.py'}</code> (sem argumentos)
           </small>
         </div>
@@ -146,7 +145,11 @@ export function JuniperDdosLiberarPanel() {
               {data.reviewedScriptSha256 ? `${data.reviewedScriptSha256.slice(0, 12)}…` : 'não revisado'}
             </code>
           </span>
-          <span>Chave SSH do equipamento: {data.hostKeyPinned ? 'fixada' : 'não fixada'}</span>
+          <span>
+            SSH:{' '}
+            {data.device.host ? `${data.device.username ?? '—'}@${data.device.host}:${data.device.port}` : 'não definido'} ·
+            autenticação por chave dedicada · host key {data.hostKeyPinned ? 'fixada' : 'não fixada'}
+          </span>
         </div>
       ) : null}
 
