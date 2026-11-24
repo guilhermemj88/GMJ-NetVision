@@ -14,6 +14,11 @@ import * as S from './infrastructure/mpls/vsi-mcp/__fixtures__/synthetic';
 import { VsiMcpLiveError } from './infrastructure/mpls/vsi-mcp/live-collector';
 import { McpDedicatedClient } from './infrastructure/mpls/vsi-mcp/mcp-dedicated-client';
 import { VsiMcpTools } from './infrastructure/mpls/vsi-mcp/tools';
+import type { HuaweiFamily } from './infrastructure/mpls/vsi-mcp/platform';
+import { SshCredentialBroker, SshCredentialBrokerError } from './infrastructure/mpls/vsi-mcp/ssh-credential-broker';
+import { assessCoverage } from './infrastructure/mpls/vsi-mcp/coverage-policy';
+import { buildH2Policy } from '../../../tools/vsi-mcp-coverage/h2-policy';
+import { h2Arguments, runH2 } from '../../../tools/vsi-mcp-coverage/h2-run';
 import { VsiMcpWebExecutions } from './infrastructure/mpls/vsi-mcp/web-executions';
 import { registerVsiMcpRoutes } from './vsi-mcp-routes';
 import { registerVsiMcpWebRoutes } from './vsi-mcp-web-routes';
@@ -75,6 +80,10 @@ interface Options {
   wrongToken?: boolean;
   /** Allowlist do dedicado (padrao so `h-a`, como o piloto). */
   allowed?: string[];
+  /** Familia do coletor falso (padrao S6730_V200). */
+  family?: HuaweiFamily;
+  /** Quando definido, o preflight do coletor usa o BROKER REAL com estes perfis (identidade/fingerprint/teto de operacoes). */
+  brokerProfiles?: VsiMcpAccessProfile[];
 }
 
 async function harness(opt: Options = {}) {
@@ -84,12 +93,34 @@ async function harness(opt: Options = {}) {
   const approvals = new VsiDiagnosticApprovalStore(dir);
 
   // ---- coletor FALSO (nenhum SSH) com contagem de sessoes ativas e porta de lentidao ----
-  const fake = fakeCollector(opt.outputs ?? {}, 'S6730_V200');
+  const fake = fakeCollector(opt.outputs ?? {}, opt.family ?? 'S6730_V200');
   let active = 0;
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => (release = resolve));
+  const broker = opt.brokerProfiles
+    ? new SshCredentialBroker({
+        hosts: { getHost: async (id: string) => (id === 'h-a' || id === 'h-b' ? host(id, id === 'h-a' ? 'PE-A' : 'PE-B') : null), getDecryptedSshCredentials: async () => null } as never,
+        profiles: async () => opt.brokerProfiles!,
+        serviceAccounts: () => new Set(['svc-mcp-vsi']),
+        deniedHosts: () => vsiMcpDeniedHosts(env),
+        consumeApproval: (approvalId, hostId, scope, executor) => approvals.consume(approvalId, hostId, scope, Date.now(), executor),
+        audit: () => {},
+      })
+    : null;
   const collector = {
     ...fake.collector,
+    ...(broker
+      ? {
+          // Mesmo contrato do coletor real: identidade/fingerprint/teto do escopo conferidos ANTES de consumir a aprovacao.
+          preflight: async (h: { id: string }, operations: readonly { kind: string }[], scope?: string) => {
+            try {
+              await broker.preflight({ purpose: 'VSI_DIAGNOSTIC_LIVE', hostId: h.id, plan: { scope: scope ?? approvalScope(), sequence: 1, operations: [{ kind: 'VERSION' }, ...operations] as never } });
+            } catch (e) {
+              throw e instanceof SshCredentialBrokerError ? new VsiMcpLiveError('CREDENTIAL_ACCESS_DENIED', e.message) : e;
+            }
+          },
+        }
+      : {}),
     activeSessions: () => active,
     collect: async (...args: Parameters<typeof fake.collector.collect>) => {
       active++;
@@ -775,5 +806,151 @@ describe('aprovacao ADMIN unica: nunca reaproveitada apos timeout, cancelamento 
     expect((await waitFinished(h.call, started.executionId)).outcome).toBe('CANCELLED');
     expect((await h.call('POST', '/api/vsi-mcp/web/executions', { ...live, approvalId: ap.approvalId })).json().code).toBe('APPROVAL_USED');
     expect(liveCalls(h)).toBe(1);
+  });
+});
+
+describe('H2 (laboratorio): list_vsi em modo de homologacao no S6750, so com perfil derivado + aprovacao ADMIN de uso unico', () => {
+  const S6750_SYSDESCR = 'Huawei YunShan OS  Version 1.24.0.1 (S6700 V600R024C00SPC500)  Copyright (C) 2021-2024 Huawei Technologies Co., Ltd.  HUAWEI CloudEngine S6750-H';
+  const FP = `SHA256:${'H'.repeat(43)}`;
+  // Perfil DERIVADO pela politica H2 real (gerador + invariantes), para o host de laboratorio h-a.
+  const h2Host = {
+    ...host('h-a', 'PE-A'),
+    deviceType: 'switch',
+    bgpMonitoringEnabled: false,
+    sourceHealth: { SSH: { state: 'CONNECTED', lastSuccess: ISO(NOW - 3_600_000), lastFailure: null, lastErrorSafe: null } },
+  } as never;
+  const derived = (): VsiMcpAccessProfile => {
+    const policy = buildH2Policy({ validFrom: ISO(NOW - 3_600_000), hostId: 'h-a', pin: FP });
+    const a = assessCoverage(h2Host, { platform: { sysName: null, sysDescr: S6750_SYSDESCR }, vsiSupported: true, autoMitigation: false }, { policy, denied: new Set(['h-f1a']), explicitProfiles: [], now: NOW });
+    expect(a).toMatchObject({ status: 'ELIGIBLE', reason: 'DERIVED_PROFILE' });
+    return a.profile!;
+  };
+  const rows = Array.from({ length: 40 }, (_, i) => ` VSI-SINTETICA-${String(i).padStart(3, '0')}              --    ldp   unqualify vlan      1500   up`).join('\n');
+  const DISPLAY_VSI = `<PE-A>display vsi\n Total VSI number: 40, 40 is up, 0 is down, 0 is unknown\n${rows}\n<PE-A>`;
+  const OUT = { 'h-a': { 'display version': S.NE_VERSION, 'display vsi': DISPLAY_VSI } };
+  const lab = (over: Options = {}) => {
+    const p = derived();
+    return harness({ family: 'S6750_YUNSHAN_V600', brokerProfiles: [p], profiles: [p], outputs: OUT, ...over });
+  };
+  const run = (h: Harness, approvalId: string, hostId = 'h-a') => runH2(h.mcp, { approvalId, hostId, lockedHostId: hostId });
+  const consumed = (h: Harness, id: string) => existsSync(join(h.dir, `${id}.consumed`));
+
+  it('perfil derivado da H2: so VERSION + VSI_LIST, 7 dias, pin da politica, sem credencial', () => {
+    const p = derived();
+    expect(p.operations).toEqual(['VERSION', 'VSI_LIST']);
+    expect(p.fingerprint).toBe(FP);
+    expect(Date.parse(p.expiresAt) - Date.parse(p.validFrom)).toBe(7 * 86_400_000);
+    expect(p).toMatchObject({ family: 'S6750_YUNSHAN_V600', vlans: [], carrierInterfaces: [], eTrunks: [] });
+    expect(JSON.stringify(p)).not.toMatch(/password|senha|token/i);
+  });
+
+  it('CAMINHO FELIZ: aprovacao ADMIN (descoberta) + executor => 1 sessao, SOMENTE `display version` e `display vsi`, saida COMPLETA na evidencia, aprovacao consumida', async () => {
+    const h = await lab();
+    const a = adminApproval(h, 'h-a');
+    const { summary } = await run(h, a.approvalId);
+    expect(summary).toMatchObject({ callKind: 'FORWARDED', httpStatus: 200, toolStatus: 'INCONCLUSIVE', errorCodes: ['VSI_LIST_UNPARSED'] });
+    expect(summary.commandsSent).toEqual(['display version', 'display vsi']);
+    const vsi = summary.evidence.find((e) => e.command === 'display vsi')!;
+    expect(vsi.bytes).toBeGreaterThan(1200); // maior que o excerpt normal...
+    expect(vsi).toMatchObject({ complete: true, excerptIsComplete: true }); // ...e mesmo assim a saida integral e devolvida (vira fixture)
+    expect(h.sessions).toHaveLength(1);
+    expect(h.sessions[0]!.commands).toEqual(['display version', 'display vsi']);
+    expect(h.auditEvents.map((e) => e.command)).toEqual(['display version', 'display vsi']);
+    expect(consumed(h, a.approvalId)).toBe(true);
+    const api = h.apiRequests.filter((r) => r.url.includes('/tools/list_vsi'));
+    expect(api).toHaveLength(1);
+    expect(api[0]).toMatchObject({ asService: true });
+    expect(api[0]!.correlationId).toMatch(/^h2-/);
+  });
+
+  it('USO UNICO: reutilizar a mesma aprovacao e recusado e NAO abre nova sessao', async () => {
+    const h = await lab();
+    const a = adminApproval(h, 'h-a');
+    await run(h, a.approvalId);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const again = await run(h, a.approvalId);
+    expect(again.summary.httpStatus).toBe(423);
+    expect(h.sessions).toHaveLength(1);
+  });
+
+  it('sem aprovacao valida: inexistente, expirada ou de OUTRO escopo (VSI) => recusado, 0 sessoes, sem consumo indevido', async () => {
+    const h = await lab();
+    const ghost = await run(h, randomUUID());
+    expect(ghost.summary.httpStatus).toBe(423);
+    const expired = h.approvals.create({ hostId: 'h-a', vsiId: approvalScope(), createdBy: 'admin', ttlSeconds: 30, now: Date.now() - 3_600_000 });
+    expect((await run(h, expired.approvalId)).summary.httpStatus).toBe(423);
+    const wrongScope = adminApproval(h, 'h-a', 'L2-PPPOE-3901');
+    expect((await run(h, wrongScope.approvalId)).summary.httpStatus).toBe(423);
+    expect(consumed(h, wrongScope.approvalId)).toBe(false);
+    expect(h.sessions).toHaveLength(0);
+  });
+
+  it('o executor nao cria nem aprova: uma aprovacao criada pelo PROPRIO executor e recusada (separacao de funcoes)', async () => {
+    const h = await lab();
+    const self = adminApproval(h, 'h-a', undefined, 'svc-mcp-vsi');
+    const r = await run(h, self.approvalId);
+    expect(r.summary.httpStatus).toBeGreaterThanOrEqual(400);
+    expect(h.sessions).toHaveLength(0);
+  });
+
+  it('SEM o modo de homologacao a VSI_LIST nao roda: so `display version` e NOT_SUPPORTED (a aprovacao e consumida: use sempre homologation=true)', async () => {
+    const h = await lab();
+    const a = adminApproval(h, 'h-a');
+    const raw = await h.mcp.callTool('list_vsi', { hostId: 'h-a', source: 'LIVE', probe: 'LIST', approvalId: a.approvalId });
+    const body = (raw.kind === 'FORWARDED' ? raw.body : null) as { status: string; evidence: Array<{ command: string }>; errors: Array<{ code: string }> };
+    expect(body.status).toBe('NOT_SUPPORTED');
+    expect(body.errors.map((e) => e.code)).toContain('VSI_LIST_NOT_HOMOLOGATED');
+    expect(body.evidence.map((e) => e.command)).toEqual(['display version']);
+    expect(consumed(h, a.approvalId)).toBe(true);
+  });
+
+  it('SOMENTE list_vsi: as demais ferramentas ao vivo sao barradas pelo perfil ANTES de qualquer SSH e sem consumir a aprovacao', async () => {
+    const h = await lab();
+    for (const [tool, extra] of [
+      ['get_vsi_details', { source: 'LIVE' }],
+      ['get_vsi_ac_bindings', { source: 'LIVE' }],
+      ['get_vsi_pseudowires', { source: 'LIVE' }],
+      ['get_vsi_mac_table', {}],
+      ['get_vsi_vlan_encapsulation', {}],
+      ['diagnose_vsi', {}],
+    ] as const) {
+      const a = adminApproval(h, 'h-a', 'L2-PPPOE-3901');
+      const raw = await h.mcp.callTool(tool, { hostId: 'h-a', vsiName: 'L2-PPPOE-3901', approvalId: a.approvalId, ...extra });
+      const body = (raw.kind === 'FORWARDED' ? raw.body : null) as { status?: string; code?: string; errors?: Array<{ code: string }> } | null;
+      const codes = [body?.code, ...(body?.errors ?? []).map((e) => e.code)];
+      expect(codes.some((c) => c === 'OPERATION_NOT_AUTHORIZED' || c === 'HOST_NOT_AUTHORIZED'), `${tool}: ${JSON.stringify(body).slice(0, 160)}`).toBe(true);
+      expect(consumed(h, a.approvalId), tool).toBe(false);
+    }
+    expect(h.sessions).toHaveLength(0);
+  });
+
+  it('outros hosts ficam fora: fora da allowlist do dedicado => HOST_NOT_ALLOWED; F1A => HOST_DENIED; 0 sessoes', async () => {
+    const h = await lab({ allowed: ['h-a'] });
+    const other = await run(h, randomUUID(), 'h-b');
+    expect(other.summary).toMatchObject({ callKind: 'MCP_REFUSED', errorCodes: ['HOST_NOT_ALLOWED'] });
+    const f1a = await run(h, randomUUID(), 'h-f1a');
+    expect(f1a.summary).toMatchObject({ callKind: 'MCP_REFUSED', errorCodes: ['HOST_DENIED'] });
+    expect(h.sessions).toHaveLength(0);
+  });
+
+  it('o executor H2 e travado: so o host da H2 (padrao) e so uuid de aprovacao; nenhum argumento livre', async () => {
+    const h = await lab();
+    await expect(runH2(h.mcp, { approvalId: randomUUID(), hostId: 'h-a' })).rejects.toThrow('H2_HOST_NAO_PERMITIDO');
+    await expect(runH2(h.mcp, { approvalId: 'nao-e-uuid', hostId: 'h-a', lockedHostId: 'h-a' })).rejects.toThrow('H2_APROVACAO_INVALIDA');
+    expect(h2Arguments('h-a', randomUUID())).toMatchObject({ source: 'LIVE', probe: 'LIST', homologation: true, limit: 1 });
+    expect(Object.keys(h2Arguments('h-a', randomUUID())).sort()).toEqual(['approvalId', 'homologation', 'hostId', 'limit', 'probe', 'source']);
+    expect(h.sessions).toHaveLength(0);
+  });
+
+  it('a Web NAO inicia homologacao (contrato estrito) e mostra a ferramenta como nao disponivel ao vivo', async () => {
+    const h = await lab();
+    const r = await h.call('POST', '/api/vsi-mcp/web/executions', { tool: 'list_vsi', hostId: 'h-a', source: 'LIVE', homologation: true });
+    expect(r.statusCode).toBe(400);
+    const cap = (await h.call('GET', '/api/vsi-mcp/web/hosts/h-a')).json();
+    expect(cap).toMatchObject({ status: 'AUTHORIZED', family: 'S6750_YUNSHAN_V600', operations: ['VERSION', 'VSI_LIST'] });
+    const t = Object.fromEntries(cap.tools.map((x: { name: string }) => [x.name, x]));
+    expect(t.list_vsi).toMatchObject({ liveAvailable: false, unavailableReason: 'OPERATION_NOT_HOMOLOGATED' });
+    for (const n of ['get_vsi_details', 'get_vsi_mac_table', 'diagnose_vsi']) expect(t[n].liveAvailable, n).toBe(false);
+    expect(h.sessions).toHaveLength(0);
   });
 });
