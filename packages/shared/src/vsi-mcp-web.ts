@@ -203,6 +203,8 @@ export interface VsiMcpWebEvidence {
   bytes: number;
   complete: boolean;
   excerpt: string | null;
+  /** true = o `excerpt` e MENOR que a saida capturada (sha256/bytes sao da saida inteira). Presente so em `list_vsi` de homologacao; ausente nas demais respostas. */
+  excerptTruncated?: boolean;
 }
 
 export interface VsiMcpWebEnvelope {

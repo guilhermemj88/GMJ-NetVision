@@ -132,8 +132,13 @@ export interface ToolEvidence {
   sha256: string | null;
   bytes: number;
   complete: boolean;
-  /** Trecho truncado (nunca a saida inteira) para auditoria humana. */
+  /**
+   * Trecho para auditoria humana: no maximo 1200 caracteres; em `list_vsi` com `homologation=true` ate 64 KiB (saida integral quando
+   * cabe). Em `list_vsi` com `homologation=true`, `excerptTruncated` diz EXPLICITAMENTE se o trecho e menor que a saida capturada
+   * (`sha256`/`bytes` sao SEMPRE da saida inteira); nas demais respostas o campo e ausente (contrato inalterado).
+   */
   excerpt: string | null;
+  excerptTruncated?: boolean;
 }
 
 export interface ToolError {

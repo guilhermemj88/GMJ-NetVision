@@ -558,3 +558,30 @@ describe('rota GET /api/vsi-mcp/web/coverage', () => {
 // Garante que o conjunto de operacoes do contrato nao diverge do tipo compartilhado.
 const _typecheck: VsiMcpOperationKind[] = [...VSI_MCP_OPERATIONS];
 void _typecheck;
+
+describe('profile-source: VSI_MCP_COVERAGE_FILE definido mas arquivo AUSENTE e inerte (ativacao da API sem efeito ate a H2)', () => {
+  it('sem o arquivo de politica: so o perfil explicito; inventario, estado MPLS e mitigacao NAO sao lidos', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'inerte-'));
+    try {
+      const prof = join(dir, 'prof.json');
+      writeFileSync(prof, JSON.stringify({ profiles: [] }));
+      if (process.platform !== 'win32') chmodSync(prof, 0o600);
+      const listHosts = vi.fn(async () => []);
+      const getHostOverview = vi.fn();
+      const autoHostIds = vi.fn(async () => new Set<string>());
+      const env = { VSI_MCP_ACCESS_FILE: prof, VSI_MCP_COVERAGE_FILE: join(dir, 'nao-existe.json') } as never;
+      const src = createVsiMcpProfileSource({ env, hosts: { listHosts } as never, mpls: { getHostOverview } as never, autoHostIds, now: () => NOW });
+      expect(await src.profiles()).toEqual([]);
+      expect(listHosts).not.toHaveBeenCalled();
+      expect(getHostOverview).not.toHaveBeenCalled();
+      expect(autoHostIds).not.toHaveBeenCalled();
+      // arquivo invalido tambem e inerte
+      writeFileSync(join(dir, 'ruim.json'), '{"version":9}');
+      const bad = createVsiMcpProfileSource({ env: { ...(env as object), VSI_MCP_COVERAGE_FILE: join(dir, 'ruim.json') } as never, hosts: { listHosts } as never, mpls: { getHostOverview } as never, autoHostIds, now: () => NOW });
+      expect(await bad.profiles()).toEqual([]);
+      expect(listHosts).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

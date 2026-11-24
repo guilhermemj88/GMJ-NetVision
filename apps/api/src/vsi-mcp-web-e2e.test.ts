@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -18,7 +18,7 @@ import type { HuaweiFamily } from './infrastructure/mpls/vsi-mcp/platform';
 import { SshCredentialBroker, SshCredentialBrokerError } from './infrastructure/mpls/vsi-mcp/ssh-credential-broker';
 import { assessCoverage } from './infrastructure/mpls/vsi-mcp/coverage-policy';
 import { buildH2Policy } from '../../../tools/vsi-mcp-coverage/h2-policy';
-import { h2Arguments, runH2 } from '../../../tools/vsi-mcp-coverage/h2-run';
+import { captureStatusOf, h2Arguments, runH2 } from '../../../tools/vsi-mcp-coverage/h2-run';
 import { VsiMcpWebExecutions } from './infrastructure/mpls/vsi-mcp/web-executions';
 import { registerVsiMcpRoutes } from './vsi-mcp-routes';
 import { registerVsiMcpWebRoutes } from './vsi-mcp-web-routes';
@@ -852,7 +852,9 @@ describe('H2 (laboratorio): list_vsi em modo de homologacao no S6750, so com per
     expect(summary.commandsSent).toEqual(['display version', 'display vsi']);
     const vsi = summary.evidence.find((e) => e.command === 'display vsi')!;
     expect(vsi.bytes).toBeGreaterThan(1200); // maior que o excerpt normal...
-    expect(vsi).toMatchObject({ complete: true, excerptIsComplete: true }); // ...e mesmo assim a saida integral e devolvida (vira fixture)
+    expect(vsi).toMatchObject({ complete: true, excerptTruncated: false, sha256Verified: true }); // ...e mesmo assim a saida integral e devolvida (vira fixture)
+    expect(vsi.sha256).toBe(createHash('sha256').update(DISPLAY_VSI).digest('hex'));
+    expect(summary.captureStatus).toBe('COMPLETA');
     expect(h.sessions).toHaveLength(1);
     expect(h.sessions[0]!.commands).toEqual(['display version', 'display vsi']);
     expect(h.auditEvents.map((e) => e.command)).toEqual(['display version', 'display vsi']);
@@ -940,6 +942,66 @@ describe('H2 (laboratorio): list_vsi em modo de homologacao no S6750, so com per
     expect(h2Arguments('h-a', randomUUID())).toMatchObject({ source: 'LIVE', probe: 'LIST', homologation: true, limit: 1 });
     expect(Object.keys(h2Arguments('h-a', randomUUID())).sort()).toEqual(['approvalId', 'homologation', 'hostId', 'limit', 'probe', 'source']);
     expect(h.sessions).toHaveLength(0);
+  });
+
+  describe('captura de evidencia da H2: limite de 64 KiB, truncamento explicito e integridade', () => {
+    const capture = async (size: number | null) => {
+      const body = size === null ? DISPLAY_VSI : `<PE-A>display vsi\n${'x'.repeat(size - '<PE-A>display vsi\n'.length - '\n<PE-A>'.length)}\n<PE-A>`;
+      const h = await lab({ outputs: { 'h-a': { 'display version': S.NE_VERSION, 'display vsi': body } } });
+      const a = adminApproval(h, 'h-a');
+      const r = await run(h, a.approvalId);
+      return { h, r, body };
+    };
+
+    it('saida MAIOR que 64 KiB: o trecho e cortado em 64 KiB, `excerptTruncated=true`, sha256/bytes sao da saida INTEIRA e a captura NAO e dada como completa', async () => {
+      const { r, body } = await capture(70_000);
+      const vsi = r.summary.evidence.find((e) => e.command === 'display vsi')!;
+      expect(vsi).toMatchObject({ excerptChars: 65_536, excerptTruncated: true, sha256Verified: false });
+      expect(vsi.bytes).toBe(Buffer.byteLength(body));
+      expect(vsi.sha256).toBe(createHash('sha256').update(body).digest('hex')); // hash da saida inteira, nao do trecho
+      expect(r.summary.captureStatus).toBe('TRUNCADA');
+      expect(r.summary.toolStatus).toBe('INCONCLUSIVE');
+    });
+
+    it('saida EXATAMENTE no limite (64 KiB): nao e truncada e o sha256 do trecho confere; 1 byte acima: truncada', async () => {
+      const exact = await capture(65_536);
+      expect(exact.r.summary.evidence.find((e) => e.command === 'display vsi')).toMatchObject({ excerptChars: 65_536, excerptTruncated: false, sha256Verified: true });
+      expect(exact.r.summary.captureStatus).toBe('COMPLETA');
+      const over = await capture(65_537);
+      expect(over.r.summary.evidence.find((e) => e.command === 'display vsi')).toMatchObject({ excerptTruncated: true });
+      expect(over.r.summary.captureStatus).toBe('TRUNCADA');
+    });
+
+    it('o executor nao confia em API sem o indicador (resposta antiga) nem em saida que o equipamento nao entregou inteira', () => {
+      const ev = (over: Record<string, unknown>) => ({ command: 'display vsi', bytes: 10, sha256: 'a', complete: true, excerptChars: 10, excerptTruncated: false, sha256Verified: true, ...over });
+      expect(captureStatusOf({ evidence: [ev({ excerptTruncated: null, sha256Verified: false })] })).toBe('NAO_CONFIAVEL');
+      expect(captureStatusOf({ evidence: [ev({ complete: false })] })).toBe('INCOMPLETA');
+      expect(captureStatusOf({ evidence: [ev({ sha256Verified: false })] })).toBe('INCOMPLETA');
+      expect(captureStatusOf({ evidence: [ev({ command: 'display version' })] })).toBe('SEM_CAPTURA');
+    });
+
+    it('nenhuma credencial na resposta: token do cliente, senha da conta de servico e cookie de sessao nao aparecem no envelope', async () => {
+      const { r } = await capture(null);
+      const text = JSON.stringify(r.raw);
+      for (const secret of [CLIENT_TOKEN, SVC_PASSWORD]) expect(text).not.toContain(secret);
+      expect(text).not.toMatch(/netvision_session|authorization|bearer/i);
+    });
+
+    it('as demais ferramentas e o uso SEM homologacao NAO mudam: trecho continua em 1200 caracteres e sem o campo `excerptTruncated`', async () => {
+      const big = `<PE-A>display vsi name L2-PPPOE-3901 verbose\n${'linha de saida longa '.repeat(200)}\n<PE-A>`;
+      const h = await harness({ outputs: { 'h-a': { 'display version': S.NE_VERSION, 'display vsi name L2-PPPOE-3901 verbose': big } } });
+      const a = adminApproval(h, 'h-a', 'L2-PPPOE-3901');
+      const raw = await h.mcp.callTool('get_vsi_vlan_encapsulation', { hostId: 'h-a', vsiName: 'L2-PPPOE-3901', approvalId: a.approvalId, homologation: true });
+      expect(raw.kind, JSON.stringify(raw).slice(0, 200)).toBe('FORWARDED');
+      const ev = ((raw.kind === 'FORWARDED' ? raw.body : null) as { evidence: Array<Record<string, unknown>> }).evidence.find((e) => String(e.command).startsWith('display vsi'))!;
+      expect((ev.excerpt as string).length).toBe(1200);
+      expect(ev).not.toHaveProperty('excerptTruncated');
+      expect(ev.bytes as number).toBeGreaterThan(1200);
+      const b = adminApproval(h, 'h-a');
+      const live = await h.mcp.callTool('list_vsi', { hostId: 'h-a', source: 'LIVE', probe: 'VERSION', approvalId: b.approvalId });
+      const lev = ((live.kind === 'FORWARDED' ? live.body : null) as { evidence: Array<Record<string, unknown>> }).evidence[0]!;
+      expect(lev).not.toHaveProperty('excerptTruncated');
+    });
   });
 
   it('a Web NAO inicia homologacao (contrato estrito) e mostra a ferramenta como nao disponivel ao vivo', async () => {

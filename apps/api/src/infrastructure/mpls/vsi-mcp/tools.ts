@@ -309,7 +309,7 @@ export class VsiMcpTools {
     try {
       const ops: VsiMcpOperation[] = input.probe === 'VERSION' ? [] : [{ kind: 'VSI_LIST' }];
       const session = await this.deps.live!.collect(host, ops, { signal, audit, homologation: input.homologation === true, approvalId: input.approvalId, operatorId: operator.id, scope: approvalScope() });
-      const evidence = this.toEvidence(host, session, input.homologation === true ? HOMOLOGATION_EXCERPT : EXCERPT);
+      const evidence = this.toEvidence(host, session, input.homologation === true ? HOMOLOGATION_EXCERPT : EXCERPT, input.homologation === true);
       const skipped = this.mapSkipped(host, session.skipped);
       if (input.probe === 'VERSION')
         return this.envelope('list_vsi', { status: 'OK', hostId: host.id, evidence, skipped, data: { platform: session.platform } });
@@ -378,7 +378,7 @@ export class VsiMcpTools {
     return names && names.length === vsi!.acs.length && names.length > 0 ? names : null;
   }
 
-  private toEvidence(host: HostRecord, session: LiveSessionResult, excerptMax = EXCERPT): ToolEvidence[] {
+  private toEvidence(host: HostRecord, session: LiveSessionResult, excerptMax = EXCERPT, flagTruncation = false): ToolEvidence[] {
     return session.captures.map((c, i) => ({
       id: `${host.id}:live:${c.sha256.slice(0, 12)}:${i}`,
       source: 'LIVE_SSH' as const,
@@ -391,6 +391,8 @@ export class VsiMcpTools {
       bytes: Buffer.byteLength(c.stdout),
       complete: c.complete,
       excerpt: c.stdout.slice(0, excerptMax),
+      // Somente no caminho de HOMOLOGACAO: as respostas das ferramentas ja homologadas permanecem exatamente como eram.
+      ...(flagTruncation ? { excerptTruncated: c.stdout.length > excerptMax } : {}),
     }));
   }
 

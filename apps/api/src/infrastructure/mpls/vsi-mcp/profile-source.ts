@@ -77,6 +77,10 @@ export function createVsiMcpProfileSource(deps: VsiMcpProfileSourceDeps): VsiMcp
     async profiles() {
       const explicit = await readVsiMcpProfiles(deps.env.VSI_MCP_ACCESS_FILE);
       if (!(deps.env.VSI_MCP_COVERAGE_FILE ?? '').trim()) return explicit; // comportamento anterior, sem tocar no inventario
+      // Politica ausente/invalida/insegura => nenhuma derivacao e nenhuma leitura de inventario ou de mitigacao: resultado IDENTICO ao
+      // do arquivo explicito. Assim o drop-in `VSI_MCP_COVERAGE_FILE` pode ser instalado com o arquivo ainda ausente (inerte) e a
+      // politica so passa a valer quando o arquivo for criado (relido a cada chamada, sem restart).
+      if ((await readCoveragePolicy(deps.env.VSI_MCP_COVERAGE_FILE)) === null) return explicit;
       try {
         return effectiveProfiles(explicit, (await snapshot(explicit)).assessments);
       } catch {
