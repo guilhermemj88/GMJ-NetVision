@@ -16,7 +16,7 @@ interface Row { id: string; name: string; vendor: string | null; model: string |
 const snap = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as { denied: string[]; hosts: Row[] };
 const raw = process.argv[3] ? JSON.parse(readFileSync(process.argv[3], 'utf8')) : null;
 // Sem politica: "agora" = momento da coleta do inventario (a prova de SSH vale 7 dias a partir dele).
-const NOW = raw ? Date.parse(raw.validFrom) + 3_600_000 : Date.parse('2026-11-24T00:00:00.000Z');
+const NOW = process.env.COVERAGE_NOW ? Date.parse(process.env.COVERAGE_NOW) : raw ? Date.parse(raw.validFrom) + 3_600_000 : Date.parse('2026-11-24T00:00:00.000Z');
 const policy = raw ? coveragePolicySchema.parse(raw) : null;
 
 const hosts = snap.hosts.map((h) => ({
