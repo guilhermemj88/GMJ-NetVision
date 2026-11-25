@@ -10,7 +10,7 @@ Tudo que escreve no banco exige `--execute`; sem ele o CLI só mostra o plano. C
 ## 0. Pré-requisitos (gates — todos devem ser PASS antes da fase 3)
 | Gate | Como verificar | Critério |
 |---|---|---|
-| Espaço | `$R preflight` | veredito `OK` (rc 0). Retenção de 5 dias, números de 25/11/2026: pico extra ≈ **4,4 GiB** em cota conservadora (cópia quente 1,0 + agregados ≤ 1,8 + WAL 1,1 + crescimento 0,45) ⇒ **≈ 9,8 GiB livres** para iniciar (piso 5 GiB + 10 % de margem); sem ampliar o volume o `preflight` devolve rc 75. Se toda a janela for feita numa sentada, `--window-days 0.25 --other-growth-mb 100` ⇒ ≈ 9,5 GiB |
+| Espaço | `$R preflight` | veredito `OK` (rc 0). Com os números de 25/11/2026 exige **≈ 10,2 GiB livres** (5 GiB de piso + ≈ 4,7 GiB de pico em cota conservadora [cópia quente 1,4 + agregados ≤ 1,8 + WAL 1,1 + crescimento 0,45] + 10 % de margem); sem ampliar o volume o `preflight` devolve rc 75 |
 | Backup lógico recente e verificado | rotina existente (cópia D:/H:) + verificação de restauração do catálogo | backup do dia, hash conferido, fora do servidor |
 | Janela | — | poucos diagnósticos em andamento; operador presente no cutover (segundos de bloqueio do poller) |
 | Papel do banco | `$R status` | papel da aplicação é dono da tabela e do banco (já verificado: `netvision`, não-superuser) |
@@ -34,7 +34,7 @@ Nota: `retention.env` contém `DATABASE_URL` e `RETENTION_MAINTAIN_ARGS=` (vazio
 | 1 | `$R preflight` | plano de espaço por fase (somente leitura) | 0 | segundos | — |
 | 2 | `$R migrate --execute` | cria `InterfaceMetricHourly` e `InterfaceMetricRetentionDay` (aditivo) e registra a migration | ≈ 0 | < 1 s | `DROP TABLE` das 2 tabelas e `DELETE` da linha em `_prisma_migrations` |
 | 3 | `$R prepare --execute` | tabela-sombra particionada + partições (vazias) | ≈ 0 | < 1 s | `DROP TABLE "InterfaceMetricSample_part" CASCADE` |
-| 4 | `$R backfill-hot --execute` | **copia** os últimos 6 dias (≈ 3,3 M linhas) em lotes; ≤ 8 MiB/s de WAL | + ≈ 1,0 GiB (+ WAL até `max_wal_size`) | 300–314 s com limite de 8 MiB/s (4,6 M linhas; com 6 dias ≈ 3,3 M ⇒ ≈ 4 min) → **5–12 min** | `DROP` da sombra |
+| 4 | `$R backfill-hot --execute` | **copia** os últimos 8 dias (≈ 4,4 M linhas) em lotes; ≤ 8 MiB/s de WAL | + ≈ 1,4 GiB (+ WAL até `max_wal_size`) | 314 s com limite de 8 MiB/s (4,6 M linhas) → **6–15 min** | `DROP` da sombra |
 | 5 | `$R cutover --execute` | troca as tabelas numa transação (ACCESS EXCLUSIVE de segundos), copia o delta, passa a sequência | ≈ 0 | 2 s (com polling a 40 linhas/s sem erro) → **< 10 s** | `$R cutover-rollback --execute` (antes do `drop-legacy`) |
 | 6 | `$R drain-legacy --execute` | agrega a legada dia a dia (ids por faixa), grava o livro-razão | + ≤ 1,8 GiB (agregados; cota superior) | ≈ 45 mil linhas/s ⇒ 86 M linhas ≈ 30 min → **45–90 min** | `DELETE` não é necessário: agregados são aditivos (`TRUNCATE` das 2 tabelas novas se abortar a migração) |
 | 7 | `$R verify-legacy` | contagem exata + amostras recalculadas pelo índice (somente leitura) | 0 | minutos | — |
@@ -47,7 +47,7 @@ Parada segura por espaço: o CLI aborta com **rc 75** (`DISK_LOW`) quando o livr
 Interrupção (queda do processo, `kill`, reinício): repetir o mesmo comando; a trava consultiva é liberada pelo próprio PostgreSQL quando a sessão cai.
 
 ## 3. Verificações entre as fases
-- Após #4: `status` mostra partições com linhas; `SELECT count(*)` da sombra ≈ legada (6 dias).
+- Após #4: `status` mostra partições com linhas; `SELECT count(*)` da sombra ≈ legada (8 dias).
 - Após #5: o poller continua gravando (contagem de `InterfaceMetricSample` crescendo, API sem erros 5xx); gráficos de 15 min–7 d e tráfego atual dos enlaces/mapas normais; alarmes seguem avaliando janelas de 30/60/120 min.
 - Após #6/#7: `verify-legacy` → `ok: true` e `exact == ledgerSum`; `status` → `ledgerVerified == ledgerDays`.
 - Após #8: primeira rodada do timer: `journalctl -u netvision-snmp-retention` sem erro; dias quentes fechados/verificados em até 24 h.
@@ -55,7 +55,7 @@ Interrupção (queda do processo, `kill`, reinício): repetir o mesmo comando; a
 ## 4. Condições para autorizar o `drop-legacy` (descarte definitivo da tabela antiga)
 Todas verdadeiras e registradas no relatório da janela:
 1. `verify-legacy` → `ok: true` na **véspera ou no mesmo dia**, com o número exato de linhas informado a `--confirm-rows`.
-2. Backup lógico **verificado** (restauração de catálogo/estrutura testada) e cópia fora do servidor; decisão explícita de que o bruto com mais de 6 dias passa a existir **somente como agregado horário** (min/avg/max/contagem).
+2. Backup lógico **verificado** (restauração de catálogo/estrutura testada) e cópia fora do servidor; decisão explícita de que o bruto com mais de 8 dias passa a existir **somente como agregado horário** (min/avg/max/contagem).
 3. Cutover concluído há ≥ 24 h sem erro de poller/API; `cutover-rollback` deixou de ser necessário.
 4. Pelo menos 1 rodada completa do timer (`maintain`) sem erros e todos os dias quentes com `verifiedAt`.
 5. Gráficos de 30/90/180/365 d homologados em laboratório/pré-produção com a flag ligada e comparados ao esperado.
@@ -68,7 +68,7 @@ Todas verdadeiras e registradas no relatório da janela:
 | Após o cutover, antes do `drop-legacy` | `$R cutover-rollback --execute` (devolve à original as linhas gravadas depois da troca; restaura nomes e a posse da sequência) | nenhuma |
 | Descarte contínuo indesejado | `RETENTION_MAINTAIN_ARGS=` vazio (ou `timer-disable`) | nenhuma (partições se acumulam) |
 | Períodos longos | `SNMP_LONG_HISTORY_ENABLED=false` | nenhuma |
-| Após o `drop-legacy` | a tabela particionada é compatível com a API; o bruto > 6 dias só existe como agregado | restaurar do backup se necessário |
+| Após o `drop-legacy` | a tabela particionada é compatível com a API; o bruto > 8 dias só existe como agregado | restaurar do backup se necessário |
 
 ## 6. Espaço (números de 25/11/2026; ver relatório de preparação)
-Livre medido em 25/11 ≈ 5,0–5,6 GiB, piso 5 GiB → **insuficiente** (a limpeza de ≈ 1,1 GiB não basta). Opção SEM ampliar o disco virtual: **`lvextend -r -L +5G /dev/ubuntu-vg/ubuntu-lv`** (online; usa os 5,00 GiB que já existem no VG) ⇒ livre ≈ 9,7 GiB, menor livre no pico ≈ 5,3–5,6 GiB (acima do piso). **Margem maior:** somar a limpeza de ≈ 1,1 GiB (pico mínimo ≈ 6,4 GiB) ou +10 GiB de disco virtual (≈ 10,2 GiB). Não reduzir a reserva do ext4. Ações do responsável; **não** fazem parte do pacote.
+Livre medido em 25/11 ≈ 5,0–5,6 GiB, piso 5 GiB → **insuficiente**. Política DEFINITIVA: **7 dias de amostras originais** (janela quente 8 dias; pico extra ≈ 4,7 GiB; `preflight` exige ≈ 10,2 GiB). Cenários (livre medido 5,0 GiB; `lvextend -L +5G` usa os 5,00 GiB que já existem no VG e rende ≈ +4,67 GiB): **(a) só LV +5 GiB** ⇒ ≈ 9,7 GiB livres: `preflight` INSUFICIENTE (faltam ≈ 0,5 GiB) e o menor livre no pico seria ≈ 5,0 GiB — **não usar sozinho**; **(b) LV +5 GiB + limpeza de ≈ 1,1 GiB já mapeada** ⇒ ≈ 10,8 GiB livres: `preflight` OK, menor livre no pico ≈ 6,1 GiB (≈ 1,1 GiB acima do piso), ≈ 6,6–7,0 GiB após 24 h de observação (consumo ≈ 0,3–0,45 GiB/dia com as duas tabelas ⇒ o `drop-legacy` deve ocorrer em até ≈ 3 dias; piso de 5 GiB em ≈ 4–5 dias); **(c) +10 GiB de disco virtual** ⇒ ≈ 14,6 GiB, menor livre no pico ≈ 9,9 GiB. **Recomendado: (b)** — não exige ampliar o disco virtual nem mexer na reserva do ext4. Ações do responsável; **não** fazem parte do pacote.

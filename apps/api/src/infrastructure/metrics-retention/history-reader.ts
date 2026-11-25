@@ -3,7 +3,7 @@ import { num, type RetentionDb } from './retention-db';
 import { DAY_MS, DEFAULT_POLICY, TABLES, floorDay, floorHour, quoteIdent, tsParam } from './retention-calendar';
 import { hourlySelectSql } from './retention-service';
 
-/** Períodos servidos por esta leitura híbrida: os longos e o '7d' (que, com 5 dias de amostras originais, também precisa dos agregados). */
+/** Períodos servidos por esta leitura híbrida: os longos e o '7d' (aceito pela mesma leitura; com 7 dias de bruto a fronteira coincide com o início do período). */
 export type TrendReadPeriod = LongHistoryPeriod | '7d';
 
 const PERIOD_MS: Record<TrendReadPeriod, number> = {
@@ -68,7 +68,7 @@ const SELECT_COLUMNS = (alias: string) =>
   ['bucketStart', 'sampleCount', 'rxBpsAvg', 'rxBpsMin', 'rxBpsMax', 'txBpsAvg', 'txBpsMin', 'txBpsMax', 'rxErrors', 'txErrors', 'rxDiscards', 'txDiscards'].map((c) => `${alias}."${c}"`).join(', ');
 
 /**
- * Histórico HÍBRIDO (History + Trends): para o que é mais antigo que a janela de amostras originais (5 dias), os agregados horários de dias JÁ VERIFICADOS
+ * Histórico HÍBRIDO (History + Trends): para o que é mais antigo que a janela de amostras originais (7 dias), os agregados horários de dias JÁ VERIFICADOS
  * no livro-razão; para dias ainda não verificados (migração em andamento) as próprias amostras originais, agregadas por hora na hora da consulta com a MESMA
  * regra de validade (elas só deixam de existir depois da verificação); e, a partir da fronteira, as amostras originais. As faixas nunca se sobrepõem.
  * Sem interpolação: horas sem dado ficam ausentes.

@@ -138,7 +138,7 @@ cli verify-legacy --data-path /tmp; check "S8 verify-legacy rc" "$?" "0"; grep -
 EXACT=$(grep -o '"exact": [0-9]*' "$CLIOUT" | head -1 | tr -dc 0-9); rec INFO "exact (legada < hotStart)" "$EXACT"
 cli status --data-path /tmp; HOTSTART=$(python -c "import json,sys;d=json.load(open(sys.argv[1]));p=[x for x in d['partitions'] if not x['default']];print(sorted(x['from'] for x in p)[0])" "$(cygpath -m "$CLIOUT")" 2>/dev/null)
 rec INFO "hotStart (primeira particao)" "$HOTSTART"
-check "S8 janela quente = 5 dias de retencao + 1 de folga (6 dias)" "$HOTSTART" "$(date -u -d '6 days ago' +%Y-%m-%dT00:00:00.000Z)"
+check "S8 janela quente = 7 dias de retencao + 1 de folga (8 dias)" "$HOTSTART" "$(date -u -d '8 days ago' +%Y-%m-%dT00:00:00.000Z)"
 ORA=$(one "select count(*)||'/'||coalesce(sum(c),0) from (select count(*) c from \"InterfaceMetricSample_legacy\" where timestamp < '$HOTSTART' group by \"interfaceId\", date_trunc('hour', timestamp)) t")
 AGG=$(one "select count(*)||'/'||coalesce(sum(\"rawCount\"),0) from \"InterfaceMetricHourly\" where \"bucketStart\" < '$HOTSTART' and exists (select 1 from \"InterfaceMetricRetentionDay\" r where r.source='LEGACY' and r.\"dayStart\" = date_trunc('day', \"bucketStart\"))")
 check "S8 oraculo SQL independente: (interface,hora)/linhas == agregados" "$AGG" "$ORA"

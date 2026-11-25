@@ -192,7 +192,7 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     expect(points.map((p) => p.timestamp)).toEqual(['2026-11-20T08:00:00.000Z']);
   });
 
-  // ===================================================================== 4. migração completa + virada dos 5 dias + consultas históricas
+  // ===================================================================== 4. migração completa + virada dos 7 dias + consultas históricas
   async function migrate(svc: MetricRetentionService, rawDays = 12, stepSec = 600) {
     await seed(TABLES.raw, addDays(floorDay(NOW), -rawDays), NOW, stepSec);
     const hotStart = floorDay(new Date(NOW.getTime() - (svc.policy.rawRetentionDays + 1) * DAY_MS));
@@ -201,7 +201,7 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     return hotStart;
   }
 
-  it('migração completa: prepare → backfill-hot → cutover → drenagem → verificação → DROP da legada; histórico longo idêntico ao ideal em toda a faixa (virada dos 5 dias)', async () => {
+  it('migração completa: prepare → backfill-hot → cutover → drenagem → verificação → DROP da legada; histórico longo idêntico ao ideal em toda a faixa (virada dos 7 dias)', async () => {
     const svc = mk();
     const hotStart = await migrate(svc);
     const cut = await svc.cutover();
@@ -342,8 +342,8 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
   });
 
   // ===================================================================== 7. retenção por partições
-  const LATER = new Date(NOW.getTime() + 4 * DAY_MS); // "daqui a 4 dias": as partições mais antigas passam a estar expiradas (5 dias + 24 h)
-  it('retenção: só descarta partição EXPIRADA e VERIFICADA; DETACH+DROP libera o espaço; janela de 5 dias e DEFAULT intactas; alteração tardia bloqueia o descarte até reagregar', async () => {
+  const LATER = new Date(NOW.getTime() + 4 * DAY_MS); // "daqui a 4 dias": as partições mais antigas passam a estar expiradas (7 dias + 24 h)
+  it('retenção: só descarta partição EXPIRADA e VERIFICADA; DETACH+DROP libera o espaço; janela de 7 dias e DEFAULT intactas; alteração tardia bloqueia o descarte até reagregar', async () => {
     const svc = mk();
     const hotStart = await migrate(svc, 14);
     await svc.cutover();
@@ -353,11 +353,11 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     const m1 = (await later.maintain({ allowDrop: false })) as { dropped: string[] };
     expect(m1.dropped).toEqual([]); // sem permissão, nada cai
     const before = (await later.listPartitions()).filter((p) => !p.isDefault);
-    const cutoff = new Date(LATER.getTime() - 6 * DAY_MS);
+    const cutoff = new Date(LATER.getTime() - 8 * DAY_MS);
     const expired = before.filter((p) => p.to!.getTime() <= cutoff.getTime());
     expect(expired.length).toBeGreaterThanOrEqual(3);
     const sizeBefore = await partitionedBytes();
-    const rowsRecent = await count(TABLES.raw, `"timestamp" >= '${tsParam(new Date(LATER.getTime() - 5 * DAY_MS))}'`);
+    const rowsRecent = await count(TABLES.raw, `"timestamp" >= '${tsParam(new Date(LATER.getTime() - 7 * DAY_MS))}'`);
     expect(rowsRecent).toBeGreaterThan(0);
     // amostra TARDIA numa partição expirada já verificada: o descarte dessa partição é bloqueado (contagem != verificada)
     const late = expired[0]!;
@@ -377,10 +377,10 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     const after = (await later.listPartitions()).filter((p) => !p.isDefault);
     expect(after.every((p) => p.to!.getTime() > cutoff.getTime())).toBe(true);
     expect(await partitionedBytes()).toBeLessThan(sizeBefore);
-    expect(await count(TABLES.raw, `"timestamp" >= '${tsParam(new Date(LATER.getTime() - 5 * DAY_MS))}'`)).toBe(rowsRecent); // janela de 5 dias INTACTA
+    expect(await count(TABLES.raw, `"timestamp" >= '${tsParam(new Date(LATER.getTime() - 7 * DAY_MS))}'`)).toBe(rowsRecent); // janela de 7 dias INTACTA
     expect(await later.relkind(`${TABLES.raw}_default`)).toBe('r'); // DEFAULT nunca é descartada
     const points = await readLongInterfaceHistory(db, FAST, '30d', LATER);
-    expect(points.some((p) => Date.parse(p.timestamp) < LATER.getTime() - 7 * DAY_MS)).toBe(true); // a faixa descartada continua nos gráficos (agregados)
+    expect(points.some((p) => Date.parse(p.timestamp) < LATER.getTime() - 9 * DAY_MS)).toBe(true); // a faixa descartada continua nos gráficos (agregados)
     expect(((await later.maintain({ allowDrop: true })) as { dropped: string[] }).dropped).toEqual([]); // idempotente
   });
 
@@ -390,7 +390,7 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     await svc.cutover();
     const later = mk({ now: () => LATER });
     await later.ensurePartitions(TABLES.raw, floorDay(NOW), addDays(floorDay(LATER), 2), true);
-    const parts = (await later.listPartitions()).filter((p) => !p.isDefault && p.to!.getTime() <= LATER.getTime() - 6 * DAY_MS);
+    const parts = (await later.listPartitions()).filter((p) => !p.isDefault && p.to!.getTime() <= LATER.getTime() - 8 * DAY_MS);
     expect(parts.length).toBeGreaterThan(0);
     const res = await later.dropExpiredPartitions(); // livro-razão vazio
     expect(res.dropped).toEqual([]);
@@ -470,7 +470,7 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     await svc.releaseLock();
   });
 
-  it('virada dos 5 dias: a fronteira entre agregado e bruto não duplica nem perde horas (sobreposição proibida)', async () => {
+  it('virada dos 7 dias: a fronteira entre agregado e bruto não duplica nem perde horas (sobreposição proibida)', async () => {
     const svc = mk();
     const hotStart = await migrate(svc, 14);
     await svc.cutover();
@@ -479,7 +479,7 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     const points = await readLongInterfaceHistory(db, NOSPEED, '30d', NOW);
     const hours = points.map((p) => p.timestamp);
     expect(new Set(hours).size).toBe(hours.length); // sem duplicatas
-    const boundary = floorHour(new Date(NOW.getTime() - 5 * DAY_MS)).getTime();
+    const boundary = floorHour(new Date(NOW.getTime() - 7 * DAY_MS)).getTime();
     const expectedHours = Math.floor((NOW.getTime() - (floorHour(new Date(NOW.getTime() - 14 * DAY_MS)).getTime())) / HOUR_MS);
     // 14 dias de dados com 1 amostra a cada 10 min: toda hora tem amostras → uma linha por hora, exceto a hora corrente parcial (também presente)
     expect(points.length).toBeGreaterThanOrEqual(expectedHours - 24 * 1);
@@ -487,8 +487,8 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     expect(around.length).toBe(5);
     expect(around.every((c) => c === 6)).toBe(true); // 6 amostras/hora, igual dos dois lados da fronteira
   });
-  // ===================================================================== 10. gráfico de 7 d com retenção de 5 dias (híbrido)
-  it('gráfico de 7 d: antes da migração usa só o bruto (todos os dias não verificados) e depois usa agregados nos 2 dias mais antigos — resultado igual ao oráculo, antes e depois do descarte', async () => {
+  // ===================================================================== 10. gráfico de 7 d íntegro (7 dias de bruto) e leitura híbrida durante a migração
+  it('gráfico de 7 d: 7 dias completos de bruto — igual ao oráculo antes da migração, depois dela e depois do descarte das partições expiradas', async () => {
     const svc = mk();
     const hotStart = await migrate(svc, 14); // tabelas novas existem, livro-razão vazio: nenhum dia verificado => tudo vem do bruto
     const sevenDayOracle = (iface: string, points: Awaited<ReturnType<typeof readLongInterfaceHistory>>, at: Date) => {
@@ -513,7 +513,7 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     await svc.maintain({ allowDrop: false });
     const after = await readLongInterfaceHistory(db, FAST, '7d', NOW);
     expect(after.map((p) => [p.timestamp, p.sampleCount, p.rxBps])).toEqual(before.map((p) => [p.timestamp, p.sampleCount, p.rxBps])); // migrar não muda o gráfico
-    // dias anteriores à fronteira agora vêm de agregados VERIFICADOS (o bruto antigo pode sumir sem alterar o gráfico)
+    // o descarte de partições expiradas (> 7 d + 24 h) não altera o gráfico de 7 d
     const later = mk({ now: () => LATER });
     await later.maintain({ allowDrop: false });
     const preDrop = await readLongInterfaceHistory(db, FAST, '7d', LATER);
@@ -525,17 +525,17 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     expect(postDrop.every((p) => Date.parse(p.timestamp) <= NOW.getTime())).toBe(true);
   });
 
-  it('gráfico de 7 d durante a migração: dia ainda NÃO verificado é lido do bruto (nunca fica buraco); dia verificado vem do agregado', async () => {
+  it('gráfico de 30 d durante a migração: dia ainda NÃO verificado é lido do bruto/legada (nunca fica buraco); dia verificado vem do agregado', async () => {
     const svc = mk();
     const hotStart = await migrate(svc, 14);
-    const full = await readLongInterfaceHistory(db, NOSPEED, '7d', NOW);
+    const full = await readLongInterfaceHistory(db, NOSPEED, '30d', NOW);
     await svc.cutover();
     await svc.drainLegacy(hotStart, 1); // só o dia mais antigo é agregado; os demais ainda não estão verificados
-    const partial = await readLongInterfaceHistory(db, NOSPEED, '7d', NOW);
+    const partial = await readLongInterfaceHistory(db, NOSPEED, '30d', NOW);
     expect(partial.map((p) => [p.timestamp, p.sampleCount, p.rxBps])).toEqual(full.map((p) => [p.timestamp, p.sampleCount, p.rxBps]));
     await x(`DELETE FROM "${TABLES.hourly}"`); // agregado sumiu mas o ledger diz "verificado": o gráfico mostraria buraco => por isso o descarte exige a verificação independente
     await x(`DELETE FROM "${TABLES.ledger}"`);
-    const noLedger = await readLongInterfaceHistory(db, NOSPEED, '7d', NOW);
+    const noLedger = await readLongInterfaceHistory(db, NOSPEED, '30d', NOW);
     expect(noLedger.length).toBe(full.length); // sem ledger => tudo do bruto, ainda completo
   });
 });

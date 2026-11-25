@@ -27,7 +27,7 @@ import {
 } from '../snmp/traffic-rate';
 import { USABLE_TRAFFIC_SAMPLE_SQL } from './traffic-sample-sql';
 import { PrismaRetentionDb } from '../metrics-retention/retention-db';
-import { readLongInterfaceHistory, retentionStructureReady } from '../metrics-retention/history-reader';
+import { readLongInterfaceHistory } from '../metrics-retention/history-reader';
 import { CredentialEncryptionUnavailableError } from './demo-map-repository';
 import type {
   DeviceMetricSampleInput,
@@ -882,13 +882,8 @@ export class PrismaHostRepository implements HostRepository {
   }
 
   async getInterfaceHistory(interfaceId: string, period: HistoryPeriod): Promise<MetricPoint[]> {
-    // Períodos longos (> 7 dias) e, com a retenção ativa, o '7d': History + Trends — agregados horários para o antigo e amostras originais para a janela recente.
+    // Períodos longos (> 7 dias): History + Trends — agregados horários para o antigo e amostras originais para a janela recente.
     if (isLongHistoryPeriod(period)) return readLongInterfaceHistory(new PrismaRetentionDb(this.prisma as never), interfaceId, period);
-    // Com 5 dias de amostras originais, o '7d' passa a precisar dos agregados dos 2 dias mais antigos — mas só depois da migration (antes, caminho antigo).
-    if (period === '7d') {
-      const retention = new PrismaRetentionDb(this.prisma as never);
-      if (await retentionStructureReady(retention).catch(() => false)) return readLongInterfaceHistory(retention, interfaceId, '7d');
-    }
     const [rows, iface] = await Promise.all([
       this.prisma.interfaceMetricSample.findMany({
         where: { interfaceId, timestamp: { gte: historyStart(period) } },

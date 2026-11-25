@@ -34,7 +34,7 @@ export interface SpaceOptions {
 }
 
 export const DEFAULT_SPACE_OPTIONS: Omit<SpaceOptions, 'floorBytes'> = {
-  hotDays: 6, // retenção de 5 dias + 1 de folga
+  hotDays: 8,
   windowDays: 1,
   trendBytesPerRow: 300, // medido: 280 B/linha (dados + PK + índice por hora)
   otherGrowthBytes: 300 * 1024 ** 2,
@@ -102,6 +102,30 @@ export function computeSpacePlan(inputs: SpaceInputs, options: SpaceOptions): Sp
   };
 }
 
+export interface RegimePlan {
+  aggregateDays: number;
+  rawBytes: number;
+  trendsBytes: number;
+  totalBytes: number;
+  trendBytesPerDay: number;
+  /** Quanto a base ocupa a menos do que a tabela legada atual (positivo = economia). */
+  savedBytes: number;
+}
+
+/**
+ * Regime permanente (cota SUPERIOR): amostras originais em partições diárias (retenção + folga de 24 h + dia corrente = rawDays + 2 dias, no máximo)
+ * mais agregados horários de `aggregateDays` dias (interfaces × 24 h × dias × bytes/linha, supondo amostra em toda hora). Somente projeção: o descarte de
+ * agregados antigos NÃO é implementado (exigiria autorização própria).
+ */
+export function computeRegime(inputs: SpaceInputs, options: { rawRetentionDays: number; aggregateDays: number; trendBytesPerRow: number }): RegimePlan {
+  const bytesPerRow = inputs.legacyRows > 0 ? inputs.legacyTotalBytes / inputs.legacyRows : 320;
+  const rawBytes = Math.ceil((options.rawRetentionDays + 2) * inputs.rowsPerDay * bytesPerRow);
+  const trendBytesPerDay = Math.ceil(inputs.interfaces * 24 * options.trendBytesPerRow);
+  const trendsBytes = trendBytesPerDay * options.aggregateDays;
+  const totalBytes = rawBytes + trendsBytes;
+  return { aggregateDays: options.aggregateDays, rawBytes, trendsBytes, totalBytes, trendBytesPerDay, savedBytes: inputs.legacyTotalBytes - totalBytes };
+}
+
 /** Coleta as medidas (somente leitura; sem varredura da tabela: ids monotônicos + estatísticas do catálogo). */
 export async function gatherSpaceInputs(db: RetentionDb, svc: MetricRetentionService, freeBytes: number | null, now = new Date()): Promise<SpaceInputs> {
   const t = quoteIdent(TABLES.raw);
@@ -130,6 +154,8 @@ export function formatSpacePlan(plan: SpacePlan): string[] {
     `livre atual: ${plan.inputs.freeBytes === null ? 'desconhecido' : gib(plan.inputs.freeBytes)}; piso operacional: ${gib(plan.options.floorBytes)}; margem ${plan.options.marginPct}%`,
   ];
   for (const p of plan.phases) lines.push(`  ${p.phase.padEnd(14)} ${p.extraBytes >= 0 ? '+' : '-'}${gib(Math.abs(p.extraBytes)).padStart(10)}   livre exigido para iniciar: ${gib(p.requiredFreeToStartBytes).padStart(10)}   ${p.ok === null ? '?' : p.ok ? 'OK' : 'FALTA'}`);
+  const r = computeRegime(plan.inputs, { rawRetentionDays: 7, aggregateDays: 365, trendBytesPerRow: plan.options.trendBytesPerRow });
+  lines.push(`regime com agregados de ${r.aggregateDays} d (cota superior): bruto ${gib(r.rawBytes)} + agregados ${gib(r.trendsBytes)} (${(r.trendBytesPerDay / 1024 ** 2).toFixed(1)} MiB/dia) = ${gib(r.totalBytes)}; economia sobre a legada ${gib(r.savedBytes)}`);
   lines.push(`veredito: ${plan.verdict}${plan.shortfallBytes !== null && plan.shortfallBytes > 0 ? ` — faltam ${gib(plan.shortfallBytes)} para iniciar` : ''}`);
   return lines;
 }

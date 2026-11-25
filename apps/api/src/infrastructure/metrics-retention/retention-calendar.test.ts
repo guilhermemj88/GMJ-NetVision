@@ -37,10 +37,10 @@ describe('calendário da retenção (UTC)', () => {
     expect(parsePartitionBound('DEFAULT')).toBeNull();
   });
 
-  it('política padrão: 5 dias de bruto + 24 h de folga; um dia só fecha 2 h depois do seu fim', () => {
-    expect(DEFAULT_POLICY.rawRetentionDays).toBe(5);
+  it('política padrão: 7 dias de bruto + 24 h de folga; um dia só fecha 2 h depois do seu fim', () => {
+    expect(DEFAULT_POLICY.rawRetentionDays).toBe(7);
     const now = new Date('2026-11-20T12:30:00Z');
-    expect(dropCutoff(now, DEFAULT_POLICY).toISOString()).toBe('2026-11-14T12:30:00.000Z');
+    expect(dropCutoff(now, DEFAULT_POLICY).toISOString()).toBe('2026-11-12T12:30:00.000Z');
     const day = new Date('2026-11-19T00:00:00Z');
     expect(isDayClosed(day, new Date('2026-11-20T01:59:59Z'), DEFAULT_POLICY)).toBe(false);
     expect(isDayClosed(day, new Date('2026-11-20T02:00:00Z'), DEFAULT_POLICY)).toBe(true);
