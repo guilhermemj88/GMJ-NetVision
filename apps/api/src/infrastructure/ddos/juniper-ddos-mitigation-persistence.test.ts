@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Alarm, JuniperDdosAlarmMetadata } from '@gmj/shared';
-import { METRIC_ALARM_TYPES, alarmTypeLabel } from '@gmj/shared';
+import { ALERT_CENTER_TYPE_OPTIONS, METRIC_ALARM_TYPES, alarmTypeLabel, alertCenterTypesForCategory, alertCenterTypesMatching } from '@gmj/shared';
 import { buildNetworkAlarmWebhookPayload } from '../alarms/n8n-alarm-transport';
 import { isChartableAlarmType } from '../media/alarm-chart-snapshot';
 import { PrismaJuniperDdosAlarmSink, juniperDdosAlarmKey } from './juniper-ddos-alarm-sink';
@@ -84,7 +84,7 @@ describe('sink Prisma dos alarmes JUNIPER_DDOS_MITIGATION', () => {
       metricKey: juniperDdosAlarmKey('CETRO'),
       severity: 'MAJOR',
       interfaceId: 'if-623',
-      unit: 'bps',
+      unit: 'Mbps (RX)',
       metadata: { ddos: { cliente: 'CETRO', toSituacao: 'DESVIADO (mitigacao)' } },
     });
   });
@@ -94,8 +94,14 @@ describe('sink Prisma dos alarmes JUNIPER_DDOS_MITIGATION', () => {
     const sink = new PrismaJuniperDdosAlarmSink(fake.prisma as never, fake.findById);
     const { alarm } = (await sink.openOrGet(open()))!;
     const recovery = { observedAt: '2026-11-25T10:05:00.000Z', reason: 'NORMAL' as const, toSituacao: 'normal', rxBps: 1, txBps: 2, sampleAt: null, eventId: 'evt-2' };
-    const resolved = await sink.resolve(alarm.id, { endedAt: new Date('2026-11-25T10:05:00.000Z'), recovery });
+    const resolved = await sink.resolve(alarm.id, {
+      endedAt: new Date('2026-11-25T10:05:00.000Z'),
+      recovery,
+      message: 'MX: CETRO SAIU da mitigação',
+      currentValue: 1.5,
+    });
     expect(resolved?.endedAt).toBe('2026-11-25T10:05:00.000Z');
+    expect(fake.rows[0]).toMatchObject({ message: 'MX: CETRO SAIU da mitigação', currentValue: 1.5, unit: 'Mbps (RX)' });
     expect(fake.rows[0]!.metadata).toMatchObject({ ddos: { cliente: 'CETRO', recovery: { reason: 'NORMAL', eventId: 'evt-2' } } });
     expect(await sink.resolve(alarm.id, { endedAt: new Date(), recovery })).toBeNull();
     expect(await sink.findOpen('CETRO')).toBeNull();
@@ -171,6 +177,13 @@ describe('store Prisma do monitor', () => {
 describe('alarme JUNIPER_DDOS_MITIGATION no restante do sistema', () => {
   it('não é tipo métrico (o Alarm Engine e as regras não o veem nem o resolvem)', () => {
     expect((METRIC_ALARM_TYPES as readonly string[]).includes('JUNIPER_DDOS_MITIGATION')).toBe(false);
+  });
+
+  it('Central de Alertas: tipo oferecido no filtro (categoria ALARM) e encontrado pela busca', () => {
+    expect(ALERT_CENTER_TYPE_OPTIONS).toContainEqual({ value: 'JUNIPER_DDOS_MITIGATION', label: 'MITIGAÇÃO DDoS JUNIPER', category: 'ALARM' });
+    for (const term of ['mitigação', 'mitigacao', 'juniper', 'ddos']) {
+      expect(alertCenterTypesForCategory(alertCenterTypesMatching(term), 'ALARM')).toContain('JUNIPER_DDOS_MITIGATION');
+    }
   });
 
   it('rótulo na Central e no Telegram', () => {

@@ -319,6 +319,11 @@ export interface JuniperDdosMonitorStatusDto {
   unavailableSince: string | null;
   lastFailureCode: JuniperDdosLiberarErrorCode | null;
   consecutiveFailures: number;
+  /**
+   * Disparos agendados descartados porque o ciclo anterior ainda não tinha
+   * terminado (nunca há fila de consultas). Contador desde o início da API.
+   */
+  skippedCycles: number;
   /** Clientes atualmente em desvio segundo a última observação válida. */
   divertedClients: string[];
   recentEvents: JuniperDdosMitigationEventDto[];

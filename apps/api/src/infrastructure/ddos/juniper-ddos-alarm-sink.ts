@@ -23,17 +23,26 @@ export interface JuniperDdosAlarmOpenInput {
   cliente: string;
   severity: AlarmSeverity;
   message: string;
-  /** RX (bps) da interface no momento da entrada, quando houver. */
+  /** RX (Mbps) da interface no momento da entrada, quando houver. */
   currentValue: number | null;
   metadata: JuniperDdosAlarmMetadata;
   startedAt: Date;
+}
+
+export interface JuniperDdosAlarmResolveInput {
+  endedAt: Date;
+  recovery: NonNullable<JuniperDdosAlarmMetadata['recovery']>;
+  /** Texto da SAÍDA (substitui o da entrada: o n8n reexibe `message` no RESOLVED). */
+  message?: string;
+  /** RX (Mbps) no momento da saída. */
+  currentValue?: number | null;
 }
 
 export interface JuniperDdosAlarmSink {
   openOrGet(input: JuniperDdosAlarmOpenInput): Promise<{ alarm: Alarm; created: boolean } | null>;
   findOpen(cliente: string): Promise<Alarm | null>;
   /** Resolve SÓ se ainda estiver aberto; devolve null se já estava resolvido/inexistente. */
-  resolve(alarmId: string, input: { endedAt: Date; recovery: NonNullable<JuniperDdosAlarmMetadata['recovery']> }): Promise<Alarm | null>;
+  resolve(alarmId: string, input: JuniperDdosAlarmResolveInput): Promise<Alarm | null>;
   /** Alarmes deste tipo ainda sem notificação de abertura (retentativa de mídia). */
   listOpenUnnotified(): Promise<Alarm[]>;
   /** Alarmes deste tipo resolvidos e ainda sem notificação de resolução (desde `since`). */
@@ -71,7 +80,7 @@ export class PrismaJuniperDdosAlarmSink implements JuniperDdosAlarmSink {
         message: input.message,
         metricKey: juniperDdosAlarmKey(input.cliente),
         currentValue: input.currentValue,
-        unit: input.currentValue === null ? null : 'bps',
+        unit: input.currentValue === null ? null : 'Mbps (RX)',
         metadata: { ddos: input.metadata } as unknown as Prisma.InputJsonValue,
       },
       select: { id: true },
@@ -80,10 +89,7 @@ export class PrismaJuniperDdosAlarmSink implements JuniperDdosAlarmSink {
     return alarm ? { alarm, created: true } : null;
   }
 
-  async resolve(
-    alarmId: string,
-    input: { endedAt: Date; recovery: NonNullable<JuniperDdosAlarmMetadata['recovery']> },
-  ): Promise<Alarm | null> {
+  async resolve(alarmId: string, input: JuniperDdosAlarmResolveInput): Promise<Alarm | null> {
     const row = await this.prisma.alarm.findFirst({
       where: { id: alarmId, type: JUNIPER_DDOS_ALARM_TYPE, endedAt: null },
       select: { id: true, metadata: true },
@@ -94,6 +100,10 @@ export class PrismaJuniperDdosAlarmSink implements JuniperDdosAlarmSink {
       where: { id: row.id, endedAt: null },
       data: {
         endedAt: input.endedAt,
+        ...(input.message !== undefined ? { message: input.message } : {}),
+        ...(input.currentValue !== undefined
+          ? { currentValue: input.currentValue, unit: input.currentValue === null ? null : 'Mbps (RX)' }
+          : {}),
         metadata: {
           ...metadata,
           ...(metadata.ddos ? { ddos: { ...metadata.ddos, recovery: input.recovery } } : {}),
@@ -158,7 +168,7 @@ export class InMemoryJuniperDdosAlarmSink implements JuniperDdosAlarmSink {
       message: input.message,
       metricKey: juniperDdosAlarmKey(input.cliente),
       currentValue: input.currentValue,
-      unit: input.currentValue === null ? null : 'bps',
+      unit: input.currentValue === null ? null : 'Mbps (RX)',
       notifiedAt: null,
       notifiedSeverity: null,
       resolutionNotifiedAt: null,
@@ -168,13 +178,15 @@ export class InMemoryJuniperDdosAlarmSink implements JuniperDdosAlarmSink {
     return { alarm, created: true };
   }
 
-  async resolve(
-    alarmId: string,
-    input: { endedAt: Date; recovery: NonNullable<JuniperDdosAlarmMetadata['recovery']> },
-  ): Promise<Alarm | null> {
+  async resolve(alarmId: string, input: JuniperDdosAlarmResolveInput): Promise<Alarm | null> {
     const alarm = this.alarms.find((item) => item.id === alarmId && item.endedAt === null);
     if (!alarm) return null;
     alarm.endedAt = input.endedAt.toISOString();
+    if (input.message !== undefined) alarm.message = input.message;
+    if (input.currentValue !== undefined) {
+      alarm.currentValue = input.currentValue;
+      alarm.unit = input.currentValue === null ? null : 'Mbps (RX)';
+    }
     if (alarm.metadata?.ddos) alarm.metadata = { ...alarm.metadata, ddos: { ...alarm.metadata.ddos, recovery: input.recovery } };
     return alarm;
   }

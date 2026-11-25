@@ -48,6 +48,7 @@ function status(over: Partial<JuniperDdosMonitorStatusDto> = {}): JuniperDdosMon
     unavailableSince: null,
     lastFailureCode: null,
     consecutiveFailures: 0,
+    skippedCycles: 0,
     divertedClients: ['CETRO'],
     recentEvents: [
       event({ id: 'e3', kind: 'RECOVERY', cliente: 'ORFAO', interfaces: ['-'], fromSituacao: D, toSituacao: null, reason: 'NOT_LISTED', rxBps: null, txBps: null, alertStatus: 'NO_OPEN_ALARM' }),

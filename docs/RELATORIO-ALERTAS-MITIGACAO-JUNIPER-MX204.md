@@ -1,168 +1,253 @@
 # Alertas automáticos de mitigação: Juniper MX204
 
-Branch `feature/ddos-juniper-painel-mx204`, base API `5a9a44e` / Web `2c4dd70`. Desenvolvimento **local**: nenhum
-SSH real, deploy, restart nem mudança em produção. O painel SNMP + SSH e o botão manual continuam iguais.
+Branch `feature/ddos-juniper-painel-mx204`, base API `5a9a44e` / Web `2c4dd70`. Desenvolvimento e testes **locais**:
+nenhum SSH real, deploy, restart, migration em produção, push ou merge. O MX204 não foi modificado.
 
-## Fonte de verdade e detecção de transições
+> **Preparação para homologação (25/11/2026)**:
+> - migration testada em PostgreSQL 18 real (laboratório Docker), com dados preexistentes preservados;
+> - monitor com padrão de 60 s, sem execução simultânea e sem fila;
+> - compatibilidade confirmada com o workflow n8n publicado;
+> - duas correções essenciais (mensagem da resolução e filtro da Central).
+>
+> Ver as seções 6 a 9.
+
+## 1. Fonte de verdade e detecção de transições
 
 - **Fonte:** a coluna SITUACAO de `op ddos_liberar.py`, sem argumentos. Só dois literais têm significado:
-  `normal` → NORMAL e `DESVIADO (mitigacao)` → DIVERTED. Qualquer outro valor é DESCONHECIDO e não gera
-  transição.
+  `normal` → NORMAL e `DESVIADO (mitigacao)` → DIVERTED. Qualquer outro valor é DESCONHECIDO e não gera transição.
 - **Chave = cliente**, não a interface:
   - no script, a situação é calculada por nome (`nome in ativos`);
   - um cliente com várias interfaces tem uma situação só;
   - quem perde a macro reaparece como "sem macro" com interface `-`.
 
   Usar a interface como chave criaria uma falsa recuperação seguida de uma falsa entrada.
-- **Regras** (função pura `planTransitions`, em `juniper-ddos-mitigation-transitions.ts`):
+- **Regras** (função pura `planTransitions`):
 
 | Situação | Resultado |
 |---|---|
-| Primeira coleta válida | **Baseline**: grava o estado e o evento `BASELINE`, sem alerta. Cliente já desviado vira `BASELINE_DIVERTED`: alarme aberto na Central **sem** Telegram. |
-| `normal` → `DESVIADO (mitigacao)` | **ENTRY** (entrada em mitigação) |
+| Primeira coleta válida | **Baseline**: grava o estado e o evento `BASELINE`, sem alerta. Cliente já desviado vira `BASELINE_DIVERTED`: alarme na Central **sem** Telegram. |
+| `normal` → `DESVIADO (mitigacao)` | **ENTRY** |
 | `DESVIADO (mitigacao)` → `normal` | **RECOVERY** (motivo `NORMAL`) |
 | Mesmo estado | nada (sem alerta duplicado) |
-| Cliente novo já desviado (ex.: "sem macro") | ENTRY |
-| Desviado deixa de ser listado numa saída **completa** | RECOVERY (motivo `NOT_LISTED`). O script imprime todo cliente desviado, com macro ou "sem macro". |
+| Cliente novo já desviado | ENTRY |
+| Desviado ausente de uma saída **completa** | RECOVERY (motivo `NOT_LISTED`). O script imprime todo desviado, com ou sem macro. |
 | Saída incompleta (linha não interpretada) | ausência **não** vira recuperação |
-| SITUACAO com literal desconhecido | mantém a última observação válida |
-| Falha de SSH, timeout, host key, hash, saída inválida ou vazia | estado `COLLECTION_UNAVAILABLE`. **Nenhum** estado muda e nenhuma recuperação é presumida. |
+| Literal desconhecido | mantém a última observação válida |
+| Falha de SSH, timeout, host key, hash, saída inválida ou vazia | `COLLECTION_UNAVAILABLE`. **Nenhum** estado muda e nenhuma recuperação é presumida. |
 
-O baseline é um **marco explícito** (evento `BASELINE`), e não "tabela vazia". Assim, uma primeira saída sem
-clientes não faz a próxima coleta ser tratada de novo como baseline.
+O baseline é um marco explícito (evento `BASELINE`), e não "tabela vazia".
 
-## Coleta periódica
+## 2. Integração com a Central de Alertas e o Telegram
 
-- O monitor (`juniper-ddos-mitigation-monitor.ts`) agenda `collectScheduled()` da consulta já existente:
+- **Tipo de alarme `JUNIPER_DDOS_MITIGATION`.** Fica na tabela `Alarm`, que é a mesma lida pela Central, com o
+  rótulo "MITIGAÇÃO DDoS JUNIPER".
+  - Há no máximo um alarme aberto por cliente (fingerprint `ddos:<cliente>`), ancorado na interface SNMP e no MX204.
+  - O Alarm Engine e as regras não veem este tipo, e todo fechamento existente filtra por tipo ou por id. Isso foi
+    validado em Postgres real.
+- **Mensagem:** traz o horário da coleta, a transição literal, as interfaces e RX/TX.
+  - `currentValue` = RX em **Mbps**, unidade `Mbps (RX)`.
+  - Na **resolução** a mensagem é substituída pelo texto da saída, por exemplo
+    "CETRO SAIU da mitigação em … (DESVIADO (mitigacao) → normal)".
+- **Telegram:** pelo serviço dos alarmes de rede (`AlarmNotificationService` → `NETWORK_ALARMS` → n8n).
+  - A deduplicação fica persistida no alarme e há retentativa com cooldown.
+  - Chave `DDOS_JUNIPER_LIBERAR_ALERT_MEDIA_ENABLED`, **desligada por padrão**.
+  - **Nunca** usa o canal `BGP_MITIGATION` do Huawei, que tem botão de retirada. Há um teste de isolamento para isso.
+- **Persistência:** `JuniperDdosMitigationState` guarda a última observação válida por cliente e
+  `JuniperDdosMitigationEvent` guarda as transições. Por isso não há falso alerta depois de restart.
+
+## 3. Coleta periódica
+
+- O monitor agenda `collectScheduled()` da consulta já existente:
   - mesma chave Ed25519 e mesma host key fixada;
-  - mesma conferência obrigatória do SHA-256 `84b35f1b…` antes de cada execução;
-  - os mesmos dois comandos da allowlist.
-- Intervalo `DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS`, padrão 30 s, faixa 15–3600. Uma coleta por vez.
-- A coleta agendada não consome o intervalo mínimo do botão manual. As coletas manuais também alimentam o monitor.
-- Desligado por padrão: `DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=true` liga. Com a consulta bloqueada, nada é
-  executado.
-- Cada coleta abre **uma** conexão SSH com dois canais exec (checksum + script). A 30 s, isso dá 120 conexões por hora
-  ao MX204.
+  - SHA-256 `84b35f1b…` conferido antes de **cada** execução;
+  - só os dois comandos da allowlist.
+- **Intervalo padrão: 60 s.** Configurável por `DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS` (15–3600). Isso dá
+  60 sessões SSH por hora ao MX204, cada uma com checksum + script.
+- **Sem execução simultânea:** a coleta manual e a agendada compartilham a mesma coleta em curso (uma única sessão
+  SSH). A agendada não consome o intervalo mínimo do botão manual.
+- **Sem fila (backlog):** um disparo que chega com o ciclo anterior ainda rodando é **descartado**, e não empilhado.
+  O painel mostra quantos foram descartados (`skippedCycles`).
+- **Timeout controlado:** a sessão SSH da API tem 45 s, menos que o intervalo de 60 s (há teste para isso). O timeout
+  vira `COLLECTION_UNAVAILABLE`, sem recuperação presumida, e o ciclo seguinte roda normalmente.
+- **Primeira coleta:** só baseline, nunca alerta.
+- O monitor fica **desligado por padrão** (`DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=true` liga).
 
-## Integração com a Central de Alertas e o Telegram
+## 4. Clientes sem interface SNMP
 
-- **Tipo de alarme novo: `JUNIPER_DDOS_MITIGATION`.** Fica na mesma tabela `Alarm` que a Central lê, com o rótulo
-  "MITIGAÇÃO DDoS JUNIPER". Tem estados ativo, reconhecido e resolvido, e histórico.
-  - ENTRY abre o alarme; RECOVERY o resolve.
-  - O alarme fica ancorado na interface SNMP do cliente (`ae0.3530`…) e no MX204 do inventário.
-  - Há no máximo um alarme aberto por cliente (fingerprint `ddos:<cliente>`).
-  - O Alarm Engine métrico e as regras **não veem** este tipo: eles filtram por `METRIC_ALARM_TYPES`, e todo
-    fechamento existente filtra por tipo ou por id.
-- **Telegram:** usa o **mesmo serviço dos alarmes de rede** (`AlarmNotificationService` → canal `NETWORK_ALARMS` →
-  n8n):
-  - deduplicação persistida no próprio alarme (`notifiedAt` / `resolutionNotifiedAt`);
-  - retentativa com cooldown;
-  - mídia desligada marca o alarme como tratado, sem disparo retroativo ao ligar depois.
+**Resposta:** a falta de interface impede **apenas** a criação do alarme na Central. O histórico não é afetado
+(validado em unidade e em Postgres real):
+- o evento é gravado (`ENTRY`/`RECOVERY` com `alertStatus = NO_ALARM_ANCHOR` / `NO_OPEN_ALARM`);
+- o estado do cliente é persistido (`DIVERTED`);
+- o cliente aparece em **"Em mitigação agora"** e nos eventos recentes do painel;
+- o cliente continua na tabela do painel (linha "sem interface");
+- nunca é associado a outra interface: nem à física `ae0`, nem a uma interface por aproximação.
 
-  Chave própria: `DDOS_JUNIPER_LIBERAR_ALERT_MEDIA_ENABLED`, padrão desligado.
-- **Não** usa o canal `BGP_MITIGATION` do Huawei. Esse canal tem botão de retirada no Telegram e é acoplado ao AUTO.
-  Um teste garante que o código novo não referencia `NotificationPublisher`, `mitigation-webhook` nem
-  `BGP_MITIGATION`.
-- **O que cada evento carrega:**
-  - cliente, interface(s) e modo;
-  - estado anterior e novo, como literais;
-  - horário da coleta e o da coleta anterior;
-  - interface SNMP associada, RX/TX (bps) e horário da amostra.
+**Proposta simples para não sumir da visão operacional** (não implementada; depende de decisão):
+- Mostrar no topo do painel e na Central um aviso "**N cliente(s) em mitigação sem interface SNMP**", calculado a
+  partir do estado persistido (`present && DIVERTED && sem alarme`), com link para o evento.
+- Fica fora da tabela `Alarm` (sem âncora falsa), mas visível. Na Central, isso exigiria uma terceira categoria de
+  item ("estado de mitigação") ou um contador no resumo. O contador é mais simples: só leitura das tabelas novas.
 
-  Isso vai no alarme (`metadata.ddos`, mensagem e `currentValue` = RX) e no evento persistido.
-- **Clientes sem interface SNMP associada** (ex.: "sem macro" `-`): o evento é registrado (`NO_ALARM_ANCHOR`) e
-  aparece no painel, mas o alarme **não** é criado, porque `Alarm` exige uma interface.
-- **Persistência:** o ponto de partida da comparação é a **última observação válida gravada**, não a memória do
-  processo. Por isso não há falso alerta depois de restart. Ficam em duas tabelas novas:
-  - `JuniperDdosMitigationState`: a última observação válida de cada cliente;
-  - `JuniperDdosMitigationEvent`: as transições e o baseline.
+## 5. Segurança
 
-  Se o estado se perder depois de o alarme já existir, a reabertura devolve o mesmo alarme (`ALARM_ALREADY_OPEN`).
-- **Painel:** o bloco "Alertas automáticos" mostra estado do monitor, intervalo, canais, baseline, última coleta
-  válida, coleta indisponível (desde quando, motivo, falhas seguidas), clientes em mitigação e eventos recentes com
-  tráfego e situação do alerta. É só leitura.
+- Não há comando de alteração de mitigação, acionamento de BGP, retirada automática nem mudança no script ou na
+  configuração do Junos.
+- AUTO CONTÍNUO Huawei, F1A, MCP (principal e dedicado) e Diagnóstico Humano VSI/VPLS não foram tocados.
+- Nenhuma credencial ou chave foi alterada.
+- A allowlist continua com exatamente dois comandos.
 
-## Segurança
+## 6. Migration em PostgreSQL real (laboratório Docker)
 
-Não há comando de alteração de mitigação, acionamento de BGP, mudança no script ou na configuração do Junos.
-AUTO CONTÍNUO, F1A, MCP e Diagnóstico VSI não foram tocados. A allowlist continua com exatamente dois comandos.
+O script reprodutível está em `C:\projetos\artifacts\ddos-juniper-liberar\lab-migration\run-lab-migration.ps1`.
+Ele segue a política de laboratórios:
+- labels `gmj.*`, volume **nomeado**, gate de espaço e limpeza em `finally` com prova;
+- porta publicada só em `127.0.0.1` e senha descartável;
+- dados 100% sintéticos.
 
-## Migration (DDL em produção, aditiva)
+Resultado final: **PASS**, em PostgreSQL 18.7. Log em `resultado-20261125T153618Z.log`, sem segredo.
 
-`apps/api/prisma/migrations/20261125000000_juniper_ddos_mitigation_monitor/migration.sql`, gerada por
-`prisma migrate diff` a partir do schema:
-- `ALTER TYPE "AlarmType" ADD VALUE 'JUNIPER_DDOS_MITIGATION'`, no mesmo padrão já aplicado em
-  `20261008000000_optical_thresholds`;
-- `CREATE TABLE` das duas tabelas e dois índices.
+| Passo | Resultado |
+|---|---|
+| A1 | Todas as migrations **anteriores** aplicadas num banco novo |
+| A2 | Seed de 5 alarmes preexistentes, um de cada tipo atual: `5:de6a524d…` (contagem:md5) |
+| A3/A4 | Só a migration nova aplicada sobre esses dados. Alarmes **idênticos** depois: `5:de6a524d…` |
+| A5 | Enum `AlarmType` = `…, OPTICAL_RX_DEGRADATION, JUNIPER_DDOS_MITIGATION` (valor novo no fim; os existentes não mudam) |
+| A6 | `JuniperDdosMitigationEvent` e `JuniperDdosMitigationState` criadas e vazias |
+| A7 | INSERT com o tipo novo aceito |
+| A8 | `prisma migrate status`: *Database schema is up to date!* |
+| B1 | Banco novo com **todas** as migrations |
+| B2/B3 | Teste de integração `juniper-ddos-mitigation.pg.test.ts`: **3/3 PASS** |
+| Limpeza | **0 containers e 0 volumes** com o `gmj.lab.id` do laboratório |
 
-Não há DROP nem ALTER TABLE e nenhuma tabela existente muda. **Não foi aplicada em nenhum banco nesta etapa.**
+O teste de integração usa o client Prisma gerado, os repositórios reais de alarmes e da Central, o
+`AlarmNotificationService` real (com um transporte que só **captura** o payload `NETWORK_ALARMS`, sem rede) e o
+monitor completo. A sequência foi:
+1. baseline;
+2. entrada (CETRO com âncora, ORFAO sem âncora);
+3. repetição;
+4. duas falhas de SSH, sem recuperação presumida;
+5. **restart**: mesmo estado, nada novo;
+6. recuperação;
+7. **restart**: nada novo.
 
-Neste worktree, o client Prisma foi gerado localmente: a junção para o clone de produção foi removida, e o clone
-não foi alterado.
+Verificado no banco:
+- exatamente **1** alarme Juniper, aberto e depois resolvido, com mensagem de saída;
+- mídia **exatamente 2x** (OPENED e RESOLVED);
+- eventos `BASELINE, ENTRY:CETRO, ENTRY:ORFAO, RECOVERY:CETRO, RECOVERY:ORFAO`;
+- estados finais coerentes;
+- nenhum `alarmId` órfão e nenhum cliente com dois alarmes abertos;
+- o `INTERFACE_DOWN` existente intacto mesmo com `resolveInterfaceDownAlarms` na mesma interface;
+- o motor métrico não vê o tipo;
+- a Central filtra pelo tipo e acha por "mitigação", e o item resolvido não aparece em ATIVOS.
 
-## Variáveis novas
+O teste fica **pulado** na suíte normal: só roda com `JUNIPER_DDOS_PG_URL`.
+
+## 7. Compatibilidade com o n8n
+
+Analisei as exportações em `docs/n8n/`: `PUBLICADO-9a48c712-sanitizado.json`, as candidatas RC7.1.3/RC7.1.4 e o
+draft de produção. Nas quatro, o ramo **"Webhook NetVision Alarmes" (`/netvision-alarmes`)** é igual:
+- **não filtra por tipo.** Um tipo desconhecido é exibido literalmente (`typeLabel[p.type] ?? p.type`) e a mensagem
+  é **entregue**;
+- exibe `message`, severidade, equipamento, interface e descrição, além de `currentValue` com a unidade;
+- o gráfico só entra quando o payload traz `media.chart`. O tipo novo não é gráfico, então a mensagem sai só em texto;
+- **não há botão nem teclado inline** nesse ramo (o botão de retirada existe só no fluxo de mitigação do Huawei).
+
+Conclusão: o workflow publicado **entrega os alertas Juniper sem mudança**. O "Tipo" aparece como
+`JUNIPER_DDOS_MITIGATION`. Ajuste **opcional e cosmético**, a aplicar no n8n só com autorização, no nó
+"Montar Mensagem Telegram":
+
+```js
+const typeLabel = {
+  // …existentes…
+  JUNIPER_DDOS_MITIGATION: 'Mitigação DDoS (Juniper)',
+};
+```
+
+Nenhuma notificação real foi enviada nos testes: o transporte só capturou o payload.
+
+## 8. Problemas encontrados e correções essenciais (nesta preparação)
+
+1. **Mensagem errada na resolução.** O n8n reexibe `message` no evento RESOLVED, e o alarme dizia "entrou em
+   mitigação" numa mensagem de "ALARME RESOLVIDO". **Corrigido:** a resolução substitui a mensagem pelo texto da
+   saída e atualiza o RX.
+2. **Valor ilegível no Telegram.** "Valor atual: 39590 bps". **Corrigido:** `currentValue` passa a ser RX em Mbps
+   (`0.04 Mbps (RX)`), e a mensagem traz RX/TX formatados.
+3. **Central sem o tipo novo no filtro.** `ALERT_CENTER_TYPE_OPTIONS` não incluía o tipo, então o filtro e a busca
+   por "mitigação" não o achavam e a rota rejeitava o filtro. **Corrigido** e validado em Postgres real.
+4. **Fila de ciclos.** Com o SSH lento, disparos podiam se acumular aguardando. **Corrigido:** um disparo com ciclo
+   em andamento é descartado e contado.
+5. **Intervalo padrão** ajustado de 30 s para **60 s**.
+
+## 9. Plano de implantação em etapas (cada uma com autorização própria)
+
+**Etapa 0, pré-requisitos (sem mudança funcional):**
+- backup do banco;
+- confirmar o usuário do serviço `netvision-api` e instalar a chave dedicada para ele (0600, dir 0700), sem mexer
+  no Junos.
+
+**Etapa 1, migration:**
+- `prisma migrate deploy`. A migration é aditiva, já validada sobre dados existentes.
+- Verificar: o enum contém `JUNIPER_DDOS_MITIGATION`, as duas tabelas existem e estão vazias, e `migrate status`
+  está em dia.
+
+**Etapa 2, release sem monitor e sem Telegram:**
+- Drop-in com as variáveis da consulta (`DDOS_JUNIPER_LIBERAR_ENABLED=true`, SSH por chave, `SNMP_DEVICE_ID`), mais
+  `DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=false` e `DDOS_JUNIPER_LIBERAR_ALERT_MEDIA_ENABLED=false`.
+- Restart de API e Web. Verificar:
+  - painel e "Atualizar situação" manual (1ª coleta real);
+  - Central sem alteração;
+  - AUTO, F1A, MCP e VSI iguais.
+- Coletas manuais não geram alertas com o monitor desligado.
+
+**Etapa 3, monitor sem Telegram:**
+- `MONITOR_ENABLED=true` e restart. A primeira coleta grava o `BASELINE` sem alerta; desviados aparecem na Central
+  sem Telegram.
+- Observar por pelo menos 24 h:
+  - eventos e alarmes na Central;
+  - `COLLECTION_UNAVAILABLE` e `skippedCycles`;
+  - carga e logs de login no MX204.
+
+**Etapa 4, Telegram:**
+- (Opcional) aplicar o rótulo no n8n.
+- `ALERT_MEDIA_ENABLED=true` e restart. A partir daí, cada entrada ou saída gera uma mensagem; o que já estava
+  tratado não é reenviado.
+
+## 10. Rollback
+
+| De | Como | Efeito |
+|---|---|---|
+| Etapa 4 | `ALERT_MEDIA_ENABLED=false` + restart da API | para o Telegram; Central e monitor seguem |
+| Etapa 3 | `MONITOR_ENABLED=false` + restart | para a consulta periódica; alarmes abertos continuam na Central (ACK manual) |
+| Etapa 2 | remover os drop-ins da release de API/Web + `daemon-reload` + restart | volta à API `5a9a44e` e à Web `2c4dd70` |
+| Etapa 1 | **não reverter** | migration aditiva e inerte sem a release; o valor de enum novo não é usado pelo código antigo; as tabelas novas ficam vazias ou órfãs, sem efeito. Para remover de fato, precisaria de migration própria (`DROP TABLE` × 2; valor de enum não sai sem recriar o tipo). Não recomendado. |
+
+Sem a release nova, alarmes `JUNIPER_DDOS_MITIGATION` já criados continuam visíveis na Central antiga (rótulo cru do
+tipo) e podem ser reconhecidos ou suprimidos normalmente.
+
+## 11. Variáveis
 
 | Variável | Padrão | Uso |
 |---|---|---|
-| `DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED` | desligado | `true` liga a consulta periódica e os alertas |
-| `DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS` | 30 | 15–3600 |
+| `DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED` | desligado | liga a consulta periódica e os alertas |
+| `DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS` | **60** | 15–3600 |
 | `DDOS_JUNIPER_LIBERAR_ALERT_SEVERITY` | MAJOR | CRITICAL, MAJOR, WARNING ou INFO |
-| `DDOS_JUNIPER_LIBERAR_ALERT_MEDIA_ENABLED` | desligado | `true` envia ao Telegram pelo canal de alarmes de rede |
+| `DDOS_JUNIPER_LIBERAR_ALERT_MEDIA_ENABLED` | desligado | Telegram pelo canal de alarmes de rede |
 
-Valores inválidos voltam ao padrão, com o motivo no log. Continuam necessárias as variáveis da consulta (SSH por
-chave) e `DDOS_JUNIPER_LIBERAR_SNMP_DEVICE_ID`, que é a âncora do alarme.
+Valores inválidos voltam ao padrão, com motivo no log. Continuam valendo as variáveis da consulta (SSH por chave) e
+`DDOS_JUNIPER_LIBERAR_SNMP_DEVICE_ID`, que é a âncora do alarme.
 
-## Plano de ativação (cada etapa com autorização própria)
+## 12. Testes
 
-1. **Pré-requisitos:**
-   - chave dedicada copiada para o usuário do serviço `netvision-api`, com permissão 0600;
-   - backup do banco.
-2. **Migration**: `prisma migrate deploy` com a migration acima, aditiva. Verificar depois que
-   `"AlarmType"` contém o valor novo e que as duas tabelas existem, vazias.
-3. **Release** de API e Web desta branch, com drop-in contendo as variáveis da consulta, `ENABLED=true` da consulta,
-   `MONITOR_ENABLED=false` e `ALERT_MEDIA_ENABLED=false`. Restart e verificação:
-   - painel e consulta manual;
-   - Central de Alertas sem alteração;
-   - AUTO, F1A, MCP e VSI sem mudança.
-4. **Monitor sem Telegram**: `MONITOR_ENABLED=true` e restart.
-   - Na primeira coleta deve aparecer o evento `BASELINE`, sem alerta. Clientes já desviados aparecem como alarme
-     na Central, sem Telegram.
-   - Observar por um período: eventos, falhas de coleta, carga de SSH no MX204 e logs RADIUS ou login, se houver.
-5. **Teste do canal Telegram (antes de ligar a mídia):**
-   - confirmar que o workflow n8n `NETWORK_ALARMS` entrega e formata um `type` desconhecido;
-   - a mensagem vem em `message`, sem gráfico;
-   - se o workflow filtrar por tipo, ajustá-lo antes.
-6. **Telegram**: `ALERT_MEDIA_ENABLED=true` e restart. A partir daí, cada entrada ou saída gera uma mensagem, sem
-   reenvio do que já foi tratado.
+**Suítes completas (25/11):**
+- **API:** 4728 ok, 80 pulados (inclui os 3 de Postgres, pulados sem banco), **0 falhas**.
+- **Web:** 1579 ok, 1 falha antiga e conhecida (`snapshot-view.test.tsx`).
+- **Typecheck e lint:** limpos nos arquivos alterados.
+- **Laboratório Postgres:** 3/3 PASS.
 
-**Rollback:**
-- `MONITOR_ENABLED=false`, ou `ALERT_MEDIA_ENABLED=false`, e restart. Alarmes abertos continuam na Central e podem
-  ser reconhecidos.
-- Para voltar a release: remover o drop-in. A migration é aditiva e pode ficar; o valor de enum novo não é usado por
-  mais ninguém.
-
-## Testes
-
-- **API completa:** 4722 ok, 77 pulados, 0 falhas. **Web completa:** 1579 ok, 1 falha antiga (`snapshot-view`). Testes novos:
-  - transições (17), incluindo baseline, entrada e recuperação, repetição, cliente novo, perda de macro, não
-    listado em saída completa e incompleta, literal desconhecido e ciclo completo;
-  - monitor (23): fluxo completo com o serviço de consulta real e sessão SSH falsa, baseline com e sem desvio,
-    seis tipos de falha sem falsa recuperação, script não executado com hash alterado, saída incompleta, restart sem
-    falso alerta, alarme não duplicado, retentativa de mídia, sem âncora, mídia desligada, monitor desligado,
-    coleta manual, allowlist, agendamento e configuração;
-  - persistência e payload (8): deduplicação do sink, resolução só do próprio tipo, pendências de mídia, store,
-    tipo fora dos métricos e payload `NETWORK_ALARMS` sem gráfico e sem campos de ação;
-  - rotas e isolamento: endpoint do monitor e ausência do canal `BGP_MITIGATION`, do AUTO e de escrita fora do
-    tipo próprio.
-- **Web:** 5 testes novos do bloco de alertas automáticos; painel atualizado.
-
-## Pontos de decisão
-
-1. **Carga no MX204:** 30 s significa 120 sessões SSH por hora, cada uma com `file checksum` + script. Ajustável
-   pelo intervalo.
-2. **Clientes sem interface SNMP** (ex.: "sem macro"): hoje só o evento é registrado, sem alarme. Alternativa:
-   ancorar numa interface fixa do MX204.
-3. **Severidade padrão:** MAJOR.
-4. **Workflow n8n:** confirmar se entrega um `type` desconhecido (passo 5).
-5. **Migration:** validada só pelo `prisma migrate diff`; ainda não foi aplicada num Postgres real. É possível testar
-   num laboratório Docker isolado antes da janela.
+Principais conjuntos:
+- transições (17);
+- monitor (28): fluxo completo, falhas, restart, mídia, concorrência, fila e timeout;
+- persistência, payload e Central (9);
+- integração com Postgres real (3, no laboratório);
+- rotas e isolamento;
+- Web: painel e bloco de alertas automáticos.

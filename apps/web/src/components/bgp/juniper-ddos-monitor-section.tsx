@@ -112,6 +112,11 @@ export function JuniperDdosMonitorSection() {
               {data.consecutiveFailures} falha(s) seguida(s) · nenhuma recuperação é presumida enquanto durar
             </span>
           ) : null}
+          {data.skippedCycles > 0 ? (
+            <span className={styles.muted}>
+              {data.skippedCycles} disparo(s) descartado(s) porque a consulta anterior ainda não tinha terminado (sem fila)
+            </span>
+          ) : null}
           <span>
             Em mitigação agora:{' '}
             <strong>{data.divertedClients.length ? data.divertedClients.join(', ') : 'nenhum cliente'}</strong>

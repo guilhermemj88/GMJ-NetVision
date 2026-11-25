@@ -65,8 +65,42 @@ export interface JuniperDdosMonitorDependencies {
 
 const RESOLUTION_RETRY_WINDOW_MS = 24 * 60 * 60_000;
 
+/** bits/s → "152,3 Mbps" / "1,25 Gbps" (texto do alarme/Telegram). */
+export function formatAlarmBps(bps: number | null | undefined): string {
+  if (bps === null || bps === undefined || !Number.isFinite(bps) || bps < 0) return 'indisponível';
+  if (bps >= 1e9) return `${(bps / 1e9).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Gbps`;
+  const mbps = bps / 1e6;
+  return `${mbps.toLocaleString('pt-BR', { maximumFractionDigits: mbps >= 100 ? 1 : mbps >= 1 ? 2 : 3 })} Mbps`;
+}
+
+/** RX em Mbps para `currentValue` (o n8n exibe o número cru com a unidade). */
+export function alarmRxMbps(bps: number | null | undefined): number | null {
+  if (bps === null || bps === undefined || !Number.isFinite(bps) || bps < 0) return null;
+  return Math.round((bps / 1e6) * 100) / 100;
+}
+
+function formatAlarmTime(date: Date): string {
+  return date.toLocaleString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function trafficText(traffic: JuniperDdosLiberarTrafficRowDto | null): string {
+  if (!traffic || (traffic.rxBps === null && traffic.txBps === null)) return 'tráfego SNMP indisponível';
+  return `RX ${formatAlarmBps(traffic.rxBps)} / TX ${formatAlarmBps(traffic.txBps)} (SNMP)`;
+}
+
 export class JuniperDdosMitigationMonitor {
   private timer: unknown = null;
+  /** Ciclo agendado em andamento: o próximo disparo é DESCARTADO (sem fila/backlog). */
+  private ticking = false;
+  private skippedTicks = 0;
   private queue: Promise<void> = Promise.resolve();
   private lastValidCollectionAt: string | null = null;
   private unavailableSince: string | null = null;
@@ -105,12 +139,28 @@ export class JuniperDdosMitigationMonitor {
 
   /** Um ciclo agendado: pede a coleta; o processamento chega pelo ouvinte. */
   async tick(): Promise<void> {
+    if (this.ticking) {
+      // Ciclo anterior ainda rodando (SSH lento, banco lento): não empilha outro.
+      this.skippedTicks++;
+      return;
+    }
+    this.ticking = true;
     try {
       await this.deps.liberar.collectScheduled();
     } catch {
       // a consulta já registra a falha e notifica o ouvinte
+    } finally {
+      try {
+        await this.queue;
+      } finally {
+        this.ticking = false;
+      }
     }
-    await this.queue;
+  }
+
+  /** Disparos descartados porque o ciclo anterior ainda não tinha terminado. */
+  get skipped(): number {
+    return this.skippedTicks;
   }
 
   /** Aguarda o processamento pendente (testes e encerramento ordenado). */
@@ -282,15 +332,15 @@ export class JuniperDdosMitigationMonitor {
       eventId,
     };
     const message = baseline
-      ? `${config.deviceLabel}: ${transition.cliente} já estava em mitigação na primeira coleta (${transition.toSituacao})`
-      : `${config.deviceLabel}: ${transition.cliente} entrou em mitigação (${transition.fromSituacao ?? 'não listado'} → ${transition.toSituacao}) · ${transition.interfaces.join(', ')}`;
+      ? `${config.deviceLabel}: ${transition.cliente} já estava em mitigação na primeira coleta (${transition.toSituacao}) · ${transition.interfaces.join(', ')} · ${trafficText(traffic)}`
+      : `${config.deviceLabel}: ${transition.cliente} ENTROU em mitigação em ${formatAlarmTime(observedAt)} (${transition.fromSituacao ?? 'não listado'} → ${transition.toSituacao}) · ${transition.interfaces.join(', ')} · ${trafficText(traffic)}`;
     const opened = await alarms.openOrGet({
       deviceId: config.deviceId,
       interfaceId,
       cliente: transition.cliente,
       severity: config.severity,
       message,
-      currentValue: traffic?.rxBps ?? null,
+      currentValue: alarmRxMbps(traffic?.rxBps),
       metadata,
       startedAt: observedAt,
     });
@@ -315,8 +365,12 @@ export class JuniperDdosMitigationMonitor {
     const open = transition.alarmId ? null : await alarms.findOpen(transition.cliente);
     const targetId = transition.alarmId ?? open?.id ?? null;
     if (!targetId) return { alarmId: null, alertStatus: 'NO_OPEN_ALARM' };
+    const to = transition.reason === 'NOT_LISTED' ? 'deixou de ser listado' : transition.toSituacao;
     const resolved = await alarms.resolve(targetId, {
       endedAt: observedAt,
+      // O n8n reexibe `message` no RESOLVED: a mensagem passa a descrever a SAÍDA.
+      message: `${config.deviceLabel}: ${transition.cliente} SAIU da mitigação em ${formatAlarmTime(observedAt)} (${transition.fromSituacao} → ${to}) · ${transition.interfaces.join(', ')} · ${trafficText(traffic)}`,
+      currentValue: alarmRxMbps(traffic?.rxBps),
       recovery: {
         observedAt: observedAt.toISOString(),
         reason: transition.reason === 'NOT_LISTED' ? 'NOT_LISTED' : 'NORMAL',
@@ -386,18 +440,22 @@ export class JuniperDdosMitigationMonitor {
       unavailableSince: this.unavailableSince,
       lastFailureCode: this.lastFailureCode,
       consecutiveFailures: this.consecutiveFailures,
+      skippedCycles: this.skippedTicks,
       divertedClients: states.filter((item) => item.present && item.state === 'DIVERTED').map((item) => item.cliente).sort(),
       recentEvents,
     };
   }
 }
 
+/** Padrão de homologação: 60 s (60 sessões SSH/hora no MX204). */
+export const DEFAULT_MONITOR_INTERVAL_SECONDS = 60;
+
 const SEVERITIES: readonly AlarmSeverity[] = ['CRITICAL', 'MAJOR', 'WARNING', 'INFO'];
 
 /**
  * Configuração do monitor (valores inválidos voltam ao padrão, com motivo no log):
  *  - DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=true          liga (padrão: desligado);
- *  - DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS     15..3600 (padrão 30);
+ *  - DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS     15..3600 (padrão 60);
  *  - DDOS_JUNIPER_LIBERAR_ALERT_SEVERITY               CRITICAL|MAJOR|WARNING|INFO (padrão MAJOR);
  *  - DDOS_JUNIPER_LIBERAR_ALERT_MEDIA_ENABLED=true     Telegram/n8n (padrão: só Central).
  */
@@ -406,12 +464,12 @@ export function loadJuniperDdosMonitorConfig(
   options: { deviceId: string | null; deviceLabel: string },
 ): JuniperDdosMonitorConfig & { configError: string | null } {
   const errors: string[] = [];
-  let intervalSeconds = 30;
+  let intervalSeconds = DEFAULT_MONITOR_INTERVAL_SECONDS;
   const rawInterval = env.DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS?.trim();
   if (rawInterval) {
     const value = Number(rawInterval);
     if (/^\d+$/.test(rawInterval) && value >= 15 && value <= 3_600) intervalSeconds = value;
-    else errors.push('DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS fora de 15..3600: usando 30');
+    else errors.push(`DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS fora de 15..3600: usando ${DEFAULT_MONITOR_INTERVAL_SECONDS}`);
   }
   let severity: AlarmSeverity = 'MAJOR';
   const rawSeverity = env.DDOS_JUNIPER_LIBERAR_ALERT_SEVERITY?.trim();

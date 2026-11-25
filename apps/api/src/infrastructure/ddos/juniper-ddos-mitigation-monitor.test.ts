@@ -193,7 +193,9 @@ describe('monitor de mitigação Juniper: baseline e transições', () => {
     expect(h.alarms.alarms).toHaveLength(1);
     const alarm = h.alarms.alarms[0]!;
     expect(alarm).toMatchObject({ type: 'JUNIPER_DDOS_MITIGATION', severity: 'MAJOR', deviceId: 'host-mx204', interfaceId: 'if-623', endedAt: null });
-    expect(alarm.message).toContain('CETRO entrou em mitigação (normal → DESVIADO (mitigacao))');
+    expect(alarm.message).toContain('CETRO ENTROU em mitigação em ');
+    expect(alarm.message).toContain('(normal → DESVIADO (mitigacao)) · ae0.3530 · RX 0,04 Mbps / TX 68,96 Mbps (SNMP)');
+    expect(alarm).toMatchObject({ currentValue: 0.04, unit: 'Mbps (RX)' });
     expect(alarm.metadata?.ddos).toMatchObject({
       cliente: 'CETRO',
       interfaces: ['ae0.3530'],
@@ -221,6 +223,10 @@ describe('monitor de mitigação Juniper: baseline e transições', () => {
     expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO', 'RECOVERY:CETRO']);
     expect(alarm.endedAt).not.toBeNull();
     expect(alarm.metadata?.ddos?.recovery).toMatchObject({ reason: 'NORMAL', toSituacao: 'normal' });
+    // o n8n reexibe `message` no RESOLVED: a mensagem passa a descrever a SAÍDA
+    expect(alarm.message).toContain('CETRO SAIU da mitigação em ');
+    expect(alarm.message).toContain('(DESVIADO (mitigacao) → normal)');
+    expect(alarm.message).not.toContain('ENTROU');
     expect(h.store.events[2]).toMatchObject({ alertStatus: 'ALARM_RESOLVED', alarmId: alarm.id, fromSituacao: D, toSituacao: 'normal' });
     expect(h.notifier.media().map((call) => call.kind)).toEqual(['OPENED', 'RESOLVED']);
     expect((await h.monitor.status()).divertedClients).toEqual([]);
@@ -466,7 +472,7 @@ describe('monitor de mitigação Juniper: âncora, mídia e agendamento', () => 
     const opts = { deviceId: 'host-mx204', deviceLabel: 'MX' };
     expect(loadJuniperDdosMonitorConfig({}, opts)).toMatchObject({
       enabled: false,
-      intervalMs: 30_000,
+      intervalMs: 60_000,
       mediaEnabled: false,
       severity: 'MAJOR',
       configError: null,
@@ -486,8 +492,144 @@ describe('monitor de mitigação Juniper: âncora, mídia e agendamento', () => 
       { DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS: '5', DDOS_JUNIPER_LIBERAR_ALERT_SEVERITY: 'URGENTE', DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED: 'yes' },
       opts,
     );
-    expect(bad).toMatchObject({ enabled: false, intervalMs: 30_000, severity: 'MAJOR' });
+    expect(bad).toMatchObject({ enabled: false, intervalMs: 60_000, severity: 'MAJOR' });
     expect(bad.configError).toContain('INTERVAL');
     expect(bad.configError).toContain('SEVERITY');
+  });
+});
+
+describe('monitor de mitigação Juniper: concorrência, fila e timeout', () => {
+  /** Sessão SSH falsa controlada: cada chamada espera `release()` (ou falha). */
+  function gatedSession() {
+    let sessions = 0;
+    let release: (() => void) | null = null;
+    let reject: ((error: Error) => void) | null = null;
+    const session: JunosExecSessionFactory = async (_target, work) => {
+      sessions++;
+      await new Promise<void>((resolve, rejectGate) => {
+        release = resolve;
+        reject = rejectGate;
+      });
+      return work(async (command) => ({
+        command,
+        stdout: command.startsWith('file checksum') ? checksumOutput(DEFAULT_DDOS_LIBERAR_SCRIPT_PATH, REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256) : output(withCetro(D)),
+        stderr: '',
+        exitCode: 0,
+      }));
+    };
+    return {
+      session,
+      sessions: () => sessions,
+      release: () => release?.(),
+      fail: (error: Error) => reject?.(error),
+    };
+  }
+
+  function build(session: JunosExecSessionFactory) {
+    const liberar = new JuniperDdosLiberarService({ config: LIBERAR_CONFIG, session, readPrivateKey: async () => Buffer.from('k') });
+    const store = new InMemoryJuniperDdosMitigationStore();
+    const monitor = new JuniperDdosMitigationMonitor({
+      config: { enabled: true, intervalMs: 60_000, mediaEnabled: false, severity: 'MAJOR', deviceId: 'host-mx204', deviceLabel: 'MX' },
+      liberar,
+      traffic: null,
+      store,
+      alarms: new InMemoryJuniperDdosAlarmSink(),
+      notifier: new FakeNotifier(),
+    });
+    return { liberar, store, monitor };
+  }
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('consulta manual durante a agendada (e vice-versa) usa a MESMA coleta: uma única sessão SSH', async () => {
+    const gate = gatedSession();
+    const { liberar, monitor, store } = build(gate.session);
+    const scheduled = monitor.tick();
+    await settle();
+    const manual = liberar.refresh({ username: 'op' });
+    await settle();
+    expect(gate.sessions()).toBe(1);
+    gate.release();
+    await Promise.all([scheduled, manual]);
+    expect(gate.sessions()).toBe(1);
+    expect(store.events.map((event) => event.kind)).toEqual(['BASELINE_DIVERTED', 'BASELINE']);
+  });
+
+  it('sem fila: disparos que chegam com o ciclo anterior em andamento são descartados, não empilhados', async () => {
+    const gate = gatedSession();
+    const { monitor } = build(gate.session);
+    const first = monitor.tick();
+    await settle();
+    await monitor.tick();
+    await monitor.tick();
+    await monitor.tick();
+    expect(gate.sessions()).toBe(1);
+    expect(monitor.skipped).toBe(3);
+    expect((await monitor.status()).skippedCycles).toBe(3);
+    gate.release();
+    await first;
+    // terminado o ciclo, o próximo disparo volta a executar normalmente
+    const next = monitor.tick();
+    await settle();
+    expect(gate.sessions()).toBe(2);
+    gate.release();
+    await next;
+  });
+
+  it('timeout do SSH: ciclo encerra com falha controlada (COLLECTION_UNAVAILABLE), sem recuperação e sem travar o próximo', async () => {
+    const gate = gatedSession();
+    const { monitor, store } = build(gate.session);
+    const baseline = monitor.tick();
+    await settle();
+    gate.release();
+    await baseline;
+    expect(store.events.map((event) => event.kind)).toEqual(['BASELINE_DIVERTED', 'BASELINE']);
+
+    const slow = monitor.tick();
+    await settle();
+    gate.fail(new JunosExecError('TIMEOUT', 'Tempo esgotado na consulta ao Juniper'));
+    await slow;
+    const status = await monitor.status();
+    expect(status).toMatchObject({ state: 'COLLECTION_UNAVAILABLE', lastFailureCode: 'TIMEOUT', divertedClients: ['CETRO'] });
+    expect(store.events.map((event) => event.kind)).toEqual(['BASELINE_DIVERTED', 'BASELINE']);
+    const after = monitor.tick();
+    await settle();
+    expect(gate.sessions()).toBe(3);
+    gate.release();
+    await after;
+    expect((await monitor.status()).state).toBe('OK');
+  });
+
+  it('o timeout da sessão SSH da API (45 s) é menor que o intervalo padrão (60 s)', async () => {
+    const routes = await import('node:fs').then((fs) =>
+      fs.readFileSync(new URL('../../routes.ts', import.meta.url), 'utf8'),
+    );
+    const match = /createJunosExecSessionFactory\(\{ timeoutMs: ([\d_]+),/.exec(routes);
+    expect(match).not.toBeNull();
+    const timeoutMs = Number(match![1]!.replace(/_/g, ''));
+    expect(timeoutMs).toBe(45_000);
+    expect(timeoutMs).toBeLessThan(loadJuniperDdosMonitorConfig({}, { deviceId: null, deviceLabel: 'MX' }).intervalMs);
+  });
+});
+
+describe('monitor de mitigação Juniper: cliente sem interface SNMP continua visível', () => {
+  it('sem âncora: evento persistido, estado DIVERTED, listado em "em mitigação agora"; a saída também é registrada', async () => {
+    const h = harness();
+    await h.cycle();
+    h.setOutput([...NORMAL_ALL, ['ORFAO', '-', 'sem macro', D]]);
+    await h.cycle();
+    let status = await h.monitor.status();
+    expect(status.divertedClients).toEqual(['ORFAO']);
+    expect(status.recentEvents[0]).toMatchObject({ kind: 'ENTRY', cliente: 'ORFAO', interfaces: ['-'], alertStatus: 'NO_ALARM_ANCHOR' });
+    expect(h.store.states.get('ORFAO')).toMatchObject({ state: 'DIVERTED', alarmId: null });
+    expect(h.alarms.alarms).toEqual([]);
+    // nunca é associado a outra interface (nem à física ae0)
+    expect(h.store.events.at(-1)).toMatchObject({ snmpInterfaceId: null, snmpInterfaceName: null });
+
+    h.setOutput(NORMAL_ALL); // term retirado: some de uma saída completa
+    await h.cycle();
+    status = await h.monitor.status();
+    expect(status.divertedClients).toEqual([]);
+    expect(status.recentEvents[0]).toMatchObject({ kind: 'RECOVERY', cliente: 'ORFAO', reason: 'NOT_LISTED', alertStatus: 'NO_OPEN_ALARM' });
   });
 });

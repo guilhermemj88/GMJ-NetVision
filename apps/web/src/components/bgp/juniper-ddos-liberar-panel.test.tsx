@@ -193,6 +193,7 @@ async function render(options: { status?: JuniperDdosLiberarStatusDto | Error; t
     unavailableSince: null,
     lastFailureCode: null,
     consecutiveFailures: 0,
+    skippedCycles: 0,
     divertedClients: [],
     recentEvents: [],
   });
