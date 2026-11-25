@@ -1,6 +1,15 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { HorizontalScroll } from './horizontal-scroll';
+import {
+  DEFAULT_UI_DENSITY,
+  UI_DENSITY_OPTIONS,
+  applyUiDensity,
+  persistUiDensity,
+  readUiDensity,
+  type UiDensity,
+} from '@/lib/ui-density';
 import { useTopbarLayout } from '@/lib/use-topbar-layout';
 import { Badge, Button } from '@gmj/ui';
 import {
@@ -56,6 +65,19 @@ export function TopBar() {
   const view = useMapStore((state) => state.view);
   const setView = useMapStore((state) => state.setView);
   const { ref, singleRow } = useTopbarLayout(view);
+
+  /** Preferência local de tamanho da interface (não toca dados nem o mapa). */
+  const [density, setDensityState] = useState<UiDensity>(DEFAULT_UI_DENSITY);
+  useEffect(() => {
+    const stored = readUiDensity(window.localStorage);
+    setDensityState(stored);
+    applyUiDensity(document.documentElement, stored);
+  }, []);
+  const changeDensity = (next: UiDensity) => {
+    setDensityState(next);
+    applyUiDensity(document.documentElement, next);
+    persistUiDensity(window.localStorage, next);
+  };
   const { user, logout } = useAuth();
   const authRequired = Boolean(user);
   // Mesma leitura da Central (cache compartilhado): nada de polling paralelo.
@@ -98,7 +120,11 @@ export function TopBar() {
           </div>
         </div>
         <div className="topbar__divider" />
-        <HorizontalScroll label="Navegação principal" className="topbar__navigation">
+        <HorizontalScroll
+          label="Navegação principal"
+          className="topbar__navigation"
+          activeKey={view}
+        >
           <nav className="primary-nav" aria-label="Áreas do NetVision">
             <button
               type="button"
@@ -307,6 +333,20 @@ export function TopBar() {
             )}
           </>
         )}
+        <label className="topbar__density">
+          <span>Tamanho</span>
+          <select
+            aria-label="Tamanho da interface"
+            value={density}
+            onChange={(event) => changeDensity(event.target.value as UiDensity)}
+          >
+            {UI_DENSITY_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
         <div className="topbar__divider" />
         {user && (
           <span className="topbar-user" title={user.email}>

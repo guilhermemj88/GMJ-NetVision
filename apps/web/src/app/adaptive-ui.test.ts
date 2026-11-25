@@ -9,6 +9,12 @@ import { describe, expect, it } from 'vitest';
  * receba apenas o bloco adaptativo precisa manter as garantias abaixo.
  */
 const css = readFileSync(join(__dirname, 'globals.css'), 'utf-8');
+const responsive = readFileSync(join(__dirname, 'responsive.css'), 'utf-8');
+const topBar = readFileSync(join(__dirname, '../components/top-bar.tsx'), 'utf-8');
+const scrollComponent = readFileSync(
+  join(__dirname, '../components/horizontal-scroll.tsx'),
+  'utf-8',
+);
 
 /** Recorta o bloco adaptativo (tokens + overrides gerados). */
 const blockStart = css.indexOf('ADAPTIVE UI — tokens de tipografia');
@@ -52,17 +58,27 @@ describe('globals.css — bloco ADAPTIVE UI', () => {
   });
 
   it('a barra superior rola horizontalmente em vez de cortar abas', () => {
-    const scrollRule = adaptive.match(/\.topbar__scroll\s*\{[^}]+\}/);
-    expect(scrollRule).not.toBeNull();
-    expect(scrollRule![0]).toContain('overflow-x: auto');
-    expect(scrollRule![0]).toContain('min-width: 0');
-    expect(scrollRule![0]).toContain('-webkit-overflow-scrolling: touch');
+    // A rolagem é responsabilidade do componente já existente (HorizontalScroll)
+    // usado pela navegação: o bloco adaptativo NÃO cria um segundo mecanismo.
+    expect(topBar).toMatch(/<HorizontalScroll[\s\S]{0,200}className="topbar__navigation"/);
+    const viewportRule = responsive.match(/\.horizontal-scroll__viewport\s*\{[^}]+\}/);
+    expect(viewportRule).not.toBeNull();
+    expect(viewportRule![0]).toContain('overflow-x: auto');
+    expect(viewportRule![0]).toContain('min-width: 0');
+    expect(adaptive).not.toContain('.topbar__scroll');
   });
 
   it('indica visualmente quando há conteúdo fora da área visível', () => {
-    expect(adaptive).toContain(".topbar__scroll[data-overflow='end']");
-    expect(adaptive).toContain(".topbar__scroll[data-overflow='start']");
-    expect(adaptive).toContain(".topbar__scroll[data-overflow='both']");
+    expect(responsive).toContain(".horizontal-scroll[data-left='true']::before");
+    expect(responsive).toContain(".horizontal-scroll[data-right='true']::after");
+    expect(scrollComponent).toContain('data-left={edges.left}');
+    expect(scrollComponent).toContain('data-right={edges.right}');
+  });
+
+  it('mantém a aba ativa dentro da área visível da faixa rolável', () => {
+    expect(scrollComponent).toContain('activeKey');
+    expect(scrollComponent).toMatch(/scrollLeft \+=/);
+    expect(topBar).toMatch(/activeKey=\{view\}/);
   });
 
   it('mantém as abas como alvo de toque e com foco visível', () => {

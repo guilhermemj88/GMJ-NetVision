@@ -14919,6 +14919,142 @@ label > small {
   color: #d7f4ff;
 }
 
+/* =====================================================================
+   ADAPTIVE UI — tokens de tipografia, densidade e chrome do topo
+   ---------------------------------------------------------------------
+   A rolagem horizontal da barra superior já é fornecida pelo
+   componente HorizontalScroll + `responsive.css`; este bloco NÃO
+   reimplementa aquilo. Aqui ficam: tokens, densidade e tipografia do
+   chrome. Bloco aditivo e autocontido, transportável entre instalações.
+   ===================================================================== */
+
+/* ---------------------------------------------------------------- 1. TOKENS */
+:root {
+  /* Fator de escala da interface (Compacto / Normal / Ampliado). */
+  --nv-ui-scale: 1;
+
+  /* Escala tipográfica — únicos valores de texto da interface.
+     Em `rem` para acompanhar o tamanho de texto definido pelo usuário no
+     navegador (acessibilidade); `--nv-ui-scale` aplica a densidade. */
+  --nv-text-2xs: calc(0.625rem * var(--nv-ui-scale));
+  --nv-text-xs: calc(0.6875rem * var(--nv-ui-scale));
+  --nv-text-sm: calc(0.75rem * var(--nv-ui-scale));
+  --nv-text-md: calc(0.8125rem * var(--nv-ui-scale));
+  --nv-text-base: calc(0.875rem * var(--nv-ui-scale));
+  --nv-text-lg: calc(1rem * var(--nv-ui-scale));
+  --nv-text-xl: calc(1.125rem * var(--nv-ui-scale));
+  --nv-text-2xl: calc(1.375rem * var(--nv-ui-scale));
+  --nv-text-3xl: calc(1.625rem * var(--nv-ui-scale));
+
+  --nv-leading-tight: 1.2;
+  --nv-leading-normal: 1.45;
+
+  --nv-control-xs: calc(1.375rem * var(--nv-ui-scale));
+  --nv-control-sm: calc(1.625rem * var(--nv-ui-scale));
+  --nv-control-md: calc(1.875rem * var(--nv-ui-scale));
+  --nv-control-lg: calc(2.125rem * var(--nv-ui-scale));
+  --nv-control-xl: calc(2.375rem * var(--nv-ui-scale));
+
+  --nv-gap-2xs: calc(0.125rem * var(--nv-ui-scale));
+  --nv-gap-xs: calc(0.25rem * var(--nv-ui-scale));
+  --nv-gap-sm: calc(0.5rem * var(--nv-ui-scale));
+  --nv-gap-md: calc(0.75rem * var(--nv-ui-scale));
+  --nv-gap-lg: calc(1.125rem * var(--nv-ui-scale));
+
+  --nv-touch-target: 36px;
+  --nv-table-min: 880px;
+}
+
+/* ------------------------------------------------------------ 2. DENSIDADE */
+html[data-ui-density='compact'] {
+  --nv-ui-scale: 0.94;
+}
+html[data-ui-density='normal'] {
+  --nv-ui-scale: 1;
+}
+html[data-ui-density='large'] {
+  --nv-ui-scale: 1.12;
+}
+
+/* Preferência do sistema por mais contraste nunca reduz o texto. */
+@media (prefers-contrast: more) {
+  :root {
+    --nv-text-2xs: 11px;
+    --nv-text-xs: 12px;
+    --nv-text-sm: 13px;
+  }
+}
+
+/* `100%` respeita o tamanho de texto do navegador; os tokens em `rem` acompanham. */
+html {
+  font-size: 100%;
+}
+body {
+  font-size: var(--nv-text-base);
+  line-height: var(--nv-leading-normal);
+}
+
+/* ------------------------------------------------- 3. CHROME DO TOPO */
+.topbar > .brand {
+  flex: 0 0 auto;
+}
+.topbar__navigation .horizontal-scroll__viewport {
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.topbar__navigation .primary-nav button {
+  font: 600 var(--nv-text-xs) var(--font-mono);
+  letter-spacing: 0.04em;
+}
+.primary-nav button:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
+}
+.map-selector > span {
+  font: 700 var(--nv-text-2xs) var(--font-mono);
+}
+.map-selector select {
+  height: var(--nv-control-sm);
+  font: 550 var(--nv-text-sm) var(--font-sans);
+}
+.topbar time,
+.source-status > span,
+.map-identity span {
+  font-size: var(--nv-text-2xs);
+}
+.topbar-user {
+  font-size: var(--nv-text-sm);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Controle de densidade (Compacto / Normal / Ampliado). */
+.topbar__density {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nv-gap-xs);
+  padding: 0 var(--nv-gap-xs);
+  height: var(--nv-control-sm);
+  border: 1px solid #263640;
+  border-radius: 5px;
+  background: transparent;
+}
+.topbar__density > span {
+  font: 700 var(--nv-text-2xs) var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #8ba0ab;
+}
+.topbar__density select {
+  height: calc(var(--nv-control-sm) - 6px);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: 550 var(--nv-text-sm) var(--font-sans);
+}
+
 /* -------------------------------------------------------- 4. TIPOGRAFIA */
 /* Substitui os tamanhos fixos mais agressivos (6–9px) do chrome e das
    superfícies de dados pelos tokens da escala. Valores menores são
@@ -15139,6 +15275,13 @@ com aviso quando o dado envelhece. */
 /* -> var(--nv-text-xs) */
 .device-tooltip span { font-size: var(--nv-text-xs); }
 .device-tooltip small { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+/* Legenda do WeatherMap (somente V2): fica acima da barra de status para não
+   alterar o rodapé usado pela V1. */
+.map-v2-legend { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.map-v2-legend__item small { font-size: var(--nv-text-xs); }
+.map-v2-legend__flow { font-size: var(--nv-text-xs); }
 .link-handle-anchor { font-size: var(--nv-text-xs); }
 /* -> var(--nv-text-sm) */
 .link-curvature-handle__value { font-size: var(--nv-text-sm); }
@@ -15176,6 +15319,19 @@ com aviso quando o dado envelhece. */
 .mpls-collection-warning strong { font-size: var(--nv-text-sm); }
 /* -> var(--nv-text-xs) */
 .mpls-collection-warning span { font-size: var(--nv-text-xs); }
+/* Origem da leitura (SNMP/SSH) e divergencias entre fontes. */
+.mpls-source-tag { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.mpls-conflicts strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.mpls-conflicts ul { font-size: var(--nv-text-xs); }
+.mpls-ldp h4 { font-size: var(--nv-text-xs); }
+.mpls-l2vc h4 { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.mpls-ldp-peer strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.mpls-ldp-peer small { font-size: var(--nv-text-xs); }
+.mpls-ldp-source { font-size: var(--nv-text-xs); }
 /* -> var(--nv-text-sm) */
 .mpls-title > span { font-size: var(--nv-text-sm); }
 /* -> var(--nv-text-xs) */
@@ -15239,14 +15395,18 @@ com aviso quando o dado envelhece. */
 .counter-row strong { font-size: var(--nv-text-sm); }
 /* -> var(--nv-text-xs) */
 .counter-row small { font-size: var(--nv-text-xs); }
+.link-history-notes { font-size: var(--nv-text-xs); }
+.link-history-retry { font-size: var(--nv-text-xs); }
 .chart-heading span { font-size: var(--nv-text-xs); }
 /* -> var(--nv-text-sm) */
 .chart-heading strong { font-size: var(--nv-text-sm); }
 /* -> var(--nv-text-xs) */
 .period-picker button { font-size: var(--nv-text-xs); }
+.scale-picker button { font-size: var(--nv-text-xs); }
 .chart-block__legend strong { font-size: var(--nv-text-xs); }
 .chart-block__legend span { font-size: var(--nv-text-xs); }
 .chart-block__legend--history strong { font-size: var(--nv-text-xs); }
+.chart-thresholds__chip { font-size: var(--nv-text-xs); }
 .chart-series-key { font-size: var(--nv-text-xs); }
 .chart-tooltip { font-size: var(--nv-text-xs); }
 .chart-tooltip strong { font-size: var(--nv-text-xs); }
@@ -15367,6 +15527,45 @@ label > small { font-size: var(--nv-text-xs); }
 .alarm-panel__resolved-body small { font-size: var(--nv-text-xs); }
 /* -> var(--nv-text-sm) */
 .alarm-panel__reveal { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarm-panel__counter { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarm-panel__occurrence { font-size: var(--nv-text-sm); }
+.alarm-panel__occurrence strong { font-size: var(--nv-text-sm); }
+.alarm-panel__rate { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarm-panel__limit { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarm-panel__reason { font-size: var(--nv-text-sm); }
+.alarm-panel__optical { font-size: var(--nv-text-sm); }
+.alarm-panel__scope { font-size: var(--nv-text-sm); }
+.media-purpose-tabs button { font-size: var(--nv-text-sm); }
+.alarms-tabs button { font-size: var(--nv-text-sm); }
+.alarms-basic-card > header strong { font-size: var(--nv-text-sm); }
+.alarms-basic-card p { font-size: var(--nv-text-sm); }
+.alarms-basic-card small { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarms-basic-card__meta dt { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarms-basic-card__meta dd { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarms-basic-card__toggle { font-size: var(--nv-text-xs); }
+.alarms-basic-card__footer { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarms-panel__toolbar { font-size: var(--nv-text-sm); }
+.alarms-rule__type { font-size: var(--nv-text-sm); }
+.alarms-rule__config { font-size: var(--nv-text-sm); }
+.alarms-rule__scope { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarms-form__grid label { font-size: var(--nv-text-xs); }
+.alarms-form__presets { font-size: var(--nv-text-xs); }
+.alarms-form__speeds { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarms-form__grid input { font-size: var(--nv-text-sm); }
+.alarms-form__grid select { font-size: var(--nv-text-sm); }
+.alarms-form__toggle button { font-size: var(--nv-text-sm); }
+.alarms-form__note { font-size: var(--nv-text-sm); }
+.alarms-form__speeds button { font-size: var(--nv-text-sm); }
 /* -> var(--nv-text-md) */
 .login-card p { font-size: var(--nv-text-md); }
 /* -> var(--nv-text-xs) */
@@ -15566,6 +15765,7 @@ para ligar o
 /* -> var(--nv-text-xs) */
 .bgp-adv__warnings { font-size: var(--nv-text-xs); }
 /* -> var(--nv-text-sm) */
+.bgp-adv__partial { font-size: var(--nv-text-sm); }
 .bgp-adv__search input { font-size: var(--nv-text-sm); }
 /* -> var(--nv-text-xs) */
 .bgp-adv__segmented button { font-size: var(--nv-text-xs); }
@@ -15595,6 +15795,9 @@ para ligar o
 /* -> var(--nv-text-sm) */
 .mitigation-table th { font-size: var(--nv-text-sm); }
 .mitigation-table__caption { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.mitigation-table__empty { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
 .mitigation-badge { font-size: var(--nv-text-sm); }
 .mitigation-detail__label { font-size: var(--nv-text-sm); }
 .mitigation-detail__block h4 { font-size: var(--nv-text-sm); }
@@ -15628,6 +15831,10 @@ para ligar o
 /* -> var(--nv-text-xs) */
 .media-panel__actions small { font-size: var(--nv-text-xs); }
 .media-panel__hint { font-size: var(--nv-text-xs); }
+.media-test-sim__row label > span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.media-test-sim__row select { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
 .media-inbound span { font-size: var(--nv-text-xs); }
 /* -> var(--nv-text-sm) */
 .media-inbound strong { font-size: var(--nv-text-sm); }
@@ -15653,6 +15860,79 @@ nunca um erro. */
 /* -> var(--nv-text-md) */
 .mitigation-exclusion__toggle { font-size: var(--nv-text-md); }
 .mitigation-exclusion label { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-xs) */
+.alarm-panel__ack { font-size: var(--nv-text-xs); }
+.alarm-panel__row-actions button { font-size: var(--nv-text-xs); }
+.alarm-panel__suppress > strong { font-size: var(--nv-text-xs); }
+.alarm-panel__suppress label { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarm-panel__suppress select { font-size: var(--nv-text-sm); }
+.alarm-panel__suppress input { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarm-panel__suppress-hint { font-size: var(--nv-text-xs); }
+.alarm-panel__suppress-actions button { font-size: var(--nv-text-xs); }
+.primary-nav__badge { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alerts-workspace__header p { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alerts-workspace__meta { font-size: var(--nv-text-xs); }
+.alerts-workspace__meta button { font-size: var(--nv-text-xs); }
+.alerts-cards button span { font-size: var(--nv-text-xs); }
+.alerts-filters label { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alerts-filters select { font-size: var(--nv-text-sm); }
+.alerts-filters input[type='search'] { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alerts-filters__clear { font-size: var(--nv-text-xs); }
+.alerts-toolbar { font-size: var(--nv-text-xs); }
+.alerts-toolbar button { font-size: var(--nv-text-xs); }
+.alerts-table th { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alerts-table td { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alerts-table td small { font-size: var(--nv-text-xs); }
+.alerts-table__actions button { font-size: var(--nv-text-xs); }
+.alerts-chip { font-size: var(--nv-text-xs); }
+.alerts-pagination { font-size: var(--nv-text-xs); }
+.alerts-pagination button { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alerts-empty strong { font-size: var(--nv-text-sm); }
+.alerts-empty p { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alerts-empty button { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alerts-drawer__header strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alerts-drawer__body h4 { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alerts-drawer__row { font-size: var(--nv-text-sm); }
+.alerts-drawer__error { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alerts-drawer__actions button { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alerts-modal__card header { font-size: var(--nv-text-sm); }
+.alerts-modal__target { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alerts-modal__card label { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alerts-modal__card select { font-size: var(--nv-text-sm); }
+.alerts-modal__card input { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alerts-modal__hint { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alerts-modal__error { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alerts-modal__actions button { font-size: var(--nv-text-xs); }
+.alarm-panel__all { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarm-panel__loading { font-size: var(--nv-text-sm); }
+.alarm-panel__error { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarm-panel__error button { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarm-panel--compact .alarm-panel__compact-text { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarm-panel--compact .alarm-panel__compact-link { font-size: var(--nv-text-xs); }
 
 /* -------------------------------------------- 5. LAYOUT RESPONSIVO */
 /* Shells que dependem da altura da topbar passam a usar o token. */
@@ -15783,14 +16063,14 @@ nunca um erro. */
   .map-selector select {
     min-height: var(--nv-touch-target);
   }
-  .topbar__scroll {
+  .topbar__navigation .horizontal-scroll__viewport {
     scroll-snap-type: x proximity;
   }
 }
 
 /* Movimento reduzido: sem rolagem animada. */
 @media (prefers-reduced-motion: reduce) {
-  .topbar__scroll {
+  .topbar__navigation .horizontal-scroll__viewport {
     scroll-behavior: auto;
   }
 }

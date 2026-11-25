@@ -8,6 +8,7 @@ import './responsive.css';
 import { Providers } from './providers';
 import { PreviewBanner } from '@/components/preview-banner';
 import { isPreviewMode } from '@/lib/preview-mode';
+import { UI_DENSITY_BOOTSTRAP_SCRIPT } from '@/lib/ui-density';
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-sans' });
 const mono = IBM_Plex_Mono({
@@ -31,6 +32,8 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="pt-BR" className={`${inter.variable} ${mono.variable}`}>
       <body>
+        {/* Aplica a densidade antes do primeiro paint (sem flash de escala). */}
+        <script dangerouslySetInnerHTML={{ __html: UI_DENSITY_BOOTSTRAP_SCRIPT }} />
         {previewMode ? (
           <div className="nv-preview-root">
             <PreviewBanner enabled={previewMode} />

@@ -10,10 +10,16 @@ export function HorizontalScroll({
   children,
   label,
   className = '',
+  activeKey,
+  activeSelector = '.is-active',
 }: {
   children: ReactNode;
   label: string;
   className?: string;
+  /** Muda quando o item ativo muda; mantém o item ativo dentro da área visível. */
+  activeKey?: string;
+  /** Seletor do item ativo dentro do conteúdo (padrão `.is-active`). */
+  activeSelector?: string;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -21,6 +27,21 @@ export function HorizontalScroll({
   const drag = useRef<{ id: number; x: number; left: number; active: boolean } | null>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
   const [metrics, setMetrics] = useState({ position: 0, max: 0, thumb: 24 });
+
+  useEffect(() => {
+    if (!activeKey) return;
+    const scroller = scrollRef.current;
+    const active = scroller?.querySelector<HTMLElement>(activeSelector);
+    if (!scroller || !active) return;
+    const viewport = scroller.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    const margin = 8;
+    if (item.left < viewport.left + margin) {
+      scroller.scrollLeft += item.left - viewport.left - margin;
+    } else if (item.right > viewport.right - margin) {
+      scroller.scrollLeft += item.right - viewport.right + margin;
+    }
+  }, [activeKey, activeSelector]);
 
   useEffect(() => {
     const scroller = scrollRef.current;
