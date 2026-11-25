@@ -200,6 +200,7 @@ import {
   JuniperDdosLiberarTrafficService,
   loadJuniperDdosLiberarTrafficConfig,
 } from './infrastructure/ddos/juniper-ddos-liberar-traffic';
+import { PrismaJuniperDdosLiberarSampleTimes } from './infrastructure/ddos/juniper-ddos-liberar-sample-times';
 import { diagnoseMitigationTelemetry } from './infrastructure/bgp/mitigation/mitigation-telemetry';
 import { PrismaMitigationTelemetryReader } from './infrastructure/bgp/mitigation/prisma-mitigation-telemetry-reader';
 import {
@@ -2437,7 +2438,6 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   // Tráfego dos clientes: só LÊ o que o poller SNMP existente gravou (sem polling novo).
   const juniperDdosLiberarTrafficConfig = loadJuniperDdosLiberarTrafficConfig(process.env, {
     sshHost: juniperDdosLiberarConfig.sshHost,
-    pollIntervalSeconds: config.SNMP_POLL_INTERVAL_SECONDS,
     pollingEnabled: !config.DEMO_MODE && config.SNMP_POLLING_ENABLED,
   });
   if (juniperDdosLiberarTrafficConfig.configError) {
@@ -2449,6 +2449,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       config: juniperDdosLiberarTrafficConfig,
       liberar: juniperDdosLiberarService,
       hosts,
+      // Só leitura dos horários das últimas amostras (intervalo observado); nada em DEMO.
+      ...(config.DEMO_MODE ? {} : { sampleTimes: new PrismaJuniperDdosLiberarSampleTimes(prismaClient) }),
     }),
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
   });

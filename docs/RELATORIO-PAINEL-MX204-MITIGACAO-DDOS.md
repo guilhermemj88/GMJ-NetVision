@@ -15,11 +15,12 @@ Fica em BGP → MITIGAÇÃO DDoS, abaixo dos cartões:
 | RX, TX | SNMP (poller existente) | Mbps/Gbps; RX = entra no MX204 pela interface, TX = sai |
 | MODO | script | **configurado** na macro (`desviar`, `observar`, `desativado`, `sem macro`) |
 | SITUAÇÃO | script | **reportada** na consulta (`normal`, `DESVIADO (mitigacao)`) |
-| ÚLTIMA COLETA | SNMP | horário da última amostra válida da interface |
+| ÚLTIMA COLETA | SNMP | horário da última amostra válida, idade ("há 2 min 30 s"), estado (recente / desatualizada / sem amostra) e intervalo **observado** entre as últimas amostras da interface |
 | Gráfico | SNMP | abre o histórico da interface (componente `MetricCharts` existente: 15m a 7d) |
 
 As duas fontes aparecem em blocos separados:
-- **Tráfego (SNMP):** inclui o estado da fonte, o intervalo do poller e a última amostra;
+- **Tráfego (SNMP):** inclui o estado da fonte, a última coleta, o intervalo **observado** entre amostras e o limiar
+  de desatualização. O painel não exibe o intervalo configurado do poller;
 - **Situação (SSH):** inclui a última consulta, o destino, a host key, o hash e o botão **Atualizar situação**.
 
 Quando a situação muda de uma consulta para a seguinte, o painel avisa: por exemplo,
@@ -34,7 +35,7 @@ Evidência visual (dados **fictícios**, página de preview temporária e não v
 
 ## Tráfego SNMP: o que existe e como é reutilizado
 
-- O poller convencional (`SnmpPoller`, a cada `SNMP_POLL_INTERVAL_SECONDS`, padrão 60 s) já coleta
+- O poller convencional (`SnmpPoller`) já coleta
   `ifHCIn/OutOctets` de **todas** as interfaces descobertas de cada host com SNMP habilitado. Ele grava
   `Interface` (o nome vem de `ifName`) e `InterfaceMetricSample` (rxBps/txBps).
 - No Junos, a unidade lógica aparece no IF-MIB com `ifName` igual ao nome impresso pelo script (`ae0.3530`).
@@ -43,6 +44,11 @@ Evidência visual (dados **fictícios**, página de preview temporária e não v
   - a última amostra válida, pelo mesmo caminho da tela de interfaces.
 
   O histórico usa a rota existente `/api/interfaces/:id/history`.
+- **Intervalo observado:** para cada interface associada, a API lê os horários das últimas 7 amostras gravadas.
+  O leitor `juniper-ddos-liberar-sample-times.ts` faz só `findMany` pelo índice `(interfaceId, timestamp)`.
+  Ela calcula mediana, mínimo e máximo dos intervalos. O histórico agregado do gráfico não serve, porque arredonda
+  para baldes de 1 min. Em produção (24/11) o intervalo real foi de 330 a 508 s, mediana 390 s, e não 60 s;
+  a investigação futura está em `INVESTIGACAO-FUTURA-INTERVALO-POLLER-SNMP.md`.
 - **Associação, conferida antes de mostrar tráfego:**
   1. O host `DDOS_JUNIPER_LIBERAR_SNMP_DEVICE_ID` precisa ser Juniper e ter SNMP habilitado.
   2. O `managementIp`, `ssh.host` ou `snmp.host` desse host precisa ser igual a `DDOS_JUNIPER_LIBERAR_SSH_HOST`.
@@ -51,37 +57,21 @@ Evidência visual (dados **fictícios**, página de preview temporária e não v
 
   Sem correspondência o estado é `NOT_FOUND`; com várias, `AMBIGUOUS`; com `-`, `NO_INTERFACE`. Nesses casos
   nenhum tráfego é exibido.
-- **Qualidade:**
-  - `FRESH`: dentro de 3 ciclos do poller, mínimo de 5 min;
-  - `STALE`: valor exibido esmaecido, com o rótulo "desatualizado";
-  - `NO_SAMPLES`: "sem amostra SNMP".
+- **Qualidade** (limiar `DDOS_JUNIPER_LIBERAR_SNMP_STALE_SECONDS`, padrão 1200 s = 20 min):
+  - `FRESH` / "recente": idade da última amostra válida **até** o limiar;
+  - `STALE` / "desatualizada": acima do limiar. O valor continua visível, esmaecido e com o rótulo "desatualizado";
+  - `NO_SAMPLES` / "sem amostra": interface encontrada, sem amostra válida.
 
-### Lacunas: precisam ser confirmadas em produção com consultas somente leitura
+### Validação em produção (24/11/2026, somente leitura)
 
-Não foi feito acesso ao servidor nesta etapa. Os pontos abaixo **não estão comprovados**:
+O banco da IMPLANTAR confirmou:
+- o MX204 está com SNMP `CONNECTED`;
+- `ae0.3530` (ifIndex 623), `ae0.3078` (704) e `ae0.3505` (624) existem, são únicas e têm amostras recentes e
+  histórico; há 22 unidades `ae0.*`;
+- o vínculo pelo IP confere (todos os campos de endereço são `45.168.203.250`);
+- não há expurgo de `InterfaceMetricSample` (25 GB).
 
-1. Se o MX204 (`host-31edc946-cc8d-49b1-9330-12fb04f4bd37`) está com SNMP habilitado e credencial no inventário.
-   A evidência anterior mostra peers BGP coletados por SNMP, o que indica que sim.
-2. Se `ae0.3530`, `ae0.3078`, `ae0.3505` e as demais unidades estão na tabela `Interface` e têm amostras recentes.
-3. Se o `managementIp` do host no inventário é `45.168.203.250`. A exportação de 24/11 mostra `ssh.host` igual
-   a esse IP, o que basta para a conferência de identidade.
-4. A retenção do histórico depende da política atual de `InterfaceMetricSample`.
-
-```sql
--- somente leitura
-SELECT id, name, hostname, vendor, "managementIp", "snmpEnabled"
-  FROM "Device" WHERE id = 'host-31edc946-cc8d-49b1-9330-12fb04f4bd37';
-
-SELECT i.name, i."ifIndex", count(s.id) AS amostras, max(s."timestamp") AS ultima
-  FROM "Interface" i
-  LEFT JOIN "InterfaceMetricSample" s ON s."interfaceId" = i.id AND s."timestamp" > now() - interval '1 day'
- WHERE i."deviceId" = 'host-31edc946-cc8d-49b1-9330-12fb04f4bd37'
-   AND i.name IN ('ae0.3530', 'ae0.3078', 'ae0.3505')
- GROUP BY 1, 2 ORDER BY 1;
-```
-
-Se as unidades não existirem, o painel mostra "interface não encontrada no SNMP" e continua exibindo a situação.
-A causa provável seria a descoberta de interfaces ainda não executada para o MX204, ou unidades fora do IF-MIB.
+Relatório: `C:\projetos\artifacts\ddos-juniper-liberar\RELATORIO-VALIDACAO-SNMP-MX204-20261124.md`.
 
 ## Variáveis de ambiente
 
@@ -90,8 +80,13 @@ As da consulta SSH estão em `RELATORIO-DDOS-JUNIPER-LIBERAR-CONSULTA.md`. Para 
 | Variável | Valor |
 |---|---|
 | `DDOS_JUNIPER_LIBERAR_SNMP_DEVICE_ID` | `host-31edc946-cc8d-49b1-9330-12fb04f4bd37` |
+| `DDOS_JUNIPER_LIBERAR_SNMP_STALE_SECONDS` | opcional; padrão `1200` (20 min), faixa 60–86400 |
 
-Um valor malformado é ignorado: a fonte fica `NOT_CONFIGURED` e a API sobe normalmente.
+Valores malformados não derrubam a API:
+- um id inválido deixa a fonte `NOT_CONFIGURED`;
+- um limiar inválido volta para 1200 s.
+
+Nos dois casos o motivo vai para o log.
 
 ## Plano de instalação (cada passo com autorização própria)
 

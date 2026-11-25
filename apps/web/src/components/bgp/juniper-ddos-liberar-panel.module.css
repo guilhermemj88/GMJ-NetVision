@@ -190,6 +190,33 @@
   color: var(--muted);
   cursor: not-allowed;
 }
+.sampleCell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sampleCell small {
+  font-size: 0.72rem;
+}
+/* Estado da última amostra: recente / desatualizada / ausente. */
+.quality {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 0.7rem;
+}
+.qualityFresh {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+.qualityStale {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.qualityAbsent {
+  color: var(--muted);
+}
 .linkButton {
   background: none;
   border: 1px solid var(--line);

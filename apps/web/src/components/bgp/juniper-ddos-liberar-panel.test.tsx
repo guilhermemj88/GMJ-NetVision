@@ -107,7 +107,18 @@ function status(over: Partial<JuniperDdosLiberarStatusDto> = {}): JuniperDdosLib
 }
 
 function trafficRow(row: JuniperDdosLiberarRow, over: Partial<JuniperDdosLiberarTrafficRowDto>): JuniperDdosLiberarTrafficRowDto {
-  return { ...row, match: 'NOT_FOUND', quality: 'NOT_ASSOCIATED', snmpInterface: null, rxBps: null, txBps: null, sampleAt: null, ...over };
+  return {
+    ...row,
+    match: 'NOT_FOUND',
+    quality: 'NOT_ASSOCIATED',
+    snmpInterface: null,
+    rxBps: null,
+    txBps: null,
+    sampleAt: null,
+    sampleAgeSeconds: null,
+    observedInterval: null,
+    ...over,
+  };
 }
 
 function traffic(over: Partial<JuniperDdosLiberarTrafficDto> = {}): JuniperDdosLiberarTrafficDto {
@@ -117,9 +128,9 @@ function traffic(over: Partial<JuniperDdosLiberarTrafficDto> = {}): JuniperDdosL
       state: 'OK',
       deviceId: 'host-mx204',
       hostname: 'VTA-MX204-BGP-01',
-      pollIntervalSeconds: 60,
       pollingEnabled: true,
-      staleAfterSeconds: 300,
+      staleAfterSeconds: 1200,
+      observedIntervalSeconds: 390,
     },
     basedOnCollectionAt: FINISHED_AT,
     rows: [
@@ -130,6 +141,8 @@ function traffic(over: Partial<JuniperDdosLiberarTrafficDto> = {}): JuniperDdosL
         rxBps: 152_300_000,
         txBps: 1_250_000_000,
         sampleAt: '2026-11-24T18:00:30.000Z',
+        sampleAgeSeconds: 150,
+        observedInterval: { medianSeconds: 390, minSeconds: 330, maxSeconds: 508, intervals: 6 },
       }),
       trafficRow(ROWS[1]!, {
         match: 'MATCHED',
@@ -138,6 +151,8 @@ function traffic(over: Partial<JuniperDdosLiberarTrafficDto> = {}): JuniperDdosL
         rxBps: 812_000,
         txBps: 4_500_000,
         sampleAt: '2026-11-24T17:20:00.000Z',
+        sampleAgeSeconds: 2_580,
+        observedInterval: { medianSeconds: 600, minSeconds: 600, maxSeconds: 600, intervals: 2 },
       }),
       trafficRow(ROWS[2]!, { match: 'MATCHED', quality: 'NO_SAMPLES', snmpInterface: snmpInterface('ae0.3505', 603) }),
       trafficRow(ROWS[3]!, { match: 'NO_INTERFACE' }),
@@ -203,7 +218,7 @@ describe('Juniper MX204 — Clientes e Mitigação DDoS', () => {
     expect(cetro![6]).not.toBe('—');
     expect(supernet!.slice(2, 4)).toEqual(['0,812 Mbps desatualizado', '4,5 Mbps desatualizado']);
     expect(titamnet!.slice(2, 4)).toEqual(['sem amostra SNMP', 'sem amostra SNMP']);
-    expect(titamnet![6]).toBe('—');
+    expect(titamnet![6]).toContain('nenhuma amostra válida');
     expect(orfao!.slice(1, 4)).toEqual(['-', 'sem interface', 'sem interface']);
   });
 
@@ -225,14 +240,42 @@ describe('Juniper MX204 — Clientes e Mitigação DDoS', () => {
     const snmp = el.querySelector('[data-testid="juniper-liberar-snmp-source"]')!.textContent ?? '';
     const ssh = el.querySelector('[data-testid="juniper-liberar-ssh-source"]')!.textContent ?? '';
     expect(snmp).toContain('Tráfego (SNMP)');
-    expect(snmp).toContain('Poller SNMP existente a cada 60 s');
+    expect(snmp).toContain('Amostras do poller SNMP existente');
     expect(snmp).toContain('sem polling próprio do painel');
-    expect(snmp).toContain('desatualizada após 5 min');
+    expect(snmp).toContain('intervalo observado entre amostras: ~6 min 30 s');
+    expect(snmp).toContain('Amostra mais antiga que 20 min = desatualizada');
+    expect(snmp).toContain('Última coleta:');
+    // nunca afirma um intervalo configurado
+    expect(el.textContent).not.toMatch(/a cada \d+ ?s|60 s/);
     expect(ssh).toContain('Situação (SSH)');
     expect(ssh).toContain('guilherme@45.168.203.250:2222');
     expect(ssh).toContain('host key fixada');
     expect(ssh).toContain('84b35f1bcbce');
     expect(refreshButton().textContent).toBe('Atualizar situação');
+  });
+
+  it('ÚLTIMA COLETA: horário, idade, estado (recente/desatualizada/sem amostra) e intervalo observado', async () => {
+    await render();
+    const [cetro, supernet, titamnet, orfao] = cells();
+    expect(cetro![6]).toContain('recente');
+    expect(cetro![6]).toContain('há 2 min 30 s');
+    expect(cetro![6]).toContain('intervalo ~6 min 30 s (5 min 30 s–8 min 28 s)');
+    expect(supernet![6]).toContain('desatualizada');
+    expect(supernet![6]).toContain('há 43 min');
+    expect(supernet![6]).toContain('intervalo 10 min');
+    expect(titamnet![6]).toContain('sem amostra');
+    expect(titamnet![6]).toContain('intervalo desconhecido');
+    expect(orfao![6]).toBe('—');
+    const qualities = [...el.querySelectorAll('[data-quality]')].map((node) => node.getAttribute('data-quality'));
+    expect(qualities).toEqual(['FRESH', 'STALE', 'NO_SAMPLES']);
+    const classes = [...el.querySelectorAll('[data-quality]')].map((node) => node.className);
+    expect(new Set(classes).size).toBe(3);
+  });
+
+  it('intervalo observado desconhecido na fonte: diz "desconhecido" (sem inventar valor)', async () => {
+    await render({ traffic: traffic({ source: { ...traffic().source, observedIntervalSeconds: null } }) });
+    const snmp = el.querySelector('[data-testid="juniper-liberar-snmp-source"]')!.textContent ?? '';
+    expect(snmp).toContain('intervalo observado entre amostras: desconhecido');
   });
 
   it('gráfico: abre o histórico da interface SNMP associada (e só dela)', async () => {

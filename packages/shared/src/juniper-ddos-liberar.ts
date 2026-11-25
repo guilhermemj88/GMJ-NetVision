@@ -195,12 +195,25 @@ export type JuniperDdosLiberarInterfaceMatch =
 
 /**
  * Confiabilidade do tráfego associado:
- *  - FRESH: última amostra válida dentro da janela de atualização;
- *  - STALE: há amostra, mas mais antiga que a janela (valor exibido como desatualizado);
- *  - NO_SAMPLES: interface encontrada, sem amostra SNMP válida;
+ *  - FRESH: última amostra válida com idade até `staleAfterSeconds`;
+ *  - STALE: há amostra, mas mais antiga que isso (valor exibido como desatualizado);
+ *  - NO_SAMPLES: interface encontrada, sem amostra SNMP válida (ausente);
  *  - NOT_ASSOCIATED: correspondência não confirmada (ver `match`).
  */
 export type JuniperDdosLiberarTrafficQuality = 'FRESH' | 'STALE' | 'NO_SAMPLES' | 'NOT_ASSOCIATED';
+
+/**
+ * Intervalo REAL observado entre as últimas amostras gravadas de uma interface
+ * (timestamps brutos, sem agregação). Não é o intervalo configurado do poller.
+ */
+export interface JuniperDdosLiberarObservedIntervalDto {
+  /** Mediana dos intervalos, em segundos. */
+  medianSeconds: number;
+  minSeconds: number;
+  maxSeconds: number;
+  /** Quantos intervalos entraram no cálculo (amostras - 1). */
+  intervals: number;
+}
 
 export interface JuniperDdosLiberarTrafficRowDto {
   /** Valores literais da última coleta do script. */
@@ -217,6 +230,10 @@ export interface JuniperDdosLiberarTrafficRowDto {
   txBps: number | null;
   /** Horário da última amostra SNMP válida da interface. */
   sampleAt: string | null;
+  /** Idade da última amostra válida, em segundos, no momento da resposta. */
+  sampleAgeSeconds: number | null;
+  /** Intervalo observado entre as últimas amostras da interface; null = menos de 2 amostras. */
+  observedInterval: JuniperDdosLiberarObservedIntervalDto | null;
 }
 
 export interface JuniperDdosLiberarTrafficDto {
@@ -225,11 +242,12 @@ export interface JuniperDdosLiberarTrafficDto {
     state: JuniperDdosLiberarSnmpSourceState;
     deviceId: string | null;
     hostname: string | null;
-    /** Intervalo do poller SNMP existente (não há polling próprio deste painel). */
-    pollIntervalSeconds: number;
+    /** O poller SNMP existente está ligado nesta API (o painel não tem polling próprio). */
     pollingEnabled: boolean;
-    /** Amostra mais antiga que isto (segundos) = desatualizada. */
+    /** Amostra mais antiga que isto (segundos) = desatualizada (`DDOS_JUNIPER_LIBERAR_SNMP_STALE_SECONDS`). */
     staleAfterSeconds: number;
+    /** Mediana de todos os intervalos observados nas interfaces associadas; null = sem dados. */
+    observedIntervalSeconds: number | null;
   };
   /** `finishedAt` da coleta SSH cujas linhas foram usadas; null = nenhuma coleta ainda. */
   basedOnCollectionAt: string | null;

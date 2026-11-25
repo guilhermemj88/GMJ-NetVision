@@ -3,11 +3,17 @@ import type { HostRecord, JuniperDdosLiberarRow, JuniperDdosLiberarStatusDto, Ne
 import { makeHost, makeInterface } from '../../test-fixtures';
 import { DDOS_LIBERAR_REAL_ROWS } from './juniper-ddos-liberar.fixtures';
 import {
+  DEFAULT_SNMP_STALE_SECONDS,
   JuniperDdosLiberarTrafficService,
-  defaultStaleAfterMs,
   loadJuniperDdosLiberarTrafficConfig,
+  observedInterval,
+  sampleIntervalsSeconds,
   type JuniperDdosLiberarTrafficConfig,
 } from './juniper-ddos-liberar-traffic';
+import {
+  PrismaJuniperDdosLiberarSampleTimes,
+  type JuniperDdosLiberarSampleTimesReader,
+} from './juniper-ddos-liberar-sample-times';
 
 const NOW = Date.parse('2026-11-24T20:00:00.000Z');
 const FRESH_AT = '2026-11-24T19:59:00.000Z';
@@ -84,15 +90,30 @@ function status(rows: readonly JuniperDdosLiberarRow[] | null): JuniperDdosLiber
 const CONFIG: JuniperDdosLiberarTrafficConfig = {
   snmpDeviceId: 'host-mx204',
   sshHost: MX,
-  pollIntervalSeconds: 60,
   pollingEnabled: true,
-  staleAfterMs: defaultStaleAfterMs(60),
+  staleAfterMs: DEFAULT_SNMP_STALE_SECONDS * 1_000,
 };
+
+/** Horários como o poller real grava no MX204: ~390 s, irregulares (330–508 s). */
+const IRREGULAR_OFFSETS_S = [0, 330, 720, 1_228, 1_618, 1_990, 2_380];
+const at = (offsetSeconds: number) => new Date(NOW - 60_000 - offsetSeconds * 1_000);
+
+function reader(map: Record<string, Date[]>) {
+  const calls: Array<{ ids: readonly string[]; per: number }> = [];
+  const sampleTimes: JuniperDdosLiberarSampleTimesReader = {
+    async recentSampleTimes(ids, per) {
+      calls.push({ ids, per });
+      return new Map(ids.filter((id) => map[id]).map((id) => [id, map[id]!]));
+    },
+  };
+  return { sampleTimes, calls };
+}
 
 function build(options: {
   host?: HostRecord | null;
   rows?: readonly JuniperDdosLiberarRow[] | null;
   config?: Partial<JuniperDdosLiberarTrafficConfig>;
+  sampleTimes?: JuniperDdosLiberarSampleTimesReader;
 } = {}) {
   const liberar = { status: vi.fn(async () => status(options.rows === undefined ? DDOS_LIBERAR_REAL_ROWS : options.rows)) };
   const hosts = { getHost: vi.fn(async () => (options.host === undefined ? mx204() : options.host)) };
@@ -100,6 +121,7 @@ function build(options: {
     config: { ...CONFIG, ...options.config },
     liberar,
     hosts,
+    ...(options.sampleTimes ? { sampleTimes: options.sampleTimes } : {}),
     now: () => NOW,
   });
   return { service, liberar, hosts };
@@ -140,9 +162,34 @@ describe('painel MX204: associação cliente → interface SNMP', () => {
     expect(titamnet).toMatchObject({ match: 'MATCHED', quality: 'NO_SAMPLES', rxBps: null, txBps: null, sampleAt: null });
   });
 
-  it('amostra antiga: STALE (valor mantido, marcado como desatualizado)', async () => {
+  it('amostra antiga (30 min, acima de 20 min): STALE com valor mantido e idade informada', async () => {
     const row = byClient((await build().service.traffic()).rows, 'VINTE-CARACTERES-ABC');
-    expect(row).toMatchObject({ match: 'MATCHED', quality: 'STALE', rxBps: 1_000, sampleAt: OLD_AT });
+    expect(row).toMatchObject({ match: 'MATCHED', quality: 'STALE', rxBps: 1_000, sampleAt: OLD_AT, sampleAgeSeconds: 1_800 });
+  });
+
+  it('amostra de ~6,5 min (ciclo real do poller) é RECENTE com o limiar padrão de 20 min', async () => {
+    const sixAndHalf = new Date(NOW - 390_000).toISOString();
+    const host = mx204({}, [iface('ae0.3530', 601, { rxBps: 5, telemetryUpdatedAt: sixAndHalf })]);
+    const row = byClient((await build({ host }).service.traffic()).rows, 'CETRO');
+    expect(row).toMatchObject({ quality: 'FRESH', sampleAgeSeconds: 390 });
+  });
+
+  it.each([
+    [1_200, 'FRESH'],
+    [1_201, 'STALE'],
+  ])('limite exato: amostra com %i s → %s', async (ageSeconds, quality) => {
+    const sampleAt = new Date(NOW - ageSeconds * 1_000).toISOString();
+    const host = mx204({}, [iface('ae0.3530', 601, { telemetryUpdatedAt: sampleAt })]);
+    const row = byClient((await build({ host }).service.traffic()).rows, 'CETRO');
+    expect(row.quality).toBe(quality);
+  });
+
+  it('limiar configurado menor (5 min) torna a mesma amostra de 6,5 min desatualizada', async () => {
+    const sampleAt = new Date(NOW - 390_000).toISOString();
+    const host = mx204({}, [iface('ae0.3530', 601, { telemetryUpdatedAt: sampleAt })]);
+    const dto = await build({ host, config: { staleAfterMs: 300_000 } }).service.traffic();
+    expect(byClient(dto.rows, 'CETRO').quality).toBe('STALE');
+    expect(dto.source.staleAfterSeconds).toBe(300);
   });
 
   it('cliente "sem macro" (interface `-`): NO_INTERFACE, nada associado', async () => {
@@ -216,22 +263,140 @@ describe('painel MX204: fonte SNMP', () => {
     expect(liberar.status).toHaveBeenCalledTimes(1);
   });
 
-  it('janela de desatualização: 3 ciclos do poller, mínimo 5 min', () => {
-    expect(defaultStaleAfterMs(60)).toBe(300_000);
-    expect(defaultStaleAfterMs(300)).toBe(900_000);
+  it('config: DDOS_JUNIPER_LIBERAR_SNMP_STALE_SECONDS com padrão 1200 s e faixa 60..86400', () => {
+    const base = { sshHost: MX, pollingEnabled: true };
+    expect(loadJuniperDdosLiberarTrafficConfig({}, base)).toMatchObject({ staleAfterMs: 1_200_000, configError: null });
+    expect(loadJuniperDdosLiberarTrafficConfig({ DDOS_JUNIPER_LIBERAR_SNMP_STALE_SECONDS: '900' }, base)).toMatchObject({
+      staleAfterMs: 900_000,
+      configError: null,
+    });
+    for (const bad of ['59', '86401', 'abc', '12.5', '-1', '1e3']) {
+      const cfg = loadJuniperDdosLiberarTrafficConfig({ DDOS_JUNIPER_LIBERAR_SNMP_STALE_SECONDS: bad }, base);
+      expect(cfg.staleAfterMs).toBe(1_200_000);
+      expect(cfg.configError).toContain('DDOS_JUNIPER_LIBERAR_SNMP_STALE_SECONDS');
+    }
+  });
+
+  it('o DTO não expõe intervalo configurado do poller (só o observado)', async () => {
+    const dto = await build().service.traffic();
+    expect(Object.keys(dto.source).sort()).toEqual(
+      ['deviceId', 'hostname', 'observedIntervalSeconds', 'pollingEnabled', 'staleAfterSeconds', 'state'].sort(),
+    );
   });
 
   it('config: id válido, ausente ou malformado (sem derrubar a API)', () => {
-    const base = { sshHost: MX, pollIntervalSeconds: 60, pollingEnabled: true };
+    const base = { sshHost: MX, pollingEnabled: true };
     expect(loadJuniperDdosLiberarTrafficConfig({ DDOS_JUNIPER_LIBERAR_SNMP_DEVICE_ID: 'host-31edc946' }, base)).toMatchObject({
       snmpDeviceId: 'host-31edc946',
       configError: null,
-      staleAfterMs: 300_000,
+      staleAfterMs: 1_200_000,
     });
     expect(loadJuniperDdosLiberarTrafficConfig({}, base)).toMatchObject({ snmpDeviceId: null, configError: null });
     expect(loadJuniperDdosLiberarTrafficConfig({ DDOS_JUNIPER_LIBERAR_SNMP_DEVICE_ID: 'x; drop' }, base)).toMatchObject({
       snmpDeviceId: null,
       configError: expect.any(String),
     });
+  });
+});
+
+describe('painel MX204: intervalo observado entre amostras', () => {
+  it('intervalos irregulares reais (330–508 s): mediana, mínimo e máximo', () => {
+    const times = IRREGULAR_OFFSETS_S.map(at);
+    expect(sampleIntervalsSeconds(times)).toEqual([390, 372, 390, 508, 390, 330]);
+    expect(observedInterval(times)).toEqual({ medianSeconds: 390, minSeconds: 330, maxSeconds: 508, intervals: 6 });
+  });
+
+  it('ordem de entrada e horários repetidos não alteram o resultado', () => {
+    const times = IRREGULAR_OFFSETS_S.map(at);
+    const shuffled = [times[3]!, times[0]!, times[6]!, times[1]!, times[1]!, times[5]!, times[2]!, times[4]!];
+    expect(observedInterval(shuffled)).toEqual(observedInterval(times));
+  });
+
+  it('número par de intervalos usa a média dos dois centrais', () => {
+    expect(observedInterval([at(0), at(300), at(700), at(1_200), at(1_800)])).toMatchObject({ medianSeconds: 450, intervals: 4 });
+  });
+
+  it('menos de duas amostras distintas: intervalo desconhecido (null)', () => {
+    expect(observedInterval([])).toBeNull();
+    expect(observedInterval([at(0)])).toBeNull();
+    expect(observedInterval([at(0), at(0)])).toBeNull();
+  });
+
+  it('cada interface associada recebe o próprio intervalo; a fonte mostra a mediana geral', async () => {
+    const { sampleTimes, calls } = reader({
+      'if-601': IRREGULAR_OFFSETS_S.map(at),
+      'if-602': [at(0), at(600), at(1_200)],
+    });
+    const dto = await build({ sampleTimes }).service.traffic();
+    expect(byClient(dto.rows, 'CETRO').observedInterval).toEqual({ medianSeconds: 390, minSeconds: 330, maxSeconds: 508, intervals: 6 });
+    expect(byClient(dto.rows, 'SUPERNET').observedInterval).toEqual({ medianSeconds: 600, minSeconds: 600, maxSeconds: 600, intervals: 2 });
+    // TITAMNET (sem amostra válida) e as demais sem horários: desconhecido
+    expect(byClient(dto.rows, 'TITAMNET').observedInterval).toBeNull();
+    expect(byClient(dto.rows, 'ORFAO').observedInterval).toBeNull();
+    expect(dto.source.observedIntervalSeconds).toBe(390);
+    // só interfaces ASSOCIADAS são consultadas, cada uma uma vez
+    expect(calls).toHaveLength(1);
+    expect([...calls[0]!.ids].sort()).toEqual(['if-601', 'if-602', 'if-603', 'if-604']);
+    expect(calls[0]!.per).toBe(7);
+  });
+
+  it('interface sem amostra válida mas com horários antigos: continua NO_SAMPLES (ausente), com intervalo informado', async () => {
+    const { sampleTimes } = reader({ 'if-603': [at(7_200), at(7_590)] });
+    const row = byClient((await build({ sampleTimes }).service.traffic()).rows, 'TITAMNET');
+    expect(row).toMatchObject({ quality: 'NO_SAMPLES', rxBps: null, sampleAgeSeconds: null });
+    expect(row.observedInterval?.medianSeconds).toBe(390);
+  });
+
+  it('falha ao ler os horários: tráfego continua, intervalo desconhecido', async () => {
+    const sampleTimes: JuniperDdosLiberarSampleTimesReader = {
+      recentSampleTimes: async () => Promise.reject(new Error('db fora')),
+    };
+    const dto = await build({ sampleTimes }).service.traffic();
+    expect(byClient(dto.rows, 'CETRO')).toMatchObject({ quality: 'FRESH', rxBps: 152_300_000, observedInterval: null });
+    expect(dto.source.observedIntervalSeconds).toBeNull();
+  });
+
+  it('sem nenhuma interface associada, o leitor de horários não é chamado', async () => {
+    const { sampleTimes, calls } = reader({});
+    await build({ sampleTimes, host: mx204({ snmpEnabled: false }) }).service.traffic();
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('leitor dos horários das amostras (Prisma, só leitura)', () => {
+  it('uma consulta por interface: findMany pelo índice, só o timestamp, ordem desc, limite', async () => {
+    const queries: unknown[] = [];
+    const prisma = {
+      interfaceMetricSample: {
+        findMany: async (args: unknown) => {
+          queries.push(args);
+          return [{ timestamp: at(0) }, { timestamp: at(390) }];
+        },
+      },
+    };
+    const sampleTimes = new PrismaJuniperDdosLiberarSampleTimes(prisma as never);
+    const result = await sampleTimes.recentSampleTimes(['if-1', 'if-2', 'if-1'], 7);
+    expect([...result.keys()]).toEqual(['if-1', 'if-2']);
+    expect(result.get('if-1')).toEqual([at(0), at(390)]);
+    expect(queries).toEqual([
+      { where: { interfaceId: 'if-1' }, orderBy: { timestamp: 'desc' }, take: 7, select: { timestamp: true } },
+      { where: { interfaceId: 'if-2' }, orderBy: { timestamp: 'desc' }, take: 7, select: { timestamp: true } },
+    ]);
+  });
+
+  it('limite protegido entre 2 e 20 amostras', async () => {
+    const takes: number[] = [];
+    const prisma = {
+      interfaceMetricSample: {
+        findMany: async (args: { take: number }) => {
+          takes.push(args.take);
+          return [];
+        },
+      },
+    };
+    const sampleTimes = new PrismaJuniperDdosLiberarSampleTimes(prisma as never);
+    await sampleTimes.recentSampleTimes(['a'], 1);
+    await sampleTimes.recentSampleTimes(['a'], 500);
+    expect(takes).toEqual([2, 20]);
   });
 });

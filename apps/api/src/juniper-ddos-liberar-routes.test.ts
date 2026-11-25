@@ -73,7 +73,7 @@ function build(options: { config?: Partial<JuniperDdosLiberarConfig>; role?: Aut
       ],
     });
   const traffic = new JuniperDdosLiberarTrafficService({
-    config: { snmpDeviceId: 'host-mx204', sshHost: '192.0.2.204', pollIntervalSeconds: 60, pollingEnabled: true, staleAfterMs: 300_000 },
+    config: { snmpDeviceId: 'host-mx204', sshHost: '192.0.2.204', pollingEnabled: true, staleAfterMs: 1_200_000 },
     liberar: service,
     hosts: { getHost },
   });
@@ -187,9 +187,12 @@ describe('ddos_liberar: isolamento (código)', () => {
     'infrastructure/ddos/junos-exec-session.ts',
     'infrastructure/ddos/ssh-private-key-file.ts',
     'infrastructure/ddos/juniper-ddos-liberar-traffic.ts',
+    'infrastructure/ddos/juniper-ddos-liberar-sample-times.ts',
   ];
   /** Arquivos do caminho SSH: não leem nem o inventário. */
-  const SSH_FILES = FILES.filter((file) => !file.endsWith('-traffic.ts') && !file.endsWith('-routes.ts'));
+  const SSH_FILES = FILES.filter(
+    (file) => !file.endsWith('-traffic.ts') && !file.endsWith('-routes.ts') && !file.endsWith('-sample-times.ts'),
+  );
   const code = (file: string) =>
     readFileSync(resolve(SRC, file), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -221,6 +224,13 @@ describe('ddos_liberar: isolamento (código)', () => {
     const source = code('infrastructure/ddos/juniper-ddos-liberar-traffic.ts');
     expect(source).not.toMatch(/getDecryptedSshCredentials|getSnmpCommunity|snmp-service|net-snmp|ssh2|junos-exec-session/);
     expect(source).not.toMatch(/\b(?:create|update|upsert|delete|replace)[A-Z]\w*\(/);
+  });
+
+  it('o leitor de horários só faz findMany (nenhuma escrita no banco)', () => {
+    const source = code('infrastructure/ddos/juniper-ddos-liberar-sample-times.ts');
+    const calls = [...source.matchAll(/\.(\w+)\(\{/g)].map((match) => match[1]);
+    expect(calls).toEqual(['findMany']);
+    expect(source).not.toMatch(/\b(?:create|update|upsert|delete|executeRaw|queryRaw)\w*\(/i);
   });
 
   it('a sessão só oferece publickey e fixa a host key Ed25519', () => {

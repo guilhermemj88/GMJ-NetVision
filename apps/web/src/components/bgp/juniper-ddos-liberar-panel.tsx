@@ -32,6 +32,7 @@ import type {
 import { useAuth } from '@/app/providers';
 import {
   formatMbpsGbps,
+  formatSeconds,
   getJuniperDdosLiberarStatus,
   getJuniperDdosLiberarTraffic,
   refreshJuniperDdosLiberar,
@@ -119,11 +120,46 @@ function changeText(change: JuniperDdosLiberarChangeDto): string {
   }
 }
 
+const QUALITY_LABELS = {
+  FRESH: 'recente',
+  STALE: 'desatualizada',
+  NO_SAMPLES: 'sem amostra',
+} as const;
+
+/** ÚLTIMA COLETA: horário da última amostra, idade, estado e intervalo observado da interface. */
+function SampleCell({ row }: { row: PanelRow }) {
+  const traffic = row.traffic;
+  if (!traffic || traffic.match !== 'MATCHED') return <span className={styles.muted}>—</span>;
+  const interval = traffic.observedInterval;
+  const intervalText = interval
+    ? interval.minSeconds === interval.maxSeconds
+      ? `intervalo ${formatSeconds(interval.medianSeconds)}`
+      : `intervalo ~${formatSeconds(interval.medianSeconds)} (${formatSeconds(interval.minSeconds)}–${formatSeconds(interval.maxSeconds)})`
+    : 'intervalo desconhecido';
+  const qualityClass =
+    traffic.quality === 'FRESH' ? styles.qualityFresh : traffic.quality === 'STALE' ? styles.qualityStale : styles.qualityAbsent;
+  return (
+    <div className={styles.sampleCell}>
+      <span>
+        {traffic.sampleAt ? formatDateTime(traffic.sampleAt) : 'nenhuma amostra válida'}{' '}
+        <span className={`${styles.quality} ${qualityClass}`} data-quality={traffic.quality}>
+          {traffic.quality === 'NOT_ASSOCIATED' ? '—' : QUALITY_LABELS[traffic.quality]}
+        </span>
+      </span>
+      <small className={styles.muted}>
+        {traffic.sampleAgeSeconds !== null ? `há ${formatSeconds(traffic.sampleAgeSeconds)} · ` : ''}
+        {intervalText}
+      </small>
+    </div>
+  );
+}
+
 function TrafficCell({ row, direction }: { row: PanelRow; direction: 'rx' | 'tx' }) {
   const traffic = row.traffic;
   if (!traffic) return <span className={styles.muted}>—</span>;
   if (traffic.match !== 'MATCHED') return <span className={styles.muted}>{MATCH_LABELS[traffic.match]}</span>;
   if (traffic.quality === 'NO_SAMPLES') return <span className={styles.muted}>sem amostra SNMP</span>;
+  // STALE: o valor continua visível, esmaecido e rotulado.
   const value = direction === 'rx' ? traffic.rxBps : traffic.txBps;
   return (
     <span className={traffic.quality === 'STALE' ? styles.stale : undefined}>
@@ -227,15 +263,22 @@ export function JuniperDdosLiberarPanel() {
             <>
               <span>{SNMP_SOURCE_LABELS[trafficData.source.state]}</span>
               <span>
-                Poller SNMP existente
                 {trafficData.source.pollingEnabled
-                  ? ` a cada ${trafficData.source.pollIntervalSeconds} s`
-                  : ' desligado nesta API'}{' '}
+                  ? 'Amostras do poller SNMP existente'
+                  : 'Poller SNMP desligado nesta API'}{' '}
                 · sem polling próprio do painel
               </span>
               <span>
-                Última amostra: <strong>{formatDateTime(latestSample)}</strong> · desatualizada após{' '}
-                {Math.round(trafficData.source.staleAfterSeconds / 60)} min
+                Última coleta: <strong>{formatDateTime(latestSample)}</strong> · intervalo observado entre
+                amostras:{' '}
+                <strong>
+                  {trafficData.source.observedIntervalSeconds !== null
+                    ? `~${formatSeconds(trafficData.source.observedIntervalSeconds)}`
+                    : 'desconhecido'}
+                </strong>
+              </span>
+              <span>
+                Amostra mais antiga que {formatSeconds(trafficData.source.staleAfterSeconds)} = desatualizada
               </span>
               <span className={styles.muted}>RX = entra no MX204 pela interface · TX = sai do MX204</span>
             </>
@@ -397,11 +440,7 @@ export function JuniperDdosLiberarPanel() {
                           ) : null}
                         </td>
                         <td>
-                          {row.traffic?.sampleAt ? (
-                            formatDateTime(row.traffic.sampleAt)
-                          ) : (
-                            <span className={styles.muted}>—</span>
-                          )}
+                          <SampleCell row={row} />
                         </td>
                         <td>
                           <button

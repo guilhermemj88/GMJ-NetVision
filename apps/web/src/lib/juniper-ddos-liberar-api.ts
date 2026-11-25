@@ -21,6 +21,21 @@ export const refreshJuniperDdosLiberar = () =>
 export const getJuniperDdosLiberarTraffic = () =>
   request<JuniperDdosLiberarTrafficDto>('/api/bgp/mitigation/juniper-liberar/traffic');
 
+/** Segundos → "45 s", "6 min 30 s", "1 h 5 min" (intervalos e idades de amostra). */
+export function formatSeconds(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return '—';
+  const total = Math.round(seconds);
+  if (total < 60) return `${total} s`;
+  if (total < 3_600) {
+    const minutes = Math.floor(total / 60);
+    const rest = total % 60;
+    return rest === 0 ? `${minutes} min` : `${minutes} min ${rest} s`;
+  }
+  const hours = Math.floor(total / 3_600);
+  const minutes = Math.floor((total % 3_600) / 60);
+  return minutes === 0 ? `${hours} h` : `${hours} h ${minutes} min`;
+}
+
 /**
  * bits/s → "152,3 Mbps" / "1,25 Gbps". Sempre Mbps ou Gbps (valores pequenos
  * aparecem como fração de Mbps), em pt-BR.
