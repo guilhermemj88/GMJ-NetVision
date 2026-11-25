@@ -10,7 +10,7 @@ Tudo que escreve no banco exige `--execute`; sem ele o CLI só mostra o plano. C
 ## 0. Pré-requisitos (gates — todos devem ser PASS antes da fase 3)
 | Gate | Como verificar | Critério |
 |---|---|---|
-| Espaço | `$R preflight` | veredito `OK` (rc 0). Com os números de 25/11/2026 exige **≈ 9,6 GiB livres** (5 GiB de piso + ≈ 4,3 GiB de pico + 10 % de margem) |
+| Espaço | `$R preflight` | veredito `OK` (rc 0). Com os números de 25/11/2026 exige **≈ 9,5 GiB livres** (5 GiB de piso + ≈ 4,1 GiB de pico + 10 % de margem); sem ampliar o volume o `preflight` devolve rc 75 |
 | Backup lógico recente e verificado | rotina existente (cópia D:/H:) + verificação de restauração do catálogo | backup do dia, hash conferido, fora do servidor |
 | Janela | — | poucos diagnósticos em andamento; operador presente no cutover (segundos de bloqueio do poller) |
 | Papel do banco | `$R status` | papel da aplicação é dono da tabela e do banco (já verificado: `netvision`, não-superuser) |
@@ -34,12 +34,12 @@ Nota: `retention.env` contém `DATABASE_URL` e `RETENTION_MAINTAIN_ARGS=` (vazio
 | 1 | `$R preflight` | plano de espaço por fase (somente leitura) | 0 | segundos | — |
 | 2 | `$R migrate --execute` | cria `InterfaceMetricHourly` e `InterfaceMetricRetentionDay` (aditivo) e registra a migration | ≈ 0 | < 1 s | `DROP TABLE` das 2 tabelas e `DELETE` da linha em `_prisma_migrations` |
 | 3 | `$R prepare --execute` | tabela-sombra particionada + partições (vazias) | ≈ 0 | < 1 s | `DROP TABLE "InterfaceMetricSample_part" CASCADE` |
-| 4 | `$R backfill-hot --execute` | **copia** os últimos 8 dias (≈ 4,4 M linhas) em lotes; ≤ 8 MiB/s de WAL | + ≈ 1,4 GiB (+ WAL até `max_wal_size`) | 1 min (sem limite) → **10–20 min** | `DROP` da sombra |
-| 5 | `$R cutover --execute` | troca as tabelas numa transação (ACCESS EXCLUSIVE de segundos), copia o delta, passa a sequência | ≈ 0 | < 1 s → **< 10 s** | `$R cutover-rollback --execute` (antes do `drop-legacy`) |
-| 6 | `$R drain-legacy --execute` | agrega a legada dia a dia (ids por faixa), grava o livro-razão | + ≤ 1,8 GiB (agregados; cota superior) | ≈ 30 min (86 M linhas) → **45–90 min** | `DELETE` não é necessário: agregados são aditivos (`TRUNCATE` das 2 tabelas novas se abortar a migração) |
+| 4 | `$R backfill-hot --execute` | **copia** os últimos 8 dias (≈ 4,4 M linhas) em lotes; ≤ 8 MiB/s de WAL | + ≈ 1,4 GiB (+ WAL até `max_wal_size`) | 314 s com limite de 8 MiB/s (4,6 M linhas) → **6–15 min** | `DROP` da sombra |
+| 5 | `$R cutover --execute` | troca as tabelas numa transação (ACCESS EXCLUSIVE de segundos), copia o delta, passa a sequência | ≈ 0 | 2 s (com polling a 40 linhas/s sem erro) → **< 10 s** | `$R cutover-rollback --execute` (antes do `drop-legacy`) |
+| 6 | `$R drain-legacy --execute` | agrega a legada dia a dia (ids por faixa), grava o livro-razão | + ≤ 1,8 GiB (agregados; cota superior) | ≈ 45 mil linhas/s ⇒ 86 M linhas ≈ 30 min → **45–90 min** | `DELETE` não é necessário: agregados são aditivos (`TRUNCATE` das 2 tabelas novas se abortar a migração) |
 | 7 | `$R verify-legacy` | contagem exata + amostras recalculadas pelo índice (somente leitura) | 0 | minutos | — |
 | 8 | `bash $REL timer-enable` | liga `maintain` hora a hora (sem `--allow-drop`) | ≈ 17 MiB/dia | — | `timer-disable` |
-| 9 | **só com autorização**: `$R drop-legacy --confirm-rows <N> --execute` | `DROP TABLE` da legada | **− ≈ 25 GiB** | ≈ 2 s | **não há** (ver §4) |
+| 9 | **só com autorização**: `$R drop-legacy --confirm-rows <N> --execute` | `DROP TABLE` da legada | **− ≈ 25 GiB** | 2 s (devolveu 2,3 GiB no lab) | **não há** (ver §4) |
 | 10 | editar `RETENTION_MAINTAIN_ARGS=--allow-drop` | liga o descarte diário de partições expiradas e verificadas | − ≈ 165 MiB/dia | — | voltar o valor a vazio |
 | 11 | `SNMP_LONG_HISTORY_ENABLED=true` + Web com períodos longos | habilita 30/90/180/365 d | 0 | restart da API (release com o código; **separada** da MAC) | `false` |
 
@@ -71,4 +71,4 @@ Todas verdadeiras e registradas no relatório da janela:
 | Após o `drop-legacy` | a tabela particionada é compatível com a API; o bruto > 8 dias só existe como agregado | restaurar do backup se necessário |
 
 ## 6. Espaço (números de 25/11/2026; ver relatório de preparação)
-Livre atual ≈ 5,5 GiB, piso 5 GiB → **insuficiente** (a limpeza de ≈ 1,1 GiB não basta). Opção mais simples: **ampliar o LV em +5 GiB** (`lvextend -r -L +5G`, online; o VG tem exatamente 5,00 GiB livres) — dá ≈ 10,3 GiB livres; opcionalmente reduzir a reserva do ext4 de 5 % para 1 % (`tune2fs -m 1`, online, reversível; ≈ +2,9 GiB). Ambas as ações são do responsável e **não** fazem parte do pacote.
+Livre medido em 25/11 ≈ 5,57 GiB, piso 5 GiB → **insuficiente** (a limpeza de ≈ 1,1 GiB não basta). Opção mais simples: **ampliar o LV em +5 GiB** (`lvextend -r -L +5G`, online; o VG tem exatamente 5,00 GiB livres) — dá ≈ 10,3 GiB livres; opcionalmente reduzir a reserva do ext4 de 5 % para 1 % (`tune2fs -m 1`, online, reversível; ≈ +2,9 GiB). Ambas as ações são do responsável e **não** fazem parte do pacote.

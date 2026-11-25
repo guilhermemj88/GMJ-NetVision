@@ -608,6 +608,11 @@ export class MetricRetentionService {
   async status(): Promise<Record<string, unknown>> {
     const kind = await this.relkind(TABLES.raw);
     const partitions = kind === 'p' ? await this.listPartitions(TABLES.raw) : [];
+    const migrated = (await this.relkind(TABLES.hourly)) !== null && (await this.relkind(TABLES.ledger)) !== null;
+    if (!migrated) {
+      // antes do `migrate`: estado legível em vez de erro de tabela inexistente
+      return { migration: 'pendente (execute "migrate --execute")', raw: kind === 'p' ? 'particionada' : kind === 'r' ? 'tabela comum' : 'ausente', shadow: await this.relkind(TABLES.shadow), legacy: await this.relkind(TABLES.legacy), partitions: [], policy: this.policy };
+    }
     const ledger = await this.db.query<{ n: unknown; v: unknown; lo: Date | null; hi: Date | null }>(
       `SELECT count(*) AS n, count("verifiedAt") AS v, min("dayStart") AS lo, max("dayStart") AS hi FROM ${quoteIdent(TABLES.ledger)}`,
     );
