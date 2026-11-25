@@ -26,9 +26,10 @@ case "${1:-}" in
       # Laboratorio E2E: papel da aplicacao SEM superuser e dono do banco (como em producao), esquema ANTIGO (sem as tabelas novas; a migration as cria).
       APP=netvision; APP_PASS=lab-e2e-only; E2EDB=netvision_e2e
       docker exec "$LAB" psql -U postgres -d postgres -qc "CREATE ROLE $APP LOGIN PASSWORD '$APP_PASS' NOSUPERUSER NOCREATEDB NOCREATEROLE" -c "CREATE DATABASE $E2EDB OWNER $APP" >/dev/null
-      OLD_SCHEMA=$(mktemp --suffix=.prisma); git -C "$ROOT" show "${E2E_BASE_SHA:-5a9a44e}:apps/api/prisma/schema.prisma" > "$OLD_SCHEMA"
+      OLD_TREE=$(mktemp -d); git -C "$(cygpath -m "$ROOT")" archive "${E2E_BASE_SHA:-5a9a44e}" apps/api/prisma | tar -x -C "$OLD_TREE"
       URL="postgresql://$APP:$APP_PASS@127.0.0.1:$PORT/$E2EDB"
-      (cd "$ROOT/apps/api" && DATABASE_URL="$URL" npx prisma db push --schema "$OLD_SCHEMA" --skip-generate --accept-data-loss >/dev/null); rm -f "$OLD_SCHEMA"
+      # caminho de producao: migrations ANTIGAS via migrate deploy (cria _prisma_migrations como no servidor)
+      (cd "$ROOT/apps/api" && DATABASE_URL="$URL" npx prisma migrate deploy --schema "$(cygpath -m "$OLD_TREE")/apps/api/prisma/schema.prisma" >/dev/null); rm -rf "$OLD_TREE"
     else
       URL="postgresql://postgres:$PASS@127.0.0.1:$PORT/$DB"
       (cd "$ROOT/apps/api" && DATABASE_URL="$URL" npx prisma db push --skip-generate --accept-data-loss >/dev/null)

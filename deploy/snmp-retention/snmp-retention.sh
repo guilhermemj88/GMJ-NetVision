@@ -11,4 +11,5 @@ if [ -z "${DATABASE_URL:-}" ] && [ -r "$ENV_FILE" ]; then
   export DATABASE_URL="$url"
 fi
 [ -n "${DATABASE_URL:-}" ] || { echo "ERRO: DATABASE_URL ausente (defina em $ENV_FILE, modo 0600)"; exit 2; }
-exec nice -n 19 ionice -c3 node "$REL/apps/api/dist/snmp-retention-main.cjs" "$@"
+cd "$REL/apps/api"   # o Prisma procura o motor em ./src/generated/prisma relativo ao diretorio de trabalho (como a API: WorkingDirectory=apps/api)
+exec nice -n 19 ionice -c3 node dist/snmp-retention-main.cjs "$@"

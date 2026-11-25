@@ -591,6 +591,35 @@ describe('AlarmEngine — trigger/recovery/dedupe', () => {
     expect(none.getRecentInterfaceMetricSamples).not.toHaveBeenCalled();
     expect(none.listOpenMetricAlarms).not.toHaveBeenCalled();
   });
+
+  it('retencao: interface SEM amostra na janela (sem polling / amostra fora dos 7 dias) nao abre alarme novo nem resolve o aberto', async () => {
+    const silent = { ...IFACE, id: 'if-silent', ifIndex: 99 };
+    const open = openedAlarm({
+      deviceId: 'dev-1',
+      interfaceId: 'if-silent',
+      ifIndex: 99,
+      ruleId: 'rule-1',
+      type: 'INTERFACE_ERRORS',
+      severity: 'MAJOR',
+      metricKey: 'RX',
+      currentValue: 300,
+      thresholdValue: 50,
+      unit: 'per_min',
+      metadata: {},
+      message: 'aberto',
+      startedAt: new Date(NOW.getTime() - 3_600_000),
+    });
+    const { engine, openMetricAlarm, resolveMetricAlarm } = buildEngine({
+      rules: [ruleOf()],
+      rows: errorWindow('if-1', [300n, 300n, 300n]), // so a OUTRA interface tem amostras recentes
+      open: [open],
+    });
+
+    await engine.processDeviceMetrics({ deviceId: 'dev-1', deviceName: 'F1A', interfaces: [silent] });
+
+    expect(openMetricAlarm).not.toHaveBeenCalled(); // ausencia de dado nunca vira evento
+    expect(resolveMetricAlarm).not.toHaveBeenCalled(); // e nunca fecha alarme por falta de dado
+  });
 });
 
 const OPTICAL_RULE_ID = 'rule-opt';
