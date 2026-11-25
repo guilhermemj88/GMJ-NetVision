@@ -608,6 +608,7 @@ model Interface {
   dataSources           Json?
   device                Device                   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   metricSamples         InterfaceMetricSample[]
+  metricHourly          InterfaceMetricHourly[]
   opticalSamples        InterfaceOpticalSample[]
   sourceLinks           Link[]                   @relation("LinkSourceInterface")
   targetLinks           Link[]                   @relation("LinkTargetInterface")
@@ -1114,6 +1115,8 @@ model DeviceMetricSample {
   @@index([deviceId, timestamp])
 }
 
+/// ATENCAO (retencao SNMP): apos o cutover operacional esta tabela passa a ser PARTICIONADA por dia (PK fisica (id, timestamp)) — o Prisma a usa
+/// normalmente (findMany/createMany). O DDL da particao NAO esta nas migrations de proposito (move dados): ver tools/snmp-retention e docs.
 model InterfaceMetricSample {
   id               BigInt          @id @default(autoincrement())
   interfaceId      String
@@ -1138,6 +1141,42 @@ model InterfaceMetricSample {
   interface        Interface       @relation(fields: [interfaceId], references: [id], onDelete: Cascade)
 
   @@index([interfaceId, timestamp])
+}
+
+/// History + Trends: agregado por interface e hora (UTC). Estatistica de RX/TX so de amostras UTILIZAVEIS; hora sem amostra utilizavel
+/// fica com estatistica NULL (ausencia nunca vira valor). `rawCount` = todas as linhas brutas da hora (base da verificacao do descarte).
+model InterfaceMetricHourly {
+  interfaceId   String
+  bucketStart   DateTime
+  rawCount      Int
+  sampleCount   Int
+  rxBpsAvg      Float?
+  rxBpsMin      Float?
+  rxBpsMax      Float?
+  txBpsAvg      Float?
+  txBpsMin      Float?
+  txBpsMax      Float?
+  rxErrors      BigInt    @default(0)
+  txErrors      BigInt    @default(0)
+  rxDiscards    BigInt    @default(0)
+  txDiscards    BigInt    @default(0)
+  firstSampleAt DateTime?
+  lastSampleAt  DateTime?
+  aggregatedAt  DateTime  @default(now())
+  interface     Interface @relation(fields: [interfaceId], references: [id], onDelete: Cascade)
+
+  @@id([interfaceId, bucketStart])
+  @@index([bucketStart])
+}
+
+/// Livro-razao da retencao SNMP: por dia UTC, quantas linhas brutas foram agregadas e se a verificacao (bruto == soma dos agregados) passou.
+model InterfaceMetricRetentionDay {
+  dayStart     DateTime  @id
+  source       String
+  rawRows      BigInt
+  trendRows    Int
+  aggregatedAt DateTime  @default(now())
+  verifiedAt   DateTime?
 }
 
 /// Isolated stream for priority mitigation polling. No conventional-poller baseline reuse.

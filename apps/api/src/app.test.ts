@@ -272,6 +272,18 @@ describe('GMJ NetVision API', () => {
     expect(invalid.statusCode).toBe(400);
   });
 
+  it('histórico de interface: 7d continua igual; períodos longos (History + Trends) ficam DESLIGADOS por padrão (400 LONG_HISTORY_DISABLED)', async () => {
+    const ok = await app.inject({ method: 'GET', url: '/api/interfaces/core-01-if-1/history?period=7d' });
+    expect(ok.statusCode).toBe(200);
+    for (const period of ['30d', '90d', '180d', '365d']) {
+      const response = await app.inject({ method: 'GET', url: `/api/interfaces/core-01-if-1/history?period=${period}` });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({ code: 'LONG_HISTORY_DISABLED' });
+    }
+    const unknown = await app.inject({ method: 'GET', url: '/api/interfaces/core-01-if-1/history?period=2d' });
+    expect(unknown.statusCode).toBe(400);
+  });
+
   it('returns Lane 0..N from the optical-history endpoint', async () => {
     const history = vi
       .spyOn(DemoHostRepositoryAdapter.prototype, 'getInterfaceOpticalHistory')

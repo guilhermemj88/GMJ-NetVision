@@ -2,6 +2,7 @@ import {
   aggregateMetricHistory,
   aggregateOpticalHistory,
   createLocalId,
+  isLongHistoryPeriod,
   normalizeSshContextCommand,
   opticalSampleFromInterface,
   type ConnectionTestResult,
@@ -25,6 +26,8 @@ import {
   pickLatestUsableTrafficSample,
 } from '../snmp/traffic-rate';
 import { USABLE_TRAFFIC_SAMPLE_SQL } from './traffic-sample-sql';
+import { PrismaRetentionDb } from '../metrics-retention/retention-db';
+import { readLongInterfaceHistory } from '../metrics-retention/history-reader';
 import { CredentialEncryptionUnavailableError } from './demo-map-repository';
 import type {
   DeviceMetricSampleInput,
@@ -107,6 +110,10 @@ function historyStart(period: HistoryPeriod): Date {
     '6h': 6 * 60 * 60_000,
     '24h': 24 * 60 * 60_000,
     '7d': 7 * 24 * 60 * 60_000,
+    '30d': 30 * 24 * 60 * 60_000,
+    '90d': 90 * 24 * 60 * 60_000,
+    '180d': 180 * 24 * 60 * 60_000,
+    '365d': 365 * 24 * 60 * 60_000,
   };
   return new Date(Date.now() - milliseconds[period]);
 }
@@ -875,6 +882,8 @@ export class PrismaHostRepository implements HostRepository {
   }
 
   async getInterfaceHistory(interfaceId: string, period: HistoryPeriod): Promise<MetricPoint[]> {
+    // Períodos longos (> 7 dias): History + Trends — agregados horários para o antigo e amostras originais para a janela recente.
+    if (isLongHistoryPeriod(period)) return readLongInterfaceHistory(new PrismaRetentionDb(this.prisma as never), interfaceId, period);
     const [rows, iface] = await Promise.all([
       this.prisma.interfaceMetricSample.findMany({
         where: { interfaceId, timestamp: { gte: historyStart(period) } },

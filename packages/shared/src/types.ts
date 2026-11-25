@@ -20,7 +20,13 @@ export type DiscoverySource = 'MANUAL' | 'LLDP_SNMP' | 'LLDP_SSH';
 export type MetricSource = 'DEMO' | 'ZABBIX';
 export type DiscoveryMethod = 'AUTO' | 'SNMP' | 'SSH' | 'MANUAL';
 export type MatchStatus = 'MATCHED' | 'UNMATCHED' | 'AMBIGUOUS';
-export type HistoryPeriod = '15m' | '1h' | '6h' | '24h' | '7d';
+export type HistoryPeriod = '15m' | '1h' | '6h' | '24h' | '7d' | '30d' | '90d' | '180d' | '365d';
+/** Períodos servidos pelos AGREGADOS HORÁRIOS (History + Trends); até '7d' usa as amostras originais. */
+export const LONG_HISTORY_PERIODS = ['30d', '90d', '180d', '365d'] as const;
+export type LongHistoryPeriod = (typeof LONG_HISTORY_PERIODS)[number];
+export function isLongHistoryPeriod(period: string): period is LongHistoryPeriod {
+  return (LONG_HISTORY_PERIODS as readonly string[]).includes(period);
+}
 export type NodeDisplayMode = 'ICON_2D' | 'ICON_3D' | 'CARD';
 export type LinkDisplayStyle = 'FLOW' | 'WEATHERMAP' | 'HYBRID' | 'MINIMAL';
 export type LinkMetricDisplay = 'THROUGHPUT' | 'UTILIZATION' | 'BOTH' | 'NONE';
@@ -929,6 +935,9 @@ export interface MetricPoint {
   txBps: number;
   rxBpsMax?: number;
   txBpsMax?: number;
+  /** Mínimo do bucket (só nos períodos longos, vindos dos agregados horários). */
+  rxBpsMin?: number;
+  txBpsMin?: number;
   sampleCount?: number;
   rxErrors: number;
   txErrors: number;

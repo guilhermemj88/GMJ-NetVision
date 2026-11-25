@@ -32,6 +32,10 @@ const PERIOD_LABELS: Record<HistoryPeriod, string> = {
   '6h': 'últimas 6 h',
   '24h': 'últimas 24 h',
   '7d': 'últimos 7 dias',
+  '30d': 'últimos 30 dias',
+  '90d': 'últimos 90 dias',
+  '180d': 'últimos 180 dias',
+  '365d': 'últimos 365 dias',
 };
 
 const TONE_COLORS: Record<'crc' | 'rx' | 'tx', string> = {

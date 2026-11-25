@@ -7,7 +7,7 @@ import {
 } from './worker/mitigation/single-pilot-trigger';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { singleEndedMonitoredSide } from '@gmj/shared';
+import { isLongHistoryPeriod, singleEndedMonitoredSide } from '@gmj/shared';
 import type {
   AuthUser,
   CreateHostInput,
@@ -3164,8 +3164,14 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   app.get('/api/interfaces/:interfaceId/history', async (request, reply) => {
     const { interfaceId } = z.object({ interfaceId: z.string() }).parse(request.params);
     const { period } = z
-      .object({ period: z.enum(['15m', '1h', '6h', '24h', '7d']).default('1h') })
+      .object({ period: z.enum(['15m', '1h', '6h', '24h', '7d', '30d', '90d', '180d', '365d']).default('1h') })
       .parse(request.query);
+    if (isLongHistoryPeriod(period)) {
+      // History + Trends: só com a flag ligada e fora do Zabbix (histórico externo não tem agregados do NetVision).
+      if (!config.SNMP_LONG_HISTORY_ENABLED || (zabbix && interfaceId.startsWith('zabbix-interface-'))) {
+        return reply.code(400).send({ code: 'LONG_HISTORY_DISABLED', message: 'Histórico de longo prazo não está habilitado para esta interface/ambiente' });
+      }
+    }
     if (zabbix && interfaceId.startsWith('zabbix-interface-')) {
       try {
         return await zabbix.getHistory(interfaceId, period as HistoryPeriod);

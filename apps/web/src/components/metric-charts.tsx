@@ -21,7 +21,9 @@ import { getHistory } from '@/lib/api';
 import { withTemporalGapMarkers } from '@/lib/chart-history';
 import { emptyHistoryNotice } from '@/lib/telemetry-feedback';
 
-const periods: HistoryPeriod[] = ['15m', '1h', '6h', '24h', '7d'];
+const periods: HistoryPeriod[] = ['15m', '1h', '6h', '24h', '7d', '30d', '90d', '180d', '365d'];
+/** Períodos em que o eixo mostra a DATA (a partir de 7 dias); os longos vêm dos agregados horários (History + Trends). */
+const DATE_AXIS_PERIODS: ReadonlySet<HistoryPeriod> = new Set<HistoryPeriod>(['7d', '30d', '90d', '180d', '365d']);
 export const TRAFFIC_CURVE_TYPE = 'stepAfter' as const;
 export const TRAFFIC_PEAK_RENDERING = 'SCATTER' as const;
 export const TRAFFIC_PEAK_HAS_LINE = false;
@@ -45,7 +47,7 @@ type TrafficChartDatum = TrafficChartPoint & {
 
 function timeLabel(value: string, period: HistoryPeriod): string {
   const date = new Date(value);
-  if (period === '7d')
+  if (DATE_AXIS_PERIODS.has(period))
     return date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
   return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 }

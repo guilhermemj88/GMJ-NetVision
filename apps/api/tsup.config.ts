@@ -2,7 +2,7 @@ import { mkdir, copyFile } from 'node:fs/promises';
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/server.ts', 'src/mitigation-worker-main.ts', 'src/mitigation-fast-observer-main.ts'],
+  entry: ['src/server.ts', 'src/mitigation-worker-main.ts', 'src/mitigation-fast-observer-main.ts', 'src/snmp-retention-main.ts'],
   format: ['cjs'],
   outExtension: () => ({ js: '.cjs' }),
   clean: true,

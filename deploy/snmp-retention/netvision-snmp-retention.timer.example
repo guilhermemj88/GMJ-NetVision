@@ -1,0 +1,10 @@
+[Unit]
+Description=NetVision SNMP History+Trends (hora a hora)
+
+[Timer]
+OnCalendar=*:17
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

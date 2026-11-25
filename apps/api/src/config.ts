@@ -16,6 +16,14 @@ const envSchema = z.object({
     .default('false')
     .transform((value) => value === 'true'),
   SNMP_POLL_INTERVAL_SECONDS: z.coerce.number().int().min(15).default(60),
+  /**
+   * Históricos LONGOS (30d/90d/180d/365d) a partir dos agregados horários (History + Trends). DESLIGADO por padrão: só ligar depois da migration
+   * 20261125000000 e de o agregador ter populado InterfaceMetricHourly.
+   */
+  SNMP_LONG_HISTORY_ENABLED: z
+    .string()
+    .default('false')
+    .transform((value) => value === 'true'),
   OPTICAL_POLL_INTERVAL_SECONDS: z.coerce.number().int().min(60).default(300),
   /** Validade dos thresholds opticos coletados por SSH (slow path). */
   OPTICAL_THRESHOLD_REFRESH_HOURS: z.coerce.number().int().min(1).max(168).default(24),
@@ -51,6 +59,7 @@ export const config = {
   ...parsed,
   DEMO_MODE: isTest ? true : parsed.DEMO_MODE,
   SNMP_POLLING_ENABLED: isTest ? false : parsed.SNMP_POLLING_ENABLED,
+  SNMP_LONG_HISTORY_ENABLED: isTest ? false : parsed.SNMP_LONG_HISTORY_ENABLED,
   ZABBIX_URL: isTest ? undefined : parsed.ZABBIX_URL,
   ZABBIX_TOKEN: isTest ? undefined : parsed.ZABBIX_TOKEN,
   SNAPSHOT_RENDERER_URL: isTest ? undefined : parsed.SNAPSHOT_RENDERER_URL,
