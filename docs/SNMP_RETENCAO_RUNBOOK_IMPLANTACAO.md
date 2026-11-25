@@ -10,7 +10,7 @@ Tudo que escreve no banco exige `--execute`; sem ele o CLI só mostra o plano. C
 ## 0. Pré-requisitos (gates — todos devem ser PASS antes da fase 3)
 | Gate | Como verificar | Critério |
 |---|---|---|
-| Espaço | `$R preflight` | veredito `OK` (rc 0). Com os números de 25/11/2026 exige **≈ 9,5 GiB livres** (5 GiB de piso + ≈ 4,1 GiB de pico + 10 % de margem); sem ampliar o volume o `preflight` devolve rc 75 |
+| Espaço | `$R preflight` | veredito `OK` (rc 0). Com os números de 25/11/2026 exige **≈ 10,2 GiB livres** (5 GiB de piso + ≈ 4,7 GiB de pico em cota conservadora [cópia quente 1,4 + agregados ≤ 1,8 + WAL 1,1 + crescimento 0,45] + 10 % de margem); sem ampliar o volume o `preflight` devolve rc 75 |
 | Backup lógico recente e verificado | rotina existente (cópia D:/H:) + verificação de restauração do catálogo | backup do dia, hash conferido, fora do servidor |
 | Janela | — | poucos diagnósticos em andamento; operador presente no cutover (segundos de bloqueio do poller) |
 | Papel do banco | `$R status` | papel da aplicação é dono da tabela e do banco (já verificado: `netvision`, não-superuser) |
@@ -71,4 +71,4 @@ Todas verdadeiras e registradas no relatório da janela:
 | Após o `drop-legacy` | a tabela particionada é compatível com a API; o bruto > 8 dias só existe como agregado | restaurar do backup se necessário |
 
 ## 6. Espaço (números de 25/11/2026; ver relatório de preparação)
-Livre medido em 25/11 ≈ 5,57 GiB, piso 5 GiB → **insuficiente** (a limpeza de ≈ 1,1 GiB não basta). Opção mais simples: **ampliar o LV em +5 GiB** (`lvextend -r -L +5G`, online; o VG tem exatamente 5,00 GiB livres) — dá ≈ 10,3 GiB livres; opcionalmente reduzir a reserva do ext4 de 5 % para 1 % (`tune2fs -m 1`, online, reversível; ≈ +2,9 GiB). Ambas as ações são do responsável e **não** fazem parte do pacote.
+Livre medido em 25/11 ≈ 5,57 GiB, piso 5 GiB → **insuficiente** (a limpeza de ≈ 1,1 GiB não basta). Opção mais simples: **ampliar o LV em +5 GiB** (`lvextend -r -L +5G`, online; o VG tem exatamente 5,00 GiB livres) — dá ≈ 10,3 GiB livres (margem de apenas ≈ 0,15 GiB sobre o exigido); **recomendado somar** a redução da reserva do ext4 de 5 % para 1 % (`tune2fs -m 1`, online, reversível; ≈ +2,9 GiB) → ≈ 13,2 GiB, margem ≈ 3 GiB. Ambas as ações são do responsável e **não** fazem parte do pacote.
