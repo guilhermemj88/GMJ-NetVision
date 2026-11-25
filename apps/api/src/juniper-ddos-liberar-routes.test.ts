@@ -6,6 +6,8 @@ import type { AuthUser } from '@gmj/shared';
 import { makeHost, makeInterface } from './test-fixtures';
 import { registerJuniperDdosLiberarRoutes } from './juniper-ddos-liberar-routes';
 import { JuniperDdosLiberarTrafficService } from './infrastructure/ddos/juniper-ddos-liberar-traffic';
+import { JuniperDdosMitigationMonitor } from './infrastructure/ddos/juniper-ddos-mitigation-monitor';
+import { InMemoryJuniperDdosMitigationStore } from './infrastructure/ddos/juniper-ddos-mitigation-store';
 import {
   JuniperDdosLiberarService,
   type JuniperDdosLiberarConfig,
@@ -77,11 +79,20 @@ function build(options: { config?: Partial<JuniperDdosLiberarConfig>; role?: Aut
     liberar: service,
     hosts: { getHost },
   });
+  const monitor = new JuniperDdosMitigationMonitor({
+    config: { enabled: true, intervalMs: 30_000, mediaEnabled: false, severity: 'MAJOR', deviceId: 'host-mx204', deviceLabel: 'MX' },
+    liberar: service,
+    traffic,
+    store: new InMemoryJuniperDdosMitigationStore(),
+    alarms: null,
+    notifier: null,
+  });
   const app = Fastify();
   const role = options.role === undefined ? 'OPERATOR' : options.role;
   registerJuniperDdosLiberarRoutes(app, {
     service,
     traffic,
+    monitor,
     currentUser: async () => (role ? user(role) : null),
   });
   return { app, commands };
@@ -157,6 +168,30 @@ describe('rotas ddos_liberar', () => {
     expect(supernet).toMatchObject({ match: 'NOT_FOUND', rxBps: null });
   });
 
+  it('GET monitor: estado e eventos, sem disparar coleta; depois de uma coleta manual registra o baseline', async () => {
+    const { app, commands } = build();
+    const before = await app.inject({ method: 'GET', url: '/api/bgp/mitigation/juniper-liberar/monitor' });
+    expect(before.statusCode).toBe(200);
+    expect(before.json()).toMatchObject({ state: 'WAITING_BASELINE', enabled: true, intervalSeconds: 30, recentEvents: [] });
+    expect(commands).toEqual([]);
+    await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} });
+    const after = (await app.inject({ method: 'GET', url: '/api/bgp/mitigation/juniper-liberar/monitor' })).json();
+    expect(after.state).toBe('OK');
+    expect(after.recentEvents.map((event: { kind: string }) => event.kind)).toEqual(['BASELINE']);
+  });
+
+  it('GET monitor sem monitor configurado: 404', async () => {
+    const app = Fastify();
+    const service = new JuniperDdosLiberarService({
+      config: {} as never,
+      session: async () => {
+        throw new Error('x');
+      },
+    });
+    registerJuniperDdosLiberarRoutes(app, { service });
+    expect((await app.inject({ method: 'GET', url: '/api/bgp/mitigation/juniper-liberar/monitor' })).statusCode).toBe(404);
+  });
+
   it('GET traffic sem o serviço configurado: 404', async () => {
     const app = Fastify();
     const service = new JuniperDdosLiberarService({
@@ -188,11 +223,18 @@ describe('ddos_liberar: isolamento (código)', () => {
     'infrastructure/ddos/ssh-private-key-file.ts',
     'infrastructure/ddos/juniper-ddos-liberar-traffic.ts',
     'infrastructure/ddos/juniper-ddos-liberar-sample-times.ts',
+    'infrastructure/ddos/juniper-ddos-mitigation-transitions.ts',
+    'infrastructure/ddos/juniper-ddos-mitigation-store.ts',
+    'infrastructure/ddos/juniper-ddos-mitigation-monitor.ts',
+    'infrastructure/ddos/juniper-ddos-alarm-sink.ts',
   ];
   /** Arquivos do caminho SSH: não leem nem o inventário. */
-  const SSH_FILES = FILES.filter(
-    (file) => !file.endsWith('-traffic.ts') && !file.endsWith('-routes.ts') && !file.endsWith('-sample-times.ts'),
-  );
+  const SSH_FILES = [
+    'infrastructure/ddos/juniper-ddos-liberar-parser.ts',
+    'infrastructure/ddos/juniper-ddos-liberar-service.ts',
+    'infrastructure/ddos/junos-exec-session.ts',
+    'infrastructure/ddos/ssh-private-key-file.ts',
+  ];
   const code = (file: string) =>
     readFileSync(resolve(SRC, file), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -200,7 +242,9 @@ describe('ddos_liberar: isolamento (código)', () => {
 
   it.each(FILES)('%s não importa mitigação, AUTO, executor, MCP ou administração BGP', (file) => {
     const imports = [...code(file).matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]!);
-    expect(imports.filter((path) => /(mitigation|auto|executor|bgp-admin|huawei|command-service|mcp|lifecycle)/i.test(path))).toEqual([]);
+    // Os próprios módulos `./juniper-ddos-*` são permitidos; nada do motor de mitigação Huawei/AUTO.
+    const foreign = imports.filter((path) => !/(^|\/)juniper-ddos-[\w-]+$/.test(path));
+    expect(foreign.filter((path) => /(mitigation|auto|executor|bgp-admin|huawei|command-service|mcp|lifecycle|worker)/i.test(path))).toEqual([]);
   });
 
   it.each(FILES)('%s não contém literal de comando Junos de escrita nem a forma `cliente`', (file) => {
@@ -231,6 +275,28 @@ describe('ddos_liberar: isolamento (código)', () => {
     const calls = [...source.matchAll(/\.(\w+)\(\{/g)].map((match) => match[1]);
     expect(calls).toEqual(['findMany']);
     expect(source).not.toMatch(/\b(?:create|update|upsert|delete|executeRaw|queryRaw)\w*\(/i);
+  });
+
+  it('monitor e alarmes NÃO usam o canal BGP_MITIGATION do Huawei (botões de retirada) nem o motor AUTO', () => {
+    for (const file of [
+      'infrastructure/ddos/juniper-ddos-mitigation-monitor.ts',
+      'infrastructure/ddos/juniper-ddos-alarm-sink.ts',
+      'infrastructure/ddos/juniper-ddos-mitigation-store.ts',
+      'infrastructure/ddos/juniper-ddos-mitigation-transitions.ts',
+    ]) {
+      const source = code(file);
+      expect(source).not.toMatch(/NotificationPublisher|notification-publisher|mitigation-webhook|BGP_MITIGATION|MitigationNotification/);
+      expect(source).not.toMatch(/mitigationAutoEngine|autoRuntime|executeCommand|withdraw/i);
+    }
+  });
+
+  it('o sink só escreve alarmes do próprio tipo (nenhum outro AlarmType literal)', () => {
+    const source = code('infrastructure/ddos/juniper-ddos-alarm-sink.ts');
+    expect(source).toMatch(/JUNIPER_DDOS_ALARM_TYPE = 'JUNIPER_DDOS_MITIGATION'/);
+    expect(source).not.toMatch(/'(INTERFACE_DOWN|INTERFACE_ERRORS|INTERFACE_CRC|INTERFACE_DISCARDS|OPTICAL_RX_DEGRADATION)'/);
+    // toda escrita filtra pelo tipo próprio
+    expect(source).toMatch(/type: JUNIPER_DDOS_ALARM_TYPE, endedAt: null/);
+    expect(source).not.toMatch(/\.(delete|deleteMany|upsert)\(/);
   });
 
   it('a sessão só oferece publickey e fixa a host key Ed25519', () => {

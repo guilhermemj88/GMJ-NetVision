@@ -6,7 +6,7 @@
 //  - ler o tráfego SNMP já coletado pelo poller existente (só banco).
 // A forma do script que retira clientes da mitigação não existe no NetVision.
 
-import type { JuniperDdosLiberarStatusDto, JuniperDdosLiberarTrafficDto } from '@gmj/shared';
+import type { JuniperDdosLiberarStatusDto, JuniperDdosLiberarTrafficDto, JuniperDdosMonitorStatusDto } from '@gmj/shared';
 import { request } from './api';
 
 export const getJuniperDdosLiberarStatus = () =>
@@ -20,6 +20,10 @@ export const refreshJuniperDdosLiberar = () =>
 
 export const getJuniperDdosLiberarTraffic = () =>
   request<JuniperDdosLiberarTrafficDto>('/api/bgp/mitigation/juniper-liberar/traffic');
+
+/** Estado do monitor de transições (só leitura; não dispara coleta). */
+export const getJuniperDdosMonitor = () =>
+  request<JuniperDdosMonitorStatusDto>('/api/bgp/mitigation/juniper-liberar/monitor');
 
 /** Segundos → "45 s", "6 min 30 s", "1 h 5 min" (intervalos e idades de amostra). */
 export function formatSeconds(seconds: number | null | undefined): string {

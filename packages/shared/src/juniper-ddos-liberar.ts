@@ -253,3 +253,73 @@ export interface JuniperDdosLiberarTrafficDto {
   basedOnCollectionAt: string | null;
   rows: JuniperDdosLiberarTrafficRowDto[];
 }
+
+// ---------------------------------------------------------------------------
+// Monitor periódico + alertas de entrada/saída de mitigação (Juniper MX204)
+// ---------------------------------------------------------------------------
+
+/** Estado normalizado da SITUACAO literal: só os dois literais conhecidos têm significado. */
+export type JuniperDdosMitigationSituation = 'NORMAL' | 'DIVERTED' | 'UNKNOWN';
+
+/**
+ * Estado do monitor:
+ *  - DISABLED: `DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED` diferente de `true` (ou consulta bloqueada);
+ *  - WAITING_BASELINE: ligado, ainda sem coleta válida (nenhum alerta possível);
+ *  - OK: última coleta válida processada;
+ *  - COLLECTION_UNAVAILABLE: a última coleta falhou (SSH, timeout, hash, saída inválida).
+ *    Nenhum estado muda e nenhuma recuperação é inferida enquanto durar.
+ */
+export type JuniperDdosMonitorState = 'DISABLED' | 'WAITING_BASELINE' | 'OK' | 'COLLECTION_UNAVAILABLE';
+
+/** BASELINE = marco da primeira coleta válida (nenhum alerta); BASELINE_DIVERTED = cliente já desviado nela. */
+export type JuniperDdosMitigationEventKind = 'BASELINE' | 'ENTRY' | 'RECOVERY' | 'BASELINE_DIVERTED';
+
+export type JuniperDdosMitigationAlertStatus =
+  /** Alarme aberto na Central (entrada ou baseline). */
+  | 'ALARM_OPENED'
+  /** Já havia alarme aberto para o cliente (nenhuma duplicata). */
+  | 'ALARM_ALREADY_OPEN'
+  /** Alarme resolvido (recuperação). */
+  | 'ALARM_RESOLVED'
+  /** Recuperação sem alarme aberto correspondente (nada a resolver). */
+  | 'NO_OPEN_ALARM'
+  /** Sem interface SNMP associada: o evento fica registrado, mas o alarme não é criado. */
+  | 'NO_ALARM_ANCHOR'
+  /** Evento sem alarme por natureza (marco BASELINE). */
+  | 'NONE';
+
+export interface JuniperDdosMitigationEventDto {
+  id: string;
+  kind: JuniperDdosMitigationEventKind;
+  cliente: string;
+  interfaces: string[];
+  fromSituacao: string | null;
+  toSituacao: string | null;
+  reason: 'NORMAL' | 'NOT_LISTED' | null;
+  observedAt: string;
+  previousObservedAt: string | null;
+  snmpInterfaceName: string | null;
+  rxBps: number | null;
+  txBps: number | null;
+  sampleAt: string | null;
+  alarmId: string | null;
+  alertStatus: JuniperDdosMitigationAlertStatus;
+}
+
+export interface JuniperDdosMonitorStatusDto {
+  state: JuniperDdosMonitorState;
+  enabled: boolean;
+  intervalSeconds: number;
+  /** Telegram/n8n pelo canal de alarmes de rede (`NETWORK_ALARMS`). */
+  mediaEnabled: boolean;
+  /** Primeira coleta válida já registrada (baseline). */
+  baselineAt: string | null;
+  lastValidCollectionAt: string | null;
+  /** Desde quando a coleta está indisponível (null = disponível). */
+  unavailableSince: string | null;
+  lastFailureCode: JuniperDdosLiberarErrorCode | null;
+  consecutiveFailures: number;
+  /** Clientes atualmente em desvio segundo a última observação válida. */
+  divertedClients: string[];
+  recentEvents: JuniperDdosMitigationEventDto[];
+}

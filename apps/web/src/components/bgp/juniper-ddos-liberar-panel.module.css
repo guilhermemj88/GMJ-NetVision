@@ -217,6 +217,21 @@
 .qualityAbsent {
   color: var(--muted);
 }
+.events {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.eventEntry {
+  color: var(--red);
+  font-weight: 600;
+}
+.eventRecovery {
+  color: var(--cyan);
+  font-weight: 600;
+}
 .linkButton {
   background: none;
   border: 1px solid var(--line);

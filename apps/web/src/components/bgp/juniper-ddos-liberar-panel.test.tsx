@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   getJuniperDdosLiberarStatus: vi.fn(),
   refreshJuniperDdosLiberar: vi.fn(),
   getJuniperDdosLiberarTraffic: vi.fn(),
+  getJuniperDdosMonitor: vi.fn(),
 }));
 vi.mock('@/lib/juniper-ddos-liberar-api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/juniper-ddos-liberar-api')>()),
@@ -182,6 +183,19 @@ async function render(options: { status?: JuniperDdosLiberarStatusDto | Error; t
   else api.getJuniperDdosLiberarStatus.mockResolvedValue(s);
   if (t instanceof Error) api.getJuniperDdosLiberarTraffic.mockRejectedValue(t);
   else api.getJuniperDdosLiberarTraffic.mockResolvedValue(t);
+  api.getJuniperDdosMonitor.mockResolvedValue({
+    state: 'DISABLED',
+    enabled: false,
+    intervalSeconds: 30,
+    mediaEnabled: false,
+    baselineAt: null,
+    lastValidCollectionAt: null,
+    unavailableSince: null,
+    lastFailureCode: null,
+    consecutiveFailures: 0,
+    divertedClients: [],
+    recentEvents: [],
+  });
   el = document.createElement('div');
   document.body.append(el);
   root = createRoot(el);
@@ -335,6 +349,8 @@ describe('Juniper MX204 — Clientes e Mitigação DDoS', () => {
     expect(el.querySelectorAll('input, select, textarea')).toHaveLength(0);
     const labels = new Set([...el.querySelectorAll('button')].map((b) => b.textContent));
     expect(labels).toEqual(new Set(['Atualizar situação', 'Gráfico']));
+    // o bloco de alertas automáticos também é só leitura
+    expect(el.querySelector('[data-testid="juniper-liberar-monitor"] button')).toBeNull();
     // A saída bruta contém o rodapé do próprio script ("op ddos_liberar cliente <CLIENTE>"): é evidência,
     // não ação. Fora dela, a tela não oferece nada parecido.
     const ui = el.cloneNode(true) as HTMLElement;

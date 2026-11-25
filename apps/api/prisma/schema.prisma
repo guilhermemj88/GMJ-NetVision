@@ -112,6 +112,8 @@ enum AlarmType {
   INTERFACE_CRC
   INTERFACE_DISCARDS
   OPTICAL_RX_DEGRADATION
+  /// Juniper MX204: cliente entrou em desvio segundo `op ddos_liberar.py` (somente leitura).
+  JUNIPER_DDOS_MITIGATION
 }
 
 enum AlarmSeverity {
@@ -1964,4 +1966,52 @@ model MediaDeliveryLog {
   @@index([mediaIntegrationId, createdAt])
   @@index([direction, createdAt])
   @@index([profileId, createdAt])
+}
+
+/// Juniper MX204 (`op ddos_liberar.py`, somente leitura): ULTIMA observacao VALIDA por cliente.
+/// Base para detectar transicoes sem falso alerta apos restart. Sem FK de proposito:
+/// nao altera Alarm/Device; `alarmId` aponta o alarme aberto (fingerprint JUNIPER_DDOS_MITIGATION).
+model JuniperDdosMitigationState {
+  /// Nome literal do cliente impresso pelo script (chave: a situacao do script e por cliente).
+  cliente       String   @id
+  interfaces    String[]
+  modo          String
+  /// Literal impresso pelo script (ex.: `normal`, `DESVIADO (mitigacao)`).
+  situacao      String
+  /// NORMAL | DIVERTED (UNKNOWN nunca e gravado: mantem a ultima observacao valida).
+  state         String
+  /// false = deixou de ser listado numa saida completa.
+  present       Boolean  @default(true)
+  firstSeenAt   DateTime
+  lastSeenAt    DateTime
+  lastChangedAt DateTime
+  alarmId       String?
+  updatedAt     DateTime @updatedAt
+}
+
+/// Transicoes detectadas (entrada/recuperacao) e o baseline de clientes ja desviados.
+model JuniperDdosMitigationEvent {
+  id                 String    @id @default(cuid())
+  /// BASELINE (marco da 1a coleta valida) | ENTRY | RECOVERY | BASELINE_DIVERTED
+  kind               String
+  cliente            String
+  interfaces         String[]
+  fromSituacao       String?
+  toSituacao         String?
+  /// RECOVERY: NORMAL (listado como normal) | NOT_LISTED (ausente numa saida completa).
+  reason             String?
+  observedAt         DateTime
+  previousObservedAt DateTime?
+  snmpInterfaceId    String?
+  snmpInterfaceName  String?
+  rxBps              Float?
+  txBps              Float?
+  sampleAt           DateTime?
+  alarmId            String?
+  /// ALARM_OPENED | ALARM_RESOLVED | ALARM_ALREADY_OPEN | NO_ALARM_ANCHOR | NO_OPEN_ALARM | NONE
+  alertStatus        String
+  createdAt          DateTime  @default(now())
+
+  @@index([observedAt])
+  @@index([cliente, observedAt])
 }

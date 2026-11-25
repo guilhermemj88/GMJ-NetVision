@@ -235,6 +235,13 @@ interface Requester {
   username: string;
 }
 
+/** Resultado de UMA coleta (manual ou agendada), entregue aos ouvintes depois de registrado no estado. */
+export type JuniperDdosLiberarCollectionOutcome =
+  | { ok: true; collection: JuniperDdosLiberarCollectionDto }
+  | { ok: false; failure: JuniperDdosLiberarFailureDto };
+
+export type JuniperDdosLiberarCollectionListener = (outcome: JuniperDdosLiberarCollectionOutcome) => Promise<void> | void;
+
 /**
  * Diferenças entre duas coletas, comparando os valores LITERAIS por
  * (cliente, interface). Nada é interpretado: só "era X, agora é Y".
@@ -275,6 +282,7 @@ export class JuniperDdosLiberarService {
   private lastAttemptStartedMs: number | null = null;
   private lastAttemptAt: string | null = null;
   private inFlight: Promise<JuniperDdosLiberarStatusDto> | null = null;
+  private readonly listeners: JuniperDdosLiberarCollectionListener[] = [];
 
   constructor(
     private readonly dependencies: {
@@ -352,6 +360,41 @@ export class JuniperDdosLiberarService {
     return this.inFlight;
   }
 
+  /**
+   * Registra um ouvinte de coletas (ex.: monitor de transições). Falha do
+   * ouvinte NUNCA afeta a coleta nem o estado da consulta.
+   */
+  onCollection(listener: JuniperDdosLiberarCollectionListener): void {
+    this.listeners.push(listener);
+  }
+
+  /**
+   * Coleta AGENDADA (monitor periódico): mesma consulta somente leitura, mesma
+   * conferência de hash/host key, uma por vez (reaproveita a coleta em curso).
+   * Não consome o intervalo mínimo do botão manual. Consulta bloqueada = nada
+   * é executado (retorna null).
+   */
+  async collectScheduled(): Promise<JuniperDdosLiberarStatusDto | null> {
+    if (blockedReasonsOf(this.dependencies.config).length > 0) return null;
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = this.collect('monitor')
+      .then(() => this.status())
+      .finally(() => {
+        this.inFlight = null;
+      });
+    return this.inFlight;
+  }
+
+  private async notify(outcome: JuniperDdosLiberarCollectionOutcome): Promise<void> {
+    for (const listener of this.listeners) {
+      try {
+        await listener(outcome);
+      } catch {
+        this.dependencies.log?.warn({ event: 'juniper-ddos-liberar', outcome: 'LISTENER_FAILED' }, 'ouvinte da coleta falhou');
+      }
+    }
+  }
+
   private async collect(requestedBy: string | null): Promise<void> {
     const startedMs = this.now();
     const startedAt = new Date(startedMs).toISOString();
@@ -366,6 +409,7 @@ export class JuniperDdosLiberarService {
         };
       }
       this.lastSuccess = collection;
+      await this.notify({ ok: true, collection });
       this.dependencies.log?.info(
         {
           event: 'juniper-ddos-liberar',
@@ -393,6 +437,7 @@ export class JuniperDdosLiberarService {
         { event: 'juniper-ddos-liberar', outcome: failure.code, requestedBy },
         'consulta ddos_liberar falhou',
       );
+      await this.notify({ ok: false, failure: this.lastFailure });
     }
   }
 

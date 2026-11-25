@@ -39,6 +39,7 @@ import {
 } from '@/lib/juniper-ddos-liberar-api';
 import { formatDateTime } from '@/lib/mitigation-labels';
 import { MetricCharts } from '../metric-charts';
+import { JuniperDdosMonitorSection } from './juniper-ddos-monitor-section';
 import styles from './juniper-ddos-liberar-panel.module.css';
 
 const STATUS_KEY = ['mitigation', 'juniper-liberar'] as const;
@@ -335,6 +336,8 @@ export function JuniperDdosLiberarPanel() {
           ) : null}
         </div>
       </div>
+
+      <JuniperDdosMonitorSection />
 
       {data?.state === 'BLOCKED' ? (
         <div className={styles.notice} role="status">

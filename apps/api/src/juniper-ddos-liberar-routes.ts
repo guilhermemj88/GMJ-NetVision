@@ -7,6 +7,7 @@ import {
   type JuniperDdosLiberarService,
 } from './infrastructure/ddos/juniper-ddos-liberar-service';
 import type { JuniperDdosLiberarTrafficService } from './infrastructure/ddos/juniper-ddos-liberar-traffic';
+import type { JuniperDdosMitigationMonitor } from './infrastructure/ddos/juniper-ddos-mitigation-monitor';
 
 /**
  * Seção DoS/DDoS → consulta SOMENTE LEITURA ao `ddos_liberar.py` do Juniper.
@@ -14,7 +15,9 @@ import type { JuniperDdosLiberarTrafficService } from './infrastructure/ddos/jun
  *  - GET  .../juniper-liberar          estado + último resultado (NUNCA abre SSH);
  *  - POST .../juniper-liberar/refresh  atualização manual (ADMIN/OPERATOR);
  *  - GET  .../juniper-liberar/traffic  tráfego SNMP JÁ coletado pelo poller existente
- *    para as interfaces da última coleta (só banco: não abre SNMP nem SSH).
+ *    para as interfaces da última coleta (só banco: não abre SNMP nem SSH);
+ *  - GET  .../juniper-liberar/monitor  estado do monitor de transições e eventos recentes
+ *    (só leitura; não dispara coleta).
  *
  * O POST não recebe parâmetro algum: corpo ausente ou `{}`. Qualquer campo
  * (por exemplo `cliente`) é recusado — não existe caminho para o modo do
@@ -30,15 +33,20 @@ export function registerJuniperDdosLiberarRoutes(
   dependencies: {
     service: JuniperDdosLiberarService;
     traffic?: JuniperDdosLiberarTrafficService;
+    monitor?: JuniperDdosMitigationMonitor;
     currentUser?: (request: FastifyRequest) => Promise<AuthUser | null>;
   },
 ): void {
-  const { service, traffic, currentUser } = dependencies;
+  const { service, traffic, monitor, currentUser } = dependencies;
 
   app.get('/api/bgp/mitigation/juniper-liberar', async () => service.status());
 
   app.get('/api/bgp/mitigation/juniper-liberar/traffic', async (_request, reply) =>
     traffic ? traffic.traffic() : reply.code(404).send({ message: 'Tráfego SNMP não configurado' }),
+  );
+
+  app.get('/api/bgp/mitigation/juniper-liberar/monitor', async (_request, reply) =>
+    monitor ? monitor.status() : reply.code(404).send({ message: 'Monitor de mitigação não configurado' }),
   );
 
   app.post('/api/bgp/mitigation/juniper-liberar/refresh', async (request: FastifyRequest, reply: FastifyReply) => {
