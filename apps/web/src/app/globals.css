@@ -14918,3 +14918,738 @@ label > small {
   border-color: #3f7f96;
   color: #d7f4ff;
 }
+
+/* -------------------------------------------------------- 4. TIPOGRAFIA */
+/* Substitui os tamanhos fixos mais agressivos (6–9px) do chrome e das
+   superfícies de dados pelos tokens da escala. Valores menores são
+   mantidos apenas em desenhos técnicos (faceplates/racks). */
+.nv-button {
+  font-size: var(--nv-text-sm);
+  height: var(--nv-control-lg);
+  padding: 0 var(--nv-gap-md);
+  gap: var(--nv-gap-xs);
+}
+.nv-button--compact {
+  height: var(--nv-control-md);
+  padding: 0 calc(var(--nv-gap-sm) + 2px);
+}
+.nv-badge {
+  font: 600 var(--nv-text-2xs) var(--font-mono);
+  min-height: calc(18px * var(--nv-ui-scale));
+}
+.global-interface-search > input {
+  font: 500 var(--nv-text-sm) var(--font-mono);
+}
+.global-interface-search {
+  width: clamp(150px, 17vw, 330px);
+  height: var(--nv-control-lg);
+}
+
+/* Inventário de hosts */
+.hosts-header h1 {
+  font: 600 var(--nv-text-3xl) var(--font-sans);
+}
+.hosts-header p,
+.zabbix-import header p,
+.compact-modal p {
+  font-size: var(--nv-text-sm);
+}
+.hosts-header > div:first-child > span,
+.host-detail > header span,
+.host-form-modal > header span,
+.zabbix-import > header span,
+.compact-modal header span {
+  font: 650 var(--nv-text-2xs) var(--font-mono);
+}
+.hosts-search input,
+.import-tools input {
+  font-size: var(--nv-text-sm);
+  height: var(--nv-control-lg);
+}
+.hosts-filters select,
+.sort-direction,
+.discovery-map-select select {
+  font-size: var(--nv-text-sm);
+  height: var(--nv-control-lg);
+}
+.hosts-count {
+  font: var(--nv-text-xs) var(--font-mono);
+}
+.hosts-status-filter button {
+  font: 500 var(--nv-text-xs) var(--font-mono);
+  min-height: var(--nv-control-md);
+}
+.hosts-table th {
+  height: calc(var(--nv-control-md) + 2px);
+  font: 650 var(--nv-text-2xs) var(--font-mono);
+}
+.hosts-table td {
+  font-size: var(--nv-text-sm);
+}
+
+/* Painéis, cartões e gavetas */
+.nv-panel__title,
+.panel-title {
+  font-size: var(--nv-text-md);
+}
+.drawer-header h2 {
+  font-size: var(--nv-text-lg);
+}
+
+/* Ícones nunca acompanham a escala de texto para não deformar o desenho. */
+.primary-nav button svg,
+.nv-button svg,
+.topbar svg {
+  flex: 0 0 auto;
+}
+
+/* ------------------------------------ 4b. PISO DE LEGIBILIDADE */
+/* Gerado a partir das declarações abaixo de 11px do próprio arquivo
+   (exceto desenho técnico de mapa/rack, preservado por projeto).
+   Cada regra apenas troca o tamanho por um token da escala. */
+/* -> var(--nv-text-sm) */
+.brand > div span { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.map-identity span { font-size: var(--nv-text-xs); }
+.source-status > span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-md) */
+.map-identity strong { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-xs) */
+.map-selector > span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.map-selector select { font-size: var(--nv-text-sm); }
+.topbar time { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.primary-nav button { font-size: var(--nv-text-xs); }
+.global-interface-search > input { font-size: var(--nv-text-xs); }
+.global-interface-search__message { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.global-interface-search__result-head strong { font-size: var(--nv-text-sm); }
+.global-interface-search__result-head b { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.global-interface-search__result-head small { font-size: var(--nv-text-xs); }
+.global-interface-search__result-head > em { font-size: var(--nv-text-xs); }
+.global-interface-search__meta span { font-size: var(--nv-text-xs); }
+.global-interface-search__actions button { font-size: var(--nv-text-xs); }
+.hosts-header > div:first-child > span { font-size: var(--nv-text-xs); }
+.host-detail > header span { font-size: var(--nv-text-xs); }
+.host-form-modal > header span { font-size: var(--nv-text-xs); }
+.zabbix-import > header span { font-size: var(--nv-text-xs); }
+.compact-modal header span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.hosts-header p { font-size: var(--nv-text-sm); }
+.zabbix-import header p { font-size: var(--nv-text-sm); }
+.compact-modal p { font-size: var(--nv-text-sm); }
+.hosts-search input { font-size: var(--nv-text-sm); }
+.import-tools input { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.hosts-filters select { font-size: var(--nv-text-xs); }
+.sort-direction { font-size: var(--nv-text-xs); }
+.discovery-map-select select { font-size: var(--nv-text-xs); }
+.hosts-count { font-size: var(--nv-text-xs); }
+.hosts-table th { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.hosts-status-filter button { font-size: var(--nv-text-sm); }
+.hosts-maps-cell > button { font-size: var(--nv-text-sm); }
+.hosts-maps-menu button { font-size: var(--nv-text-sm); }
+/* Drawer de interface: correlação reversa com o mundo físico. */
+.drawer-physical-link p { font-size: var(--nv-text-sm); }
+.drawer-physical-link__message { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-flaps em { font-size: var(--nv-text-xs); }
+.bgp-flaps small { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-actions__nav button { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-notice__title { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-notice__list li { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+/* Frescor honesto: tempo relativo real { font-size: var(--nv-text-xs); }
+com aviso quando o dado envelhece. */
+.freshness { font-size: var(--nv-text-xs); }
+.hosts-table td { font-size: var(--nv-text-xs); }
+.hosts-table td > strong { font-size: var(--nv-text-xs); }
+.hosts-table td > span { font-size: var(--nv-text-xs); }
+.hosts-table td > small { font-size: var(--nv-text-xs); }
+.source-pill { font-size: var(--nv-text-xs); }
+.hosts-empty { font-size: var(--nv-text-xs); }
+.host-detail > header p { font-size: var(--nv-text-xs); }
+.host-detail > nav button { font-size: var(--nv-text-xs); }
+.verify-host-action small { font-size: var(--nv-text-xs); }
+.detail-grid dt { font-size: var(--nv-text-xs); }
+.discovery-neighbor dt { font-size: var(--nv-text-xs); }
+.import-row dt { font-size: var(--nv-text-xs); }
+.detail-grid dd { font-size: var(--nv-text-xs); }
+.discovery-neighbor dd { font-size: var(--nv-text-xs); }
+.import-row dd { font-size: var(--nv-text-xs); }
+.detail-copy h3 { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.detail-copy p { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.interface-list > header { font-size: var(--nv-text-xs); }
+.interface-list article > div strong { font-size: var(--nv-text-xs); }
+.interface-list article > div span { font-size: var(--nv-text-xs); }
+.interface-list dt { font-size: var(--nv-text-xs); }
+.interface-list dd { font-size: var(--nv-text-xs); }
+.source-cards article span { font-size: var(--nv-text-xs); }
+.source-cards article strong { font-size: var(--nv-text-xs); }
+.source-cards article small { font-size: var(--nv-text-xs); }
+.access-list > article strong { font-size: var(--nv-text-xs); }
+.access-list > article span { font-size: var(--nv-text-xs); }
+.access-list > article small { font-size: var(--nv-text-xs); }
+.host-form-modal legend { font-size: var(--nv-text-xs); }
+.host-form-grid label { font-size: var(--nv-text-xs); }
+.host-appearance-editor > label { font-size: var(--nv-text-xs); }
+.host-icon-preview { font-size: var(--nv-text-xs); }
+.host-icon-preview > small { font-size: var(--nv-text-xs); }
+.access-field legend small { font-size: var(--nv-text-xs); }
+.host-form-modal > footer > span { font-size: var(--nv-text-xs); }
+.form-error { font-size: var(--nv-text-xs); }
+.check-control { font-size: var(--nv-text-xs); }
+.import-row > div strong { font-size: var(--nv-text-xs); }
+.import-row > div span { font-size: var(--nv-text-xs); }
+.zabbix-import > footer > span { font-size: var(--nv-text-xs); }
+.discovery-review > footer > span { font-size: var(--nv-text-xs); }
+.compact-modal > label { font-size: var(--nv-text-xs); }
+.discovery-map-select { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.discovery-empty strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.discovery-empty p { font-size: var(--nv-text-xs); }
+.discovery-empty small { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.discovery-review__summary strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.discovery-review__summary span { font-size: var(--nv-text-xs); }
+.discovery-warning { font-size: var(--nv-text-xs); }
+.discovery-neighbor > header strong { font-size: var(--nv-text-xs); }
+.discovery-neighbor > header span { font-size: var(--nv-text-xs); }
+.discovery-neighbor select { font-size: var(--nv-text-xs); }
+.discovery-neighbor > label { font-size: var(--nv-text-xs); }
+.discovery-neighbor > small { font-size: var(--nv-text-xs); }
+.discovery-result { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.source-status strong { font-size: var(--nv-text-sm); }
+.nv-button { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.nv-badge { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.device-tooltip strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.device-tooltip span { font-size: var(--nv-text-xs); }
+.device-tooltip small { font-size: var(--nv-text-xs); }
+.link-handle-anchor { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.link-curvature-handle__value { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.edge-path-label { font-size: var(--nv-text-xs); }
+.edge-metric { font-size: var(--nv-text-xs); }
+.edge-metric__path { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.edge-metric strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.edge-metric em { font-size: var(--nv-text-xs); }
+.edge-metric small { font-size: var(--nv-text-xs); }
+.visual-controls__title { font-size: var(--nv-text-xs); }
+.visual-sheet-fab { font-size: var(--nv-text-xs); }
+.visual-sheet__header > span { font-size: var(--nv-text-xs); }
+.segmented-row > span { font-size: var(--nv-text-xs); }
+.segmented-row button { font-size: var(--nv-text-xs); }
+.scale-presets > span { font-size: var(--nv-text-xs); }
+.scale-control > span { font-size: var(--nv-text-xs); }
+.scale-presets button { font-size: var(--nv-text-xs); }
+.scale-control button { font-size: var(--nv-text-xs); }
+.scale-control output { font-size: var(--nv-text-xs); }
+.edit-toolbar__mode { font-size: var(--nv-text-xs); }
+.edit-toolbar__dirty { font-size: var(--nv-text-xs); }
+.map-watermark { font-size: var(--nv-text-xs); }
+.drawer-header > .verify-host-action .nv-button { font-size: var(--nv-text-xs); }
+.drawer-header__identity > span { font-size: var(--nv-text-xs); }
+.drawer-tabs button { font-size: var(--nv-text-xs); }
+.drawer-source-health span { font-size: var(--nv-text-xs); }
+.drawer-source-health strong { font-size: var(--nv-text-xs); }
+.drawer-source-health small { font-size: var(--nv-text-xs); }
+.drawer-access > p { font-size: var(--nv-text-xs); }
+.drawer-tabs em { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.mpls-collection-warning strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.mpls-collection-warning span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.mpls-title > span { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.mpls-title > small { font-size: var(--nv-text-xs); }
+.mpls-summary span { font-size: var(--nv-text-xs); }
+.mpls-pw-summary span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.mpls-pw-summary strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.mpls-filters button { font-size: var(--nv-text-xs); }
+.mpls-expand { font-size: var(--nv-text-xs); }
+.mpls-search input { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.mpls-vsi-card > header strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.mpls-vsi-card > header span { font-size: var(--nv-text-xs); }
+.mpls-vsi-card__count span { font-size: var(--nv-text-xs); }
+.mpls-vsi-card__count strong { font-size: var(--nv-text-xs); }
+.mpls-vsi-card h4 { font-size: var(--nv-text-xs); }
+.mpls-ac > div strong { font-size: var(--nv-text-xs); }
+.mpls-ac > div small { font-size: var(--nv-text-xs); }
+.mpls-capability-note { font-size: var(--nv-text-xs); }
+.mpls-peer > div strong { font-size: var(--nv-text-xs); }
+.mpls-peer > div small { font-size: var(--nv-text-xs); }
+.mpls-technical > summary { font-size: var(--nv-text-xs); }
+.mpls-pw-technical > strong { font-size: var(--nv-text-xs); }
+.mpls-empty { font-size: var(--nv-text-xs); }
+.mpls-no-results { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.mpls-empty strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.section-title { font-size: var(--nv-text-xs); }
+.info span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.info strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.uptime-row { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.uptime-row strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.interface-summary span { font-size: var(--nv-text-xs); }
+.throughput-pair span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.throughput-pair small { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.resource-bar > span { font-size: var(--nv-text-xs); }
+.resource-bar strong { font-size: var(--nv-text-xs); }
+.interface-list__head { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.interface-list__name strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.interface-list__name small { font-size: var(--nv-text-xs); }
+.interface-list__traffic small { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.interface-description { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.metric-hero span { font-size: var(--nv-text-xs); }
+.metric-hero small { font-size: var(--nv-text-xs); }
+.counter-row span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.counter-row strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.counter-row small { font-size: var(--nv-text-xs); }
+.chart-heading span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.chart-heading strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.period-picker button { font-size: var(--nv-text-xs); }
+.chart-block__legend strong { font-size: var(--nv-text-xs); }
+.chart-block__legend span { font-size: var(--nv-text-xs); }
+.chart-block__legend--history strong { font-size: var(--nv-text-xs); }
+.chart-series-key { font-size: var(--nv-text-xs); }
+.chart-tooltip { font-size: var(--nv-text-xs); }
+.chart-tooltip strong { font-size: var(--nv-text-xs); }
+.chart-tooltip small { font-size: var(--nv-text-xs); }
+.endpoint span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.endpoint strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.endpoint small { font-size: var(--nv-text-xs); }
+.endpoint em { font-size: var(--nv-text-xs); }
+.capacity-bar small { font-size: var(--nv-text-xs); }
+.edit-link-form label { font-size: var(--nv-text-xs); }
+.chart-empty { font-size: var(--nv-text-xs); }
+.visual-path-editor__header { font-size: var(--nv-text-xs); }
+.visual-path-editor__header .inline-check { font-size: var(--nv-text-xs); }
+.link-layout-mode__title { font-size: var(--nv-text-xs); }
+.link-layout-mode__hint { font-size: var(--nv-text-xs); }
+.traffic-color-pair { font-size: var(--nv-text-xs); }
+.edit-link-form .range-field span { font-size: var(--nv-text-xs); }
+.edit-link-form .range-field output { font-size: var(--nv-text-xs); }
+.action-panel > header span { font-size: var(--nv-text-xs); }
+label { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+input { font-size: var(--nv-text-sm); }
+select { font-size: var(--nv-text-sm); }
+textarea { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.capacity-source-picker > span { font-size: var(--nv-text-xs); }
+.capacity-source-picker button { font-size: var(--nv-text-xs); }
+.capacity-source-picker small { font-size: var(--nv-text-xs); }
+label > small { font-size: var(--nv-text-xs); }
+.form-field > span { font-size: var(--nv-text-xs); }
+.interface-picker__trigger strong { font-size: var(--nv-text-xs); }
+.interface-picker__trigger small { font-size: var(--nv-text-xs); }
+.interface-picker__trigger em { font-size: var(--nv-text-xs); }
+.interface-picker__search input { font-size: var(--nv-text-xs); }
+.interface-picker__filters button { font-size: var(--nv-text-xs); }
+.interface-picker__filters > span { font-size: var(--nv-text-xs); }
+.interface-picker__results strong { font-size: var(--nv-text-xs); }
+.interface-picker__results small { font-size: var(--nv-text-xs); }
+.interface-picker__meta em { font-size: var(--nv-text-xs); }
+.interface-picker__empty { font-size: var(--nv-text-xs); }
+.panel-note { font-size: var(--nv-text-xs); }
+.discovery-source small { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.discovery-source strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.method-order { font-size: var(--nv-text-xs); }
+.discovery-empty span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.neighbor-results__title strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.neighbor-results__title span { font-size: var(--nv-text-xs); }
+.neighbor-route strong { font-size: var(--nv-text-xs); }
+.neighbor-route small { font-size: var(--nv-text-xs); }
+.settings-panel h3 { font-size: var(--nv-text-xs); }
+.mode-options span { font-size: var(--nv-text-xs); }
+.mode-options p { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.integration-row strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.integration-row small { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.user-row__identity strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.user-row__identity span { font-size: var(--nv-text-xs); }
+.user-row__identity small { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.users-empty { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.users-success { font-size: var(--nv-text-xs); }
+.users-error { font-size: var(--nv-text-xs); }
+.map-manager__list-head { font-size: var(--nv-text-xs); }
+.map-manager__list button strong { font-size: var(--nv-text-xs); }
+.map-manager__list button small { font-size: var(--nv-text-xs); }
+.map-manager__eyebrow { font-size: var(--nv-text-xs); }
+.map-create-options strong { font-size: var(--nv-text-xs); }
+.map-create-options span { font-size: var(--nv-text-xs); }
+.rotation-config h3 { font-size: var(--nv-text-xs); }
+.rotation-map-list strong { font-size: var(--nv-text-xs); }
+.rotation-map-list small { font-size: var(--nv-text-xs); }
+.toggle-option { font-size: var(--nv-text-xs); }
+.rotation-summary { font-size: var(--nv-text-xs); }
+.noc-controls__identity span { font-size: var(--nv-text-xs); }
+.noc-countdown span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.noc-controls__identity strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.noc-controls__position { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.noc-countdown strong { font-size: var(--nv-text-sm); }
+.toast { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.drawer-header h2 { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.auth-loading strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarm-panel__header strong { font-size: var(--nv-text-xs); }
+.alarm-panel__count { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarm-panel__empty { font-size: var(--nv-text-sm); }
+.alarm-panel--compact strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarm-panel--compact .alarm-panel__ok { font-size: var(--nv-text-xs); }
+.alarm-panel__scale button { font-size: var(--nv-text-xs); }
+.alarm-panel__severity { font-size: var(--nv-text-xs); }
+.alarm-panel__item-body strong { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarm-panel__device { font-size: var(--nv-text-sm); }
+.alarm-panel__interface { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarm-panel__item-body small { font-size: var(--nv-text-xs); }
+.alarm-panel__section { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarm-panel__resolved-check { font-size: var(--nv-text-sm); }
+.alarm-panel__resolved-body strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.alarm-panel__resolved-body small { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.alarm-panel__reveal { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.login-card p { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-xs) */
+.login-card label > span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.login-card__error { font-size: var(--nv-text-sm); }
+.topbar-user { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.public-error span { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-xs) */
+.public-link-form label { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-md) */
+.public-link-form input { font-size: var(--nv-text-md); }
+.public-link-form select { font-size: var(--nv-text-md); }
+.public-link-empty { font-size: var(--nv-text-md); }
+.public-link-item__copy strong { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.public-link-item__copy span { font-size: var(--nv-text-sm); }
+.public-link-item__url { font-size: var(--nv-text-sm); }
+.ppp-total-widget__title { font-size: var(--nv-text-sm); }
+.ppp-total-widget small { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.ppp-total-controls__row > span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.ppp-total-controls__hosts label { font-size: var(--nv-text-sm); }
+.ppp-total-controls__hosts small { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.ppp-total-controls__field > span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-md) */
+.ppp-total-controls__field input[type='text'] { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.ppp-total-controls__field output { font-size: var(--nv-text-sm); }
+.ppp-total-controls__toggle { font-size: var(--nv-text-sm); }
+.ppp-total-controls__remove { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.ppp-host-config__row > span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.ppp-host-config__row output { font-size: var(--nv-text-sm); }
+.switch em { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-filters .toggle-option button { font-size: var(--nv-text-xs); }
+.bgp-select span { font-size: var(--nv-text-xs); }
+.bgp-select select { font-size: var(--nv-text-xs); }
+.bgp-summary__card span { font-size: var(--nv-text-xs); }
+.bgp-table th { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-device__header strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-device__header small { font-size: var(--nv-text-xs); }
+.bgp-device__header em { font-size: var(--nv-text-xs); }
+.bgp-table--rows td { font-size: var(--nv-text-xs); }
+.bgp-table--rows td > strong { font-size: var(--nv-text-xs); }
+.bgp-table--rows td > small { font-size: var(--nv-text-xs); }
+.bgp-state { font-size: var(--nv-text-xs); }
+.bgp-routes { font-size: var(--nv-text-xs); }
+.bgp-family { font-size: var(--nv-text-xs); }
+.bgp-admin { font-size: var(--nv-text-xs); }
+.bgp-summary__families { font-size: var(--nv-text-xs); }
+.bgp-actions__header { font-size: var(--nv-text-xs); }
+.bgp-actions__facts dt { font-size: var(--nv-text-xs); }
+.bgp-actions__facts dd { font-size: var(--nv-text-xs); }
+.bgp-actions__warning { font-size: var(--nv-text-xs); }
+.bgp-actions__error { font-size: var(--nv-text-xs); }
+.bgp-actions__result { font-size: var(--nv-text-xs); }
+.bgp-actions__note { font-size: var(--nv-text-xs); }
+.bgp-actions__buttons button { font-size: var(--nv-text-xs); }
+.bgp-confirm__facts dt { font-size: var(--nv-text-xs); }
+.bgp-confirm__facts dd { font-size: var(--nv-text-xs); }
+.bgp-confirm__message { font-size: var(--nv-text-xs); }
+.bgp-confirm__buttons button { font-size: var(--nv-text-xs); }
+.bgp-traffic em { font-size: var(--nv-text-xs); }
+.bgp-detail__hero span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-md) */
+.bgp-detail__hero strong { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-xs) */
+.bgp-detail__facts dt { font-size: var(--nv-text-xs); }
+.bgp-detail__facts dd { font-size: var(--nv-text-xs); }
+.bgp-detail__sparkline > span { font-size: var(--nv-text-xs); }
+.bgp-detail__empty { font-size: var(--nv-text-xs); }
+.bgp-detail__events span { font-size: var(--nv-text-xs); }
+.bgp-detail__events em { font-size: var(--nv-text-xs); }
+.bgp-manage__note { font-size: var(--nv-text-xs); }
+.bgp-manage__list strong { font-size: var(--nv-text-xs); }
+.bgp-manage__list small { font-size: var(--nv-text-xs); }
+.bgp-manage__empty { font-size: var(--nv-text-xs); }
+.bgp-progress { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-notice { font-size: var(--nv-text-sm); }
+.bgp-sort span { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-device__refresh { font-size: var(--nv-text-xs); }
+.bgp-onboarding__title { font-size: var(--nv-text-xs); }
+.bgp-onboarding__row strong { font-size: var(--nv-text-xs); }
+.bgp-onboarding__row small { font-size: var(--nv-text-xs); }
+.bgp-onboarding__row > span { font-size: var(--nv-text-xs); }
+.bgp-alerts__header strong { font-size: var(--nv-text-xs); }
+.bgp-alerts__header span { font-size: var(--nv-text-xs); }
+.bgp-alerts__section-title { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-alerts__body strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-alerts__body em { font-size: var(--nv-text-xs); }
+.bgp-alerts__body small { font-size: var(--nv-text-xs); }
+.bgp-alerts__empty { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-manage__error { font-size: var(--nv-text-sm); }
+.fixed-faceplate__brand { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.fixed-faceplate__leds span { font-size: var(--nv-text-xs); }
+.fixed-faceplate__meta { font-size: var(--nv-text-xs); }
+.fixed-faceplate__caption { font-size: var(--nv-text-xs); }
+/* Bloco de gerência (console/serial): rótulo ACIMA da porta { font-size: var(--nv-text-xs); }
+como no protótipo. */
+.fixed-faceplate__group[data-group-management='true'] .fixed-faceplate__caption { font-size: var(--nv-text-xs); }
+/* Faixa de interfaces CLI do grupo { font-size: var(--nv-text-xs); }
+quando o equipamento já foi sincronizado. */
+.fixed-faceplate__interface { font-size: var(--nv-text-xs); }
+.fixed-faceplate__lcd-screen b { font-size: var(--nv-text-xs); }
+.fixed-faceplate__lcd-label { font-size: var(--nv-text-xs); }
+/* Rodapé de resumo (direita { font-size: var(--nv-text-xs); }
+discreto). */
+.fixed-faceplate__summary { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.nv-preview-banner { font-size: var(--nv-text-sm); }
+/* ---------------------------------------------------------------- StatusPill */
+.nv-status { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.nv-status--sm { font-size: var(--nv-text-xs); }
+.nv-module-header__eyebrow { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-md) */
+.nv-module-header p { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.nv-fact { font-size: var(--nv-text-sm); }
+.nv-fact strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.nv-panel__eyebrow { font-size: var(--nv-text-xs); }
+.nv-panel-section__title { font-size: var(--nv-text-xs); }
+.nv-confirm__badge { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-md) */
+.nv-confirm__description { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.nv-confirm__details { font-size: var(--nv-text-sm); }
+.nv-confirm__error { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.nv-search input { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.nv-empty__description { font-size: var(--nv-text-sm); }
+.nv-empty__hints { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.nv-segmented__label { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.nv-segmented__options button { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.nv-segmented--sm .nv-segmented__options button { font-size: var(--nv-text-xs); }
+.map-visual__group-title { font-size: var(--nv-text-xs); }
+.map-visual__note { font-size: var(--nv-text-xs); }
+.map-visual__note button { font-size: var(--nv-text-xs); }
+.link-geometry__title { font-size: var(--nv-text-xs); }
+.link-geometry__meta { font-size: var(--nv-text-xs); }
+.link-geometry__hint { font-size: var(--nv-text-xs); }
+.link-geometry--empty p { font-size: var(--nv-text-xs); }
+.link-geometry__sides label { font-size: var(--nv-text-xs); }
+.link-geometry__curvature { font-size: var(--nv-text-xs); }
+.link-geometry__sides select { font-size: var(--nv-text-xs); }
+.link-geometry__curvature input { font-size: var(--nv-text-xs); }
+.link-geometry__curvature button { font-size: var(--nv-text-xs); }
+.link-geometry__actions button { font-size: var(--nv-text-xs); }
+.link-geometry--empty button { font-size: var(--nv-text-xs); }
+/* ------------------------------------------------- controles flutuantes */
+/*
+ * Modo "Ajustar labels": mora acima do zoom { font-size: var(--nv-text-xs); }
+no mesmo canto { font-size: var(--nv-text-xs); }
+para ligar o
+ * arrasto das labels sem depender do modo de edição do mapa.
+ */
+.map-label-bar { font-size: var(--nv-text-xs); }
+.map-label-bar button { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+/* --------------------------------------------- status/contexto do mapa */
+.map-statusbar { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.map-statusbar__label { font-size: var(--nv-text-xs); }
+.bgp-detail__tab { font-size: var(--nv-text-xs); }
+.bgp-adv__eyebrow { font-size: var(--nv-text-xs); }
+.bgp-adv__badge-ssh { font-size: var(--nv-text-xs); }
+.bgp-adv__load { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-adv__placeholder strong { font-size: var(--nv-text-sm); }
+.bgp-adv__placeholder p { font-size: var(--nv-text-sm); }
+.bgp-adv__error strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-adv__error p { font-size: var(--nv-text-xs); }
+.bgp-adv__retry { font-size: var(--nv-text-xs); }
+.bgp-adv__facts dt { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-md) */
+.bgp-adv__fact--info { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-xs) */
+.bgp-adv__warnings { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-adv__search input { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-adv__segmented button { font-size: var(--nv-text-xs); }
+.bgp-adv__sort { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-adv__sort select { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-adv__counter { font-size: var(--nv-text-xs); }
+.bgp-adv__table th { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.bgp-adv__table td { font-size: var(--nv-text-sm); }
+.bgp-adv__prefix { font-size: var(--nv-text-sm); }
+.bgp-adv__mono { font-size: var(--nv-text-sm); }
+.bgp-adv__empty { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.bgp-asn-chip { font-size: var(--nv-text-xs); }
+.bgp-prepend-badge { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-md) */
+.bgp-tab { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.mitigation-toolbar__field { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.mitigation-loading { font-size: var(--nv-text-md); }
+.mitigation-summary { font-size: var(--nv-text-md); }
+.mitigation-warnings { font-size: var(--nv-text-md); }
+.mitigation-table { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.mitigation-table th { font-size: var(--nv-text-sm); }
+.mitigation-table__caption { font-size: var(--nv-text-sm); }
+.mitigation-badge { font-size: var(--nv-text-sm); }
+.mitigation-detail__label { font-size: var(--nv-text-sm); }
+.mitigation-detail__block h4 { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.mitigation-detail__block p { font-size: var(--nv-text-md); }
+.mitigation-modal__body label { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.mitigation-modal__hint { font-size: var(--nv-text-sm); }
+.mitigation-simulation h4 { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.mitigation-simulation p { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.mitigation-command-preview { font-size: var(--nv-text-sm); }
+.mitigation-command-warning { font-size: var(--nv-text-sm); }
+/* ---- Fase 8: acoes de mitigacao na UI (executor MOCK) ---- */
+.mitigation-mock-notice { font-size: var(--nv-text-sm); }
+.mitigation-result h4 { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.mitigation-result p { font-size: var(--nv-text-md); }
+/* -> var(--nv-text-sm) */
+.mitigation-shared-policy { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.media-panel h3 { font-size: var(--nv-text-xs); }
+.media-status span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.media-status strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.media-form label > span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.media-form input { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.media-panel__actions small { font-size: var(--nv-text-xs); }
+.media-panel__hint { font-size: var(--nv-text-xs); }
+.media-inbound span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.media-inbound strong { font-size: var(--nv-text-sm); }
+.media-token-once strong { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.media-token-once span { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+.media-token-once code { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-xs) */
+.media-test { font-size: var(--nv-text-xs); }
+.media-test span { font-size: var(--nv-text-xs); }
+.media-log { font-size: var(--nv-text-xs); }
+.media-log th { font-size: var(--nv-text-xs); }
+.media-log td strong { font-size: var(--nv-text-xs); }
+.media-log td small { font-size: var(--nv-text-xs); }
+.mitigation-media-status p { font-size: var(--nv-text-xs); }
+/* -> var(--nv-text-sm) */
+/* Fase 13 - protecao contra mitigacao (exclusao administrativa do peer).
+   Tom neutro/informacional de proposito: e uma decisao intencional do operador { font-size: var(--nv-text-sm); }
+nunca um erro. */
+.mitigation-excluded-badge { font-size: var(--nv-text-sm); }
+.mitigation-exclusion__badge { font-size: var(--nv-text-sm); }
+/* -> var(--nv-text-md) */
+.mitigation-exclusion__toggle { font-size: var(--nv-text-md); }
+.mitigation-exclusion label { font-size: var(--nv-text-md); }
