@@ -32,26 +32,49 @@ const VIEWS = [
 const measure = () => {
   const doc = document.documentElement;
   const vw = window.innerWidth;
-  const scroll = document.querySelector('.topbar__scroll');
+  const navViewport = document.querySelector('.topbar__navigation .horizontal-scroll__viewport');
+  const controlsViewport = document.querySelector('.topbar__controls .horizontal-scroll__viewport');
   const nav = document.querySelector('.primary-nav');
   const navButtons = [...document.querySelectorAll('.primary-nav button')];
-  const clipped = [];
-  for (const btn of navButtons) {
-    const r = btn.getBoundingClientRect();
-    if (r.width === 0) continue;
-    if (r.left < -0.5 || r.right > vw + 0.5) clipped.push((btn.textContent || '').trim());
-  }
-  const reachable = navButtons.length - clipped.length;
 
-  // todos os controles da topbar continuam acessíveis por rolagem?
-  let topbarReachable = null;
-  if (scroll) {
-    const saved = scroll.scrollLeft;
-    scroll.scrollLeft = scroll.scrollWidth;
-    const max = scroll.scrollLeft;
-    scroll.scrollLeft = saved;
-    topbarReachable = { scrollable: scroll.scrollWidth > scroll.clientWidth + 1, maxScroll: max, overflow: scroll.dataset.overflow };
-  }
+  // Acessível = visível agora OU alcançável rolando a faixa (o mecanismo real
+  // da base é o componente HorizontalScroll, não `.topbar__scroll`).
+  const reachableAfterScroll = (viewport, el) => {
+    // Sem faixa rolável (builds antigos) a única prova possível é a visibilidade.
+    if (!viewport) {
+      const r = el.getBoundingClientRect();
+      return r.left >= -0.5 && r.right <= vw + 0.5;
+    }
+    const v = viewport.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.left >= v.left - 0.5 && r.right <= v.right + 0.5) return true;
+    const saved = viewport.scrollLeft;
+    viewport.scrollLeft = saved + (r.left - v.left) - 8;
+    const after = el.getBoundingClientRect();
+    const ok = after.left >= v.left - 1 && after.right <= v.right + 1;
+    viewport.scrollLeft = saved;
+    return ok;
+  };
+  const tabs = navButtons.map((b) => ({
+    label: (b.textContent || '').trim().replace(/\s+/g, ' '),
+    reachable: reachableAfterScroll(navViewport, b),
+  }));
+  const unreachableTabs = tabs.filter((t) => !t.reachable).map((t) => t.label);
+
+  const scrollInfo = (vp) => {
+    if (!vp) return null;
+    const saved = vp.scrollLeft;
+    vp.scrollLeft = vp.scrollWidth;
+    const max = vp.scrollLeft;
+    vp.scrollLeft = saved;
+    const box = vp.closest('.horizontal-scroll');
+    return {
+      scrollable: vp.scrollWidth > vp.clientWidth + 1,
+      maxScroll: Math.round(max),
+      overflowX: getComputedStyle(vp).overflowX,
+      indicator: box ? `${box.dataset.left}/${box.dataset.right}` : null,
+    };
+  };
 
   const hist = {};
   let sampled = 0;
@@ -79,8 +102,10 @@ const measure = () => {
     bodyOverflowX: document.body.scrollWidth - document.body.clientWidth,
     nav: nav ? { sw: nav.scrollWidth, cw: nav.clientWidth } : null,
     navTabs: navButtons.length,
-    navTabsReachable: reachable,
-    topbarReachable,
+    navTabsReachable: tabs.length - unreachableTabs.length,
+    unreachableTabs,
+    navScroll: scrollInfo(navViewport),
+    controlsScroll: scrollInfo(controlsViewport),
     density: document.documentElement.getAttribute('data-ui-density'),
     fonts: { sampled, below11, below12, below11Pct: sampled ? Math.round((below11 / sampled) * 100) : 0, hist },
   };
@@ -133,6 +158,8 @@ const run = async () => {
     await page.waitForSelector('.topbar .primary-nav', { timeout: 60000 });
     await page.waitForTimeout(4500);
     for (const d of ['compact', 'normal', 'large']) {
+      const hasSelect = await page.locator('select[aria-label="Tamanho da interface"]').count();
+      if (!hasSelect) break; // build sem a preferência de densidade
       await page.selectOption('select[aria-label="Tamanho da interface"]', d);
       await page.waitForTimeout(900);
       const m = await page.evaluate(measure);
