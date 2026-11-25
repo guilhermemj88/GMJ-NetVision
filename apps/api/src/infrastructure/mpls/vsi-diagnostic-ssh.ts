@@ -54,6 +54,14 @@ export interface VsiDiagnosticRunner {
     timeoutMs: number,
   ): Promise<void>;
 }
+export const MAX_APPROVED_PROBES = 4;
+const probePairSchema = z
+  .object({
+    source: z.string().refine((v) => isIP(v) === 4),
+    destination: z.string().refine((v) => isIP(v) === 4),
+  })
+  .strict();
+export type VsiProbePair = { source: string; destination: string };
 const profileObject = z
   .object({
     hostId: z.string(),
@@ -75,13 +83,13 @@ const profileObject = z
     expectedPrompt: z.string().regex(/^<[A-Za-z0-9_.:-]{1,120}>$/),
     routingContext: z.literal('GLOBAL'),
     platform: z.enum(['VRP_V200', 'YUNSHAN_V600']).optional(),
-    approvedProbe: z
-      .object({
-        source: z.string().refine((v) => isIP(v) === 4),
-        destination: z.string().refine((v) => isIP(v) === 4),
-      })
-      .strict()
-      .optional(),
+    /** Formato ANTIGO (um unico par). Continua valido; nao pode coexistir com `approvedProbes`. */
+    approvedProbe: probePairSchema.optional(),
+    /**
+     * Lista EXPLICITA de pares de ping autorizados (1 a 4). Substitui `approvedProbe` quando um PE precisa de mais de um destino.
+     * Nunca ha curinga nem derivacao automatica: so ping cujo par (origem, destino) esteja EXATAMENTE nesta lista e aceito.
+     */
+    approvedProbes: z.array(probePairSchema).min(1).max(MAX_APPROVED_PROBES).optional(),
     firmwareEvidence: z.string().min(1).max(240),
     vendor: z.literal('HUAWEI'),
     sessionPreparation: z.literal('screen-length 0 temporary').optional(),
@@ -91,10 +99,28 @@ const profileObject = z
     operations: z.array(z.enum(VSI_OPERATION_KINDS)).min(1).max(8),
   })
   .strict();
-const profileSchema = profileObject.refine(
-  (p) => (p.fingerprint !== undefined) !== (p.hostKeyPolicy === 'TOFU'),
-  { message: 'HOST_KEY_POLICY_INVALID' },
-);
+const profileSchema = profileObject
+  .refine((p) => (p.fingerprint !== undefined) !== (p.hostKeyPolicy === 'TOFU'), {
+    message: 'HOST_KEY_POLICY_INVALID',
+  })
+  .refine((p) => !(p.approvedProbe && p.approvedProbes), { message: 'APPROVED_PROBE_AMBIGUOUS' })
+  .refine(
+    (p) =>
+      !p.approvedProbes ||
+      (new Set(p.approvedProbes.map((x) => `${x.source}>${x.destination}`)).size === p.approvedProbes.length &&
+        p.approvedProbes.every((x) => x.source !== x.destination)),
+    { message: 'APPROVED_PROBES_INVALID' },
+  );
+/**
+ * Pares de ping autorizados pelo perfil, na ordem do arquivo. `approvedProbe` (antigo) vira lista de 1; sem nenhum dos dois campos a
+ * lista e vazia (= o perfil nao fixa par; comportamento anterior preservado). Funcao pura: nunca acrescenta nem deriva pares.
+ */
+export function approvedProbePairs(
+  profile: Pick<VsiAccessProfile, 'approvedProbe' | 'approvedProbes'>,
+): VsiProbePair[] {
+  const list = profile.approvedProbes ?? (profile.approvedProbe ? [profile.approvedProbe] : []);
+  return list.map((p) => ({ source: p.source, destination: p.destination }));
+}
 /** Arquivo MANUAL: sempre com chave fixada; TOFU nunca vale aqui (so no armazem do lote). */
 const pinnedProfileSchema = profileSchema.refine(
   (p) => p.hostKeyPolicy === undefined && p.fingerprint !== undefined,
@@ -146,8 +172,9 @@ export interface DiagnosticHostKeyTrust {
 export class VsiProbeNotAuthorizedError extends Error {
   constructor(
     readonly reason: 'PAIR_NOT_APPROVED' | 'PROFILE_CONTEXT_NOT_GLOBAL' | 'PROMPT_MISMATCH',
-    readonly requested: { source: string; destination: string },
-    readonly approved: { source: string; destination: string } | null,
+    readonly requested: VsiProbePair,
+    /** Todos os pares aprovados no perfil (vazio = o perfil nao fixa par; a recusa foi por contexto/prompt). */
+    readonly approved: VsiProbePair[],
   ) {
     super('SSH_DIAGNOSTIC_PROBE_NOT_AUTHORIZED');
   }
@@ -191,14 +218,15 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
     const profile = await this.profile(host, [operation.kind]);
     if (operation.kind === 'PING') {
       const requested = { source: operation.source, destination: operation.destination };
-      const approved = profile.approvedProbe
-        ? { source: profile.approvedProbe.source, destination: profile.approvedProbe.destination }
-        : null;
+      const approved = approvedProbePairs(profile);
       if (profile.context !== null)
         throw new VsiProbeNotAuthorizedError('PROFILE_CONTEXT_NOT_GLOBAL', requested, approved);
       if (profile.expectedPrompt !== `<${host.name}>`)
         throw new VsiProbeNotAuthorizedError('PROMPT_MISMATCH', requested, approved);
-      if (approved && (requested.source !== approved.source || requested.destination !== approved.destination))
+      if (
+        approved.length > 0 &&
+        !approved.some((p) => p.source === requested.source && p.destination === requested.destination)
+      )
         throw new VsiProbeNotAuthorizedError('PAIR_NOT_APPROVED', requested, approved);
     }
     const preparation =

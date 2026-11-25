@@ -105,13 +105,16 @@ type ProbePair = { source: string; destination: string };
  * Aceita tambem o erro "puro" (sem detalhes) de runners antigos/dubles. Nunca sugere ampliar o perfil automaticamente.
  */
 function probeNotAuthorizedMessage(hostName: string, error: unknown): string {
-  const e = error as { reason?: string; requested?: ProbePair; approved?: ProbePair | null };
+  const e = error as { reason?: string; requested?: ProbePair; approved?: ProbePair | ProbePair[] | null };
   const pair = (p: ProbePair | null | undefined) => (p ? `${p.source} → ${p.destination}` : null);
   const requested = pair(e.requested);
-  const approved = pair(e.approved);
+  const approvedList = (Array.isArray(e.approved) ? e.approved : e.approved ? [e.approved] : []).map((p) => pair(p));
+  const approved = approvedList.join('; ');
   const why =
     e.reason === 'PAIR_NOT_APPROVED'
-      ? `o par de ping solicitado (${requested}) não é o par aprovado no perfil de acesso deste PE (${approved})`
+      ? approvedList.length > 1
+        ? `o par de ping solicitado (${requested}) não está entre os ${approvedList.length} pares aprovados no perfil de acesso deste PE (${approved})`
+        : `o par de ping solicitado (${requested}) não é o par aprovado no perfil de acesso deste PE (${approved})`
       : e.reason === 'PROFILE_CONTEXT_NOT_GLOBAL'
         ? 'o perfil de acesso deste PE não está no contexto global exigido para o ping'
         : e.reason === 'PROMPT_MISMATCH'
