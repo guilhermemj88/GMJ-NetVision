@@ -15653,3 +15653,144 @@ nunca um erro. */
 /* -> var(--nv-text-md) */
 .mitigation-exclusion__toggle { font-size: var(--nv-text-md); }
 .mitigation-exclusion label { font-size: var(--nv-text-md); }
+
+/* -------------------------------------------- 5. LAYOUT RESPONSIVO */
+/* Shells que dependem da altura da topbar passam a usar o token. */
+.hosts-shell {
+  height: calc(100vh - var(--nv-topbar-height));
+  height: calc(100dvh - var(--nv-topbar-height));
+  padding: clamp(14px, 2vw, 30px) clamp(12px, 2vw, 30px) 40px;
+}
+.hosts-header {
+  gap: clamp(12px, 2vw, 30px);
+  flex-wrap: wrap;
+}
+
+/* Tabelas extensas rolam dentro do próprio contêiner, nunca na página. */
+.hosts-table-wrap {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.hosts-table {
+  min-width: var(--nv-table-min);
+}
+
+/* Em telas estreitas os filtros quebram linha em vez de forçar rolagem. */
+@media (max-width: 720px) {
+  .hosts-filters {
+    flex-wrap: wrap;
+    gap: var(--nv-gap-xs);
+  }
+  .hosts-search {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+  .hosts-filters select,
+  .sort-direction,
+  .discovery-map-select select {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .hosts-header__actions {
+    flex-wrap: wrap;
+  }
+}
+
+/* Nenhum conteúdo pode estourar a largura da viewport. */
+.hosts-shell,
+.map-workspace,
+.bgp-main {
+  min-width: 0;
+}
+
+/* Modais e gavetas sempre dentro dos limites da janela. */
+.compact-modal,
+.host-form-modal,
+.zabbix-import {
+  max-width: min(96vw, 720px);
+  max-height: 92dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* Topbar compacta em telas estreitas (não esconde ações: elas rolam). */
+@media (max-width: 900px) {
+  .topbar-user {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .topbar {
+    gap: var(--nv-gap-xs);
+    padding: 0 var(--nv-gap-sm);
+  }
+  .primary-nav button {
+    padding: 0 9px;
+  }
+  .global-interface-search {
+    width: clamp(120px, 34vw, 200px);
+  }
+}
+@media (max-width: 480px) {
+  :root {
+    --nv-topbar-height: calc(3.5rem * var(--nv-ui-scale));
+  }
+  /* Marca gráfica permanece; o wordmark sai para liberar espaço às abas. */
+  .brand > div {
+    display: none;
+  }
+  .primary-nav button {
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .topbar__fixed .topbar__divider {
+    display: none;
+  }
+  .global-interface-search {
+    width: clamp(96px, 30vw, 150px);
+  }
+}
+
+/* ------------------------------- 5b. RÓTULOS DO MAPA (leve, sem geometria) */
+/* Os cartões/nós do mapa têm tamanho fixo: o texto cresce de forma moderada
+   para não deslocar ícones, badges ou arestas. Nenhuma posição é alterada. */
+.device-node__copy strong {
+  font-size: calc(0.625rem * var(--nv-ui-scale));
+  line-height: 1.25;
+}
+.device-node__copy span,
+.device-node__copy em {
+  font-size: calc(0.5625rem * var(--nv-ui-scale));
+}
+.device-node__type {
+  font-size: calc(0.53125rem * var(--nv-ui-scale));
+}
+.traffic-edge text,
+.traffic-edge__inline-label {
+  font-size: calc(0.625rem * var(--nv-ui-scale));
+}
+.map-status-bar,
+.map-status-bar small {
+  font-size: var(--nv-text-xs);
+}
+
+/* --------------------------------------------- 6. PONTEIRO E TOQUE */
+@media (pointer: coarse) {
+  .nv-button,
+  .primary-nav button,
+  .hosts-status-filter button,
+  .topbar__density,
+  .map-selector select {
+    min-height: var(--nv-touch-target);
+  }
+  .topbar__scroll {
+    scroll-snap-type: x proximity;
+  }
+}
+
+/* Movimento reduzido: sem rolagem animada. */
+@media (prefers-reduced-motion: reduce) {
+  .topbar__scroll {
+    scroll-behavior: auto;
+  }
+}
