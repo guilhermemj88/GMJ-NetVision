@@ -3,6 +3,7 @@
 # Politica Docker (19/11/2026): labels gmj.*, volume NOMEADO com labels (sem volume anonimo), gate de espaco, registro em labs/registro.csv,
 # remocao so do que este script criou (por label gmj.lab.id), sem prune.
 #   pg-lab.sh up      cria container+volume, aplica o esquema (prisma db push) e imprime a URL
+#   E2E=1 pg-lab.sh up   idem, mas com papel 'netvision' sem superuser, banco netvision_e2e e esquema da base 5a9a44e (sem as tabelas novas)
 #   pg-lab.sh down    remove container e volume deste laboratorio e comprova a limpeza
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
@@ -21,8 +22,17 @@ case "${1:-}" in
     docker run -d --name "$LAB" "${LBL[@]}" -p 127.0.0.1:$PORT:5432 -e POSTGRES_PASSWORD=$PASS -e POSTGRES_DB=$DB \
       -v "$LAB-data:/var/lib/postgresql" postgres:18 -c max_wal_size=1GB -c fsync=off -c shared_buffers=256MB >/dev/null && reg CRIADO "container $LAB" "postgres:18 loopback $PORT"
     for i in $(seq 1 60); do docker exec "$LAB" pg_isready -U postgres -d $DB >/dev/null 2>&1 && break; sleep 1; done
-    URL="postgresql://postgres:$PASS@127.0.0.1:$PORT/$DB"
-    (cd "$ROOT/apps/api" && DATABASE_URL="$URL" npx prisma db push --skip-generate --accept-data-loss >/dev/null)
+    if [ "${E2E:-0}" = 1 ]; then
+      # Laboratorio E2E: papel da aplicacao SEM superuser e dono do banco (como em producao), esquema ANTIGO (sem as tabelas novas; a migration as cria).
+      APP=netvision; APP_PASS=lab-e2e-only; E2EDB=netvision_e2e
+      docker exec "$LAB" psql -U postgres -d postgres -qc "CREATE ROLE $APP LOGIN PASSWORD '$APP_PASS' NOSUPERUSER NOCREATEDB NOCREATEROLE" -c "CREATE DATABASE $E2EDB OWNER $APP" >/dev/null
+      OLD_SCHEMA=$(mktemp --suffix=.prisma); git -C "$ROOT" show "${E2E_BASE_SHA:-5a9a44e}:apps/api/prisma/schema.prisma" > "$OLD_SCHEMA"
+      URL="postgresql://$APP:$APP_PASS@127.0.0.1:$PORT/$E2EDB"
+      (cd "$ROOT/apps/api" && DATABASE_URL="$URL" npx prisma db push --schema "$OLD_SCHEMA" --skip-generate --accept-data-loss >/dev/null); rm -f "$OLD_SCHEMA"
+    else
+      URL="postgresql://postgres:$PASS@127.0.0.1:$PORT/$DB"
+      (cd "$ROOT/apps/api" && DATABASE_URL="$URL" npx prisma db push --skip-generate --accept-data-loss >/dev/null)
+    fi
     echo "$URL" ;;
   down)
     LAB=$(cat "$STATE")
