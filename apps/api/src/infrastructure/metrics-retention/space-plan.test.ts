@@ -13,17 +13,19 @@ describe('plano de espaço da migração de retenção', () => {
   it('com os números de produção, 5,57 GiB livres NÃO bastam para respeitar o piso de 5 GiB', () => {
     const plan = computeSpacePlan(PROD, OPTS);
     expect(plan.verdict).toBe('INSUFICIENTE');
-    expect(plan.components.hotCopyBytes / GIB).toBeGreaterThan(1.3);
-    expect(plan.components.hotCopyBytes / GIB).toBeLessThan(1.8);
+    expect(plan.components.hotCopyBytes / GIB).toBeGreaterThan(0.9); // 5 dias + 1 de folga (era 8,5 dias = 1,4 GiB)
+    expect(plan.components.hotCopyBytes / GIB).toBeLessThan(1.2);
     expect(plan.components.trendsBytes / GIB).toBeLessThan(2.0); // cota superior de 101 dias
-    expect(plan.requiredFreeToStartBytes / GIB).toBeGreaterThan(9);
-    expect(plan.requiredFreeToStartBytes / GIB).toBeLessThan(11);
-    expect(plan.shortfallBytes! / GIB).toBeGreaterThan(3);
+    expect(plan.requiredFreeToStartBytes / GIB).toBeGreaterThan(9.5);
+    expect(plan.requiredFreeToStartBytes / GIB).toBeLessThan(10.2);
+    expect(plan.shortfallBytes! / GIB).toBeGreaterThan(4);
   });
 
   it('a limpeza de 1,1 GiB isolada continua insuficiente; +5 GiB de volume basta', () => {
     expect(computeSpacePlan({ ...PROD, freeBytes: (5.57 + 1.1) * GIB }, OPTS).verdict).toBe('INSUFICIENTE');
     expect(computeSpacePlan({ ...PROD, freeBytes: (5.57 + 4.75) * GIB }, OPTS).verdict).toBe('OK');
+    // só o LV +5 GiB (VG existente), medido: livre 5,0 + 4,67 = 9,67 — apertado no cenário conservador, folgado com janela curta
+    expect(computeSpacePlan({ ...PROD, freeBytes: 9.67 * GIB }, { ...OPTS, windowDays: 0.25, otherGrowthBytes: 100 * 1024 ** 2 }).verdict).toBe('OK');
   });
 
   it('o livre exigido diminui fase a fase e o descarte da legada devolve espaço', () => {

@@ -34,7 +34,7 @@ export interface SpaceOptions {
 }
 
 export const DEFAULT_SPACE_OPTIONS: Omit<SpaceOptions, 'floorBytes'> = {
-  hotDays: 8,
+  hotDays: 6, // retenção de 5 dias + 1 de folga
   windowDays: 1,
   trendBytesPerRow: 300, // medido: 280 B/linha (dados + PK + índice por hora)
   otherGrowthBytes: 300 * 1024 ** 2,

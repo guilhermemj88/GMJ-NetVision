@@ -61,9 +61,9 @@ export function parsePartitionBound(expr: string): { from: Date; to: Date } | nu
 }
 
 export interface RetentionPolicy {
-  /** Amostras ORIGINAIS: mínimo garantido (decisão do responsável: 7 dias). */
+  /** Amostras ORIGINAIS: mínimo garantido (decisão do responsável: 5 dias — antes eram 7). */
   rawRetentionDays: number;
-  /** Folga depois do mínimo antes de descartar a partição (nunca descarta uma partição que ainda toca a janela de 7 dias). */
+  /** Folga depois do mínimo antes de descartar a partição (nunca descarta uma partição que ainda toca a janela de amostras originais). */
   graceHours: number;
   /** Partições criadas à frente (evita depender da partição DEFAULT). */
   aheadDays: number;
@@ -74,7 +74,7 @@ export interface RetentionPolicy {
 }
 
 export const DEFAULT_POLICY: RetentionPolicy = {
-  rawRetentionDays: 7,
+  rawRetentionDays: 5,
   graceHours: 24,
   aheadDays: 14,
   dayCloseGraceHours: 2,
