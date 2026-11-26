@@ -232,25 +232,34 @@ export class MetricRetentionService {
     return null;
   }
 
-  /** Primeiro id cuja amostra tem timestamp >= ts (ids são monotônicos com o tempo de inserção; a margem do chamador absorve pequena desordem). */
+  /**
+   * Menor id existente com `timestamp >= ts` (ids são monotônicos com o tempo de inserção; a margem do chamador absorve pequena desordem), assumindo timestamp não decrescente em relação ao id. Busca binária sobre o INTERVALO NUMÉRICO de ids
+   * [lo, top]: os ids reais têm LACUNAS (a sequência consome ids de inserções revertidas), então "o primeiro id >= mid" pode ser maior que `top`;
+   * por isso cada passo estreita estritamente [lo, top] (termina sempre) e `best` guarda o menor id conhecido que satisfaz o alvo.
+   */
   async firstIdAtOrAfter(table: string, ts: Date): Promise<number | null> {
     const t = quoteIdent(table);
     const bounds = (await this.db.query<{ lo: unknown; hi: unknown }>(`SELECT min("id") AS lo, max("id") AS hi FROM ${t}`))[0];
     if (bounds?.lo === null || bounds?.lo === undefined) return null;
     let lo = num(bounds.lo);
-    let hi = num(bounds.hi);
+    let top = num(bounds.hi);
+    let best: number | null = null;
     const target = tsParam(ts);
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
+    while (lo <= top) {
+      const mid = Math.floor((lo + top) / 2);
       const probe = (
         await this.db.query<{ id: unknown; ok: boolean }>(`SELECT "id", ("timestamp" >= $1::timestamp) AS ok FROM ${t} WHERE "id" >= $2::bigint ORDER BY "id" LIMIT 1`, [target, mid])
       )[0];
-      if (!probe) break;
-      if (probe.ok) hi = num(probe.id);
-      else lo = num(probe.id) + 1;
+      if (!probe) break; // nenhuma linha com id >= mid: nada mais a procurar acima
+      const id = num(probe.id);
+      if (probe.ok) {
+        if (best === null || id < best) best = id;
+        top = mid - 1; // qualquer id que satisfaça e seja menor que o encontrado está abaixo de mid
+      } else {
+        lo = id + 1; // monotonia: todo id <= probe.id é anterior ao alvo
+      }
     }
-    const last = (await this.db.query<{ ok: boolean }>(`SELECT ("timestamp" >= $1::timestamp) AS ok FROM ${t} WHERE "id" = $2::bigint`, [target, lo]))[0];
-    return last?.ok ? lo : null;
+    return best;
   }
 
   /**

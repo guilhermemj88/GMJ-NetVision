@@ -81,6 +81,25 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     );
   }
 
+  /** Igual a `seed`, mas com ids EXPLÍCITOS com lacunas (1 buraco a cada `gapEvery` linhas, como a sequência de produção) e a sequência reposicionada. */
+  async function seedGapped(table: string, from: Date, to: Date, stepSec: number, gapEvery: number, interfaces = [FAST, SLOW, NOSPEED]) {
+    await x(
+      `INSERT INTO "${table}" ("id","interfaceId","timestamp","inOctets","outOctets","rxBps","txBps","inErrorsDelta","outErrorsDelta","inDiscardsDelta","outDiscardsDelta","operStatus")
+       SELECT 3 + rn + (rn / $5::int) * 3, i, ts, floor(extract(epoch from ts))::bigint, floor(extract(epoch from ts))::bigint,
+         CASE WHEN i = '${FAST}' AND extract(minute from ts)::int % 7 = 0 THEN -1
+              WHEN i = '${SLOW}' AND extract(minute from ts)::int % 11 = 0 THEN 5000000
+              ELSE 1000 + (floor(extract(epoch from ts))::bigint % 997) END,
+         500 + (floor(extract(epoch from ts))::bigint % 389),
+         CASE WHEN extract(minute from ts)::int % 10 = 0 THEN 1 ELSE 0 END, CASE WHEN extract(minute from ts)::int % 5 = 0 THEN 2 ELSE 0 END,
+         CASE WHEN extract(minute from ts)::int % 15 = 0 THEN 3 ELSE 0 END, 0, 'UP'
+       FROM (SELECT i, ts, (row_number() OVER (ORDER BY ts, i))::int AS rn
+             FROM unnest($1::text[]) AS i, generate_series($2::timestamp, $3::timestamp - interval '1 millisecond', ($4::int * interval '1 second')) AS ts) g
+       ORDER BY ts, i`,
+      [interfaces, tsParam(from), tsParam(to), stepSec, gapEvery],
+    );
+    await x(`SELECT setval(pg_get_serial_sequence('"${table}"', 'id'), (SELECT max("id") FROM "${table}"))`);
+  }
+
   /** Oráculo independente: agregado esperado (interface, hora) calculado em JS com a regra TS `isUsableTrafficSample`. */
   function expectedHour(iface: string, hour: Date, stepSec: number, bounds?: { from: Date; to: Date }) {
     const out = { raw: 0, usable: 0, rxSum: 0, rxMin: Infinity, rxMax: -Infinity, inE: 0, outE: 0, inD: 0 };
@@ -537,5 +556,29 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     await x(`DELETE FROM "${TABLES.ledger}"`);
     const noLedger = await readLongInterfaceHistory(db, NOSPEED, '30d', NOW);
     expect(noLedger.length).toBe(full.length); // sem ledger => tudo do bruto, ainda completo
+  });
+  // ===================================================================== 11. ids com lacunas (produção) — regressão do laço infinito do drain-legacy
+  it('ids com LACUNAS (como na produção): prepare → backfill-hot → cutover → drain → verify-legacy terminam e conferem (regressão: busca de id não terminava)', async () => {
+    const svc = mk();
+    await seedGapped(TABLES.raw, addDays(floorDay(NOW), -12), NOW, 600, 7); // 1 buraco de 3 ids a cada 7 linhas, inclusive no início da tabela
+    const gaps = (await q<{ n: bigint; m: bigint }>(`SELECT count(*) AS n, max("id") AS m FROM "${TABLES.raw}"`))[0]!;
+    expect(Number(gaps.m)).toBeGreaterThan(Number(gaps.n)); // há lacunas de fato
+    const hotStart = floorDay(new Date(NOW.getTime() - (svc.policy.rawRetentionDays + 1) * DAY_MS));
+    await svc.prepareShadow(hotStart);
+    await svc.backfillHot(hotStart, 500);
+    await svc.cutover();
+    const legacyTotal = await count(TABLES.legacy);
+    const t0 = Date.now();
+    const drained = await svc.drainLegacy(hotStart);
+    expect(Date.now() - t0).toBeLessThan(60_000); // antes: nunca terminava
+    expect(drained.unverified).toEqual([]);
+    expect(drained.remaining).toBe(0);
+    const verification = await svc.verifyLegacy(hotStart, 30);
+    expect(verification.checks).toMatchObject({ pendingDays: 0, countsEqual: true, sampleMismatch: 0 });
+    expect(verification.ok).toBe(true);
+    // a partição ativa tem exatamente as linhas da legada a partir da janela quente (nada perdido/duplicado com lacunas)
+    const hotLegacy = await count(TABLES.legacy, `"timestamp" >= '${tsParam(hotStart)}'`);
+    expect(await count(TABLES.raw, `"timestamp" >= '${tsParam(hotStart)}'`)).toBe(hotLegacy);
+    expect(legacyTotal).toBeGreaterThan(hotLegacy);
   });
 });

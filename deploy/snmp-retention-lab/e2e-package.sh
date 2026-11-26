@@ -58,13 +58,16 @@ psq <<SQL >/dev/null
 INSERT INTO "Device" ("id","name","displayName","hostname","ip","managementIp","deviceType","source","updatedAt") VALUES ('e2e-dev','e2e','e2e','e2e','127.0.0.1','127.0.0.1','ROUTER','MANUAL',now());
 INSERT INTO "Interface" ("id","deviceId","name","ifIndex","adminStatus","operStatus","speedBps","updatedAt")
  SELECT substr(md5('if'||g::text)||md5('x'||g::text),1,25),'e2e-dev','if-'||g,g,'UP','UP',CASE WHEN g%2=0 THEN 10000000000 ELSE NULL END,now() FROM generate_series(1,2545) g;
-INSERT INTO "InterfaceMetricSample" ("interfaceId","timestamp","inOctets","outOctets","rxBps","txBps","inErrorsDelta","operStatus")
- SELECT i."id", ts, (extract(epoch from ts))::bigint, (extract(epoch from ts))::bigint,
-        (1e6+9e8*abs(sin(i."ifIndex"+extract(epoch from ts)/3600.0)))::float8, (5e5+4e8*abs(cos(i."ifIndex"+extract(epoch from ts)/5400.0)))::float8,
-        (i."ifIndex"%97=0 AND extract(minute from ts)::int%30=0)::int, 'UP'
- FROM generate_series(date_trunc('day', now()-interval '$DAYS days'), now()-interval '2 minutes', interval '420 seconds') ts CROSS JOIN "Interface" i ORDER BY ts, i."id";
+-- ids COM LACUNAS (1 buraco de 3 ids a cada 37 linhas, inclusive no inicio), como a sequencia de producao; a sequencia e reposicionada depois
+INSERT INTO "InterfaceMetricSample" ("id","interfaceId","timestamp","inOctets","outOctets","rxBps","txBps","inErrorsDelta","operStatus")
+ SELECT 3 + s.rn + (s.rn/37)*3, s.iid, s.ts, (extract(epoch from s.ts))::bigint, (extract(epoch from s.ts))::bigint,
+        (1e6+9e8*abs(sin(s.ifx+extract(epoch from s.ts)/3600.0)))::float8, (5e5+4e8*abs(cos(s.ifx+extract(epoch from s.ts)/5400.0)))::float8,
+        (s.ifx%97=0 AND extract(minute from s.ts)::int%30=0)::int, 'UP'
+ FROM (SELECT i."id" AS iid, i."ifIndex" AS ifx, ts, row_number() OVER (ORDER BY ts, i."id") AS rn
+       FROM generate_series(date_trunc('day', now()-interval '$DAYS days'), now()-interval '2 minutes', interval '420 seconds') ts CROSS JOIN "Interface" i) s ORDER BY s.ts, s.iid;
+SELECT setval(pg_get_serial_sequence('"InterfaceMetricSample"','id'), (SELECT max("id") FROM "InterfaceMetricSample"));
 SQL
-N0=$(one 'select count(*) from "InterfaceMetricSample"'); rec INFO "linhas semeadas" "$N0"
+N0=$(one 'select count(*) from "InterfaceMetricSample"'); rec INFO "linhas semeadas" "$N0"; rec INFO "lacunas de id (max-id - linhas)" "$(one 'select max(id)-count(*) from "InterfaceMetricSample"')"; [ "$(one 'select max(id)-count(*) from "InterfaceMetricSample"')" -gt 0 ] && ok "S0 ids da legada tem lacunas (como producao)" || ko "S0 ids da legada tem lacunas" "sem lacunas"
 SIZE0=$(one "select pg_total_relation_size('\"InterfaceMetricSample\"')/1048576"); rec INFO "tabela legada MiB" "$SIZE0"
 
 # ---------------------------------------------------------------- S1 pacote: instalacao versionada e inativa (script de release, sem systemd real)
