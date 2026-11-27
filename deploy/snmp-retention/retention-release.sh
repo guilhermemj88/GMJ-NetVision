@@ -31,6 +31,7 @@ case "$cmd" in
     tmp="$ROOT/releases/.install-$name.$$"; trap 'rm -rf "$tmp"' EXIT
     mkdir "$tmp"; tar -xzf "$pkg" -C "$tmp"
     [ -f "$tmp/apps/api/dist/snmp-retention-main.cjs" ] || { echo "pacote invalido: CLI ausente"; exit 1; }
+    chmod 0755 "$tmp"/deploy/snmp-retention/*.sh   # o systemd executa o wrapper diretamente (sem o bit de execucao: 203/EXEC)
     mv "$tmp" "$dest"; trap - EXIT
     echo "instalada (inativa): $dest" ;;
   link)
