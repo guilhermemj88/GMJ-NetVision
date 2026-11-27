@@ -737,20 +737,40 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     expect(report.problems).toEqual([]);
   });
 
-  it('falta de espaço: não agrega (pausa retomável), mas descarta o que já está verificado; com espaço, conclui', async () => {
+  it('falta de espaço: não agrega nem descarta, mesmo com dias já verificados e --allow-drop; com espaço, conclui e descarta', async () => {
     await operating();
     await mk().maintain({ allowDrop: false });
     const hourlyBefore = await count(TABLES.hourly);
+    const before = await attached();
     const full = await at(LATER, { freeBytes: () => 1, minFreeBytes: 1024 ** 3 }).maintain({ allowDrop: true });
     expect(full.diskLow).toContain('espaço livre');
     expect(full.closedDays).toEqual([]);
     expect(full.liveHours).toBe(0);
     expect(full.pendingDays).toEqual(['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-23']);
-    expect(full.dropped.length).toBeGreaterThan(0);
+    expect(full.dropBlocked).toBe('DISK_LOW');
+    expect(full.dropped).toEqual([]);
+    expect(await attached()).toEqual(expect.arrayContaining(before));
     expect(await count(TABLES.hourly)).toBe(hourlyBefore);
     const resumed = await at(LATER).maintain({ allowDrop: true });
     expect(resumed.diskLow).toBeNull();
+    expect(resumed.dropBlocked).toBeNull();
     expect(resumed.closedDays.map((c) => c.day)).toEqual(['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-23']);
+    expect(resumed.dropped.length).toBeGreaterThan(0);
+  });
+
+  it('espaço que acaba DEPOIS da agregação ainda bloqueia o descarte', async () => {
+    await operating();
+    await mk().maintain({ allowDrop: false });
+    await at(LATER).maintain({ allowDrop: false });
+    const before = await attached();
+    let calls = 0;
+    // a 1ª consulta (horas recentes) vê espaço; a conferência imediatamente antes do descarte não vê
+    const filling = at(LATER, { freeBytes: () => (++calls > 1 ? 1 : 10 * 1024 ** 3), minFreeBytes: 1024 ** 3 });
+    const report = await filling.maintain({ allowDrop: true });
+    expect(report.dropBlocked).toBe('DISK_LOW');
+    expect(report.diskLow).toContain('espaço livre');
+    expect(report.dropped).toEqual([]);
+    expect(await attached()).toEqual(before);
   });
 
   it('timer parado além da cobertura: amostras caem na DEFAULT, são agregadas, as partições seguintes voltam a ser criadas e a rodada pede atenção', async () => {

@@ -59,7 +59,7 @@ export interface MaintainReport {
   dropSkipped: Array<{ name: string; reason: string }>;
   dropEnabled: boolean;
   /** Motivo pelo qual NENHUM descarte foi tentado nesta rodada, embora habilitado. */
-  dropBlocked: 'LEGACY_PRESENT' | 'AGGREGATION_FAILED' | null;
+  dropBlocked: 'LEGACY_PRESENT' | 'AGGREGATION_FAILED' | 'DISK_LOW' | null;
   diskLow: string | null;
   problems: MaintainProblem[];
 }
@@ -708,7 +708,7 @@ export class MetricRetentionService {
    * Uma rodada completa e idempotente: (1) garante partições à frente; (2) reagrega as últimas horas fechadas; (3) fecha e verifica os dias completos
    * ainda não verificados (ou alterados), inclusive os que caíram na DEFAULT; (4) opcionalmente descarta partições expiradas e verificadas.
    * A falha de um item não interrompe os demais, mas fica em `problems`; qualquer falha de agregação BLOQUEIA o descarte da rodada inteira.
-   * Falta de espaço pausa as gravações de agregados (retomável); o descarte do que JÁ está verificado continua, pois é o que devolve espaço.
+   * Falta de espaço pausa as gravações de agregados (retomável) e BLOQUEIA o descarte: com pouco espaço nada é apagado sem decisão humana.
    */
   async maintain(options: { allowDrop: boolean; maxCloseDays?: number }): Promise<MaintainReport> {
     if ((await this.relkind(TABLES.raw)) !== 'p') throw new RetentionError('NOT_PARTITIONED', `${TABLES.raw} ainda não é particionada (cutover pendente)`);
@@ -779,8 +779,16 @@ export class MetricRetentionService {
 
     // (4) descarte
     if (options.allowDrop) {
+      // o espaço pode ter caído durante a agregação: confere de novo antes de decidir
+      try {
+        this.checkDisk();
+      } catch (error) {
+        if (!isDiskLow(error)) throw error;
+        report.diskLow ??= error.message;
+      }
       if (await this.relkind(TABLES.legacy)) report.dropBlocked = 'LEGACY_PRESENT';
       else if (report.problems.some((p) => p.step === 'live' || p.step === 'close')) report.dropBlocked = 'AGGREGATION_FAILED';
+      else if (report.diskLow) report.dropBlocked = 'DISK_LOW';
       else {
         try {
           const drop = await this.dropExpiredPartitions();

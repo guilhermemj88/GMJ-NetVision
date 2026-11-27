@@ -135,6 +135,9 @@ check "6 nenhum agregado duplicado" "$(one 'select count(*)-count(distinct ("int
 sd 'mkdir -p /smallfs && mount -t tmpfs -o size=100m tmpfs /smallfs' >/dev/null
 reopen; setargs "--data-path /smallfs"; start; check "7 disco abaixo do piso: rc 75" "$(prop Result)/$(prop ExecMainStatus)" "exit-code/75"
 check "7 registrado, sem agregar" "$(last "d['outcome']")/$(verified)" "disk_low/0"
+P7=$(one "select count(*) from pg_inherits where inhparent='\"InterfaceMetricSample\"'::regclass")
+setargs "--allow-drop --data-path /smallfs"; start; check "7 pouco espaco com --allow-drop: rc 75 e descarte bloqueado" "$(prop ExecMainStatus)/$(last "r['dropBlocked']")/$(last "len(r['dropped'])")" "75/DISK_LOW/0"
+check "7 nenhuma particao removida com pouco espaco" "$(one "select count(*) from pg_inherits where inhparent='\"InterfaceMetricSample\"'::regclass")" "$P7"
 setargs ""; start; check "7 com espaco: recupera" "$(rc_registrado)/$(verified)" "0/$V0"
 
 # ------------------------------------------------------------- 8. timer de verdade (calendario encurtado por drop-in so no laboratorio)

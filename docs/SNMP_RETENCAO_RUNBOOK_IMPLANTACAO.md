@@ -85,7 +85,8 @@ Cada passo abaixo exige autorização. Nada habilita o descarte sozinho: `RETENT
 2. Reagrega as 4 últimas horas fechadas.
 3. Agrega e verifica os dias completos (2 h de folga após a meia-noite UTC = 23:00 local), inclusive linhas que tenham caído na DEFAULT.
 4. Só com `--allow-drop`: apaga partições terminadas há mais de 7 dias + 24 h **e** verificadas, uma por transação, reconferindo bruto == livro-razão == agregados.
-   O descarte fica bloqueado se a tabela legada existir ou se qualquer agregação da rodada falhar.
+   O descarte fica bloqueado (`dropBlocked`) se a tabela legada existir, se qualquer agregação da rodada falhar ou **se o espaço livre estiver abaixo do piso**.
+   Com pouco espaço nada é apagado automaticamente, até que a política definitiva seja aprovada.
 
 ### 7.2 Instalação (sem habilitar)
 ```
@@ -123,7 +124,7 @@ Conferir depois de 2 rodadas e na manhã seguinte (fechamento do dia anterior).
 | 0 `ok` | rodada completa | — |
 | 3 `skipped_locked` | outra execução da retenção em andamento | nada; se repetir por horas, procurar o processo/sessão que segura a trava |
 | 4 `attention` | concluiu, com pendências em `problems`, `dropBlocked` ou `dropSkipped` | ler `last-run.json`; a unidade aparece em `systemctl --failed` |
-| 75 `disk_low` | abaixo do piso: não agregou (retomável) | liberar/ampliar espaço; a próxima rodada retoma |
+| 75 `disk_low` | abaixo do piso: não agregou nem descartou (retomável) | liberar/ampliar espaço (decisão humana); a próxima rodada retoma |
 | 1 `failed` | erro (ex.: banco indisponível) | ler `error`; repetir é seguro |
 | 143 `interrupted` | parada/timeout | repetir é seguro |
 
