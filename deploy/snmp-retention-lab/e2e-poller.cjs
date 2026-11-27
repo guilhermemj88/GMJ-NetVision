@@ -1,3 +1,4 @@
+/* eslint-disable no-undef, @typescript-eslint/no-require-imports -- script CommonJS de laboratorio */
 /**
  * Simulador de polling para o laboratório E2E da retenção. Usa o cliente Prisma GERADO DA API EM PRODUÇÃO (pacote 5a9a44e, extraído em /old): prova que
  * a API existente continua funcionando antes, durante e depois do cutover. Grava como o poller (createMany) e lê como a API (último sample por LATERAL,
