@@ -15033,6 +15033,7 @@ body {
 /* Controle de densidade (Compacto / Normal / Ampliado). */
 .topbar__density {
   display: inline-flex;
+  flex-direction: row; /* o estilo generico de label empilha em coluna e cortava o rotulo */
   align-items: center;
   gap: var(--nv-gap-xs);
   padding: 0 var(--nv-gap-xs);
@@ -15048,6 +15049,7 @@ body {
   color: #8ba0ab;
 }
 .topbar__density select {
+  width: auto;
   height: calc(var(--nv-control-sm) - 6px);
   border: 0;
   background: transparent;
@@ -16073,4 +16075,28 @@ nunca um erro. */
   .topbar__navigation .horizontal-scroll__viewport {
     scroll-behavior: auto;
   }
+}
+
+/* Filtros de Hosts: com a quebra de linha ligada, o width:100% generico dos selects punha um filtro por linha. */
+.hosts-filters select {
+  width: auto;
+  flex: 0 1 auto;
+}
+.hosts-filters .nv-search {
+  flex: 1 1 240px;
+}
+
+/* Indicadores da mitigacao: o rotulo quebra linha em vez de ser cortado na borda do cartao. */
+.mitigation-cards .nv-fact {
+  height: auto;
+  min-height: var(--nv-control-sm);
+  min-width: 0;
+  flex-wrap: wrap;
+  white-space: normal;
+  padding-block: 3px;
+}
+.mitigation-cards .nv-fact span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
