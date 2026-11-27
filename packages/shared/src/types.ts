@@ -939,6 +939,8 @@ export interface MetricPoint {
   rxBpsMin?: number;
   txBpsMin?: number;
   sampleCount?: number;
+  /** Horas com dado dentro do intervalo (só no histórico por intervalo, vindo dos agregados horários). */
+  hoursWithData?: number;
   rxErrors: number;
   txErrors: number;
   rxDiscards: number;

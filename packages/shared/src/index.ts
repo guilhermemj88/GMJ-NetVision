@@ -6,6 +6,7 @@ export * from './bgp-advertised-routes';
 export * from './demo';
 export * from './format';
 export * from './history';
+export * from './history-range';
 export * from './id';
 export * from './installation-identity';
 export * from './ip';

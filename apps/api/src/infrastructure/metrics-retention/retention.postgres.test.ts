@@ -2,13 +2,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { aggregateMetricHistory } from '@gmj/shared';
+import { aggregateMetricHistory, aggregateMetricHistoryByBucket, alignToBucket, historyBucketOrigin, planHistoryRange } from '@gmj/shared';
 import { PrismaClient } from '../../generated/prisma/index.js';
 import { isUsableTrafficSample } from '../snmp/traffic-rate';
 import { PrismaRetentionDb, type RetentionDb } from './retention-db';
 import { main } from '../../snmp-retention-main';
 import { MetricRetentionService, RetentionError } from './retention-service';
-import { readLongInterfaceHistory } from './history-reader';
+import { readHourlyRange, readLongInterfaceHistory } from './history-reader';
+import { isHistoryTimeoutError } from './history-query-guard';
+import { PrismaHostRepository } from '../persistence/prisma-host-repository';
 import { DAY_MS, HOUR_MS, TABLES, addDays, daysBetween, floorDay, floorHour, partitionName, tsParam } from './retention-calendar';
 
 /**
@@ -851,4 +853,141 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
       rmSync(dir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  // ===================================================================== 14. histórico por intervalo (30d…1 ano e personalizado)
+  /** Oráculo em JS, direto da fórmula das amostras semeadas: agrupa `[dataFrom, dataTo)` (passo 600 s) no intervalo pedido. */
+  function expectedBuckets(iface: string, ranges: Array<[Date, Date]>, queryTo: number, bucketMs: number, originMs: number) {
+    const out = new Map<string, { count: number; rxSum: number; rxMin: number; rxMax: number; inE: number; inD: number; hours: Set<number> }>();
+    for (const [from, to] of ranges) {
+      for (let t = from.getTime(); t < to.getTime() && t < queryTo; t += 600_000) {
+        const s = sample(iface, new Date(t));
+        if (!isUsableTrafficSample({ rxBps: s.rx, txBps: s.tx }, SPEED[iface])) continue;
+        const key = new Date(alignToBucket(t, bucketMs, originMs)).toISOString();
+        const b = out.get(key) ?? { count: 0, rxSum: 0, rxMin: Infinity, rxMax: -Infinity, inE: 0, inD: 0, hours: new Set<number>() };
+        b.count += 1;
+        b.rxSum += s.rx;
+        b.rxMin = Math.min(b.rxMin, s.rx);
+        b.rxMax = Math.max(b.rxMax, s.rx);
+        b.inE += s.inE;
+        b.inD += s.inD;
+        b.hours.add(Math.floor(t / HOUR_MS));
+        out.set(key, b);
+      }
+    }
+    return out;
+  }
+  const matches = (points: Awaited<ReturnType<typeof readHourlyRange>>['points'], want: ReturnType<typeof expectedBuckets>) => {
+    expect(points.map((p) => p.timestamp)).toEqual([...want.keys()].sort());
+    for (const p of points) {
+      const b = want.get(p.timestamp)!;
+      expect([p.sampleCount, p.hoursWithData, p.rxBpsMin, p.rxBpsMax, p.rxErrors, p.rxDiscards], p.timestamp).toEqual([b.count, b.hours.size, b.rxMin, b.rxMax, b.inE, b.inD]);
+      expect(p.rxBps).toBeCloseTo(b.rxSum / b.count, 6);
+    }
+  };
+  const SEEDED_FROM = (days: number) => addDays(floorDay(NOW), -days);
+
+  it('intervalo: agrupamento de 1 dia no fuso de Brasília — contagem, média ponderada, mínimo, máximo e somas iguais ao oráculo, antes e depois de virar agregado', async () => {
+    const svc = mk();
+    const hotStart = await migrate(svc, 14);
+    const originMs = historyBucketOrigin(-180);
+    const bucketMs = DAY_MS;
+    const input = { interfaceId: FAST, fromMs: alignToBucket(SEEDED_FROM(14).getTime(), bucketMs, originMs), toMs: NOW.getTime(), bucketMs, originMs };
+    const want = expectedBuckets(FAST, [[SEEDED_FROM(14), NOW]], NOW.getTime(), bucketMs, originMs);
+    const fromRaw = await readHourlyRange(db, input); // livro-razão vazio: tudo calculado das amostras originais
+    matches(fromRaw.points, want);
+    expect(fromRaw.availableFrom?.toISOString()).toBe(SEEDED_FROM(14).toISOString());
+    await svc.cutover();
+    await svc.drainLegacy(hotStart);
+    await svc.maintain({ allowDrop: false });
+    const mixed = await readHourlyRange(db, input); // dias verificados vêm de InterfaceMetricHourly, o dia corrente do bruto
+    matches(mixed.points, want);
+    expect(mixed.skipped).toEqual([]);
+  });
+
+  it('intervalo: dia anterior à janela quente vem do agregado; dias POSTERIORES ao cutover e ainda não verificados vêm da tabela ativa (a legada não os tem)', async () => {
+    const svc = mk();
+    const hotStart = await migrate(svc, 14);
+    await svc.cutover();
+    await svc.drainLegacy(hotStart); // legada continua existindo; a rotina de manutenção NÃO rodou
+    const afterEnd = addDays(NOW, 3);
+    await seed(TABLES.raw, NOW, afterEnd, 600, [NOSPEED]); // o poller segue gravando depois do cutover
+    expect(await count(TABLES.legacy, `"timestamp" >= '${tsParam(NOW)}'`)).toBe(0);
+    const bucketMs = 6 * HOUR_MS;
+    const result = await readHourlyRange(db, { interfaceId: NOSPEED, fromMs: SEEDED_FROM(14).getTime(), toMs: afterEnd.getTime(), bucketMs, originMs: 0 });
+    matches(result.points, expectedBuckets(NOSPEED, [[SEEDED_FROM(14), NOW], [NOW, afterEnd]], afterEnd.getTime(), bucketMs, 0));
+    expect(result.points.some((p) => Date.parse(p.timestamp) > NOW.getTime() + DAY_MS)).toBe(true);
+  });
+
+  it('intervalo sem dados continua sem dados: nada é interpolado nem preenchido com zero', async () => {
+    const holeFrom = SEEDED_FROM(6);
+    const holeTo = SEEDED_FROM(3);
+    await seed(TABLES.raw, SEEDED_FROM(10), holeFrom, 600, [FAST]);
+    await seed(TABLES.raw, holeTo, SEEDED_FROM(1), 600, [FAST]);
+    const result = await readHourlyRange(db, { interfaceId: FAST, fromMs: SEEDED_FROM(30).getTime(), toMs: NOW.getTime(), bucketMs: 3 * HOUR_MS, originMs: 0 });
+    expect(result.points.filter((p) => Date.parse(p.timestamp) >= holeFrom.getTime() && Date.parse(p.timestamp) < holeTo.getTime())).toEqual([]);
+    expect(result.points.length).toBe((4 + 2) * 8);
+    // fora do histórico disponível: antes do primeiro dado não há pontos e o primeiro dado é informado
+    expect(result.availableFrom?.toISOString()).toBe(SEEDED_FROM(10).toISOString());
+    const before = await readHourlyRange(db, { interfaceId: FAST, fromMs: SEEDED_FROM(60).getTime(), toMs: SEEDED_FROM(40).getTime(), bucketMs: HOUR_MS, originMs: 0 });
+    expect(before.points).toEqual([]);
+    expect(before.availableFrom?.toISOString()).toBe(SEEDED_FROM(10).toISOString());
+    const none = await readHourlyRange(db, { interfaceId: SLOW, fromMs: SEEDED_FROM(30).getTime(), toMs: NOW.getTime(), bucketMs: HOUR_MS, originMs: 0 });
+    expect(none).toEqual({ availableFrom: null, skipped: [], points: [] });
+  });
+
+  it('intervalo: a leitura de amostras originais ainda não agregadas é limitada; o trecho deixado de fora é informado', async () => {
+    await seed(TABLES.raw, SEEDED_FROM(10), NOW, 600, [NOSPEED]);
+    const result = await readHourlyRange(db, { interfaceId: NOSPEED, fromMs: SEEDED_FROM(30).getTime(), toMs: NOW.getTime(), bucketMs: HOUR_MS, originMs: 0 }, { maxRawDays: 3 });
+    const cut = SEEDED_FROM(2);
+    expect(result.skipped.map((r) => [r.from.toISOString(), r.to.toISOString()])).toEqual([[SEEDED_FROM(10).toISOString(), cut.toISOString()]]);
+    expect(Date.parse(result.points[0]!.timestamp)).toBe(cut.getTime());
+  });
+
+  it('intervalo: consulta tem tempo máximo (statement_timeout e lock_timeout) e a conexão volta limpa', async () => {
+    await seed(TABLES.raw, SEEDED_FROM(2), NOW, 600, [NOSPEED]);
+    const input = { interfaceId: NOSPEED, fromMs: SEEDED_FROM(30).getTime(), toMs: NOW.getTime(), bucketMs: HOUR_MS, originMs: 0 };
+    const other = new PrismaClient({ datasources: { db: { url: `${url}?connection_limit=1` } } });
+    try {
+      await other.$transaction(
+        async (tx) => {
+          await tx.$executeRawUnsafe(`LOCK TABLE "${TABLES.hourly}" IN ACCESS EXCLUSIVE MODE`);
+          for (const [statementTimeoutMs, pgCode] of [[300, '57014'], [4000, '55P03']] as const) {
+            const started = Date.now();
+            const error = await readHourlyRange(db, input, { statementTimeoutMs }).then(() => null, (e: unknown) => e);
+            expect(isHistoryTimeoutError(error), String(error)).toBe(true);
+            expect(String((error as { meta?: { code?: string } }).meta?.code)).toBe(pgCode);
+            expect(Date.now() - started).toBeLessThan(3_000);
+          }
+        },
+        { timeout: 20_000 },
+      );
+    } finally {
+      await other.$disconnect();
+    }
+    expect((await readHourlyRange(db, input)).points.length).toBeGreaterThan(0);
+    expect((await q<{ v: string }>(`SELECT current_setting('statement_timeout') AS v`))[0]!.v).toBe('0');
+    await x(`UPDATE "Interface" SET "name" = "name" WHERE id = $1`, [NOSPEED]); // a transação somente leitura não vazou
+  });
+
+  it('repositório: personalizado dentro de 7 dias usa as amostras originais com o mesmo filtro e agrupamento; intervalo longo usa os agregados', async () => {
+    await seed(TABLES.raw, SEEDED_FROM(10), NOW, 600, [FAST]);
+    const repo = new PrismaHostRepository(prisma as never, null);
+    const fromMs = NOW.getTime() - DAY_MS;
+    const short = (await repo.getInterfaceHistoryRange(FAST, planHistoryRange({ fromMs, toMs: NOW.getTime(), nowMs: NOW.getTime() })))!;
+    expect(short).toMatchObject({ source: 'RAW', bucketSeconds: 900, availableFrom: SEEDED_FROM(10).toISOString(), skipped: [] });
+    const rows = await prisma.interfaceMetricSample.findMany({ where: { interfaceId: FAST, timestamp: { gte: new Date(fromMs), lte: NOW } }, orderBy: { timestamp: 'asc' } });
+    const usable = rows.filter((r) => isUsableTrafficSample(r, SPEED[FAST]));
+    expect(usable.length).toBeLessThan(rows.length); // há sentinelas de rebase, que ficam de fora
+    expect(short.points).toEqual(
+      aggregateMetricHistoryByBucket(
+        usable.map((r) => ({ timestamp: r.timestamp.toISOString(), rxBps: r.rxBps, txBps: r.txBps, rxErrors: Number(r.inErrorsDelta), txErrors: Number(r.outErrorsDelta), rxDiscards: Number(r.inDiscardsDelta), txDiscards: Number(r.outDiscardsDelta) })),
+        900_000,
+        true,
+      ),
+    );
+    const long = (await repo.getInterfaceHistoryRange(FAST, planHistoryRange({ fromMs: NOW.getTime() - 30 * DAY_MS, toMs: NOW.getTime(), nowMs: NOW.getTime() })))!;
+    expect(long).toMatchObject({ source: 'HOURLY', bucketSeconds: 7200 });
+    expect(long.points.reduce((sum, p) => sum + p.sampleCount!, 0)).toBeGreaterThan(1000);
+    expect(await repo.getInterfaceHistoryRange('nao-existe', planHistoryRange({ fromMs, toMs: NOW.getTime(), nowMs: NOW.getTime() }))).toBeNull();
+  });
 });

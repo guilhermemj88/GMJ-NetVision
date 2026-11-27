@@ -27,8 +27,7 @@ import {
 import { emptyHistoryNotice } from '@/lib/telemetry-feedback';
 import { MetricCounterChart } from './metric-charts';
 
-const PERIODS: HistoryPeriod[] = ['1h', '6h', '24h', '7d', '30d', '90d', '180d', '365d'];
-const DATE_AXIS_PERIODS: ReadonlySet<HistoryPeriod> = new Set<HistoryPeriod>(['7d', '30d', '90d', '180d', '365d']);
+const PERIODS: HistoryPeriod[] = ['1h', '6h', '24h', '7d'];
 const A_TO_B_COLOR = '#58abd5';
 const B_TO_A_COLOR = '#59bca1';
 const A_TO_B_FILL_ID = 'linkAToBFill';
@@ -40,7 +39,7 @@ const DIRECTION_LABELS: Record<LinkHistoryDirectionId, string> = {
 
 function axisLabel(timestamp: string, period: HistoryPeriod): string {
   const date = new Date(timestamp);
-  if (DATE_AXIS_PERIODS.has(period)) {
+  if (period === '7d') {
     return date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
   }
   return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });

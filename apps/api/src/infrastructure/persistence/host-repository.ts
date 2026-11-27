@@ -2,6 +2,8 @@ import type {
   ConnectionTestResult,
   CreateHostInput,
   HistoryPeriod,
+  HistoryRangePlan,
+  InterfaceHistoryRange,
   HostRecord,
   InterfaceSearchResult,
   MetricPoint,
@@ -191,6 +193,8 @@ export interface HostRepository {
     samples: InterfaceMetricSampleInput[],
   ): Promise<void>;
   getInterfaceHistory(interfaceId: string, period: HistoryPeriod): Promise<MetricPoint[]>;
+  /** Histórico por intervalo (períodos longos e personalizado). `null` = interface inexistente. */
+  getInterfaceHistoryRange(interfaceId: string, plan: HistoryRangePlan): Promise<InterfaceHistoryRange | null>;
   getInterfaceOpticalHistory(
     interfaceId: string,
     period: HistoryPeriod,

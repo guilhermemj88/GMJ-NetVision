@@ -26,8 +26,15 @@ export function aggregateMetricHistory(
   points: MetricPoint[],
   period: HistoryPeriod,
 ): MetricPoint[] {
-  const bucketMilliseconds = historyBucketMilliseconds(period);
+  return aggregateMetricHistoryByBucket(points, historyBucketMilliseconds(period), isLongHistoryPeriod(period));
+}
 
+/** Mesma redução, com o tamanho do intervalo explícito (período personalizado). `null` = sem agrupamento. */
+export function aggregateMetricHistoryByBucket(
+  points: MetricPoint[],
+  bucketMilliseconds: number | null,
+  withMin: boolean,
+): MetricPoint[] {
   type Bucket = {
     timestamp: number;
     count: number;
@@ -83,7 +90,6 @@ export function aggregateMetricHistory(
     buckets.set(timestamp, bucket);
   }
 
-  const withMin = isLongHistoryPeriod(period);
   return [...buckets.values()].map((bucket) => ({
     timestamp: new Date(bucket.timestamp).toISOString(),
     rxBps: bucket.rxBps / bucket.count,
@@ -97,65 +103,4 @@ export function aggregateMetricHistory(
     rxDiscards: bucket.rxDiscards,
     txDiscards: bucket.txDiscards,
   }));
-}
-
-/** Uma linha horária (History + Trends): estatística de RX/TX das amostras UTILIZÁVEIS da hora. Hora sem amostra utilizável não gera ponto. */
-export interface HourlyTrendRow {
-  bucketStart: Date | string;
-  sampleCount: number;
-  rxBpsAvg: number | null;
-  rxBpsMin: number | null;
-  rxBpsMax: number | null;
-  txBpsAvg: number | null;
-  txBpsMin: number | null;
-  txBpsMax: number | null;
-  rxErrors: number;
-  txErrors: number;
-  rxDiscards: number;
-  txDiscards: number;
-}
-
-/**
- * Combina, de forma CONSISTENTE, as horas vindas dos agregados (antes de `rawFromMs`) com as horas calculadas das amostras originais
- * (a partir de `rawFromMs`) e reduz para o bucket do período. Sem interpolação: horas ausentes continuam ausentes; as duas fontes nunca se sobrepõem
- * (uma linha agregada com `bucketStart >= rawFromMs` é ignorada — a fonte original manda nessa faixa).
- */
-export function combineHourlyHistory(
-  trendRows: HourlyTrendRow[],
-  rawHourlyRows: HourlyTrendRow[],
-  rawFromMs: number,
-  period: HistoryPeriod,
-): MetricPoint[] {
-  const toPoint = (row: HourlyTrendRow): MetricPoint | null => {
-    const timestamp = row.bucketStart instanceof Date ? row.bucketStart.toISOString() : new Date(row.bucketStart).toISOString();
-    if (!(row.sampleCount > 0) || row.rxBpsAvg === null || row.txBpsAvg === null) return null;
-    return {
-      timestamp,
-      rxBps: row.rxBpsAvg,
-      txBps: row.txBpsAvg,
-      rxBpsMax: row.rxBpsMax ?? row.rxBpsAvg,
-      txBpsMax: row.txBpsMax ?? row.txBpsAvg,
-      rxBpsMin: row.rxBpsMin ?? row.rxBpsAvg,
-      txBpsMin: row.txBpsMin ?? row.txBpsAvg,
-      sampleCount: row.sampleCount,
-      rxErrors: row.rxErrors,
-      txErrors: row.txErrors,
-      rxDiscards: row.rxDiscards,
-      txDiscards: row.txDiscards,
-    };
-  };
-  const points: MetricPoint[] = [];
-  for (const row of trendRows) {
-    const ms = row.bucketStart instanceof Date ? row.bucketStart.getTime() : Date.parse(row.bucketStart);
-    if (ms >= rawFromMs) continue;
-    const point = toPoint(row);
-    if (point) points.push(point);
-  }
-  for (const row of rawHourlyRows) {
-    const ms = row.bucketStart instanceof Date ? row.bucketStart.getTime() : Date.parse(row.bucketStart);
-    if (ms < rawFromMs) continue;
-    const point = toPoint(row);
-    if (point) points.push(point);
-  }
-  return aggregateMetricHistory(points, period);
 }

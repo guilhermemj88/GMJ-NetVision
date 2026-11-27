@@ -4138,6 +4138,146 @@ button {
 .scale-picker button[aria-pressed='false'] {
   color: #55707c;
 }
+/* Histórico por intervalo (30d…1 ano e personalizado). Só o seletor do gráfico de interface usa o modificador --extended. */
+.period-picker--extended {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 3px;
+}
+.period-picker--extended button,
+.period-picker--extended button:first-child,
+.period-picker--extended button:last-child {
+  border: 1px solid #293b45;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.history-custom {
+  display: grid;
+  flex-basis: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 8px;
+}
+.history-custom label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+.history-custom input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid #293b45;
+  border-radius: 3px;
+  background: #111b21;
+  color: #b7c9d1;
+  color-scheme: dark;
+  font: 500 10px var(--font-mono);
+}
+.history-custom button,
+.history-status button {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid #2a5566;
+  border-radius: 3px;
+  background: #1b5364;
+  color: #cceaf1;
+  font: 600 9px var(--font-mono);
+  cursor: pointer;
+}
+.history-custom__error {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #e08a8a;
+  font: 500 9px var(--font-mono);
+}
+.history-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 120px;
+  padding: 16px;
+  border: 1px dashed #25363f;
+  border-radius: 4px;
+  color: #8da2ac;
+  font: 500 10px var(--font-mono);
+  text-align: center;
+}
+.history-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid #5a4420;
+  border-radius: 4px;
+  background: #1f1a10;
+  color: #e3b96b;
+  font: 500 9px/1.5 var(--font-mono);
+  list-style: none;
+}
+.history-summary {
+  padding: 4px 5px 8px;
+  color: #6f838d;
+  font: 500 8px/1.6 var(--font-mono);
+}
+.history-summary p {
+  margin: 0;
+}
+.history-summary ul {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.chart-series-key--range {
+  flex-wrap: wrap;
+}
+.chart-series-key__max::before,
+.chart-series-key__min::before {
+  display: inline-block;
+  width: 12px;
+  margin-right: 4px;
+  border-top: 1px dashed #75c7f3;
+  content: '';
+  vertical-align: middle;
+}
+.chart-series-key__min::before {
+  border-top-style: dotted;
+}
+.chart-series-key__gap::before {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 4px;
+  background: rgba(138, 154, 165, 0.28);
+  content: '';
+  vertical-align: middle;
+}
+@media (max-width: 720px) {
+  .period-picker--extended {
+    justify-content: flex-start;
+  }
+  .period-picker--extended button {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 10px;
+  }
+  .history-custom {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .history-custom input,
+  .history-custom button {
+    height: 38px;
+  }
+  /* 16px evita o zoom automático ao focar o campo no iOS */
+  .history-custom input {
+    font-size: 16px;
+  }
+}
 .chart-block {
   padding: 12px 7px 2px;
   border: 1px solid #25363f;

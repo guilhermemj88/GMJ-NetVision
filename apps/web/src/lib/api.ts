@@ -38,6 +38,8 @@ import {
   type DeviceType,
   type DiscoveryReview,
   type HistoryPeriod,
+  type HistoryRangePeriod,
+  type InterfaceHistoryRange,
   type HostRecord,
   type InterfaceSearchResult,
   type LldpApplyResult,
@@ -763,6 +765,16 @@ export function applyAssistedDiscovery(
 
 export function getHistory(interfaceId: string, period: HistoryPeriod): Promise<MetricPoint[]> {
   return request<MetricPoint[]>(`/api/interfaces/${interfaceId}/history?period=${period}`);
+}
+
+/** Períodos longos e personalizado; o fuso do navegador alinha os agrupamentos de um dia. */
+export function getHistoryRange(
+  interfaceId: string,
+  query: { period: HistoryRangePeriod } | { from: string; to: string },
+): Promise<InterfaceHistoryRange> {
+  const params = new URLSearchParams(query);
+  params.set('tzOffset', String(-new Date().getTimezoneOffset()));
+  return request<InterfaceHistoryRange>(`/api/interfaces/${interfaceId}/history-range?${params.toString()}`);
 }
 
 export function getOpticalHistory(

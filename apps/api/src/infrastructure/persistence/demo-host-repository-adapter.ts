@@ -1,6 +1,8 @@
 import type {
   CreateHostInput,
   HistoryPeriod,
+  HistoryRangePlan,
+  InterfaceHistoryRange,
   HostRecord,
   InterfaceSearchResult,
   MetricPoint,
@@ -173,6 +175,10 @@ export class DemoHostRepositoryAdapter implements HostRepository {
 
   async getInterfaceHistory(_interfaceId: string, _period: HistoryPeriod): Promise<MetricPoint[]> {
     return [];
+  }
+
+  async getInterfaceHistoryRange(_interfaceId: string, _plan: HistoryRangePlan): Promise<InterfaceHistoryRange | null> {
+    return null;
   }
 
   async getInterfaceOpticalHistory(

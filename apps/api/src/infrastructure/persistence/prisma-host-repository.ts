@@ -1,13 +1,15 @@
 import {
   aggregateMetricHistory,
+  aggregateMetricHistoryByBucket,
   aggregateOpticalHistory,
   createLocalId,
-  isLongHistoryPeriod,
   normalizeSshContextCommand,
   opticalSampleFromInterface,
   type ConnectionTestResult,
   type CreateHostInput,
   type HistoryPeriod,
+  type HistoryRangePlan,
+  type InterfaceHistoryRange,
   type HostRecord,
   type InterfaceSearchResult,
   type InterfaceStatus,
@@ -27,7 +29,7 @@ import {
 } from '../snmp/traffic-rate';
 import { USABLE_TRAFFIC_SAMPLE_SQL } from './traffic-sample-sql';
 import { PrismaRetentionDb } from '../metrics-retention/retention-db';
-import { readLongInterfaceHistory } from '../metrics-retention/history-reader';
+import { readHourlyRange } from '../metrics-retention/history-reader';
 import { CredentialEncryptionUnavailableError } from './demo-map-repository';
 import type {
   DeviceMetricSampleInput,
@@ -101,6 +103,35 @@ function persistedHealthState(state: ConnectionTestResult['state']): 'DISABLED' 
   if (state === 'DISABLED') return 'DISABLED';
   if (state === 'CONNECTED') return 'CONNECTED';
   return 'FAILED';
+}
+
+/**
+ * Guard READ-SIDE: amostra inválida (sentinela de rebase ou taxa acima da
+ * capacidade + tolerância) vira AUSÊNCIA no histórico — não zero falso e
+ * nunca o valor impossível. O filtro é aplicado ANTES de agregar, para um
+ * spike já persistido não envenenar a média/`Max` do bucket.
+ */
+function usableMetricPoints(
+  rows: Array<{
+    timestamp: Date;
+    rxBps: number;
+    txBps: number;
+    inErrorsDelta: bigint;
+    outErrorsDelta: bigint;
+    inDiscardsDelta: bigint;
+    outDiscardsDelta: bigint;
+  }>,
+  speedBps: bigint | null,
+): MetricPoint[] {
+  return filterUsableTrafficSamples(rows, speedBps).map((row) => ({
+    timestamp: row.timestamp.toISOString(),
+    rxBps: row.rxBps,
+    txBps: row.txBps,
+    rxErrors: safeNumber(row.inErrorsDelta),
+    txErrors: safeNumber(row.outErrorsDelta),
+    rxDiscards: safeNumber(row.inDiscardsDelta),
+    txDiscards: safeNumber(row.outDiscardsDelta),
+  }));
 }
 
 function historyStart(period: HistoryPeriod): Date {
@@ -882,8 +913,6 @@ export class PrismaHostRepository implements HostRepository {
   }
 
   async getInterfaceHistory(interfaceId: string, period: HistoryPeriod): Promise<MetricPoint[]> {
-    // Períodos longos (> 7 dias): History + Trends — agregados horários para o antigo e amostras originais para a janela recente.
-    if (isLongHistoryPeriod(period)) return readLongInterfaceHistory(new PrismaRetentionDb(this.prisma as never), interfaceId, period);
     const [rows, iface] = await Promise.all([
       this.prisma.interfaceMetricSample.findMany({
         where: { interfaceId, timestamp: { gte: historyStart(period) } },
@@ -894,22 +923,55 @@ export class PrismaHostRepository implements HostRepository {
         select: { speedBps: true },
       }),
     ]);
-    /**
-     * Guard READ-SIDE: amostra inválida (sentinela de rebase ou taxa acima da
-     * capacidade + tolerância) vira AUSÊNCIA no histórico — não zero falso e
-     * nunca o valor impossível. O filtro é aplicado ANTES de agregar, para um
-     * spike já persistido não envenenar a média/`Max` do bucket.
-     */
-    const usable = filterUsableTrafficSamples(rows, iface?.speedBps ?? null);
-    return aggregateMetricHistory(usable.map((row) => ({
-      timestamp: row.timestamp.toISOString(),
-      rxBps: row.rxBps,
-      txBps: row.txBps,
-      rxErrors: safeNumber(row.inErrorsDelta),
-      txErrors: safeNumber(row.outErrorsDelta),
-      rxDiscards: safeNumber(row.inDiscardsDelta),
-      txDiscards: safeNumber(row.outDiscardsDelta),
-    })), period);
+    return aggregateMetricHistory(usableMetricPoints(rows, iface?.speedBps ?? null), period);
+  }
+
+  async getInterfaceHistoryRange(interfaceId: string, plan: HistoryRangePlan): Promise<InterfaceHistoryRange | null> {
+    const iface = await this.prisma.interface.findUnique({
+      where: { id: interfaceId },
+      select: { speedBps: true },
+    });
+    if (!iface) return null;
+    const response = (
+      availableFrom: Date | null,
+      points: MetricPoint[],
+      skipped: Array<{ from: Date; to: Date }> = [],
+    ): InterfaceHistoryRange => ({
+      source: plan.source,
+      bucketSeconds: plan.bucketMs === null ? null : plan.bucketMs / 1000,
+      from: new Date(plan.fromMs).toISOString(),
+      to: new Date(plan.toMs).toISOString(),
+      requestedFrom: new Date(plan.requestedFromMs).toISOString(),
+      requestedTo: new Date(plan.requestedToMs).toISOString(),
+      availableFrom: availableFrom?.toISOString() ?? null,
+      skipped: skipped.map((range) => ({ from: range.from.toISOString(), to: range.to.toISOString() })),
+      points,
+    });
+    if (plan.source === 'HOURLY') {
+      const result = await readHourlyRange(new PrismaRetentionDb(this.prisma as never), {
+        interfaceId,
+        fromMs: plan.fromMs,
+        toMs: plan.toMs,
+        bucketMs: plan.bucketMs ?? 3_600_000,
+        originMs: plan.originMs,
+      });
+      return response(result.availableFrom, result.points, result.skipped);
+    }
+    const [rows, first] = await Promise.all([
+      this.prisma.interfaceMetricSample.findMany({
+        where: { interfaceId, timestamp: { gte: new Date(plan.fromMs), lte: new Date(plan.toMs) } },
+        orderBy: { timestamp: 'asc' },
+      }),
+      this.prisma.interfaceMetricSample.findFirst({
+        where: { interfaceId },
+        orderBy: { timestamp: 'asc' },
+        select: { timestamp: true },
+      }),
+    ]);
+    return response(
+      first?.timestamp ?? null,
+      aggregateMetricHistoryByBucket(usableMetricPoints(rows, iface.speedBps), plan.bucketMs, true),
+    );
   }
 
   async getInterfaceOpticalHistory(
