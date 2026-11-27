@@ -249,6 +249,37 @@ describe('execution context, reachability por sentido e evidencia (integracao 31
     expect(partial.privilegeLevel).toBe('Não verificado explicitamente.');
   });
 
+  it('autorização não confirmada mostra o MOTIVO explícito do backend (ping recusado pelo perfil) e a contagem MAC à parte', async () => {
+    const { buildExecutionContext } = await import('./health-model');
+    const { vsi1809Result, access, VSI_1809_IDS } = await import('./vsi-1809.fixture');
+    const view = buildExecutionContext({
+      ...vsi1809Result,
+      executionContext: {
+        endpoints: [
+          access(VSI_1809_IDS.LOCAL, 'IIE', {
+            commandAuthorization: 'NOT_CONFIRMED',
+            notConfirmedReason: 'PROBE_NOT_AUTHORIZED',
+            executedCommands: 6,
+            acceptedCommands: 6,
+            macCommandsExecuted: 2,
+            macCommandsAccepted: 2,
+          }),
+          access(VSI_1809_IDS.REMOTE, 'RNS', { macCommandsExecuted: 2, macCommandsAccepted: 1 }),
+        ],
+      },
+    });
+    expect(view.commandAuthorization).toContain('PROBE_NOT_AUTHORIZED');
+    expect(view.commandAuthorization).toContain('nenhum comando foi enviado para o ping');
+    expect(view.commandAuthorization).toContain('(6/6 comandos com evidência válida)');
+    expect(view.endpoints[0]!.authorization).toContain('RECUSADO pelo perfil de acesso');
+    expect(view.endpoints[0]!.commands).toBe(
+      '6 comandos enviados · 6 com evidência válida · Aprendizado MAC (à parte): 2 enviados · 2 com evidência válida',
+    );
+    // MAC com falha não vira "autorização negada": o PE B segue confirmado e só mostra a contagem MAC separada
+    expect(view.endpoints[1]!.authorization).toBe('Confirmada para os comandos executados nesta execução');
+    expect(view.endpoints[1]!.commands).toContain('Aprendizado MAC (à parte): 2 enviados · 1 com evidência válida');
+  });
+
   it('reachability nunca soma os dois sentidos num total unico', async () => {
     const { vsi1809Result } = await import('./vsi-1809.fixture');
     const card = (r: VsiDiagnosticResult) =>

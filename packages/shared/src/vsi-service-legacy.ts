@@ -48,6 +48,7 @@ const COMPONENT: Record<VsiDiagnosticCategory, VsiFindingComponent> = {
   LOOPBACK_REACHABILITY: 'UNDERLAY',
   ROUTE: 'UNDERLAY',
   L3: 'UNDERLAY',
+  MAC: 'MAC',
 };
 const LAYER: Record<VsiDiagnosticCategory, VsiEngineCheck['layer']> = {
   VSI: 'vsi',
@@ -60,6 +61,7 @@ const LAYER: Record<VsiDiagnosticCategory, VsiEngineCheck['layer']> = {
   LOOPBACK_REACHABILITY: 'underlay',
   ROUTE: 'underlay',
   L3: 'underlay',
+  MAC: 'mac',
 };
 const SERVICE_CATEGORIES: VsiDiagnosticCategory[] = ['VSI', 'PW', 'AC'];
 
@@ -189,7 +191,9 @@ export function adaptLegacyVsiDiagnostic(
       missingEvidence: [
         'papel de redundância (E-Trunk/LACP): o motor legado não avalia',
         'estado estruturado de cada AC: o motor legado só devolve a verificação em texto',
-        'tabela MAC da VSI: o motor legado não coleta',
+        result.macLearning
+          ? 'tabela MAC da VSI: coletada pelo diagnóstico humano (seção Aprendizado MAC); o contrato por serviço ainda não a estrutura'
+          : 'tabela MAC da VSI: o motor legado não coleta',
       ],
       engineChecks: hostChecks.map((c) => ({
         id: c.id,

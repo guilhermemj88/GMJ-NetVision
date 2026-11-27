@@ -5,6 +5,9 @@
  *
  * uso: npx tsx tools/vsi-diagnostic-batch/plan-report.ts <snapshot.json> <saida-sem-extensao> [ttlDias=7]
  *      gera <saida>.json (plano completo) e <saida>.md (relatorio para revisao).
+ *
+ * PLAN_BATCH_PROFILES_FILE=<json com {"profiles":[...]}>: perfis do LOTE hoje vigentes (ex.: os aprovados), para pre-visualizar
+ * RENOVACAO/ATUALIZACAO (ex.: inclusao da operacao MAC) sem tocar em nenhum perfil real. So leitura de um arquivo local.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseVsiAccessProfile, type VsiAccessProfile } from '../../apps/api/src/infrastructure/mpls/vsi-diagnostic-ssh';
@@ -77,7 +80,12 @@ const trustedKeys: TrustedHostKey[] = [
   ...snap.mcpKeys.map((k) => ({ ...k, source: 'MCP_PROFILE' as const })),
 ];
 const ttlDays = Number(ttlArg ?? 7);
-const plan = buildBatchPlan({ hosts, facts: (id) => factsById.get(id) ?? {}, ctx: { denied: new Set(snap.denied), now }, manualProfiles: manual, batchProfiles: [], trustedKeys, ttlDays });
+// Politica da chave de host (igual a da API: TOFU por padrao; PLAN_HOSTKEY_POLICY=CONFIRMED reproduz a confirmacao manual).
+const hostKeyPolicy = (process.env.PLAN_HOSTKEY_POLICY ?? 'TOFU').toUpperCase() === 'CONFIRMED' ? 'CONFIRMED' : 'TOFU';
+const batchProfiles: VsiAccessProfile[] = process.env.PLAN_BATCH_PROFILES_FILE
+  ? (JSON.parse(readFileSync(process.env.PLAN_BATCH_PROFILES_FILE, 'utf8')) as { profiles: unknown[] }).profiles.map((p) => parseVsiAccessProfile(p))
+  : [];
+const plan = buildBatchPlan({ hosts, facts: (id) => factsById.get(id) ?? {}, ctx: { denied: new Set(snap.denied), now }, manualProfiles: manual, batchProfiles, trustedKeys, hostKeyPolicy, knownHostKeys: [], ttlDays });
 writeFileSync(`${output}.json`, JSON.stringify({ snapshotAt: snap.generatedAt, plan }, null, 2));
 
 // ---------------------------------------------------------------- Markdown
@@ -91,7 +99,7 @@ if (snap.hosts.some((h) => h.statusUnverified)) out.push('> O snapshot não traz
 out.push('## 1. Números', '', line('Item', 'Qtde'), line('---', '---:'));
 const upSsh = snap.hosts.filter((h) => h.status === 'UP' && h.sshEnabled && h.ssh?.credentialConfigured).length;
 out.push(line('Equipamentos no inventário', s.total), line('UP com SSH habilitado e credencial cadastrada (pré-condição, NÃO é SSH validado)', upSsh), line('**Elegíveis** (compatíveis com o motor humano)', s.eligible), line('**Não elegíveis / excluídos**', s.notEligible));
-out.push(line('Elegíveis com perfil MANUAL já existente (lote não altera)', s.byAction.MANUAL ?? 0), line('Elegíveis a CONCEDER (GRANT)', s.byAction.GRANT ?? 0), line('— com chave já confiável (ativa na aprovação)', plan.items.filter((i) => i.action === 'GRANT' && i.activation === 'ACTIVE_ON_APPROVAL').length), line('— aguardando confirmação da chave SSH', plan.items.filter((i) => i.action === 'GRANT' && i.activation === 'PENDING_HOST_KEY').length));
+out.push(line('Elegíveis com perfil MANUAL já existente (lote não altera)', s.byAction.MANUAL ?? 0), line('Elegíveis a CONCEDER (GRANT)', s.byAction.GRANT ?? 0), line('— ativa na aprovação (chave confiável ou política TOFU)', plan.items.filter((i) => i.action === 'GRANT' && i.activation === 'ACTIVE_ON_APPROVAL').length), line('— aguardando confirmação manual da chave SSH', plan.items.filter((i) => i.action === 'GRANT' && i.activation === 'PENDING_HOST_KEY').length));
 out.push(line('Sem suporte de comandos no motor humano', s.withoutCommandSupport.length), '');
 
 const reasonText = (r: BatchReason) => BATCH_REASON_MESSAGES[r];
@@ -111,18 +119,18 @@ out.push('');
 out.push('## 4. Elegíveis', '', line('Equipamento', 'Plataforma', 'Release', 'Ação proposta', 'Chave SSH', 'SSH (plataforma)', 'Notas'), line('---', '---', '---', '---', '---', '---', '---'));
 for (const it of plan.items.filter((i) => i.assessment.eligible)) {
   const a = it.assessment;
-  out.push(line(it.name, a.platform ?? '—', a.release ?? '—', it.action, it.hostKey.state === 'TRUSTED' ? `confiável (${it.hostKey.source})` : it.hostKey.state === 'NEEDS_CONFIRMATION' ? 'confirmar' : '—', a.sshProof === 'RECENT_SSH_SUCCESS' ? 'conectou ≤7d' : 'não comprovado', a.vsiService === null ? 'MPLS desconhecido' : a.vsiService ? '' : ''));
+  out.push(line(it.name, a.platform ?? '—', a.release ?? '—', it.action, it.hostKey.state === 'TRUSTED' ? `confiável (${it.hostKey.source})` : it.hostKey.state === 'TOFU' ? 'TOFU (aprende na 1ª conexão)' : it.hostKey.state === 'NEEDS_CONFIRMATION' ? 'confirmar' : '—', a.sshProof === 'RECENT_SSH_SUCCESS' ? 'conectou ≤7d' : 'não comprovado', a.vsiService === null ? 'MPLS desconhecido' : a.vsiService ? '' : ''));
 }
 out.push('');
 
 out.push('## 5. Diferenças de autorização propostas', '', line('Ação', 'Qtde', 'Significado'), line('---', '---:', '---'));
 const meaning: Record<BatchAction, string> = {
-  GRANT: 'Conceder perfil do lote (somente leitura; vigência do TTL).', RENEW: 'Renovar perfil do lote perto de expirar.', UPDATE: 'Atualizar perfil do lote cujo cadastro divergiu.', REVOKE: 'Revogar perfil do lote de host que deixou de ser elegível.',
+  GRANT: 'Conceder perfil do lote (somente leitura; vigência do TTL).', RENEW: 'Renovar perfil do lote perto de expirar.', UPDATE: 'Atualizar perfil do lote cujo cadastro ou operações autorizadas divergiram (ex.: inclusão de MAC); preserva histórico, chave TOFU e auditoria.', REVOKE: 'Revogar perfil do lote de host que deixou de ser elegível.',
   KEEP: 'Perfil do lote vigente e correto: sem mudança.', MANUAL: 'Perfil manual existente: o lote NÃO altera (renovação segue o procedimento manual).', EXCLUDED: 'Sem autorização (não elegível).',
 };
 for (const a of Object.keys(meaning) as BatchAction[]) if (s.byAction[a]) out.push(line(a, s.byAction[a]!, meaning[a]));
-out.push('', 'Detalhe por equipamento acionável (GRANT/RENEW/UPDATE/REVOKE):', '', line('Equipamento', 'Ação', 'Ativação', 'Operações'), line('---', '---', '---', '---'));
-for (const it of plan.items.filter((i) => i.actionable)) out.push(line(it.name, it.action, it.activation === 'ACTIVE_ON_APPROVAL' ? 'ativa na aprovação (chave já confiável)' : it.activation === 'PENDING_HOST_KEY' ? 'pendente: confirmar chave SSH' : '—', it.draft ? it.draft.operations.join(', ') : '—'));
+out.push('', 'Detalhe por equipamento acionável (GRANT/RENEW/UPDATE/REVOKE):', '', line('Equipamento', 'Ação', 'Ativação', 'Operações', 'Diferença'), line('---', '---', '---', '---', '---'));
+for (const it of plan.items.filter((i) => i.actionable)) out.push(line(it.name, it.action, it.activation === 'ACTIVE_ON_APPROVAL' ? (it.hostKey.state === 'TOFU' ? 'ativa na aprovação (chave aprendida na 1ª conexão autorizada)' : 'ativa na aprovação (chave já confiável)') : it.activation === 'PENDING_HOST_KEY' ? 'pendente: confirmar chave SSH' : '—', it.draft ? it.draft.operations.join(', ') : '—', it.diff.length ? it.diff.map((d) => `${d.field}: ${JSON.stringify(d.from)} → ${JSON.stringify(d.to)}`).join('; ').replace(/\|/g, '/') : '—'));
 out.push('');
 writeFileSync(`${output}.md`, out.join('\n'));
 console.log(`elegiveis=${s.eligible} nao_elegiveis=${s.notEligible} total=${s.total} grant=${s.byAction.GRANT ?? 0} manual=${s.byAction.MANUAL ?? 0} sem_suporte=${s.withoutCommandSupport.length} hash=${plan.planHash.slice(0, 12)}`);

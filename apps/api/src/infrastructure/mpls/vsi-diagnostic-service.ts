@@ -10,6 +10,8 @@ import {
   type VsiDiagnosticEndpoint as Endpoint,
   type VsiDiagnosticExecutionContext as ExecutionContext,
   type VsiDiagnosticDiscovery,
+  type VsiMacEndpointTable,
+  type VsiNotConfirmedReason,
 } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import type { MplsRepository } from './mpls-repository';
@@ -25,6 +27,16 @@ import { selectRemoteCandidate, correlateReciprocalVsi } from './vsi-diagnostic-
 import { correlateVsiEvidence } from './vsi-probe-correlation';
 import { observeHuaweiPing, type PingTarget } from './vsi-probe-observation';
 import { parseInterface } from './vsi-diagnostic-parser';
+import {
+  analyzeMacCapture,
+  compareMacTables,
+  isMacPlatform,
+  macCheck,
+  macSyntaxFor,
+  macNotExecuted,
+  MAC_ENTRY_CAP,
+  type AnalyzedMac,
+} from './vsi-diagnostic-mac';
 import { precheckVsiInventory, VsiInventoryError } from './vsi-diagnostic-inventory';
 export class VsiDiagnosticError extends Error {
   constructor(
@@ -40,16 +52,37 @@ type Job = {
   timer: ReturnType<typeof setTimeout>;
   vsi: MplsVsi;
   host: HostRecord;
+  /** Comandos no fio da coleta principal + ping (orçamento CORE_WIRE_BUDGET). */
   wireCommands: number;
+  /** Comandos no fio da etapa MAC (orçamento próprio: a etapa MAC nunca consome o orçamento do ping). */
+  macWireCommands: number;
   access: Map<string, HostAccess>;
+  /** Plataforma confirmada por PE nesta execução (só quando a coleta principal terminou limpa). */
+  platforms: Map<string, string>;
+  /** PE remoto selecionado (para a etapa MAC). */
+  remoteHost?: HostRecord;
 };
+/** Orçamentos de comandos no fio, separados: coleta principal + ping (14) e etapa MAC (preparo + 1 comando por PE = 4). */
+const CORE_WIRE_BUDGET = 14;
+const MAC_WIRE_BUDGET = 4;
+/**
+ * A etapa MAC roda DEPOIS da coleta de VSI/PW/AC e ANTES dos pings (que são opcionais para ela: falha ou bloqueio de ping nunca a
+ * impede). Para não custar o veredito principal, antes dos pings ela só roda se sobrar tempo para si E para os pings.
+ */
+const MAC_MIN_REMAINING_MS = 20000;
+const MAC_SAFETY_MARGIN_MS = 5000;
+const MAC_PING_RESERVE_MS = 15000;
 /** Comandos por PE desta execução: enviados vs. aceitos com evidência completa. */
 type HostAccess = {
   username: string | null;
   sent: string[];
   accepted: Set<string>;
+  /** Comandos da etapa MAC enviados ao PE (contados à parte; não entram na confirmação de autorização). */
+  macSent: string[];
   collected: boolean;
   probed: boolean;
+  /** Resultado do ping neste PE: NOT_RUN (não tentado) | REFUSED (perfil recusou, nada enviado) | NOT_RECOGNIZED | OK. */
+  probeOutcome: 'NOT_RUN' | 'REFUSED' | 'NOT_RECOGNIZED' | 'OK';
 };
 async function abortable<T>(signal: AbortSignal, promise: Promise<T>): Promise<T> {
   signal.throwIfAborted();
@@ -65,6 +98,34 @@ async function abortable<T>(signal: AbortSignal, promise: Promise<T>): Promise<T
   } finally {
     signal.removeEventListener('abort', abort);
   }
+}
+type ProbePair = { source: string; destination: string };
+/**
+ * Mensagem EXPLICITA da recusa do ping pelo perfil de acesso (nada foi enviado ao equipamento): mostra o par solicitado e o aprovado.
+ * Aceita tambem o erro "puro" (sem detalhes) de runners antigos/dubles. Nunca sugere ampliar o perfil automaticamente.
+ */
+function probeNotAuthorizedMessage(hostName: string, error: unknown): string {
+  const e = error as { reason?: string; requested?: ProbePair; approved?: ProbePair | ProbePair[] | null };
+  const pair = (p: ProbePair | null | undefined) => (p ? `${p.source} → ${p.destination}` : null);
+  const requested = pair(e.requested);
+  const approvedList = (Array.isArray(e.approved) ? e.approved : e.approved ? [e.approved] : []).map((p) => pair(p));
+  const approved = approvedList.join('; ');
+  const why =
+    e.reason === 'PAIR_NOT_APPROVED'
+      ? approvedList.length > 1
+        ? `o par de ping solicitado (${requested}) não está entre os ${approvedList.length} pares aprovados no perfil de acesso deste PE (${approved})`
+        : `o par de ping solicitado (${requested}) não é o par aprovado no perfil de acesso deste PE (${approved})`
+      : e.reason === 'PROFILE_CONTEXT_NOT_GLOBAL'
+        ? 'o perfil de acesso deste PE não está no contexto global exigido para o ping'
+        : e.reason === 'PROMPT_MISMATCH'
+          ? 'o prompt esperado no perfil de acesso não corresponde ao nome do PE'
+          : 'o perfil de acesso deste PE não autoriza este ping';
+  return (
+    `PROBE_NOT_AUTHORIZED: ping não executado no PE ${hostName}: ${why}. ` +
+    `${requested && e.reason !== 'PAIR_NOT_APPROVED' ? `Solicitado: ${requested}. ` : ''}` +
+    'Recusado ANTES de qualquer conexão SSH (nenhum comando foi enviado para este ping). ' +
+    'O perfil não foi alterado nem ampliado; mudar o par aprovado exige decisão de um ADMIN.'
+  );
 }
 /** Resumo honesto quando a investigacao terminou por LIMITE DE EVIDENCIA na descoberta do PE remoto (a coleta local foi feita). */
 function discoverySummary(d: VsiDiagnosticDiscovery | undefined): string | null {
@@ -164,7 +225,9 @@ export class VsiDiagnosticService {
       const controller = new AbortController();
       const job: Job = {
         wireCommands: 0,
+        macWireCommands: 0,
         access: new Map(),
+        platforms: new Map(),
         result,
         controller,
         host,
@@ -273,6 +336,9 @@ export class VsiDiagnosticService {
         ? 'Falhas observadas; consultar checks e evidências para localizar o componente.'
         : missing
           ? discoverySummary(r.discovery) ??
+            (r.checks.some((c) => c.message.startsWith('PROBE_NOT_AUTHORIZED:'))
+              ? 'A coleta de VSI/PW/AC foi concluída, mas o ping entre loopbacks NÃO foi executado: o par solicitado não consta na autorização do perfil de acesso do PE (PROBE_NOT_AUTHORIZED; par solicitado e aprovado nos checks). O resultado é limitado por autorização, não indica falha do circuito.'
+              : null) ??
             'Dados insuficientes para concluir o serviço. Evidências persistidas e consultas concluídas estão discriminadas.'
           : warning
             ? 'Há anomalias ou divergências; consultar evidências e limitações.'
@@ -290,17 +356,35 @@ export class VsiDiagnosticService {
         const access = job.access.get(endpoint.hostId);
         const executed = access?.sent.length ?? 0;
         const accepted = access?.sent.filter((c) => access.accepted.has(c)).length ?? 0;
+        const macExecuted = access?.macSent.length ?? 0;
+        const macAccepted = access?.macSent.filter((c) => access.accepted.has(c)).length ?? 0;
+        // A etapa MAC (sessão extra, informativa) não entra na confirmação: um MAC não suportado não é "autorização negada".
+        const confirmed = executed > 0 && !!access?.collected && !!access.probed && accepted === executed;
+        const reason: VsiNotConfirmedReason | undefined =
+          executed === 0 || confirmed
+            ? undefined
+            : !access!.collected
+              ? 'COLLECTION_INCOMPLETE'
+              : !access!.probed
+                ? access!.probeOutcome === 'REFUSED'
+                  ? 'PROBE_NOT_AUTHORIZED'
+                  : access!.probeOutcome === 'NOT_RECOGNIZED'
+                    ? 'PROBE_NOT_RECOGNIZED'
+                    : 'PROBE_NOT_RUN'
+                : 'COMMAND_NOT_ACCEPTED';
         return {
           hostId: endpoint.hostId,
           name: endpoint.name,
-          sshUsername: executed ? access!.username : null,
-          commandAuthorization: !executed
+          sshUsername: executed || macExecuted ? access!.username : null,
+          commandAuthorization: !executed && !macExecuted
             ? 'NOT_EXECUTED'
-            : access!.collected && access!.probed && accepted === executed
+            : confirmed
               ? 'CONFIRMED_FOR_EXECUTED_COMMANDS'
               : 'NOT_CONFIRMED',
           executedCommands: executed,
           acceptedCommands: accepted,
+          ...(macExecuted ? { macCommandsExecuted: macExecuted, macCommandsAccepted: macAccepted } : {}),
+          ...(reason ? { notConfirmedReason: reason } : {}),
           devicePrivilegeLevel: 'NOT_VERIFIED',
         };
       }),
@@ -313,8 +397,10 @@ export class VsiDiagnosticService {
         username: host.ssh?.username ?? null,
         sent: [],
         accepted: new Set(),
+        macSent: [],
         collected: false,
         probed: false,
+        probeOutcome: 'NOT_RUN',
       };
       job.access.set(host.id, access);
     }
@@ -404,17 +490,23 @@ export class VsiDiagnosticService {
     });
     if (item.complete) this.hostAccess(job, host).accepted.add(item.command);
   }
-  private auditCommand(job: Job, host: HostRecord, command: string) {
+  private auditCommand(job: Job, host: HostRecord, command: string, stage: 'CORE' | 'MAC' = 'CORE') {
     job.controller.signal.throwIfAborted();
-    if (job.wireCommands >= 14) throw new Error('SSH_DIAGNOSTIC_COMMAND_BUDGET');
+    if (stage === 'MAC' ? job.macWireCommands >= MAC_WIRE_BUDGET : job.wireCommands >= CORE_WIRE_BUDGET)
+      throw new Error('SSH_DIAGNOSTIC_COMMAND_BUDGET');
     this.audit({
       diagnosticId: job.result.diagnosticId,
       operatorId: job.result.operator.id,
       hostId: host.id,
       command,
     });
-    job.wireCommands++;
-    this.hostAccess(job, host).sent.push(command);
+    if (stage === 'MAC') {
+      job.macWireCommands++;
+      this.hostAccess(job, host).macSent.push(command);
+    } else {
+      job.wireCommands++;
+      this.hostAccess(job, host).sent.push(command);
+    }
   }
   private async collectFresh(job: Job, host: HostRecord, vsi: MplsVsi | { name: string }, endpoint: Endpoint) {
     const r = job.result;
@@ -458,6 +550,7 @@ export class VsiDiagnosticService {
         ),
       );
       platform = collected.platform;
+      job.platforms.set(host.id, collected.platform);
     } catch (error) {
       this.check(
         r,
@@ -592,6 +685,122 @@ export class VsiDiagnosticService {
     if (captures && platform) this.hostAccess(job, host).collected = true;
     return { captures, platform, facts };
   }
+  /**
+   * Etapa FINAL (depois de todo o diagnostico principal): aprendizado MAC da VSI selecionada. Nunca altera o veredito principal:
+   * checks `required=false`, sem FAILED, e e omitida quando o tempo restante nao da folga. Falha de MAC e informacao, nao falha de circuito.
+   */
+  private async finish(job: Job) {
+    await this.collectMacLearning(job);
+    this.complete(job);
+  }
+  /**
+   * `reserveMs`: tempo a preservar para etapas que AINDA vão rodar depois (os pings, quando a coleta MAC vem antes deles).
+   * Na etapa final (`finish`) não há reserva. Idempotente: se a seção MAC já existe, não repete nenhum comando.
+   */
+  private async collectMacLearning(job: Job, reserveMs = 0): Promise<void> {
+    const r = job.result;
+    // Runner sem coleta MAC (ex.: dublês de teste legados): a etapa simplesmente não existe.
+    const collectMac = this.ssh.collectMac?.bind(this.ssh);
+    if (!collectMac || r.macLearning || job.controller.signal.aborted) return;
+    const targets = [
+      { host: job.host, role: 'LOCAL' as const },
+      ...(job.remoteHost ? [{ host: job.remoteHost, role: 'REMOTE' as const }] : []),
+    ];
+    // Nenhum PE coletado com sucesso (ex.: PE local excluido): sem secao MAC.
+    if (!targets.some((t) => job.platforms.has(t.host.id))) return;
+    const vsiName = job.vsi.name;
+    const command = vsiCommand({ kind: 'MAC', argument: vsiName });
+    const deadline = Date.parse(r.startedAt) + limits.totalMs;
+    // Antes dos pings: sem folga para a etapa MAC E para os pings, NADA e registrado aqui; a etapa final (`finish`) decide depois
+    // dos pings com o tempo realmente restante (nunca sacrifica o ping obrigatorio por uma informacao opcional).
+    if (reserveMs > 0 && deadline - Date.now() < MAC_MIN_REMAINING_MS + reserveMs) return;
+    const results: Array<{ role: 'LOCAL' | 'REMOTE'; analyzed: AnalyzedMac }> = [];
+    for (const { host, role } of targets) {
+      job.controller.signal.throwIfAborted();
+      const id = { hostId: host.id, name: host.name, role, vsiName };
+      const platform = job.platforms.get(host.id);
+      const remaining = deadline - Date.now();
+      let analyzed: AnalyzedMac;
+      if (!platform) analyzed = macNotExecuted(id, 'NOT_RUN', 'PE_NOT_COLLECTED');
+      else if (!isMacPlatform(platform))
+        analyzed = analyzeMacCapture({ ...id, command: null, stdout: null, errorCode: 'NOT_HOMOLOGATED' });
+      else if (remaining - reserveMs < MAC_MIN_REMAINING_MS) analyzed = macNotExecuted(id, 'NOT_RUN', 'TIME_BUDGET');
+      else {
+        this.stage(job, `Aprendizado MAC: ${host.name}`);
+        let stdout = null as string | null;
+        let errorCode: string | undefined;
+        const start = Date.now();
+        try {
+          await abortable(
+            job.controller.signal,
+            collectMac(
+              host,
+              vsiName,
+              job.controller.signal,
+              (c) => this.auditCommand(job, host, c, 'MAC'),
+              (observation) => {
+                this.addEvidence(job, host, observation);
+                if (observation.command === command) stdout = observation.stdout;
+              },
+              Math.min(limits.commandMs, remaining - reserveMs - MAC_SAFETY_MARGIN_MS),
+            ),
+          );
+        } catch (error) {
+          errorCode = this.safeCode(error);
+          if (
+            job.controller.signal.aborted ||
+            errorCode === 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH' ||
+            errorCode === 'INVENTORY_CHANGED'
+          )
+            throw error;
+        }
+        const sent = (job.access.get(host.id)?.macSent ?? []).includes(command);
+        if (sent && stdout === null) {
+          // Comando enviado sem saida completa: a tentativa fica visivel como evidencia incompleta.
+          this.addEvidence(job, host, {
+            command,
+            stdout: '',
+            complete: false,
+            completedAt: new Date().toISOString(),
+            durationMs: Date.now() - start,
+          });
+          if (errorCode) r.evidence.at(-1)!.errorCode = errorCode;
+        }
+        analyzed = analyzeMacCapture({
+          ...id,
+          command: sent ? command : null,
+          stdout,
+          errorCode: errorCode ?? (stdout === null ? 'SSH_DIAGNOSTIC_INCOMPLETE' : undefined),
+        });
+        if (sent)
+          analyzed.table.evidenceId =
+            r.evidence.filter((e) => e.hostId === host.id && e.command === command).at(-1)?.id ?? null;
+      }
+      const table: VsiMacEndpointTable = analyzed.table;
+      table.syntax = macSyntaxFor(
+        r.evidence.find((e) => e.hostId === host.id && e.command === 'display version' && e.complete !== false)?.output,
+      );
+      const mc = macCheck(table);
+      this.check(r, host.id, 'MAC', 'Aprendizado MAC', mc.status, mc.message, table.evidenceId ? [table.evidenceId] : [], false);
+      results.push({ role, analyzed });
+    }
+    const local = results.find((x) => x.role === 'LOCAL')!.analyzed;
+    const remote = results.find((x) => x.role === 'REMOTE')?.analyzed ?? null;
+    const comparison = compareMacTables(local, remote, {
+      local: r.local.loopback?.address ?? null,
+      remote: r.remotes[0]?.loopback?.address ?? null,
+    });
+    r.macLearning = {
+      vsiName,
+      scope: 'SELECTED_VSI_ONLY',
+      maxEntriesPerEndpoint: MAC_ENTRY_CAP,
+      endpoints: results.map((x) => x.analyzed.table),
+      comparison,
+    };
+    for (const item of comparison.inconsistencies.slice(0, 5)) r.warnings.push(`MAC_INCONSISTENCY: ${item.message}`);
+    if (comparison.inconsistencies.length > 5)
+      r.warnings.push(`MAC_INCONSISTENCY: mais ${comparison.inconsistencies.length - 5} inconsistência(s) na seção Aprendizado MAC.`);
+  }
   private async execute(job: Job) {
     const r = job.result;
     r.state = 'RUNNING';
@@ -612,13 +821,13 @@ export class VsiDiagnosticService {
         address: p.remoteIp,
         hostId: p.remoteHostId ?? (byAddress(p.remoteIp).length === 1 ? byAddress(p.remoteIp)[0]!.id : null),
       }));
-      const stopHere = (host: HostRecord, category: 'PW' | 'VSI', title: string, outcome: VsiDiagnosticDiscovery['outcome'], message: string) => {
+      const stopHere = async (host: HostRecord, category: 'PW' | 'VSI', title: string, outcome: VsiDiagnosticDiscovery['outcome'], message: string) => {
         discovery.outcome = outcome;
         this.check(r, host.id, category, title, 'INSUFFICIENT_DATA', message);
-        this.complete(job);
+        await this.finish(job);
       };
       if (this.isHostDenied?.(job.host.id)) {
-        stopHere(job.host, 'VSI', 'PE local', 'LOCAL_EXCLUDED', 'PE local na lista de exclusão do diagnóstico (ex.: roteador do AUTO). Nenhum SSH foi iniciado.');
+        await stopHere(job.host, 'VSI', 'PE local', 'LOCAL_EXCLUDED', 'PE local na lista de exclusão do diagnóstico (ex.: roteador do AUTO). Nenhum SSH foi iniciado.');
         return;
       }
       const indexed = job.vsi.pws.length === 1 ? job.vsi.pws[0]! : null;
@@ -647,7 +856,7 @@ export class VsiDiagnosticService {
         // Caminho INDEXADO (inalterado): re-le servico e capacidade e valida os DOIS PEs antes de qualquer CLI.
         indexedRemote = indexedHosts[0]!;
         if (this.isHostDenied?.(indexedRemote.id)) {
-          stopHere(indexedRemote, 'PW', 'PE remoto', 'REMOTE_EXCLUDED', 'PE remoto indexado está na lista de exclusão do diagnóstico. Nenhum SSH foi iniciado.');
+          await stopHere(indexedRemote, 'PW', 'PE remoto', 'REMOTE_EXCLUDED', 'PE remoto indexado está na lista de exclusão do diagnóstico. Nenhum SSH foi iniciado.');
           return;
         }
         const localOverview = await abortable(job.controller.signal, this.mpls.getHostOverview(job.host.id));
@@ -706,7 +915,7 @@ export class VsiDiagnosticService {
       const candidates = addresses.length ? addresses : job.vsi.pws.map((p) => p.remoteIp);
       if (candidates.length !== 1) {
         const listed = candidates.length ? ` Peers considerados: ${candidates.join(', ')}.` : '';
-        stopHere(
+        await stopHere(
           job.host,
           'PW',
           'PE remoto',
@@ -729,7 +938,7 @@ export class VsiDiagnosticService {
         (persistedHostId && persistedHostId !== matches[0]!.id) ||
         (indexedRemote && matches[0]!.id !== indexedRemote.id)
       ) {
-        stopHere(
+        await stopHere(
           job.host,
           'PW',
           'PE remoto',
@@ -741,7 +950,7 @@ export class VsiDiagnosticService {
       const remote = matches[0]!;
       discovery.selectedHostId = remote.id;
       if (this.isHostDenied?.(remote.id)) {
-        stopHere(remote, 'PW', 'PE remoto', 'REMOTE_EXCLUDED', `PE remoto ${remote.name} está na lista de exclusão do diagnóstico (ex.: roteador do AUTO). Nenhum SSH foi enviado a ele.`);
+        await stopHere(remote, 'PW', 'PE remoto', 'REMOTE_EXCLUDED', `PE remoto ${remote.name} está na lista de exclusão do diagnóstico (ex.: roteador do AUTO). Nenhum SSH foi enviado a ele.`);
         return;
       }
       if (!indexedRemote) {
@@ -751,7 +960,7 @@ export class VsiDiagnosticService {
         } catch (error) {
           const code = this.safeCode(error);
           if (code === 'INVENTORY_CHANGED' || code === 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH' || job.controller.signal.aborted) throw error;
-          stopHere(remote, 'PW', 'PE remoto', 'REMOTE_NOT_AUTHORIZED', `PE remoto ${remote.name} descoberto (peer ${peer}), mas sem autorização/perfil de diagnóstico (${code}). Nenhum SSH foi enviado a ele; evidências do PE local preservadas.`);
+          await stopHere(remote, 'PW', 'PE remoto', 'REMOTE_NOT_AUTHORIZED', `PE remoto ${remote.name} descoberto (peer ${peer}), mas sem autorização/perfil de diagnóstico (${code}). Nenhum SSH foi enviado a ele; evidências do PE local preservadas.`);
           return;
         }
         r.warnings.push(`REMOTE_DISCOVERED_LIVE: PE remoto ${remote.name} (peer ${peer}) descoberto pela coleta real do PE local, sem PW indexado no inventário.`);
@@ -762,7 +971,7 @@ export class VsiDiagnosticService {
         const remoteOverview = await abortable(job.controller.signal, this.mpls.getHostOverview(remote.id));
         const sameName = remoteOverview.vsis.filter((v) => v.hostId === remote.id && v.name === job.vsi.name);
         if (sameName.length > 1) {
-          stopHere(remote, 'VSI', 'VSI remota', 'REMOTE_VSI_NOT_CONFIRMED', 'Mais de uma VSI de mesmo nome no PE remoto: identidade ambígua; nenhum SSH foi enviado ao PE remoto.');
+          await stopHere(remote, 'VSI', 'VSI remota', 'REMOTE_VSI_NOT_CONFIRMED', 'Mais de uma VSI de mesmo nome no PE remoto: identidade ambígua; nenhum SSH foi enviado ao PE remoto.');
           return;
         }
         remoteVsi = sameName[0] ?? null;
@@ -783,7 +992,7 @@ export class VsiDiagnosticService {
           },
         );
         if (!selection.candidate || remoteVsi.name !== selection.candidate.name || remoteVsi.rd !== selection.candidate.rd) {
-          stopHere(remote, 'VSI', 'VSI remota', 'REMOTE_VSI_NOT_CONFIRMED', 'Candidato remoto por RD/sinalização ausente ou ambíguo.');
+          await stopHere(remote, 'VSI', 'VSI remota', 'REMOTE_VSI_NOT_CONFIRMED', 'Candidato remoto por RD/sinalização ausente ou ambíguo.');
           return;
         }
       }
@@ -796,6 +1005,7 @@ export class VsiDiagnosticService {
         association: persisted[0]?.remoteHostId ? 'PERSISTED_REMOTE_ID' : 'EXACT_INVENTORY_IP',
       };
       r.remotes.push(endpoint);
+      job.remoteHost = remote;
       const other = await this.collectFresh(job, remote, remoteVsi ?? { name: job.vsi.name }, endpoint);
       if (
         !local.captures ||
@@ -814,7 +1024,7 @@ export class VsiDiagnosticService {
           'INSUFFICIENT_DATA',
           'Coleta atual incompleta ou peer/LoopBack divergentes. Nenhum probe liberado.',
         );
-        this.complete(job);
+        await this.finish(job);
         return;
       }
       const reciprocal = correlateReciprocalVsi(
@@ -853,9 +1063,12 @@ export class VsiDiagnosticService {
           : 'Peer/labels não comprovados; probes bloqueados.',
       );
       if (!matching) {
-        this.complete(job);
+        await this.finish(job);
         return;
       }
+      // Aprendizado MAC: depois da descoberta/coleta de VSI/PW/AC (e da reciprocidade) e ANTES dos pings. Ping falho, recusado ou
+      // sem resposta nunca impede uma coleta MAC autorizada; o tempo dos pings fica reservado.
+      await this.collectMacLearning(job, MAC_PING_RESERVE_MS);
       const targets = {
         LOCAL: {
           hostId: job.host.id,
@@ -892,7 +1105,8 @@ export class VsiDiagnosticService {
         const command = vsiCommand(operation),
           start = Date.now();
         let stdout = '',
-          errorCode: string | undefined;
+          errorCode: string | undefined,
+          refusal: string | undefined;
         try {
           stdout = await abortable(
             job.controller.signal,
@@ -904,6 +1118,7 @@ export class VsiDiagnosticService {
           errorCode = this.safeCode(error);
           if (errorCode === 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH' || errorCode === 'INVENTORY_CHANGED')
             throw error;
+          if (errorCode === 'SSH_DIAGNOSTIC_PROBE_NOT_AUTHORIZED') refusal = probeNotAuthorizedMessage(host.name, error);
         }
         job.controller.signal.throwIfAborted();
         const observation = {
@@ -914,11 +1129,18 @@ export class VsiDiagnosticService {
           durationMs: Date.now() - start,
           ...(errorCode ? { errorCode } : {}),
         };
-        this.addEvidence(job, host, observation);
-        if (errorCode) r.evidence.at(-1)!.errorCode = errorCode;
+        // Ping recusado pelo perfil: nada foi enviado, entao nao ha evidencia de comando; so a observacao incompleta para a correlacao.
+        if (!refusal) {
+          this.addEvidence(job, host, observation);
+          if (errorCode) r.evidence.at(-1)!.errorCode = errorCode;
+        }
         pings[direction] = observation;
         const parsed = errorCode ? null : observeHuaweiPing(observation, direction, target);
-        if (parsed) this.hostAccess(job, host).probed = true;
+        const access = this.hostAccess(job, host);
+        if (parsed) {
+          access.probed = true;
+          access.probeOutcome = 'OK';
+        } else access.probeOutcome = refusal ? 'REFUSED' : 'NOT_RECOGNIZED';
         if (!parsed)
           this.check(
             r,
@@ -926,7 +1148,7 @@ export class VsiDiagnosticService {
             'LOOPBACK_REACHABILITY',
             'Ping atual',
             'INSUFFICIENT_DATA',
-            `PROBE_FAILED: ${errorCode ?? 'saída não reconhecida'}.`,
+            refusal ?? `PROBE_FAILED: ${errorCode ?? 'saída não reconhecida'}.`,
             [],
             true,
           );
@@ -966,7 +1188,7 @@ export class VsiDiagnosticService {
         'Traceroute real desabilitado: NOT_HOMOLOGATED.',
         'F1A, cliente final, porta física, CRC, LLDP e LSP detalhado não avaliados.',
       );
-      this.complete(job);
+      await this.finish(job);
       if (r.overallStatus === 'OK' && correlation.serviceConfirmed) {
         r.summary = correlation.summary;
         if (r.warnings.some((w) => w.startsWith('REMOTE_PW_SNMP_UNAVAILABLE:')))

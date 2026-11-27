@@ -885,3 +885,10 @@
 .discoveryList dd {
   margin: 0;
 }
+
+/* ---------- aprendizado MAC ---------- */
+.macScroll {
+  max-height: 320px;
+  overflow: auto;
+  margin-top: 6px;
+}

@@ -47,7 +47,9 @@ describe('F-05: consumidores do cofre de credenciais SSH', () => {
       'infrastructure/bgp/huawei-bgp-ssh.ts': 1, // BGP/mitigacao
       'infrastructure/bgp/juniper-junos-bgp-ssh.ts': 1, // BGP Juniper: descoberta e rotas anunciadas, SOMENTE LEITURA (5 comandos `show`)
       'infrastructure/mpls/huawei-vsi-ssh.ts': 1, // VSI/VPLS+VPWS/LDP Huawei, SOMENTE LEITURA (`display`, sempre atras de assertReadOnlyCommand)
-      'infrastructure/mpls/vsi-diagnostic-ssh.ts': 2, // diagnostico VSI LEGADO (ativo em producao)
+      // diagnostico VSI LEGADO (ativo em producao): run (ping), collectEndpoint (coleta) e collectMac (aprendizado MAC, SOMENTE `display`,
+      // 1 comando atras de allowedCommands, perfil com a operacao MAC exigido ANTES de ler a credencial). Revisado em 24/11/2026.
+      'infrastructure/mpls/vsi-diagnostic-ssh.ts': 3,
       'infrastructure/ssh/optical-threshold-service.ts': 1, // limiares opticos
       'infrastructure/ssh/ssh-interface-service.ts': 2, // leitura de interfaces
       'routes.ts': 1, // descoberta LLDP por SSH

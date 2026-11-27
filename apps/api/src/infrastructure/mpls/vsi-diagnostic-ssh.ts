@@ -6,6 +6,7 @@ import { readFile, lstat } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { VSI_DIAGNOSTIC_LIMITS, type HostRecord } from '@gmj/shared';
+import { isMacPlatform } from './vsi-diagnostic-mac';
 import type { HostRepository } from '../persistence/host-repository';
 import { SshClientImpl } from '../ssh/ssh-client-impl';
 import { isDiagnosticSshContext } from '../ssh/ssh-context';
@@ -39,7 +40,28 @@ export interface VsiDiagnosticRunner {
     signal: AbortSignal,
     audit: (command: string) => void,
   ): Promise<string>;
+  /**
+   * Aprendizado MAC da VSI selecionada (UM `display mac-address vsi <vsi>` + o preparo de paginacao), numa sessao propria, somente
+   * leitura. Opcional: runners sem ele equivalem a "nao suportado". Exige a operacao `MAC` no perfil do PE; sem ela falha ANTES de
+   * ler credenciais com `VALIDATED_COMMAND_PROFILE_REQUIRED`. `observed` recebe cada comando concluido (preparo e MAC).
+   */
+  collectMac?(
+    host: HostRecord,
+    vsiName: string,
+    signal: AbortSignal,
+    audit: (command: string) => void,
+    observed: ObservationSink,
+    timeoutMs: number,
+  ): Promise<void>;
 }
+export const MAX_APPROVED_PROBES = 4;
+const probePairSchema = z
+  .object({
+    source: z.string().refine((v) => isIP(v) === 4),
+    destination: z.string().refine((v) => isIP(v) === 4),
+  })
+  .strict();
+export type VsiProbePair = { source: string; destination: string };
 const profileObject = z
   .object({
     hostId: z.string(),
@@ -61,13 +83,13 @@ const profileObject = z
     expectedPrompt: z.string().regex(/^<[A-Za-z0-9_.:-]{1,120}>$/),
     routingContext: z.literal('GLOBAL'),
     platform: z.enum(['VRP_V200', 'YUNSHAN_V600']).optional(),
-    approvedProbe: z
-      .object({
-        source: z.string().refine((v) => isIP(v) === 4),
-        destination: z.string().refine((v) => isIP(v) === 4),
-      })
-      .strict()
-      .optional(),
+    /** Formato ANTIGO (um unico par). Continua valido; nao pode coexistir com `approvedProbes`. */
+    approvedProbe: probePairSchema.optional(),
+    /**
+     * Lista EXPLICITA de pares de ping autorizados (1 a 4). Substitui `approvedProbe` quando um PE precisa de mais de um destino.
+     * Nunca ha curinga nem derivacao automatica: so ping cujo par (origem, destino) esteja EXATAMENTE nesta lista e aceito.
+     */
+    approvedProbes: z.array(probePairSchema).min(1).max(MAX_APPROVED_PROBES).optional(),
     firmwareEvidence: z.string().min(1).max(240),
     vendor: z.literal('HUAWEI'),
     sessionPreparation: z.literal('screen-length 0 temporary').optional(),
@@ -77,10 +99,28 @@ const profileObject = z
     operations: z.array(z.enum(VSI_OPERATION_KINDS)).min(1).max(8),
   })
   .strict();
-const profileSchema = profileObject.refine(
-  (p) => (p.fingerprint !== undefined) !== (p.hostKeyPolicy === 'TOFU'),
-  { message: 'HOST_KEY_POLICY_INVALID' },
-);
+const profileSchema = profileObject
+  .refine((p) => (p.fingerprint !== undefined) !== (p.hostKeyPolicy === 'TOFU'), {
+    message: 'HOST_KEY_POLICY_INVALID',
+  })
+  .refine((p) => !(p.approvedProbe && p.approvedProbes), { message: 'APPROVED_PROBE_AMBIGUOUS' })
+  .refine(
+    (p) =>
+      !p.approvedProbes ||
+      (new Set(p.approvedProbes.map((x) => `${x.source}>${x.destination}`)).size === p.approvedProbes.length &&
+        p.approvedProbes.every((x) => x.source !== x.destination)),
+    { message: 'APPROVED_PROBES_INVALID' },
+  );
+/**
+ * Pares de ping autorizados pelo perfil, na ordem do arquivo. `approvedProbe` (antigo) vira lista de 1; sem nenhum dos dois campos a
+ * lista e vazia (= o perfil nao fixa par; comportamento anterior preservado). Funcao pura: nunca acrescenta nem deriva pares.
+ */
+export function approvedProbePairs(
+  profile: Pick<VsiAccessProfile, 'approvedProbe' | 'approvedProbes'>,
+): VsiProbePair[] {
+  const list = profile.approvedProbes ?? (profile.approvedProbe ? [profile.approvedProbe] : []);
+  return list.map((p) => ({ source: p.source, destination: p.destination }));
+}
 /** Arquivo MANUAL: sempre com chave fixada; TOFU nunca vale aqui (so no armazem do lote). */
 const pinnedProfileSchema = profileSchema.refine(
   (p) => p.hostKeyPolicy === undefined && p.fingerprint !== undefined,
@@ -125,6 +165,20 @@ export interface DiagnosticHostKeyTrust {
     algorithm: string;
   }): Promise<HostKeyVerdict>;
 }
+/**
+ * Ping RECUSADO pelo perfil de acesso, antes de abrir qualquer SSH. A mensagem continua sendo o código (contrato antigo), mas o
+ * erro carrega o par solicitado e o aprovado para que o diagnóstico explique a recusa. Nunca altera nem amplia o `approvedProbe`.
+ */
+export class VsiProbeNotAuthorizedError extends Error {
+  constructor(
+    readonly reason: 'PAIR_NOT_APPROVED' | 'PROFILE_CONTEXT_NOT_GLOBAL' | 'PROMPT_MISMATCH',
+    readonly requested: VsiProbePair,
+    /** Todos os pares aprovados no perfil (vazio = o perfil nao fixa par; a recusa foi por contexto/prompt). */
+    readonly approved: VsiProbePair[],
+  ) {
+    super('SSH_DIAGNOSTIC_PROBE_NOT_AUTHORIZED');
+  }
+}
 /** Existing server vault and existing SSH client; no parallel inventory or SSH implementation. */
 export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
   constructor(
@@ -162,15 +216,19 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
     if (operation.kind === 'TRACE') throw new Error('NOT_HOMOLOGATED');
     const command = vsiCommand(operation);
     const profile = await this.profile(host, [operation.kind]);
-    if (
-      operation.kind === 'PING' &&
-      (profile.context !== null ||
-        profile.expectedPrompt !== `<${host.name}>` ||
-        (profile.approvedProbe &&
-          (operation.source !== profile.approvedProbe.source ||
-            operation.destination !== profile.approvedProbe.destination)))
-    )
-      throw new Error('SSH_DIAGNOSTIC_PROBE_NOT_AUTHORIZED');
+    if (operation.kind === 'PING') {
+      const requested = { source: operation.source, destination: operation.destination };
+      const approved = approvedProbePairs(profile);
+      if (profile.context !== null)
+        throw new VsiProbeNotAuthorizedError('PROFILE_CONTEXT_NOT_GLOBAL', requested, approved);
+      if (profile.expectedPrompt !== `<${host.name}>`)
+        throw new VsiProbeNotAuthorizedError('PROMPT_MISMATCH', requested, approved);
+      if (
+        approved.length > 0 &&
+        !approved.some((p) => p.source === requested.source && p.destination === requested.destination)
+      )
+        throw new VsiProbeNotAuthorizedError('PAIR_NOT_APPROVED', requested, approved);
+    }
     const preparation =
       operation.kind === 'PING' ? undefined : diagnosticSessionPreparation(profile);
     if (profile.context !== null && !isDiagnosticSshContext(profile.context))
@@ -410,6 +468,80 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
       if (count !== 6 || Object.keys(result.captures).length !== 4)
         throw new Error('SSH_DIAGNOSTIC_INCOMPLETE');
       return result;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
+  async collectMac(
+    host: HostRecord,
+    vsiName: string,
+    signal: AbortSignal,
+    audit: (command: string) => void,
+    observed: ObservationSink,
+    timeoutMs: number,
+  ): Promise<void> {
+    const command = vsiCommand({ kind: 'MAC', argument: vsiName });
+    const profile = await this.profile(host, ['VERSION', 'LSR', 'LOOPBACKS', 'VSI', 'INTERFACE', 'MAC']);
+    if (!isMacPlatform(profile.platform)) throw new Error('NOT_HOMOLOGATED');
+    if (profile.context !== null || profile.initialPrompt !== profile.expectedPrompt)
+      throw new Error('INVALID_CONTEXT_PROFILE');
+    const preparation = diagnosticSessionPreparation(profile);
+    if (!preparation) throw new Error('SSH_DIAGNOSTIC_PREPARATION_UNCONFIRMED');
+    const expected = [preparation, command];
+    signal.throwIfAborted();
+    const credentials = await this.hosts.getDecryptedSshCredentials(host.id);
+    if (!credentials?.password) throw new Error('SSH_CREDENTIAL_UNAVAILABLE');
+    signal.throwIfAborted();
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal.reason ?? 'OPERATOR_CANCELLED');
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) controller.abort(signal.reason);
+    const timer = setTimeout(
+      () => controller.abort('COMMAND_TIMEOUT'),
+      Math.min(timeoutMs, Math.max(0, Date.parse(profile.expiresAt) - Date.now())),
+    );
+    let count = 0;
+    let commandStarted = Date.now();
+    const sanitize = (v: string) => safeVsiOutput(v).split(credentials.password!).join('[REMOVIDO]');
+    try {
+      const client = new SshClientImpl({
+        port: profile.port,
+        username: profile.username,
+        password: credentials.password,
+        contextCommand: null,
+        readyTimeout: 8000,
+        shellTimeoutMs: timeoutMs,
+        commandIdleMs: timeoutMs,
+        diagnostic: {
+          ...this.hostKeyOptions(host, profile),
+          initialPrompt: profile.initialPrompt,
+          expectedPrompt: profile.expectedPrompt,
+          allowedCommands: [command],
+          outputBytes: VSI_DIAGNOSTIC_LIMITS.macOutputBytes,
+          signal: controller.signal,
+          sessionPreparation: preparation,
+          onCommand: (sent) => {
+            signal.throwIfAborted();
+            if (Date.parse(profile.expiresAt) <= Date.now()) throw new Error('PROFILE_EXPIRED');
+            if (sent !== expected[count]) throw new Error('UNAUTHORIZED_COMMAND_SEQUENCE');
+            commandStarted = Date.now();
+            audit(sent);
+            count++;
+          },
+          onCommandComplete: (item) => {
+            const capture = { ...item, stdout: sanitize(item.stdout), complete: true };
+            observed({
+              ...capture,
+              durationMs: Date.now() - commandStarted,
+              sha256: createHash('sha256').update(capture.stdout).digest('hex'),
+            });
+          },
+        },
+      });
+      await client.execute(profile.endpoint, [command]);
+      if (count !== 2) throw new Error('SSH_DIAGNOSTIC_INCOMPLETE');
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);

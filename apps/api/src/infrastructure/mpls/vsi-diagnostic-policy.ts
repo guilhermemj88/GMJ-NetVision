@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { stripVTControlCharacters } from 'node:util';
 export type VsiOperation =
   | { kind: 'VERSION' | 'LSR' | 'LOOPBACKS' }
-  | { kind: 'VSI' | 'INTERFACE' | 'TRUNK'; argument: string }
+  | { kind: 'VSI' | 'INTERFACE' | 'TRUNK' | 'MAC'; argument: string }
   | { kind: 'PING' | 'TRACE'; source: string; destination: string };
 export const VSI_OPERATION_KINDS = [
   'VERSION',
@@ -11,6 +11,7 @@ export const VSI_OPERATION_KINDS = [
   'VSI',
   'INTERFACE',
   'TRUNK',
+  'MAC',
   'PING',
   'TRACE',
 ] as const;
@@ -41,6 +42,10 @@ export function vsiCommand(operation: VsiOperation): string {
     case 'INTERFACE':
       if (!interfaceName(operation.argument)) throw new Error('UNSAFE_INTERFACE');
       return `display interface ${operation.argument}`;
+    case 'MAC':
+      // SOMENTE a tabela MAC da VSI selecionada (leitura). Nunca `display mac-address` global nem por VLAN/interface.
+      if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(operation.argument)) throw new Error('UNSAFE_VSI_NAME');
+      return `display mac-address vsi ${operation.argument}`;
     case 'TRUNK':
       if (!/^\d{1,5}$/.test(operation.argument)) throw new Error('UNSAFE_TRUNK');
       return `display eth-trunk ${operation.argument}`;

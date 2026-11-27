@@ -13,7 +13,13 @@ import {
   type MplsHostOverview,
 } from '@gmj/shared';
 import { VsiDiagnosticService, VsiDiagnosticError } from './vsi-diagnostic-service';
-import { InventoryVsiDiagnosticRunner, type ObservationSink } from './vsi-diagnostic-ssh';
+import {
+  InventoryVsiDiagnosticRunner,
+  VsiProbeNotAuthorizedError,
+  approvedProbePairs,
+  parseVsiAccessProfile,
+  type ObservationSink,
+} from './vsi-diagnostic-ssh';
 import { VsiDiagnosticApprovalStore } from './vsi-diagnostic-approval';
 import { vsiCommand, type VsiOperation } from './vsi-diagnostic-policy';
 import { resolveMplsLoopback, parseVsiFacts, parsePing } from './vsi-diagnostic-parser';
@@ -49,6 +55,14 @@ function fixture(
     remoteNotAuthorized?: boolean;
     /** Sem peer PW ao vivo no PE local. */
     noLivePeer?: boolean;
+    /** Habilita a coleta MAC (collectMac) com saída/erro por PE. `sendFirst`: o comando MAC chega a ser enviado antes do erro. */
+    mac?: Partial<Record<'A' | 'B', { stdout?: string; error?: string; sendFirst?: boolean }>>;
+    /** Ping que falha NO PE (comando enviado e depois erro). */
+    pingFail?: Partial<Record<'A' | 'B', string>>;
+    /** Ping RECUSADO pelo perfil de acesso (nada enviado): par aprovado diferente do solicitado. */
+    pingRefused?: Partial<Record<'A' | 'B', { reason: 'PAIR_NOT_APPROVED' | 'PROFILE_CONTEXT_NOT_GLOBAL' | 'PROMPT_MISMATCH'; approved: { source: string; destination: string }[] }>>;
+    /** Avanca o relogio (somente Date; exige vi.useFakeTimers({toFake:['Date']})) apos a coleta do PE remoto. */
+    advanceMsAfterCollect?: number;
   } = {},
 ) {
   const a = {
@@ -221,6 +235,7 @@ function fixture(
         const key = kind === 'interface' ? 'ac' : kind;
         if (['ldp', 'brief', 'vsi', 'ac'].includes(key!)) captures[key!] = item;
       }
+      if (d === 'REMOTE' && options.advanceMsAfterCollect) vi.setSystemTime(Date.now() + options.advanceMsAfterCollect);
       return {
         captures,
         prompt: `<${h.name}>`,
@@ -232,7 +247,12 @@ function fixture(
     async (h: HostRecord, op: VsiOperation, signal: AbortSignal, fn: (c: string) => void) => {
       signal.throwIfAborted();
       expect(op.kind).toBe('PING');
+      const refused = options.pingRefused?.[h.id as 'A' | 'B'];
+      if (refused && op.kind === 'PING')
+        throw new VsiProbeNotAuthorizedError(refused.reason, { source: op.source, destination: op.destination }, refused.approved);
       wire(h, vsiCommand(op), fn);
+      const failure = options.pingFail?.[h.id as 'A' | 'B'];
+      if (failure) throw new Error(failure);
       const local = h.id === a.id;
       let output = rewrite(
         readFileSync(
@@ -255,6 +275,27 @@ function fixture(
       return output;
     },
   );
+  const macCommand = 'display mac-address vsi 1041-IX-BH-V4';
+  const collectMac = vi.fn(
+    async (
+      h: HostRecord,
+      _name: string,
+      signal: AbortSignal,
+      fn: (c: string) => void,
+      sink: ObservationSink,
+      _timeoutMs: number,
+    ) => {
+      signal.throwIfAborted();
+      const spec = options.mac?.[h.id as 'A' | 'B'];
+      if (spec?.error && !spec.sendFirst) throw new Error(spec.error);
+      wire(h, 'screen-length 0 temporary', fn);
+      sink({ command: 'screen-length 0 temporary', stdout: '', complete: true, completedAt: new Date().toISOString(), durationMs: 1, sha256: createHash('sha256').update('').digest('hex') });
+      wire(h, macCommand, fn);
+      if (spec?.error) throw new Error(spec.error);
+      const stdout = spec?.stdout ?? '';
+      sink({ command: macCommand, stdout, complete: true, completedAt: new Date().toISOString(), durationMs: 1, sha256: createHash('sha256').update(stdout).digest('hex') });
+    },
+  );
   const beforeStart = vi.fn();
   const validate = vi.fn(async (h: HostRecord) => {
     if (options.remoteNotAuthorized && h.id === 'B') throw new Error('SSH_DIAGNOSTIC_NOT_AUTHORIZED');
@@ -262,7 +303,7 @@ function fixture(
   const service = new VsiDiagnosticService(
     hosts,
     mpls,
-    { run, collectEndpoint, validate },
+    { run, collectEndpoint, validate, ...(options.mac ? { collectMac } : {}) },
     () => {},
     beforeStart,
     (id) => (options.denied ?? []).includes(id),
@@ -280,6 +321,7 @@ function fixture(
     bv,
     run,
     collectEndpoint,
+    collectMac,
     audit,
     beforeStart,
     validate,
@@ -1094,5 +1136,443 @@ describe('authorization gates of the human diagnosis (real approval store, real 
     expect(w.f.audit.length).toBe(14);
     expect(w.f.audit.every((a) => /^(display|ping|screen-length)\b/.test(a.command))).toBe(true);
     expect(w.f.audit.some((a) => /\b(system-view|undo|commit|reset|save|bgp|ip route|mitigat)/i.test(a.command))).toBe(false);
+  });
+});
+
+describe('Aprendizado MAC da VSI (etapa final, somente leitura, sem alterar o veredito principal)', () => {
+  const VSI = '1041-IX-BH-V4';
+  const rows = (items: Array<[string, string]>, total = items.length) =>
+    [
+      `<PE>display mac-address vsi ${VSI}`,
+      'MAC Address    VLAN/VSI/BD                       Learned-From        Type',
+      '-'.repeat(79),
+      ...items.map(([mac, from]) => `${mac} -/${VSI}/-     ${from}  dynamic`),
+      '-'.repeat(79),
+      `Total items displayed = ${total}`,
+      '<PE>',
+    ].join('\n');
+  const A_LB = '10.100.101.0';
+  const baseline = async () => finish(fixture());
+  const failed = (r: { checks: Array<{ status: string }> }) => r.checks.filter((c) => c.status === 'FAILED');
+  it('coleta nos DOIS PEs, preserva a saída bruta e correlaciona sem inventar direção', async () => {
+    const f = fixture({
+      mac: {
+        A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1'], ['0011-2233-4466', 'Eth-Trunk1']]) },
+        B: { stdout: rows([['0011-2233-4455', A_LB], ['0011-2233-4477', 'Vlanif900']]) },
+      },
+    });
+    const r = await finish(f);
+    const base = await baseline();
+    // veredito principal idêntico ao de uma execução sem MAC
+    expect(r.overallStatus).toBe(base.overallStatus);
+    expect(r.summary).toBe(base.summary);
+    expect(r.macLearning).toMatchObject({ vsiName: VSI, scope: 'SELECTED_VSI_ONLY' });
+    const [local, remote] = r.macLearning!.endpoints;
+    expect(local).toMatchObject({ role: 'LOCAL', hostId: 'A', state: 'COLLECTED', parsedCount: 2, command: `display mac-address vsi ${VSI}` });
+    expect(remote).toMatchObject({ role: 'REMOTE', hostId: 'B', state: 'COLLECTED', parsedCount: 2 });
+    expect(r.macLearning!.comparison).toMatchObject({ state: 'COMPARED', common: 1, onlyLocal: 1, onlyRemote: 1, inconsistencies: [] });
+    expect(r.macLearning!.comparison.commonEntries[0]!.relation).toBe('AC_LOCAL_PW_REMOTE');
+    // saída bruta como evidência e check informativo, nunca obrigatório
+    const ev = r.evidence.find((e) => e.id === local!.evidenceId)!;
+    expect(ev).toMatchObject({ hostId: 'A', command: `display mac-address vsi ${VSI}`, complete: true });
+    expect(ev.output).toContain('0011-2233-4455');
+    const checks = r.checks.filter((c) => c.category === 'MAC');
+    expect(checks).toHaveLength(2);
+    expect(checks.every((c) => c.required === false && c.status === 'OK')).toBe(true);
+    // somente 2 comandos adicionais por PE (preparo + display mac-address vsi <vsi>), sobre os 14 do diagnóstico
+    expect(f.audit).toHaveLength(14 + 4);
+    expect(f.audit.filter((a) => a.command.startsWith('display mac-address'))).toEqual([
+      { host: 'A', command: `display mac-address vsi ${VSI}` },
+      { host: 'B', command: `display mac-address vsi ${VSI}` },
+    ]);
+    // a autorização observada continua confirmada nos dois PEs
+    expect(r.executionContext!.endpoints.map((e) => e.commandAuthorization)).toEqual([
+      'CONFIRMED_FOR_EXECUTED_COMMANDS',
+      'CONFIRMED_FOR_EXECUTED_COMMANDS',
+    ]);
+  });
+  it('registra a situação da sintaxe por PE a partir do display version desta execução (R022 candidata, S6750 homologada)', async () => {
+    const f = fixture({ mac: { A: { stdout: rows([]) }, B: { stdout: rows([]) } } });
+    const r = await finish(f);
+    const [local, remote] = r.macLearning!.endpoints;
+    // PE local do fixture = S6730 V200R022C00SPC500 (sem captura real do MAC); remoto = S6750 V600R024C00SPC500 (homologado)
+    expect(local!.syntax).toEqual({ release: 'S6730 V200R022C00SPC500', status: 'CANDIDATE' });
+    expect(remote!.syntax).toEqual({ release: 'S6750 V600R024C00SPC500', status: 'HOMOLOGATED' });
+  });
+  it('ordem: MAC roda DEPOIS da coleta de VSI/PW/AC dos dois PEs e ANTES dos pings opcionais', async () => {
+    const f = fixture({ mac: { A: { stdout: rows([]) }, B: { stdout: rows([]) } } });
+    await finish(f);
+    const idx = (test: (c: string) => boolean) => f.audit.map((a) => test(a.command));
+    const lastCollect = idx((c) => c === 'display interface Vlanif1041').lastIndexOf(true);
+    const firstMac = idx((c) => c.startsWith('display mac-address')).indexOf(true);
+    const lastMac = idx((c) => c.startsWith('display mac-address')).lastIndexOf(true);
+    const firstPing = idx((c) => c.startsWith('ping ')).indexOf(true);
+    expect(lastCollect).toBeGreaterThan(-1);
+    expect(firstMac).toBeGreaterThan(lastCollect);
+    expect(firstPing).toBeGreaterThan(lastMac);
+  });
+  it('ping que FALHA nos dois PEs não impede a coleta MAC autorizada (e o ping continua obrigatório no veredito)', async () => {
+    const f = fixture({
+      pingFail: { A: 'SSH_DIAGNOSTIC_TIMEOUT', B: 'SSH_DIAGNOSTIC_TIMEOUT' },
+      mac: { A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1']]) }, B: { stdout: rows([['0011-2233-4455', A_LB]]) } },
+    });
+    const r = await finish(f);
+    expect(r.macLearning!.endpoints.map((e) => e.state)).toEqual(['COLLECTED', 'COLLECTED']);
+    expect(r.checks.filter((c) => c.message.startsWith('PROBE_FAILED:'))).toHaveLength(2);
+    expect(r.overallStatus).toBe('INSUFFICIENT_DATA');
+    expect(f.audit.filter((a) => a.command.startsWith('display mac-address'))).toHaveLength(2);
+  });
+  it('PROBE_NOT_AUTHORIZED: mensagem explícita com par solicitado e aprovado, sem evidência de comando, MAC coletado e perfil intocado', async () => {
+    const approved = { source: '10.100.101.255', destination: '10.100.101.99' };
+    const f = fixture({
+      pingRefused: { B: { reason: 'PAIR_NOT_APPROVED', approved: [approved] } },
+      mac: { A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1']]) }, B: { stdout: rows([['0011-2233-4455', A_LB]]) } },
+    });
+    const r = await finish(f);
+    const refusal = r.checks.find((c) => c.message.startsWith('PROBE_NOT_AUTHORIZED:'))!;
+    expect(refusal).toMatchObject({ hostId: 'B', category: 'LOOPBACK_REACHABILITY', status: 'INSUFFICIENT_DATA', required: true });
+    expect(refusal.message).toContain('(10.100.101.255 → 10.100.101.99)'); // aprovado
+    // par SOLICITADO (derivado da coleta desta execução) aparece junto do aprovado
+    expect(refusal.message).toMatch(/ping solicitado \(\d+\.\d+\.\d+\.\d+ → \d+\.\d+\.\d+\.\d+\) não é o par aprovado/);
+    expect(refusal.message).toContain('ANTES de qualquer conexão SSH');
+    expect(refusal.message).toContain('não foi alterado nem ampliado');
+    // nada foi enviado: sem evidência do comando de ping do PE B e sem linha de auditoria
+    expect(r.evidence.some((e) => e.hostId === 'B' && e.command?.startsWith('ping '))).toBe(false);
+    expect(f.audit.some((a) => a.host === 'B' && a.command.startsWith('ping '))).toBe(false);
+    // MAC coletado nos dois PEs apesar da recusa
+    expect(r.macLearning!.endpoints.map((e) => e.state)).toEqual(['COLLECTED', 'COLLECTED']);
+    // resumo explícito (limitação de autorização, não falha do circuito)
+    expect(r.overallStatus).toBe('INSUFFICIENT_DATA');
+    expect(r.summary).toContain('PROBE_NOT_AUTHORIZED');
+    expect(r.summary).toContain('não indica falha do circuito');
+    // contexto: PE B com o motivo explícito; PE A segue confirmado; contagens MAC à parte
+    const [ea, eb] = r.executionContext!.endpoints;
+    expect(eb).toMatchObject({ commandAuthorization: 'NOT_CONFIRMED', notConfirmedReason: 'PROBE_NOT_AUTHORIZED', macCommandsExecuted: 2 });
+    expect(ea).toMatchObject({ commandAuthorization: 'CONFIRMED_FOR_EXECUTED_COMMANDS', macCommandsExecuted: 2, macCommandsAccepted: 2 });
+    expect(ea!.notConfirmedReason).toBeUndefined();
+  });
+  it('mensagem do diagnóstico lista TODOS os pares aprovados e o solicitado, sem ampliar o perfil', async () => {
+    const OLD = { source: '10.100.101.255', destination: '10.100.101.0' };
+    const NEW = { source: '10.100.101.255', destination: '10.100.101.12' };
+    const f = fixture({
+      pingRefused: { B: { reason: 'PAIR_NOT_APPROVED', approved: [OLD, NEW] } },
+      mac: { A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1']]) }, B: { stdout: rows([['0011-2233-4455', A_LB]]) } },
+    });
+    const r = await finish(f);
+    const refusal = r.checks.find((c) => c.message.startsWith('PROBE_NOT_AUTHORIZED:'))!;
+    expect(refusal.message).toContain('não está entre os 2 pares aprovados');
+    expect(refusal.message).toContain('10.100.101.255 → 10.100.101.0; 10.100.101.255 → 10.100.101.12');
+    expect(refusal.message).toContain('não foi alterado nem ampliado');
+    // MAC anterior ao ping e coletado mesmo com ping recusado
+    expect(r.macLearning!.endpoints.map((e) => e.state)).toEqual(['COLLECTED', 'COLLECTED']);
+  });
+  it('PROBE_NOT_AUTHORIZED de um runner sem detalhes (erro puro) ainda produz mensagem explícita', async () => {
+    const f = fixture();
+    f.run.mockImplementationOnce(async () => {
+      throw new Error('SSH_DIAGNOSTIC_PROBE_NOT_AUTHORIZED');
+    });
+    const r = await finish(f);
+    expect(r.checks.some((c) => c.message.startsWith('PROBE_NOT_AUTHORIZED: ping não executado no PE'))).toBe(true);
+  });
+  it('MAC que falha NÃO transforma a autorização em NOT_CONFIRMED (contagem MAC separada do ping/coleta)', async () => {
+    const f = fixture({
+      mac: { A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1']]) }, B: { error: 'SSH_DIAGNOSTIC_TIMEOUT', sendFirst: true } },
+    });
+    const r = await finish(f);
+    const eb = r.executionContext!.endpoints[1]!;
+    expect(eb.commandAuthorization).toBe('CONFIRMED_FOR_EXECUTED_COMMANDS');
+    expect(eb.notConfirmedReason).toBeUndefined();
+    expect(eb.executedCommands).toBe(eb.acceptedCommands);
+    expect(eb.macCommandsExecuted).toBe(2);
+    expect(eb.macCommandsAccepted).toBeLessThan(2);
+  });
+  it('pouco tempo ANTES dos pings: o MAC não rouba o tempo do ping obrigatório; roda depois, se ainda couber', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = fixture({
+      advanceMsAfterCollect: 60000, // restam ~30 s: < 20 s (MAC) + 15 s (reserva dos pings)
+      mac: { A: { stdout: rows([]) }, B: { stdout: rows([]) } },
+    });
+    const r = await finish(f);
+    const firstMac = f.audit.findIndex((a) => a.command.startsWith('display mac-address'));
+    const lastPing = f.audit.map((a) => a.command.startsWith('ping ')).lastIndexOf(true);
+    expect(lastPing).toBeGreaterThan(-1);
+    expect(firstMac).toBeGreaterThan(lastPing);
+    expect(r.macLearning!.endpoints.map((e) => e.state)).toEqual(['EMPTY', 'EMPTY']);
+  });
+  it('sem tempo nem depois dos pings: NOT_RUN/TIME_BUDGET, sem comando MAC no fio', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = fixture({ advanceMsAfterCollect: 75000, mac: { A: { stdout: rows([]) }, B: { stdout: rows([]) } } });
+    const r = await finish(f);
+    expect(r.macLearning!.endpoints.map((e) => [e.state, e.reason])).toEqual([
+      ['NOT_RUN', 'TIME_BUDGET'],
+      ['NOT_RUN', 'TIME_BUDGET'],
+    ]);
+    expect(f.audit.some((a) => a.command.startsWith('display mac-address'))).toBe(false);
+  });
+  it('MAC é IDEMPOTENTE: uma única coleta por PE (pré-ping e etapa final não repetem comandos)', async () => {
+    const f = fixture({ mac: { A: { stdout: rows([]) }, B: { stdout: rows([]) } } });
+    await finish(f);
+    expect(f.collectMac).toHaveBeenCalledTimes(2);
+  });
+  it('perfil do PE remoto SEM a operação MAC: NOT_AUTHORIZED, nenhum comando enviado, local preservado, comparação parcial', async () => {
+    const f = fixture({
+      mac: { A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1']]) }, B: { error: 'VALIDATED_COMMAND_PROFILE_REQUIRED' } },
+    });
+    const r = await finish(f);
+    expect(r.overallStatus).toBe((await baseline()).overallStatus);
+    const [local, remote] = r.macLearning!.endpoints;
+    expect(local!.state).toBe('COLLECTED');
+    expect(remote).toMatchObject({ state: 'NOT_AUTHORIZED', reason: 'PROFILE_LACKS_MAC', command: null, entries: [] });
+    expect(r.macLearning!.comparison.state).toBe('PARTIAL');
+    expect(f.audit.filter((a) => a.host === 'B' && /mac-address/.test(a.command))).toEqual([]);
+    expect(r.evidence.some((e) => e.hostId === 'B' && /mac-address/.test(e.command ?? ''))).toBe(false);
+    // o PE remoto não teve comando MAC: sua autorização observada segue confirmada
+    expect(r.executionContext!.endpoints[1]!.commandAuthorization).toBe('CONFIRMED_FOR_EXECUTED_COMMANDS');
+    const check = r.checks.find((c) => c.category === 'MAC' && c.hostId === 'B')!;
+    expect(check).toMatchObject({ status: 'INSUFFICIENT_DATA', required: false });
+  });
+  it('timeout do MAC: estado TIMEOUT, evidência incompleta visível e sem efeito no veredito principal', async () => {
+    const f = fixture({
+      mac: { A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1']]) }, B: { error: 'SSH_DIAGNOSTIC_TIMEOUT', sendFirst: true } },
+    });
+    const r = await finish(f);
+    expect(r.state).toBe('COMPLETED');
+    expect(r.overallStatus).toBe((await baseline()).overallStatus);
+    const remote = r.macLearning!.endpoints[1]!;
+    expect(remote).toMatchObject({ state: 'TIMEOUT', command: `display mac-address vsi ${VSI}`, entries: [] });
+    const ev = r.evidence.find((e) => e.id === remote.evidenceId)!;
+    expect(ev).toMatchObject({ complete: false, errorCode: 'SSH_DIAGNOSTIC_TIMEOUT' });
+    expect(r.macLearning!.comparison.state).toBe('PARTIAL');
+  });
+  it('tabela vazia nos dois PEs: EMPTY, comparação completa e ausência de MAC NÃO é falha', async () => {
+    const empty = `<PE>display mac-address vsi ${VSI}\nTotal items displayed = 0\n<PE>`;
+    const f = fixture({ mac: { A: { stdout: empty }, B: { stdout: empty } } });
+    const r = await finish(f);
+    expect(r.macLearning!.endpoints.map((e) => e.state)).toEqual(['EMPTY', 'EMPTY']);
+    expect(r.macLearning!.comparison).toMatchObject({ state: 'COMPARED', common: 0 });
+    expect(failed(r)).toEqual(failed(await baseline()));
+    expect(r.overallStatus).toBe((await baseline()).overallStatus);
+  });
+  it('inconsistência (mesmo MAC em AC nos dois PEs) é apontada, mas não altera o veredito principal', async () => {
+    const f = fixture({
+      mac: {
+        A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1']]) },
+        B: { stdout: rows([['0011-2233-4455', 'Vlanif900']]) },
+      },
+    });
+    const r = await finish(f);
+    expect(r.macLearning!.comparison.inconsistencies.map((i) => i.code)).toEqual(['MAC_BOTH_AC']);
+    expect(r.warnings.some((w) => w.startsWith('MAC_INCONSISTENCY:'))).toBe(true);
+    expect(r.overallStatus).toBe((await baseline()).overallStatus);
+  });
+  it('PE remoto não coletado: NOT_RUN/PE_NOT_COLLECTED e nenhum SSH MAC é enviado a ele', async () => {
+    const f = fixture({ remoteFail: true, mac: { A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1']]) } } });
+    const r = await finish(f);
+    expect(r.macLearning!.endpoints[1]).toMatchObject({ role: 'REMOTE', state: 'NOT_RUN', reason: 'PE_NOT_COLLECTED' });
+    expect(f.collectMac.mock.calls.map((c) => c[0].id)).toEqual(['A']);
+  });
+  it('sem collectMac no runner (legado): nenhuma seção e nenhum comando extra', async () => {
+    const f = fixture();
+    const r = await finish(f);
+    expect(r.macLearning).toBeUndefined();
+    expect(f.audit).toHaveLength(14);
+    expect(r.checks.some((c) => c.category === 'MAC')).toBe(false);
+  });
+  it('mismatch de chave de host durante o MAC interrompe (segurança), não é tratado como "sem MAC"', async () => {
+    const f = fixture({ mac: { A: { stdout: rows([]) }, B: { error: 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH' } } });
+    const r = await finish(f);
+    expect(r.macLearning).toBeUndefined();
+    expect(r.checks.some((c) => c.label === 'Investigação parcial' && c.status === 'INSUFFICIENT_DATA')).toBe(true);
+  });
+});
+
+describe('runner SSH: collectMac exige a operação MAC no perfil e falha ANTES de ler credenciais', () => {
+  const profileOf = (host: HostRecord, operations: string[], extra: Record<string, unknown> = {}) => ({
+    hostId: host.id,
+    endpoint: host.ssh!.host,
+    port: host.ssh!.port,
+    username: host.ssh!.username,
+    context: null,
+    fingerprint: `SHA256:${'A'.repeat(43)}`,
+    initialPrompt: `<${host.name}>`,
+    expectedPrompt: `<${host.name}>`,
+    routingContext: 'GLOBAL',
+    platform: 'VRP_V200',
+    firmwareEvidence: 'S6730 V200R022C00SPC500',
+    vendor: 'HUAWEI',
+    disablePagingTemporary: true,
+    validFrom: new Date(Date.now() - 3600_000).toISOString(),
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    operations,
+    ...extra,
+  });
+  const SIX = ['VERSION', 'LSR', 'LOOPBACKS', 'VSI', 'INTERFACE', 'PING'];
+  const call = (runner: InventoryVsiDiagnosticRunner, host: HostRecord) =>
+    runner.collectMac!(host, '1041-IX-BH-V4', new AbortController().signal, () => {}, () => {}, 12000);
+  it('perfil com as 6 operações atuais (sem MAC): VALIDATED_COMMAND_PROFILE_REQUIRED, sem credenciais e sem SSH', async () => {
+    const f = fixture();
+    const decrypt = vi.fn();
+    const runner = new InventoryVsiDiagnosticRunner(
+      { getHost: f.hosts.getHost, getDecryptedSshCredentials: decrypt },
+      async () => [profileOf(f.a, SIX)] as never,
+    );
+    await expect(call(runner, f.a)).rejects.toThrow('VALIDATED_COMMAND_PROFILE_REQUIRED');
+    expect(decrypt).not.toHaveBeenCalled();
+  });
+  it('perfil TOFU sem armazém de chaves nunca conecta (fail-closed), mesmo com MAC', async () => {
+    const f = fixture();
+    const decrypt = vi.fn();
+    const { fingerprint: _drop, ...tofu } = profileOf(f.a, [...SIX, 'MAC']);
+    const runner = new InventoryVsiDiagnosticRunner(
+      { getHost: f.hosts.getHost, getDecryptedSshCredentials: decrypt },
+      async () => [{ ...tofu, hostKeyPolicy: 'TOFU' }] as never,
+    );
+    await expect(call(runner, f.a)).rejects.toThrow('HOST_KEY_TRUST_UNAVAILABLE');
+    expect(decrypt).not.toHaveBeenCalled();
+  });
+  it('perfil com MAC mas plataforma não homologada para MAC: NOT_HOMOLOGATED antes das credenciais', async () => {
+    const f = fixture();
+    const decrypt = vi.fn();
+    const { platform: _p, ...semPlataforma } = profileOf(f.a, [...SIX, 'MAC']);
+    const runner = new InventoryVsiDiagnosticRunner(
+      { getHost: f.hosts.getHost, getDecryptedSshCredentials: decrypt },
+      async () => [semPlataforma] as never,
+    );
+    await expect(call(runner, f.a)).rejects.toThrow('NOT_HOMOLOGATED');
+    expect(decrypt).not.toHaveBeenCalled();
+  });
+  const ping = (runner: InventoryVsiDiagnosticRunner, host: HostRecord, source: string, destination: string) =>
+    runner.run(host, { kind: 'PING', source, destination }, new AbortController().signal, () => {});
+  it('ping fora do approvedProbe: VsiProbeNotAuthorizedError com par solicitado e aprovado, antes de credenciais e SSH', async () => {
+    const f = fixture();
+    const decrypt = vi.fn();
+    const approved = { source: '10.100.101.255', destination: '10.100.101.0' };
+    const runner = new InventoryVsiDiagnosticRunner(
+      { getHost: f.hosts.getHost, getDecryptedSshCredentials: decrypt },
+      async () => [profileOf(f.a, SIX, { approvedProbe: approved })] as never,
+    );
+    const error = await ping(runner, f.a, '10.100.101.255', '10.100.101.12').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(VsiProbeNotAuthorizedError);
+    expect((error as Error).message).toBe('SSH_DIAGNOSTIC_PROBE_NOT_AUTHORIZED'); // contrato antigo do código preservado
+    expect(error).toMatchObject({
+      reason: 'PAIR_NOT_APPROVED',
+      requested: { source: '10.100.101.255', destination: '10.100.101.12' },
+      approved: [approved],
+    });
+    expect(decrypt).not.toHaveBeenCalled();
+  });
+  it('approvedProbe não é alterado nem ampliado pela recusa (o perfil lido continua idêntico)', async () => {
+    const f = fixture();
+    const profile = profileOf(f.a, SIX, { approvedProbe: { source: '10.100.101.255', destination: '10.100.101.0' } });
+    const snapshot = JSON.stringify(profile);
+    const runner = new InventoryVsiDiagnosticRunner(
+      { getHost: f.hosts.getHost, getDecryptedSshCredentials: vi.fn() },
+      async () => [profile] as never,
+    );
+    await expect(ping(runner, f.a, '10.100.101.255', '10.100.101.12')).rejects.toBeInstanceOf(VsiProbeNotAuthorizedError);
+    await expect(ping(runner, f.a, '10.100.101.255', '10.100.101.12')).rejects.toBeInstanceOf(VsiProbeNotAuthorizedError);
+    expect(JSON.stringify(profile)).toBe(snapshot);
+  });
+  describe('múltiplos pares de ping autorizados (approvedProbes)', () => {
+    const OLD = { source: '10.100.101.255', destination: '10.100.101.0' };
+    const NEW = { source: '10.100.101.255', destination: '10.100.101.12' };
+    const runnerWith = (f: ReturnType<typeof fixture>, extra: Record<string, unknown>, decrypt = vi.fn()) =>
+      ({
+        decrypt,
+        runner: new InventoryVsiDiagnosticRunner(
+          { getHost: f.hosts.getHost, getDecryptedSshCredentials: decrypt },
+          async () => [profileOf(f.a, SIX, extra)] as never,
+        ),
+      });
+    it('compatibilidade: perfil antigo (approvedProbe singular) continua válido e vira lista de 1 par', () => {
+      const parsed = parseVsiAccessProfile(profileOf(fixture().a, SIX, { approvedProbe: OLD }));
+      expect(parsed.approvedProbe).toEqual(OLD);
+      expect(approvedProbePairs(parsed)).toEqual([OLD]);
+      expect(approvedProbePairs(parseVsiAccessProfile(profileOf(fixture().a, SIX)))).toEqual([]);
+    });
+    it('perfil antigo: o par aprovado passa pela verificação; qualquer outro destino continua recusado', async () => {
+      const f = fixture();
+      const { runner, decrypt } = runnerWith(f, { approvedProbe: OLD });
+      await expect(ping(runner, f.a, OLD.source, OLD.destination)).rejects.toThrow('SSH_CREDENTIAL_UNAVAILABLE'); // passou a checagem
+      expect(decrypt).toHaveBeenCalledTimes(1);
+      const error = await ping(runner, f.a, NEW.source, NEW.destination).catch((e: unknown) => e);
+      expect(error).toMatchObject({ reason: 'PAIR_NOT_APPROVED', approved: [OLD] });
+      expect(decrypt).toHaveBeenCalledTimes(1); // recusa nao leu credencial
+    });
+    it('dois pares explícitos: ambos passam; destino fora da lista é recusado antes de credenciais e SSH', async () => {
+      const f = fixture();
+      const { runner, decrypt } = runnerWith(f, { approvedProbes: [OLD, NEW] });
+      await expect(ping(runner, f.a, OLD.source, OLD.destination)).rejects.toThrow('SSH_CREDENTIAL_UNAVAILABLE');
+      await expect(ping(runner, f.a, NEW.source, NEW.destination)).rejects.toThrow('SSH_CREDENTIAL_UNAVAILABLE');
+      expect(decrypt).toHaveBeenCalledTimes(2);
+      for (const bad of [
+        { source: '10.100.101.255', destination: '10.100.101.5' }, // destino arbitrario
+        { source: '10.100.101.5', destination: '10.100.101.12' }, // origem trocada
+        { source: '10.100.101.12', destination: '10.100.101.255' }, // par invertido
+      ]) {
+        const error = await ping(runner, f.a, bad.source, bad.destination).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(VsiProbeNotAuthorizedError);
+        expect(error).toMatchObject({ reason: 'PAIR_NOT_APPROVED', requested: bad, approved: [OLD, NEW] });
+      }
+      expect(decrypt).toHaveBeenCalledTimes(2);
+    });
+    it('a lista nunca é ampliada nem reordenada pela recusa', async () => {
+      const f = fixture();
+      const profile = profileOf(f.a, SIX, { approvedProbes: [OLD, NEW] });
+      const snapshot = JSON.stringify(profile);
+      const runner = new InventoryVsiDiagnosticRunner(
+        { getHost: f.hosts.getHost, getDecryptedSshCredentials: vi.fn() },
+        async () => [profile] as never,
+      );
+      await expect(ping(runner, f.a, '10.100.101.255', '10.100.101.99')).rejects.toBeInstanceOf(VsiProbeNotAuthorizedError);
+      expect(JSON.stringify(profile)).toBe(snapshot);
+    });
+    it('esquema: rejeita singular+lista, duplicado, origem=destino, lista vazia, mais de 4 pares, IPv6/curinga e campos extras', () => {
+      const base = profileOf(fixture().a, SIX);
+      const bad = (extra: Record<string, unknown>) => expect(() => parseVsiAccessProfile({ ...base, ...extra })).toThrow();
+      bad({ approvedProbe: OLD, approvedProbes: [NEW] });
+      bad({ approvedProbes: [OLD, OLD] });
+      bad({ approvedProbes: [{ source: '10.100.101.12', destination: '10.100.101.12' }] });
+      bad({ approvedProbes: [] });
+      bad({
+        approvedProbes: [1, 2, 3, 4, 5].map((n) => ({ source: '10.100.101.255', destination: `10.100.102.${n}` })),
+      });
+      bad({ approvedProbes: [{ source: '10.100.101.255', destination: '::1' }] });
+      bad({ approvedProbes: [{ source: '10.100.101.255', destination: '10.100.101.*' }] });
+      bad({ approvedProbes: [{ ...NEW, extra: 'x' }] });
+      expect(() => parseVsiAccessProfile({ ...base, approvedProbes: [OLD, NEW] })).not.toThrow();
+    });
+  });
+  it('prompt divergente recusa o ping com o motivo específico; contexto inválido também nunca abre SSH', async () => {
+    const f = fixture();
+    const decrypt = vi.fn();
+    const ctx = new InventoryVsiDiagnosticRunner(
+      { getHost: f.hosts.getHost, getDecryptedSshCredentials: decrypt },
+      async () => [profileOf(f.a, SIX, { context: 'system-view' })] as never,
+    );
+    await expect(ping(ctx, f.a, '10.100.101.0', '10.100.101.255')).rejects.toThrow();
+    const prompt = new InventoryVsiDiagnosticRunner(
+      { getHost: f.hosts.getHost, getDecryptedSshCredentials: decrypt },
+      async () => [profileOf(f.a, SIX, { expectedPrompt: '<OUTRO-PE>', initialPrompt: '<OUTRO-PE>' })] as never,
+    );
+    const error = await ping(prompt, f.a, '10.100.101.0', '10.100.101.255').catch((e: unknown) => e);
+    expect(error).toMatchObject({ reason: 'PROMPT_MISMATCH', approved: [] });
+    expect(decrypt).not.toHaveBeenCalled();
+  });
+  it('perfil expirado ou inventário alterado: bloqueia antes de qualquer SSH', async () => {
+    const f = fixture();
+    const decrypt = vi.fn();
+    const expired = profileOf(f.a, [...SIX, 'MAC'], { expiresAt: new Date(Date.now() - 1000).toISOString() });
+    const runner = new InventoryVsiDiagnosticRunner(
+      { getHost: f.hosts.getHost, getDecryptedSshCredentials: decrypt },
+      async () => [expired] as never,
+    );
+    await expect(call(runner, f.a)).rejects.toThrow('VALIDATED_COMMAND_PROFILE_REQUIRED');
+    const changed = new InventoryVsiDiagnosticRunner(
+      { getHost: async () => ({ ...f.a, name: 'OUTRO' }) as HostRecord, getDecryptedSshCredentials: decrypt },
+      async () => [profileOf(f.a, [...SIX, 'MAC'])] as never,
+    );
+    await expect(call(changed, f.a)).rejects.toThrow('INVENTORY_CHANGED');
+    expect(decrypt).not.toHaveBeenCalled();
   });
 });

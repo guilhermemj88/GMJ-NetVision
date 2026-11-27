@@ -256,7 +256,19 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
     if (diff.length > 0) {
       // Mudou endpoint/porta/usuario/plataforma/prompt: a chave anterior nao vale para outro endpoint.
       hostKey = hostKeyFor(draft, input.trustedKeys, policy, known);
-      items.push(item('UPDATE', { draft, hostKey, activation: activation(hostKey), diff, existing, note: 'Cadastro do inventário divergiu do perfil vigente do lote.' }));
+      const onlyOperations = diff.every((d) => d.field === 'operations');
+      items.push(
+        item('UPDATE', {
+          draft,
+          hostKey,
+          activation: activation(hostKey),
+          diff,
+          existing,
+          note: onlyOperations
+            ? 'Operações autorizadas do perfil vigente diferem do padrão do lote (ex.: acrescenta MAC). A atualização exige NOVA aprovação, preserva o histórico (perfil anterior registrado), a chave TOFU já aprendida e a trilha de auditoria.'
+            : 'Cadastro do inventário divergiu do perfil vigente do lote.',
+        }),
+      );
       continue;
     }
     hostKey = current.fingerprint
