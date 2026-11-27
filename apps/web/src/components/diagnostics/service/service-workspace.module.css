@@ -27,6 +27,11 @@
   font-size: 13px;
   opacity: 0.78;
 }
+.filter input {
+  width: auto;
+  min-height: 0;
+  flex: none;
+}
 .filter {
   display: flex;
   gap: 8px;

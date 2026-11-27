@@ -196,10 +196,15 @@ export function VsiServiceDiagnosisView({
 
   return (
     <article className={styles.root} aria-label="Diagnóstico VSI/VPLS por serviço" data-engine={d.engine} data-run-id={d.runId}>
-      {d.demonstration ? (
-        <div className={styles.demo} role="note">
-          <strong>{d.demonstration.label.toUpperCase()} · NÃO É ESTADO ATUAL DA REDE</strong>
-          <span>{d.demonstration.provenance}</span>
+      {d.demonstration || d.origin === 'REPLAY' || d.origin === 'FIXTURE' ? (
+        <div className={styles.demo} role="note" data-not-current>
+          <strong>{(d.demonstration?.label ?? (d.origin === 'FIXTURE' ? 'Fixture' : 'Replay')).toUpperCase()} · NÃO É ESTADO ATUAL DA REDE</strong>
+          <span>
+            {d.demonstration?.provenance ??
+              (d.origin === 'FIXTURE'
+                ? 'Dados de demonstração, sem leitura de equipamento.'
+                : 'Replay de capturas gravadas, sem SSH: mostra como o motor interpreta leituras antigas, não o que a rede faz agora.')}
+          </span>
         </div>
       ) : null}
 

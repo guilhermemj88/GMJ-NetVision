@@ -11,6 +11,8 @@ export interface VsiServiceStatus {
   engineAvailable: boolean;
   legacyAvailable: boolean;
   archiveAvailable?: boolean;
+  /** A API informa se o papel da sessao pode listar/abrir resultados detalhados (OPERATOR/ADMIN). */
+  resultsAccess?: boolean;
 }
 export interface VsiServiceClient {
   status(): Promise<VsiServiceStatus>;

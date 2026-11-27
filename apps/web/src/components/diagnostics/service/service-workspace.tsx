@@ -33,17 +33,22 @@ const ROLE: Record<string, string> = {
 export function VsiServiceWorkspace({
   vsiName = null,
   client = vsiServiceClient,
+  unavailableNotice = false,
 }: {
   /** VSI selecionada na area de Diagnostico; filtra a lista. null = todas. */
   vsiName?: string | null;
   client?: VsiServiceClient;
+  /** Central de diagnostico: em vez de sumir, explica que a consulta de resultados guardados esta indisponivel. */
+  unavailableNotice?: boolean;
 }) {
   const [onlySelected, setOnlySelected] = useState(true);
   const [openId, setOpenId] = useState<string | null>(null);
   const filter = vsiName && onlySelected ? vsiName : null;
 
   const status = useQuery({ queryKey: ['vsi-service-status'], queryFn: () => client.status(), staleTime: 60_000, retry: false });
-  const enabled = status.data?.enabled === true;
+  // Resultados detalhados sao restritos a OPERATOR/ADMIN: a API informa em `resultsAccess` e a tela nao consulta nada sem acesso.
+  const restricted = status.data?.enabled === true && status.data.resultsAccess === false;
+  const enabled = status.data?.enabled === true && !restricted;
   const runs = useQuery({
     queryKey: ['vsi-service-runs', filter],
     queryFn: () => client.list(filter ?? undefined),
@@ -61,7 +66,21 @@ export function VsiServiceWorkspace({
   });
   useEffect(() => setOpenId(null), [vsiName]);
 
-  if (!enabled) return null;
+  if (restricted) {
+    return (
+      <p className={styles.empty} role="status" data-vsi-service-restricted>
+        Resultados detalhados do diagnóstico VSI/VPLS são restritos a OPERATOR e ADMIN. O seu perfil consulta apenas o inventário.
+      </p>
+    );
+  }
+  if (!enabled) {
+    if (!unavailableNotice || status.isPending) return null;
+    return (
+      <p className={styles.empty} role="status" data-vsi-service-unavailable>
+        Consulta de resultados guardados indisponível nesta instalação.
+      </p>
+    );
+  }
   const list = runs.data ?? [];
   return (
     <section className={styles.section} aria-label="Diagnóstico VSI/VPLS por serviço" data-vsi-service-workspace>
