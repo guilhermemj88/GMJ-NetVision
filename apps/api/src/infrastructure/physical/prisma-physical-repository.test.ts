@@ -358,3 +358,65 @@ describe('PrismaPhysicalRepository.createAsset', () => {
 
 
 
+
+describe('PrismaPhysicalRepository.syncCatalog — mudança de disposição de portas', () => {
+  let prisma: ReturnType<typeof buildPrismaStub>;
+  let repository: PrismaPhysicalRepository;
+  const port = (name: string, order: number) => ({ name, label: name, order, side: 'DEVICE' as const, type: 'OTHER' as const });
+  const row = (id: string, name: string, sortOrder: number) => ({ id, name, label: name, sortOrder, side: 'DEVICE', type: 'OTHER' });
+
+  beforeEach(() => {
+    prisma = buildPrismaStub();
+    repository = new PrismaPhysicalRepository(prisma as unknown as unknown as PrismaClient);
+  });
+  const existingTemplate = (ports: unknown[]) => {
+    prisma.physicalEquipmentTemplate.findUnique.mockImplementation(async (args: { where: { catalogKey?: string } }) =>
+      args.where.catalogKey ? { ...emptyPhysicalTemplate('tpl-1', 'test-chassis'), name: 'Test Chassis', ports } : null,
+    );
+  };
+
+  it('portas renomeadas nas mesmas posições: nada é incluído no modelo, o restante segue e o conflito é informado', async () => {
+    existingTemplate([row('p1', '100GE-1', 1), row('p2', '100GE-2', 2)]);
+    const result = await repository.syncCatalog([buildEntry({ ports: [port('10GE-0', 1), port('10GE-1', 2)] })]);
+    expect(prisma.physicalTemplatePort.createMany).not.toHaveBeenCalled();
+    expect(result.preserved).toEqual([{ catalogKey: 'test-chassis', reason: 'PORT_LAYOUT_CONFLICT' }]);
+    expect(result.updated).toBe(1);
+  });
+
+  it('basta UMA colisão para o modelo inteiro ficar como está (sem disposição misturada)', async () => {
+    existingTemplate([row('p1', '100GE-1', 1)]);
+    const result = await repository.syncCatalog([buildEntry({ ports: [port('10GE-0', 1), port('MGMT', 7)] })]);
+    expect(prisma.physicalTemplatePort.createMany).not.toHaveBeenCalled();
+    expect(result.preserved).toHaveLength(1);
+  });
+
+  it('portas novas em posições livres continuam sendo incluídas, sem aviso', async () => {
+    existingTemplate([row('p1', '100GE-1', 1)]);
+    const result = await repository.syncCatalog([buildEntry({ ports: [port('100GE-1', 1), port('MGMT', 2)] })]);
+    expect(prisma.physicalTemplatePort.createMany).toHaveBeenCalledTimes(1);
+    expect(result.preserved).toBeUndefined();
+  });
+
+  it('módulo cuja nova posição de porta colide: nenhuma porta do módulo é gravada', async () => {
+    existingTemplate([]);
+    prisma.physicalModuleTemplate.findMany.mockResolvedValue([
+      { id: 'm1', catalogKey: 'mod', name: 'Mod', model: 'M', description: '', slotsRequired: 1, ports: [row('a', 'A', 1), row('b', 'B', 2)] },
+    ]);
+    const module = { key: 'mod', name: 'Mod', model: 'M', description: '', slotsRequired: 1, ports: [port('A', 2), port('B', 1)] };
+    const result = await repository.syncCatalog([buildEntry({ modules: [module] })]);
+    expect(prisma.physicalModuleTemplatePort.create).not.toHaveBeenCalled();
+    expect(prisma.physicalModuleTemplatePort.update).not.toHaveBeenCalled();
+    expect(result.preserved).toEqual([{ catalogKey: 'test-chassis', moduleKey: 'mod', reason: 'PORT_LAYOUT_CONFLICT' }]);
+  });
+
+  it('módulo novo com nome já usado por outro módulo do modelo não é criado', async () => {
+    existingTemplate([]);
+    prisma.physicalModuleTemplate.findMany.mockResolvedValue([
+      { id: 'm1', catalogKey: 'antigo', name: 'Mod', model: 'M', description: '', slotsRequired: 1, ports: [] },
+    ]);
+    const module = { key: 'novo', name: 'Mod', model: 'M', description: '', slotsRequired: 1, ports: [] };
+    const result = await repository.syncCatalog([buildEntry({ modules: [module] })]);
+    expect(prisma.physicalModuleTemplate.create).not.toHaveBeenCalled();
+    expect(result.preserved).toEqual([{ catalogKey: 'test-chassis', moduleKey: 'novo', reason: 'MODULE_NAME_CONFLICT' }]);
+  });
+});

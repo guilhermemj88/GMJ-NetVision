@@ -2442,6 +2442,12 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
           'catálogo físico carregado do fallback embutido',
         );
       }
+      if (bootstrap.preserved?.length) {
+        app.log.warn(
+          { preserved: bootstrap.preserved },
+          'catálogo físico sincronizado; modelos cuja disposição de portas mudou foram preservados como estavam',
+        );
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (isPendingMigrationError(error)) {

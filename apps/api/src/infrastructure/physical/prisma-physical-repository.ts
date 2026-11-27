@@ -25,6 +25,7 @@ import { materializeTemplate, planInterfaceSync, portState, isVendorTemplate, sy
 import type {
   CreatePhysicalTemplateInput,
   InterfaceSyncExecution,
+  PhysicalCatalogPreserved,
   PhysicalCatalogSyncResult,
   PhysicalLldpAdjacencyInput,
   PhysicalLldpAdjacencyRecord,
@@ -474,6 +475,11 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
    * Idempotent catalog bootstrap. SYSTEM templates are matched by `catalogKey`;
    * template ports are only added (never removed) and CUSTOM templates are left
    * untouched, so operator customizations are never overwritten silently.
+   *
+   * Quando o catálogo muda NOMES de portas mantendo as posições, incluir as "novas" colidiria com a chave única
+   * (modelo, lado, posição) e desfaria a sincronização INTEIRA. Nesse caso as portas daquele modelo (ou módulo)
+   * ficam como estão — há equipamentos instalados ligados a elas — e o restante do catálogo é sincronizado; a
+   * troca de disposição é registrada em `preserved` para decisão humana.
    */
   async syncCatalog(entries: readonly PhysicalCatalogEntry[]): Promise<PhysicalCatalogSyncResult> {
     return this.prisma.$transaction(
@@ -492,6 +498,7 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
   ): Promise<PhysicalCatalogSyncResult> {
     let created = 0;
     let updated = 0;
+    const preserved: PhysicalCatalogPreserved[] = [];
     for (const entry of entries) {
       const byName = await db.physicalEquipmentTemplate.findUnique({ where: { name: entry.name } });
       if (byName && byName.catalogKey !== entry.catalogKey) {
@@ -614,22 +621,28 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
         (port) => !existingNames.has(`${port.side}:${port.name}`),
       );
       if (additions.length) {
-        await db.physicalTemplatePort.createMany({
-          data: additions.map((port) => ({
-            templateId: existing.id,
-            name: port.name,
-            label: port.label,
-            sortOrder: port.order,
-            side: port.side,
-            type: port.type,
-          })),
-        });
+        const takenPositions = new Set(existing.ports.map((port) => `${port.side}:${port.sortOrder}`));
+        const collides = additions.some((port) => takenPositions.has(`${port.side}:${port.order}`));
+        if (collides) {
+          preserved.push({ catalogKey: entry.catalogKey, reason: 'PORT_LAYOUT_CONFLICT' });
+        } else {
+          await db.physicalTemplatePort.createMany({
+            data: additions.map((port) => ({
+              templateId: existing.id,
+              name: port.name,
+              label: port.label,
+              sortOrder: port.order,
+              side: port.side,
+              type: port.type,
+            })),
+          });
+        }
       }
-      await this.syncModuleTemplates(entry, existing.id, db);
+      preserved.push(...(await this.syncModuleTemplates(entry, existing.id, db)));
       await this.linkSlotModuleOptions(entry, db);
       updated += 1;
     }
-    return { created, updated, total: entries.length };
+    return { created, updated, total: entries.length, ...(preserved.length ? { preserved } : {}) };
   }
 
   /**
@@ -642,8 +655,9 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
     entry: PhysicalCatalogEntry,
     templateId: string,
     db: Prisma.TransactionClient,
-  ): Promise<void> {
-    if (!entry.modules.length) return;
+  ): Promise<PhysicalCatalogPreserved[]> {
+    const preserved: PhysicalCatalogPreserved[] = [];
+    if (!entry.modules.length) return preserved;
 
     const existingModules = await db.physicalModuleTemplate.findMany({
       where: { templateId },
@@ -652,6 +666,11 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
 
     for (const module of entry.modules) {
       const existing = existingModules.find((item) => item.catalogKey === module.key);
+      // nome é único por modelo: nunca renomear/criar por cima de outro módulo
+      if (existingModules.some((item) => item.name === module.name && item.catalogKey !== module.key)) {
+        preserved.push({ catalogKey: entry.catalogKey, moduleKey: module.key, reason: 'MODULE_NAME_CONFLICT' });
+        continue;
+      }
       if (!existing) {
         await db.physicalModuleTemplate.create({
           data: {
@@ -690,10 +709,14 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
           },
         });
 
-      await this.syncModuleTemplatePorts(existing, module, db);
+      if (!(await this.syncModuleTemplatePorts(existing, module, db))) {
+        preserved.push({ catalogKey: entry.catalogKey, moduleKey: module.key, reason: 'PORT_LAYOUT_CONFLICT' });
+      }
     }
+    return preserved;
   }
 
+  /** `false` quando alguma gravação colidiria com a posição de outra porta do módulo: nenhuma porta é alterada. */
   private async syncModuleTemplatePorts(
     existing: {
       id: string;
@@ -701,8 +724,15 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
     },
     module: PhysicalCatalogModule,
     db: Prisma.TransactionClient,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const existingByName = new Map(existing.ports.map((port) => [port.name, port]));
+
+    // a chave única é conferida a cada gravação: simula na mesma ordem antes de escrever qualquer coisa
+    const position = new Map(existing.ports.map((port) => [port.name, port.sortOrder]));
+    for (const port of module.ports) {
+      if ([...position].some(([name, order]) => name !== port.name && order === port.order)) return false;
+      position.set(port.name, port.order);
+    }
 
     for (const port of module.ports) {
       const current = existingByName.get(port.name);
@@ -734,6 +764,7 @@ export class PrismaPhysicalRepository implements PhysicalRepository {
         });
       }
     }
+    return true;
   }
 
   /** Links slot ↔ module options for an already persisted SYSTEM template. */

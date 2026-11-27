@@ -63,6 +63,14 @@ export interface PhysicalCatalogSyncResult {
   created: number;
   updated: number;
   total: number;
+  /** Partes de modelos SYSTEM deixadas como estavam porque o catálogo colidiria com o que já existe (presente só quando houver). */
+  preserved?: PhysicalCatalogPreserved[];
+}
+
+export interface PhysicalCatalogPreserved {
+  catalogKey: string;
+  moduleKey?: string;
+  reason: 'PORT_LAYOUT_CONFLICT' | 'MODULE_NAME_CONFLICT';
 }
 
 /** Result of one interface synchronization run. */
