@@ -357,7 +357,7 @@ describe('nova coleta: legado e MCP sao independentes (matriz de disponibilidade
   it('falha ao consultar o estado do MCP: so a coleta via MCP fica indisponivel; o legado NAO e desativado', async () => {
     await openLegacyScenario('available', 'status-fails', 'ADMIN');
     expect(serviceBlock()?.getAttribute('data-service-state')).toBe('status-failed');
-    expect(serviceBlock()?.textContent).toContain('O diagnóstico do operador não é afetado');
+    expect(serviceBlock()?.textContent).toContain('O diagnóstico VSI/VPLS não é afetado');
     expect(legacyBlock()?.getAttribute('data-legacy-state')).toBe('available');
     expect(legacyButtons()).toEqual(['Autorizar execução', 'Executar diagnóstico VSI']);
   });

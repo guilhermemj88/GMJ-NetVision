@@ -219,32 +219,32 @@ export function DiagnosticsWorkspace() {
               O NetVision coleta as evidências no PE local, descobre o PE remoto a partir da evidência real (sem presumir) e emite o laudo com o
               grau de certeza de cada achado. Inventário incompleto limita a conclusão, mas não impede a investigação.
             </p>
-            {legacyState === 'checking' ? <p className={central.note}>Verificando o estado do diagnóstico VSI…</p> : null}
+            {legacyState === 'checking' ? <p className={central.note}>Verificando o estado do diagnóstico VSI/VPLS…</p> : null}
             {legacyState === 'unknown' ? (
               <div className={central.unavailable} role="status" data-legacy-unavailable="unknown">
-                <strong>Estado do diagnóstico VSI não confirmado</strong>
+                <strong>Estado do diagnóstico VSI/VPLS não confirmado</strong>
                 <p>Não foi possível consultar o estado do serviço. Sem confirmação, nenhuma ação é oferecida. Isto não depende do MCP.</p>
               </div>
             ) : null}
             {legacyState === 'disabled' ? (
               <div className={central.unavailable} role="status" data-legacy-unavailable="disabled">
-                <strong>Diagnóstico VSI desativado nesta instalação</strong>
+                <strong>Diagnóstico VSI/VPLS desativado nesta instalação</strong>
                 <p>O serviço informa que está desativado; não há ação de execução.</p>
               </div>
             ) : null}
             {legacyState === 'no-trust' ? (
               <div className={central.unavailable} role="status" data-legacy-unavailable="no-trust">
-                <strong>Diagnóstico VSI sem perfil de acesso confiável</strong>
+                <strong>Diagnóstico VSI/VPLS sem perfil de acesso confiável</strong>
                 <p>O serviço está ativo, mas não há perfil de acesso disponível para operar; não há ação de execução.</p>
               </div>
             ) : null}
             {legacyState === 'available' && !canExecute ? (
               <p className={central.note} data-legacy-role-note>
-                Diagnóstico VSI disponível. O seu perfil apenas consulta resultados; preparar janela e diagnosticar exigem OPERATOR ou ADMIN.
+                Diagnóstico VSI/VPLS disponível. O seu perfil apenas consulta resultados; preparar janela e diagnosticar exigem OPERATOR ou ADMIN.
               </p>
             ) : null}
             {legacyState === 'available' && canExecute && !selectedVsi ? (
-              <p className={central.note}>Selecione equipamento e VSI (etapa 1) para usar o diagnóstico VSI.</p>
+              <p className={central.note}>Selecione equipamento e VSI (etapa 1) para usar o diagnóstico VSI/VPLS.</p>
             ) : null}
             {legacyState === 'available' && canExecute && selectedVsi ? (
               <VsiDiagnosticPanel hostId={selectedVsi.hostId} vsiId={selectedVsi.id} diagnosticEnabled canArm={canArm} canExecute={canExecute} />
@@ -259,8 +259,8 @@ export function DiagnosticsWorkspace() {
                 <strong>Recurso indisponível nesta instalação</strong>
                 <p>
                   {serviceState === 'status-failed'
-                    ? 'Não foi possível confirmar o estado da coleta via MCP; ela é tratada como indisponível. O diagnóstico do operador não é afetado.'
-                    : 'A nova coleta VSI por serviço (MCP/SSH) está desativada. O diagnóstico do operador, o inventário e os resultados guardados seguem disponíveis conforme o estado de cada um.'}
+                    ? 'Não foi possível confirmar o estado da coleta via MCP; ela é tratada como indisponível. O diagnóstico VSI/VPLS não é afetado.'
+                    : 'A nova coleta VSI por serviço (MCP/SSH) está desativada. O diagnóstico VSI/VPLS, o inventário e os resultados guardados seguem disponíveis conforme o estado de cada um.'}
                 </p>
               </div>
             ) : null}
