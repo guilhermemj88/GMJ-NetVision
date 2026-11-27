@@ -49,7 +49,7 @@ Pré-requisitos: backup lógico recente VERIFICADO (existe rotina D:/H:), **≥ 
 5. `drain-legacy --execute` — agrega a tabela LEGADA **dia a dia por faixa de id** (varredura sequencial; ids são monotônicos com o relógio — medido em produção: 0 inversões em 20 mil ids), registra cada dia no livro-razão. Retomável; um dia só conta depois de verificado.
 6. `verify-legacy` — verificação **independente**: todos os dias verificados, `count(*)` exato da legada == soma do livro-razão, 50+ grupos (interface, hora) recalculados pelo caminho do **índice** (interfaceId, timestamp) == agregados.
 7. **Só com autorização explícita:** `drop-legacy --confirm-rows <N exato> --execute` — `DROP TABLE` da legada (recupera ≈ 25 GB de uma vez; a sequência já pertence à tabela nova).
-8. `maintain --execute --allow-drop` a cada hora (timer systemd): partições à frente (14 dias), reagrega as últimas 4 h fechadas, fecha/verifica dias completos, descarta partições expiradas.
+8. `maintain --execute` a cada hora (timer systemd): partições à frente (14 dias), reagrega as últimas 4 h fechadas e fecha/verifica os dias completos. O descarte de partições expiradas só ocorre com `--allow-drop`, sem a tabela legada e sem falha de agregação na rodada (ver runbook §7).
 9. Habilitar `SNMP_LONG_HISTORY_ENABLED=true` e publicar a Web com os períodos longos.
 
 ## 5. Ativação e rollback

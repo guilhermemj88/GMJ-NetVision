@@ -74,3 +74,67 @@ Todas verdadeiras e registradas no relatório da janela:
 
 ## 6. Espaço (números de 25/11/2026; ver relatório de preparação)
 Livre medido em 25/11 ≈ 5,0–5,6 GiB, piso 5 GiB → **insuficiente**. Política DEFINITIVA: **7 dias de amostras originais** (janela quente 8 dias; pico extra ≈ 4,7 GiB; `preflight` exige ≈ 10,2 GiB). Cenários (livre medido 5,0 GiB; `lvextend -L +5G` usa os 5,00 GiB que já existem no VG e rende ≈ +4,67 GiB): **(a) só LV +5 GiB** ⇒ ≈ 9,7 GiB livres: `preflight` INSUFICIENTE (faltam ≈ 0,5 GiB) e o menor livre no pico seria ≈ 5,0 GiB — **não usar sozinho**; **(b) LV +5 GiB + limpeza de ≈ 1,1 GiB já mapeada** ⇒ ≈ 10,8 GiB livres: `preflight` OK, menor livre no pico ≈ 6,1 GiB (≈ 1,1 GiB acima do piso), ≈ 6,6–7,0 GiB após 24 h de observação (consumo ≈ 0,3–0,45 GiB/dia com as duas tabelas ⇒ o `drop-legacy` deve ocorrer em até ≈ 3 dias; piso de 5 GiB em ≈ 4–5 dias); **(c) +10 GiB de disco virtual** ⇒ ≈ 14,6 GiB, menor livre no pico ≈ 9,9 GiB. **Recomendado: (b)** — não exige ampliar o disco virtual nem mexer na reserva do ext4. Ações do responsável; **não** fazem parte do pacote.
+
+## 7. Operação permanente: manutenção automática (timer)
+
+Cada passo abaixo exige autorização. Nada habilita o descarte sozinho: `RETENTION_MAINTAIN_ARGS` vazio = **nenhuma partição é apagada**.
+`R=/opt/netvision-snmp-retention/current/deploy/snmp-retention/snmp-retention.sh`, `REL=…/current/deploy/snmp-retention/retention-release.sh`.
+
+### 7.1 O que cada rodada faz (`maintain`, de hora em hora, minuto 17)
+1. Cria as partições que faltam para hoje + 14 dias (um dia em conflito não impede os outros).
+2. Reagrega as 4 últimas horas fechadas.
+3. Agrega e verifica os dias completos (2 h de folga após a meia-noite UTC = 23:00 local), inclusive linhas que tenham caído na DEFAULT.
+4. Só com `--allow-drop`: apaga partições terminadas há mais de 7 dias + 24 h **e** verificadas, uma por transação, reconferindo bruto == livro-razão == agregados.
+   O descarte fica bloqueado se a tabela legada existir ou se qualquer agregação da rodada falhar.
+
+### 7.2 Instalação (sem habilitar)
+```
+bash <script> install netvision-snmp-retention-<sha>.tar.gz <sha256>   # recusa hash errado, release repetida ou falta de espaço
+bash <script> link <sha>              # current -> nova; previous -> anterior
+bash <script> units-install           # copia service/timer; NÃO habilita (retention.env existente é preservado)
+$R plan  --min-free-gb 1              # somente leitura: o que a primeira rodada fará
+$R health --min-free-gb 1             # somente leitura (antes da 1ª rodada, "dias_fechados_verificados" reprova: esperado)
+```
+
+### 7.3 Primeiro ciclo (manual, supervisionado)
+```
+systemctl start netvision-snmp-retention.service        # roda UMA vez, pelo mesmo caminho do timer
+journalctl -u netvision-snmp-retention -n 80 --no-pager
+cat /var/log/netvision-snmp-retention/last-run.json
+bash $REL health                                        # esperado: todas ok (rc 0)
+```
+Aceite: resultado `ok`; um dia verificado por partição encerrada; partições até hoje + 14; DEFAULT vazia; nenhuma partição apagada; polling sem erro.
+Na produção de 27/11 há ~10 dias quentes a fechar (estimativa: poucos minutos). Para dividir: `$R maintain --execute --min-free-gb 1 --max-days 3`.
+
+### 7.4 Habilitar o agendamento
+```
+bash $REL timer-enable
+systemctl list-timers netvision-snmp-retention.timer
+```
+Conferir depois de 2 rodadas e na manhã seguinte (fechamento do dia anterior).
+
+### 7.5 Ligar o descarte (autorização separada; só depois do `drop-legacy`)
+`$R plan` lista as partições expiradas e o motivo de eventual bloqueio. Ao editar `/etc/netvision-snmp-retention/retention.env` para
+`RETENTION_MAINTAIN_ARGS=--allow-drop`, a **primeira rodada já apaga todas as partições com mais de 8 dias** que estiverem verificadas.
+
+### 7.6 Resultados e o que fazer
+| rc / resultado | Significado | Ação |
+|---|---|---|
+| 0 `ok` | rodada completa | — |
+| 3 `skipped_locked` | outra execução da retenção em andamento | nada; se repetir por horas, procurar o processo/sessão que segura a trava |
+| 4 `attention` | concluiu, com pendências em `problems`, `dropBlocked` ou `dropSkipped` | ler `last-run.json`; a unidade aparece em `systemctl --failed` |
+| 75 `disk_low` | abaixo do piso: não agregou (retomável) | liberar/ampliar espaço; a próxima rodada retoma |
+| 1 `failed` | erro (ex.: banco indisponível) | ler `error`; repetir é seguro |
+| 143 `interrupted` | parada/timeout | repetir é seguro |
+
+Linhas na DEFAULT: indicam que o agendamento ficou parado além da cobertura. São agregadas, mas **não** são movidas nem apagadas automaticamente.
+Se forem do dia corrente, a partição desse dia não pode ser criada; as dos dias seguintes são. A correção (mover linhas) é manual e exige autorização.
+
+### 7.7 Rollback do agendamento
+```
+bash $REL timer-disable      # para o agendamento (nada se perde; partições se acumulam)
+bash $REL units-remove       # remove service/timer; mantém releases, retention.env e registros
+bash $REL unlink             # volta "current" para a release anterior
+```
+Nenhum rollback apaga dados. Partições já descartadas só existem como agregados (e nos backups).
+Prazo: o agendamento (ou uma rodada manual) precisa estar ativo antes de **10/12/2026**, fim da cobertura de partições criada na migração.
