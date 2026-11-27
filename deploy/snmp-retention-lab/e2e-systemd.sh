@@ -64,6 +64,8 @@ cli() { sd "DATABASE_URL='$URL' $BIN/snmp-retention.sh $*"; }
 prop() { sd "systemctl show $U.service -p $1 --value" | tr -d '\r\n'; }
 last() { sd "python3 -c \"import json;d=json.load(open('/var/log/netvision-snmp-retention/last-run.json'));r=d.get('report') or {};print($1)\"" | tr -d '\r\n'; }
 runs() { sd 'wc -l < /var/log/netvision-snmp-retention/runs.jsonl 2>/dev/null || echo 0' | tr -dc 0-9; }
+# o systemd descarrega a unidade bem-sucedida (ExecMainStatus volta a 0): o codigo de saida das rodadas ok/skipped vem do registro
+rc_registrado() { last "d['exitCode']"; }
 start() { sd "systemctl reset-failed $U.service >/dev/null 2>&1; systemctl start $U.service" >/dev/null; }
 
 # ------------------------------------------------------------- 1. instalacao inativa
@@ -78,7 +80,7 @@ for step in "migrate" "prepare --hot-days 11" "backfill-hot" "cutover" "drain-le
 out=$(cli "plan --min-free-gb 0 --data-path /tmp"); echo "$out" > "$OUT/plan-antes.json"; echo "$out" | grep -q '"legacyPresent": true' && ok "2 plan (somente leitura) ve a legada" || ko "2 plan" "$out"
 
 # ------------------------------------------------------------- 3. primeiro ciclo pelo systemd e repeticao
-start; check "3 primeira rodada: Result" "$(prop Result)" "success"; check "3 rc" "$(prop ExecMainStatus)" "0"
+start; check "3 primeira rodada: Result" "$(prop Result)" "success"; check "3 rc" "$(rc_registrado)" "0"
 check "3 resultado registrado" "$(last "d['outcome']")" "ok"
 CLOSED=$(last "len(r['closedDays'])"); [ "${CLOSED:-0}" -ge 10 ] && ok "3 dias quentes fechados e verificados" "$CLOSED" || ko "3 dias fechados" "$CLOSED"
 check "3 nenhum problema" "$(last "len(r['problems'])")" "0"; check "3 nada descartado" "$(last "len(r['dropped'])")" "0"
@@ -93,7 +95,7 @@ check "4 motivo" "$(last "r['dropBlocked']")" "LEGACY_PRESENT"
 check "4 aparece em systemctl --failed" "$(sd "systemctl --failed --no-legend | grep -c $U.service" | tr -d '\r\n')" "1"
 LEG=$(one 'select count(*) from "InterfaceMetricSample_legacy"'); out=$(cli "drop-legacy --execute --confirm-rows $LEG --data-path /tmp"); rc=$?; [ $rc = 0 ] && ok "4 drop-legacy (laboratorio)" || ko "4 drop-legacy" "rc=$rc $out"
 P0=$(one "select count(*) from pg_inherits where inhparent='\"InterfaceMetricSample\"'::regclass")
-start; check "4 com --allow-drop e sem legada: rc 0" "$(prop Result)/$(prop ExecMainStatus)" "success/0"
+start; check "4 com --allow-drop e sem legada: rc 0" "$(prop Result)/$(rc_registrado)" "success/0"
 DROPPED=$(last "len(r['dropped'])"); [ "${DROPPED:-0}" -ge 2 ] && ok "4 particoes expiradas e verificadas descartadas" "$DROPPED" || ko "4 descarte" "$DROPPED"
 check "4 particoes removidas do catalogo" "$(( P0 - $(one "select count(*) from pg_inherits where inhparent='\"InterfaceMetricSample\"'::regclass") ))" "$DROPPED"
 check "4 nada com 8 dias ou menos foi descartado" "$(one "select count(*) from generate_series((now() at time zone 'utc')::date-7, (now() at time zone 'utc')::date, interval '1 day') d where to_regclass('\"InterfaceMetricSample_p'||to_char(d,'YYYYMMDD')||'\"') is null")" "0"
@@ -101,16 +103,19 @@ setargs ""
 
 # ------------------------------------------------------------- 5. trava ocupada, falha de conexao
 ( psq -c "select pg_advisory_lock(726150001); select pg_sleep(20);" >/dev/null 2>&1 ) & HOLD=$!; sleep 3
-start; check "5 trava ocupada: nao e falha para o systemd" "$(prop Result)/$(prop ExecMainStatus)" "success/3"; check "5 registrado" "$(last "d['outcome']")" "skipped_locked"
+start; check "5 trava ocupada: rc 3 e nao e falha para o systemd" "$(prop Result)/$(rc_registrado)" "success/3"; check "5 registrado" "$(last "d['outcome']")" "skipped_locked"
 wait $HOLD
-sd "sed -i 's|lab-e2e-only@|senha-errada-secreta@|' /etc/netvision-snmp-retention/retention.env" >/dev/null
-start; check "5 banco recusando: unidade falha rc 1" "$(prop Result)/$(prop ExecMainStatus)" "exit-code/1"; check "5 registrado" "$(last "d['outcome']")" "failed"
+# banco inalcancavel (porta errada; em 127.0.0.1 o PostgreSQL do laboratorio aceita qualquer senha), com senha marcada para conferir que nao vaza
+sd "sed -i 's|lab-e2e-only@127.0.0.1:5432|senha-errada-secreta@127.0.0.1:1|' /etc/netvision-snmp-retention/retention.env" >/dev/null
+start; check "5 banco inalcancavel: unidade falha rc 1" "$(prop Result)/$(prop ExecMainStatus)" "exit-code/1"; check "5 registrado" "$(last "d['outcome']")" "failed"
 check "5 registro e journal sem a senha" "$(sd "cat /var/log/netvision-snmp-retention/runs.jsonl; journalctl -u $U --no-pager" | grep -c 'senha-errada-secreta\|lab-e2e-only')" "0"
-sd "sed -i 's|senha-errada-secreta@|lab-e2e-only@|' /etc/netvision-snmp-retention/retention.env" >/dev/null
+sd "sed -i 's|senha-errada-secreta@127.0.0.1:1|lab-e2e-only@127.0.0.1:5432|' /etc/netvision-snmp-retention/retention.env" >/dev/null
+start; check "5 banco de volta: rc 0" "$(rc_registrado)" "0"
 
 # ------------------------------------------------------------- 6. interrupcao (systemctl stop) e queda (SIGKILL) no meio de um dia; retomada
-reopen() { psq -c "delete from \"InterfaceMetricRetentionDay\" where \"source\"='PARTITION'" >/dev/null; }
-verified() { one "select count(*) from \"InterfaceMetricRetentionDay\" where source='PARTITION' and \"verifiedAt\" is not null"; }
+EXISTE="to_regclass('\"InterfaceMetricSample_p'||to_char(\"dayStart\",'YYYYMMDD')||'\"') is not null"
+reopen() { psq -c "delete from \"InterfaceMetricRetentionDay\" where \"source\"='PARTITION' and $EXISTE" >/dev/null; }
+verified() { one "select count(*) from \"InterfaceMetricRetentionDay\" where source='PARTITION' and \"verifiedAt\" is not null and $EXISTE"; }
 V0=$(verified)
 reopen; setargs "--batch-sleep-ms 700"; sd "systemctl reset-failed $U.service; systemctl start --no-block $U.service" >/dev/null; sleep 25
 sd "systemctl stop $U.service" >/dev/null; sleep 2
@@ -120,8 +125,8 @@ sd "systemctl start --no-block $U.service 2>/dev/null; true" >/dev/null; sd "sys
 sd "systemctl kill -s SIGKILL $U.service" >/dev/null; sleep 2
 check "6 SIGKILL: systemd marca falha" "$(prop Result)" "signal"
 setargs ""
-for t in $(seq 1 12); do start; [ "$(prop ExecMainStatus)" = 0 ] && break; sleep 5; done
-check "6 retomada conclui (rc 0) — trava liberada pelo servidor" "$(prop ExecMainStatus)" "0"
+for t in $(seq 1 12); do start; [ "$(rc_registrado)" = 0 ] && break; sleep 5; done
+check "6 retomada conclui (rc 0) — trava liberada pelo servidor" "$(prop Result)/$(rc_registrado)" "success/0"
 check "6 todos os dias verificados de novo" "$(verified)" "$V0"
 check "6 agregados == brutas em todos os dias da tabela viva" "$(one "select count(*) from \"InterfaceMetricRetentionDay\" r where source='PARTITION' and to_regclass('\"InterfaceMetricSample_p'||to_char(r.\"dayStart\",'YYYYMMDD')||'\"') is not null and r.\"rawRows\" <> (select coalesce(sum(\"rawCount\"),0) from \"InterfaceMetricHourly\" h where h.\"bucketStart\">=r.\"dayStart\" and h.\"bucketStart\"<r.\"dayStart\"+interval '1 day')")" "0"
 check "6 nenhum agregado duplicado" "$(one 'select count(*)-count(distinct ("interfaceId","bucketStart")) from "InterfaceMetricHourly"')" "0"
@@ -130,7 +135,7 @@ check "6 nenhum agregado duplicado" "$(one 'select count(*)-count(distinct ("int
 sd 'mkdir -p /smallfs && mount -t tmpfs -o size=100m tmpfs /smallfs' >/dev/null
 reopen; setargs "--data-path /smallfs"; start; check "7 disco abaixo do piso: rc 75" "$(prop Result)/$(prop ExecMainStatus)" "exit-code/75"
 check "7 registrado, sem agregar" "$(last "d['outcome']")/$(verified)" "disk_low/0"
-setargs ""; start; check "7 com espaco: recupera" "$(prop ExecMainStatus)/$(verified)" "0/$V0"
+setargs ""; start; check "7 com espaco: recupera" "$(rc_registrado)/$(verified)" "0/$V0"
 
 # ------------------------------------------------------------- 8. timer de verdade (calendario encurtado por drop-in so no laboratorio)
 sd "mkdir -p /etc/systemd/system/$U.timer.d; printf '[Timer]\nOnCalendar=\nOnCalendar=*:*:0/15\nRandomizedDelaySec=0\nAccuracySec=1s\n' > /etc/systemd/system/$U.timer.d/lab.conf; systemctl daemon-reload" >/dev/null
