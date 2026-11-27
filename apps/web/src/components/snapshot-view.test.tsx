@@ -88,7 +88,9 @@ function metricPayload(): SnapshotChartPayload {
 describe('dados do snapshot', () => {
   it('usa a MESMA serie do dashboard (mapa + gap temporal)', () => {
     const data = metricChartData(METRIC_POINTS, '15m');
-    expect(data[1]).toMatchObject({ rxErrors: 18, label: expect.stringMatching(/17:50/) });
+    // o rótulo do eixo usa o fuso do navegador: o esperado é calculado no mesmo fuso (o teste antigo só passava em UTC)
+    const local = new Date('2026-10-08T17:50:00.000Z').toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    expect(data[1]).toMatchObject({ rxErrors: 18, label: local });
     expect(data.every((point) => typeof point.label === 'string')).toBe(true);
   });
 
