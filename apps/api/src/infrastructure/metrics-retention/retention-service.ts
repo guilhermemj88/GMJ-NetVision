@@ -42,6 +42,50 @@ export interface RetentionOptions {
   log?: (message: string) => void;
 }
 
+/** Problema registrado numa rodada de `maintain` (a rodada segue para os demais itens; o resultado nunca é silencioso). */
+export interface MaintainProblem {
+  step: 'partitions' | 'live' | 'close' | 'drop' | 'default';
+  day?: string;
+  message: string;
+}
+
+export interface MaintainReport {
+  createdPartitions: string[];
+  liveHours: number;
+  closedDays: Array<{ day: string; rawRows: number; verified: boolean }>;
+  /** Dias fechados que ainda precisam de agregação/verificação ao fim da rodada (limite, erro ou falta de espaço). */
+  pendingDays: string[];
+  dropped: string[];
+  dropSkipped: Array<{ name: string; reason: string }>;
+  dropEnabled: boolean;
+  /** Motivo pelo qual NENHUM descarte foi tentado nesta rodada, embora habilitado. */
+  dropBlocked: 'LEGACY_PRESENT' | 'AGGREGATION_FAILED' | null;
+  diskLow: string | null;
+  problems: MaintainProblem[];
+}
+
+export interface RetentionHealthCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+/** Cobertura mínima de partições à frente (dias, incluindo hoje) abaixo da qual a saúde reprova. */
+export const MIN_DAYS_AHEAD = 7;
+/** Atraso tolerado, além do fechamento do dia, para um dia continuar sem verificação. */
+export const OVERDUE_VERIFY_HOURS = 24;
+
+const isLockTimeout = (error: unknown): boolean => /lock timeout|55P03/i.test(String((error as Error)?.message ?? error));
+const messageOf = (error: unknown): string =>
+  String((error as Error)?.message ?? error)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-2)
+    .join(' ')
+    .slice(0, 300);
+const dayLabel = (day: Date): string => day.toISOString().slice(0, 10);
+
 export interface PartitionInfo {
   name: string;
   from: Date | null;
@@ -137,6 +181,21 @@ export class MetricRetentionService {
     return rows[0].c;
   }
 
+  /** Repete uma operação curta de catálogo quando o `lock_timeout` estoura: o poller nunca fica esperando por muito tempo. */
+  private async withLockRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        return await fn();
+      } catch (error) {
+        if (!isLockTimeout(error)) throw error;
+        lastError = error;
+        if (attempt < attempts) await this.sleep(500 * attempt);
+      }
+    }
+    throw lastError;
+  }
+
   /** Guardas entre lotes: espaço livre (pausa retomável) e limite de WAL/s. */
   private checkDisk(): void {
     const free = this.options.freeBytes?.() ?? null;
@@ -186,11 +245,13 @@ export class MetricRetentionService {
       const lo = tsParam(day);
       const hi = tsParam(addDays(day, 1));
       if (inUse) {
-        await this.db.tx(async (tx) => {
-          await tx.exec(`SET LOCAL lock_timeout = '3s'`);
-          await tx.exec(`CREATE TABLE IF NOT EXISTS ${quoteIdent(name)} (LIKE ${quoteIdent(parent)} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`);
-          await tx.exec(`ALTER TABLE ${quoteIdent(parent)} ATTACH PARTITION ${quoteIdent(name)} FOR VALUES FROM ('${lo}') TO ('${hi}')`);
-        });
+        await this.withLockRetry(() =>
+          this.db.tx(async (tx) => {
+            await tx.exec(`SET LOCAL lock_timeout = '3s'`);
+            await tx.exec(`CREATE TABLE IF NOT EXISTS ${quoteIdent(name)} (LIKE ${quoteIdent(parent)} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`);
+            await tx.exec(`ALTER TABLE ${quoteIdent(parent)} ATTACH PARTITION ${quoteIdent(name)} FOR VALUES FROM ('${lo}') TO ('${hi}')`);
+          }),
+        );
       } else {
         await this.db.exec(`CREATE TABLE IF NOT EXISTS ${quoteIdent(name)} PARTITION OF ${quoteIdent(parent)} FOR VALUES FROM ('${lo}') TO ('${hi}')`);
       }
@@ -402,13 +463,23 @@ export class MetricRetentionService {
     return { trendRaw: num(r?.raw), trendRows: num(r?.rows) };
   }
 
+  /** Linhas brutas do dia na tabela viva (partição do dia ou DEFAULT). */
+  private async rawRowsOfDay(day: Date, db: RetentionDb = this.db): Promise<number> {
+    return num(
+      (await db.query<{ n: unknown }>(`SELECT count(*) AS n FROM ${quoteIdent(TABLES.raw)} WHERE "timestamp" >= $1::timestamp AND "timestamp" < $2::timestamp`, [tsParam(day), tsParam(addDays(day, 1))]))[0]?.n,
+    );
+  }
+
   /** Agrega o DIA inteiro da tabela viva e registra no livro-razão; a verificação confere raw == soma dos rawCount dos agregados. */
   async aggregateAndVerifyDay(day: Date): Promise<{ day: string; rawRows: number; trendRows: number; verified: boolean }> {
     const start = floorDay(day);
-    await this.aggregateHours(start, addDays(start, 1));
-    const rawRows = num(
-      (await this.db.query<{ n: unknown }>(`SELECT count(*) AS n FROM ${quoteIdent(TABLES.raw)} WHERE "timestamp" >= $1::timestamp AND "timestamp" < $2::timestamp`, [tsParam(start), tsParam(addDays(start, 1))]))[0]?.n,
-    );
+    for (let h = start; h.getTime() < addDays(start, 1).getTime(); h = new Date(h.getTime() + HOUR_MS)) {
+      const started = Date.now();
+      const lsn = await this.walLsn();
+      await this.aggregateHours(h, new Date(h.getTime() + HOUR_MS));
+      await this.throttle(lsn, started); // pausa entre horas, limite de WAL/s e guarda de espaço (retomável: o dia só é registrado ao final)
+    }
+    const rawRows = await this.rawRowsOfDay(start);
     const totals = await this.dayTotals(start);
     const verified = totals.trendRaw === rawRows;
     await this.upsertLedger(start, 'PARTITION', rawRows, totals.trendRows, verified);
@@ -535,83 +606,237 @@ export class MetricRetentionService {
   }
 
   // ------------------------------------------------------------------ manutenção contínua (idempotente)
-  /**
-   * DETACH da partição expirada. `DETACH ... CONCURRENTLY` é PROIBIDO pelo PostgreSQL quando existe partição DEFAULT (e a DEFAULT protege o poller de falhar
-   * se faltar partição). Usa-se então o DETACH comum — mantém ACCESS EXCLUSIVE só durante a troca de catálogo (milissegundos) — com `lock_timeout` curto e
-   * novas tentativas: no pior caso o poller espera alguns segundos, nunca fica bloqueado.
-   */
-  private async detachPartition(name: string): Promise<void> {
-    let lastError: unknown;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        await this.db.tx(async (tx) => {
-          await tx.exec(`SET LOCAL lock_timeout = '3s'`);
-          await tx.exec(`ALTER TABLE ${quoteIdent(TABLES.raw)} DETACH PARTITION ${quoteIdent(name)}`);
-        });
-        return;
-      } catch (error) {
-        lastError = error;
-        if (!/lock timeout|55P03/i.test(String((error as Error).message))) throw error;
-        await this.sleep(500 * attempt);
-      }
-    }
-    throw lastError;
+  private async ledgerOf(day: Date, db: RetentionDb = this.db): Promise<{ verified: boolean; rawRows: number } | null> {
+    const row = (
+      await db.query<{ v: Date | null; r: unknown }>(`SELECT "verifiedAt" AS v, "rawRows" AS r FROM ${quoteIdent(TABLES.ledger)} WHERE "dayStart" = $1::timestamp`, [tsParam(day)])
+    )[0];
+    return row ? { verified: Boolean(row.v), rawRows: num(row.r) } : null;
   }
 
-  /** Remove (DETACH + DROP) partições expiradas, VERIFICADAS e inalteradas desde a verificação. */
-  async dropExpiredPartitions(): Promise<{ dropped: string[]; skipped: Array<{ name: string; reason: string }> }> {
+  /** `null` = dia verificado e inalterado (bruto == livro-razão == agregados); senão o motivo. */
+  private async dayMismatch(day: Date, countRows: () => Promise<number>, db: RetentionDb = this.db): Promise<string | null> {
+    const ledger = await this.ledgerOf(day, db);
+    if (!ledger?.verified) return 'dia não verificado no livro-razão';
+    const count = await countRows();
+    if (count !== ledger.rawRows) return `contagem atual ${count} != verificada ${ledger.rawRows} (reagregar)`;
+    const trend = num(
+      (await db.query<{ n: unknown }>(`SELECT COALESCE(sum("rawCount"), 0) AS n FROM ${quoteIdent(TABLES.hourly)} WHERE "bucketStart" >= $1::timestamp AND "bucketStart" < $2::timestamp`, [tsParam(day), tsParam(addDays(day, 1))]))[0]?.n,
+    );
+    if (trend !== ledger.rawRows) return `agregados somam ${trend} != verificada ${ledger.rawRows} (reagregar)`;
+    return null;
+  }
+
+  private async countTable(name: string, db: RetentionDb = this.db): Promise<number> {
+    return num((await db.query<{ n: unknown }>(`SELECT count(*) AS n FROM ${quoteIdent(name)}`))[0]?.n);
+  }
+
+  /** Dias com linhas na partição DEFAULT (só acontece quando faltou partição). Eles também precisam ser agregados e verificados. */
+  async defaultPartitionDays(): Promise<Array<{ day: Date; rows: number }>> {
+    const part = (await this.listPartitions(TABLES.raw)).find((p) => p.isDefault);
+    if (!part) return [];
+    const rows = await this.db.query<{ d: Date; n: unknown }>(`SELECT date_trunc('day', "timestamp") AS d, count(*) AS n FROM ${quoteIdent(part.name)} GROUP BY 1 ORDER BY 1`);
+    return rows.map((r) => ({ day: new Date(r.d), rows: num(r.n) }));
+  }
+
+  /** Dias fechados da tabela viva (partições nomeadas e dias presentes só na DEFAULT) que ainda precisam de agregação/verificação. */
+  async daysNeedingClose(): Promise<Array<{ day: Date; reason: string; inDefault: boolean }>> {
+    const now = this.now();
+    const today = floorDay(now);
+    const isClosed = (day: Date) => day.getTime() < today.getTime() && isDayClosed(day, now, this.policy);
+    const out: Array<{ day: Date; reason: string; inDefault: boolean }> = [];
+    const named = new Set<number>();
+    for (const part of await this.listPartitions(TABLES.raw)) {
+      if (part.isDefault || !part.from) continue;
+      named.add(part.from.getTime());
+      if (!isClosed(part.from)) continue;
+      const reason = await this.dayMismatch(part.from, () => this.countTable(part.name));
+      if (reason) out.push({ day: part.from, reason, inDefault: false });
+    }
+    for (const { day } of await this.defaultPartitionDays()) {
+      if (named.has(day.getTime()) || !isClosed(day)) continue;
+      const reason = await this.dayMismatch(day, () => this.rawRowsOfDay(day));
+      if (reason) out.push({ day, reason, inDefault: true });
+    }
+    return out.sort((a, b) => a.day.getTime() - b.day.getTime());
+  }
+
+  private async expiredPartitions(): Promise<Array<PartitionInfo & { from: Date; to: Date }>> {
     const cutoff = dropCutoff(this.now(), this.policy);
+    return (await this.listPartitions(TABLES.raw)).filter(
+      (p): p is PartitionInfo & { from: Date; to: Date } => !p.isDefault && p.from !== null && p.to !== null && p.to.getTime() <= cutoff.getTime(),
+    );
+  }
+
+  /**
+   * Remove partições expiradas, VERIFICADAS e inalteradas desde a verificação. Cada partição sai numa ÚNICA transação: ela é travada contra escrita,
+   * reconferida (bruto == livro-razão == agregados) e só então desanexada e apagada; uma queda em qualquer ponto desfaz tudo (nunca sobra partição
+   * desanexada). `DETACH ... CONCURRENTLY` é proibido pelo PostgreSQL quando existe partição DEFAULT (que protege o poller de falhar); o DETACH comum
+   * mantém ACCESS EXCLUSIVE no pai só durante a troca de catálogo, com `lock_timeout` curto e novas tentativas.
+   */
+  async dropExpiredPartitions(): Promise<{ dropped: string[]; skipped: Array<{ name: string; reason: string }> }> {
     const dropped: string[] = [];
     const skipped: Array<{ name: string; reason: string }> = [];
-    for (const part of await this.listPartitions(TABLES.raw)) {
-      if (part.isDefault || !part.from || !part.to) continue;
-      if (part.to.getTime() > cutoff.getTime()) continue;
-      const ledger = (
-        await this.db.query<{ v: Date | null; r: unknown }>(`SELECT "verifiedAt" AS v, "rawRows" AS r FROM ${quoteIdent(TABLES.ledger)} WHERE "dayStart" = $1::timestamp`, [tsParam(part.from)])
-      )[0];
-      if (!ledger?.v) {
+    for (const part of await this.expiredPartitions()) {
+      if (!(await this.ledgerOf(part.from))?.verified) {
         skipped.push({ name: part.name, reason: 'dia não verificado no livro-razão' });
         continue;
       }
-      const count = num((await this.db.query<{ n: unknown }>(`SELECT count(*) AS n FROM ${quoteIdent(part.name)}`))[0]?.n);
-      if (count !== num(ledger.r)) {
-        skipped.push({ name: part.name, reason: `contagem atual ${count} != verificada ${num(ledger.r)} (reagregar)` });
-        continue;
+      try {
+        const reason = await this.withLockRetry(() =>
+          this.db.tx(async (tx) => {
+            await tx.exec(`SET LOCAL lock_timeout = '3s'`);
+            await tx.exec(`SET LOCAL statement_timeout = '120s'`);
+            await tx.exec(`LOCK TABLE ${quoteIdent(part.name)} IN SHARE MODE`);
+            const mismatch = await this.dayMismatch(part.from, () => this.countTable(part.name, tx), tx);
+            if (mismatch) return mismatch;
+            await tx.exec(`ALTER TABLE ${quoteIdent(TABLES.raw)} DETACH PARTITION ${quoteIdent(part.name)}`);
+            await tx.exec(`DROP TABLE ${quoteIdent(part.name)}`);
+            return null;
+          }),
+        );
+        if (reason) skipped.push({ name: part.name, reason });
+        else dropped.push(part.name);
+      } catch (error) {
+        if (!isLockTimeout(error)) throw error;
+        skipped.push({ name: part.name, reason: 'bloqueio não obtido (nova tentativa na próxima rodada)' });
       }
-      await this.detachPartition(part.name);
-      await this.db.exec(`DROP TABLE ${quoteIdent(part.name)}`);
-      dropped.push(part.name);
     }
     return { dropped, skipped };
   }
 
   /**
    * Uma rodada completa e idempotente: (1) garante partições à frente; (2) reagrega as últimas horas fechadas; (3) fecha e verifica os dias completos
-   * ainda não verificados (ou alterados); (4) opcionalmente descarta partições expiradas verificadas.
+   * ainda não verificados (ou alterados), inclusive os que caíram na DEFAULT; (4) opcionalmente descarta partições expiradas e verificadas.
+   * A falha de um item não interrompe os demais, mas fica em `problems`; qualquer falha de agregação BLOQUEIA o descarte da rodada inteira.
+   * Falta de espaço pausa as gravações de agregados (retomável); o descarte do que JÁ está verificado continua, pois é o que devolve espaço.
    */
-  async maintain(options: { allowDrop: boolean }): Promise<Record<string, unknown>> {
+  async maintain(options: { allowDrop: boolean; maxCloseDays?: number }): Promise<MaintainReport> {
     if ((await this.relkind(TABLES.raw)) !== 'p') throw new RetentionError('NOT_PARTITIONED', `${TABLES.raw} ainda não é particionada (cutover pendente)`);
     const now = this.now();
     const today = floorDay(now);
-    const created = await this.ensurePartitions(TABLES.raw, today, addDays(today, this.policy.aheadDays), true);
-    const nowHour = floorHour(now);
-    const live = await this.aggregateHours(new Date(nowHour.getTime() - this.policy.liveLookbackHours * HOUR_MS), nowHour);
-    const closed: Array<{ day: string; rawRows: number; verified: boolean }> = [];
-    for (const part of await this.listPartitions(TABLES.raw)) {
-      if (part.isDefault || !part.from || !isDayClosed(part.from, now, this.policy) || part.from.getTime() >= today.getTime()) continue;
-      const ledger = (
-        await this.db.query<{ v: Date | null; r: unknown }>(`SELECT "verifiedAt" AS v, "rawRows" AS r FROM ${quoteIdent(TABLES.ledger)} WHERE "dayStart" = $1::timestamp`, [tsParam(part.from)])
-      )[0];
-      if (ledger?.v) {
-        const count = num((await this.db.query<{ n: unknown }>(`SELECT count(*) AS n FROM ${quoteIdent(part.name)}`))[0]?.n);
-        if (count === num(ledger.r)) continue; // fechado e inalterado
+    const report: MaintainReport = {
+      createdPartitions: [],
+      liveHours: 0,
+      closedDays: [],
+      pendingDays: [],
+      dropped: [],
+      dropSkipped: [],
+      dropEnabled: options.allowDrop,
+      dropBlocked: null,
+      diskLow: null,
+      problems: [],
+    };
+    const isDiskLow = (error: unknown): error is RetentionError => error instanceof RetentionError && error.code === 'DISK_LOW';
+
+    // (1) partições: um dia que não puder ser criado não impede os outros
+    for (const day of daysBetween(today, addDays(today, this.policy.aheadDays))) {
+      try {
+        report.createdPartitions.push(...(await this.ensurePartitions(TABLES.raw, day, day, true)));
+      } catch (error) {
+        report.problems.push({ step: 'partitions', day: dayLabel(day), message: messageOf(error) });
       }
-      this.checkDisk();
-      const result = await this.aggregateAndVerifyDay(part.from);
-      closed.push({ day: result.day, rawRows: result.rawRows, verified: result.verified });
     }
-    const drop = options.allowDrop ? await this.dropExpiredPartitions() : { dropped: [], skipped: [] };
-    return { createdPartitions: created, liveHours: live.hours, closedDays: closed, dropped: drop.dropped, dropSkipped: drop.skipped, dropEnabled: options.allowDrop };
+
+    // (2) horas recentes (alimentam os gráficos longos enquanto o dia não fecha)
+    try {
+      this.checkDisk();
+      const nowHour = floorHour(now);
+      report.liveHours = (await this.aggregateHours(new Date(nowHour.getTime() - this.policy.liveLookbackHours * HOUR_MS), nowHour)).hours;
+    } catch (error) {
+      if (isDiskLow(error)) report.diskLow = error.message;
+      else report.problems.push({ step: 'live', message: messageOf(error) });
+    }
+
+    // (3) fechamento e verificação dos dias completos
+    const limit = options.maxCloseDays ?? Number.POSITIVE_INFINITY;
+    let processed = 0;
+    for (const candidate of await this.daysNeedingClose()) {
+      const label = dayLabel(candidate.day);
+      if (report.diskLow || processed >= limit) {
+        report.pendingDays.push(label);
+        continue;
+      }
+      try {
+        this.checkDisk();
+        processed += 1;
+        const result = await this.aggregateAndVerifyDay(candidate.day);
+        report.closedDays.push({ day: result.day, rawRows: result.rawRows, verified: result.verified });
+        const after = await this.dayMismatch(candidate.day, () => this.rawRowsOfDay(candidate.day));
+        if (after) {
+          report.pendingDays.push(label);
+          report.problems.push({ step: 'close', day: label, message: `verificação reprovada: ${after}` });
+        }
+        this.log(`dia ${label}: brutas=${result.rawRows} agregados=${result.trendRows} verificado=${!after}`);
+      } catch (error) {
+        report.pendingDays.push(label);
+        if (isDiskLow(error)) report.diskLow = error.message;
+        else report.problems.push({ step: 'close', day: label, message: messageOf(error) });
+      }
+    }
+    for (const { day, rows } of await this.defaultPartitionDays()) {
+      report.problems.push({ step: 'default', day: dayLabel(day), message: `${rows} linhas na partição DEFAULT (faltou partição); são agregadas, mas não são descartadas automaticamente` });
+    }
+
+    // (4) descarte
+    if (options.allowDrop) {
+      if (await this.relkind(TABLES.legacy)) report.dropBlocked = 'LEGACY_PRESENT';
+      else if (report.problems.some((p) => p.step === 'live' || p.step === 'close')) report.dropBlocked = 'AGGREGATION_FAILED';
+      else {
+        try {
+          const drop = await this.dropExpiredPartitions();
+          report.dropped = drop.dropped;
+          report.dropSkipped = drop.skipped;
+        } catch (error) {
+          report.problems.push({ step: 'drop', message: messageOf(error) });
+        }
+      }
+    }
+    return report;
+  }
+
+  /** O que uma rodada faria agora (somente leitura). */
+  async plan(): Promise<Record<string, unknown>> {
+    if ((await this.relkind(TABLES.raw)) !== 'p') throw new RetentionError('NOT_PARTITIONED', `${TABLES.raw} ainda não é particionada (cutover pendente)`);
+    const today = floorDay(this.now());
+    const existing = new Set((await this.listPartitions(TABLES.raw)).map((p) => p.name));
+    const toClose = await this.daysNeedingClose();
+    const expired: Array<{ name: string; blockedBy: string | null }> = [];
+    for (const part of await this.expiredPartitions()) expired.push({ name: part.name, blockedBy: await this.dayMismatch(part.from, () => this.countTable(part.name)) });
+    return {
+      partitionsToCreate: daysBetween(today, addDays(today, this.policy.aheadDays))
+        .map((day) => partitionName(TABLES.raw, day))
+        .filter((name) => !existing.has(name)),
+      daysToClose: toClose.map((c) => ({ day: dayLabel(c.day), reason: c.reason, inDefault: c.inDefault })),
+      expiredPartitions: expired,
+      legacyPresent: (await this.relkind(TABLES.legacy)) !== null,
+      dropCutoff: dropCutoff(this.now(), this.policy).toISOString(),
+    };
+  }
+
+  /** Verificações de saúde da retenção (somente leitura). */
+  async health(): Promise<RetentionHealthCheck[]> {
+    if ((await this.relkind(TABLES.raw)) !== 'p') return [{ name: 'tabela_particionada', ok: false, detail: `${TABLES.raw} não é particionada` }];
+    const now = this.now();
+    const today = floorDay(now);
+    const names = new Set((await this.listPartitions(TABLES.raw)).map((p) => p.name));
+    let ahead = 0;
+    while (ahead <= 400 && names.has(partitionName(TABLES.raw, addDays(today, ahead)))) ahead += 1;
+    const inDefault = (await this.defaultPartitionDays()).reduce((total, d) => total + d.rows, 0);
+    const overdue = (await this.daysNeedingClose()).filter(
+      (c) => now.getTime() >= c.day.getTime() + DAY_MS + (this.policy.dayCloseGraceHours + OVERDUE_VERIFY_HOURS) * HOUR_MS,
+    );
+    const detached = await this.db.query<{ n: string }>(
+      `SELECT c.relname::text AS n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
+       WHERE s.nspname = current_schema() AND c.relkind = 'r' AND c.relname ~ $1 AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid) ORDER BY 1`,
+      [`^${TABLES.raw}_p[0-9]{8}$`],
+    );
+    return [
+      { name: 'tabela_particionada', ok: true, detail: 'ok' },
+      { name: 'particoes_a_frente', ok: ahead >= MIN_DAYS_AHEAD, detail: `${ahead} dia(s) a partir de hoje (mínimo ${MIN_DAYS_AHEAD})` },
+      { name: 'particao_default_vazia', ok: inDefault === 0, detail: `${inDefault} linha(s)` },
+      { name: 'dias_fechados_verificados', ok: overdue.length === 0, detail: overdue.length === 0 ? 'nenhum atraso' : `atrasados: ${overdue.map((c) => dayLabel(c.day)).join(', ')}` },
+      { name: 'sem_particao_desanexada', ok: detached.length === 0, detail: detached.length === 0 ? 'nenhuma' : detached.map((o) => o.n).join(', ') },
+    ];
   }
 
   async status(): Promise<Record<string, unknown>> {

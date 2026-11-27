@@ -1,11 +1,15 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { aggregateMetricHistory } from '@gmj/shared';
 import { PrismaClient } from '../../generated/prisma/index.js';
 import { isUsableTrafficSample } from '../snmp/traffic-rate';
-import { PrismaRetentionDb } from './retention-db';
+import { PrismaRetentionDb, type RetentionDb } from './retention-db';
+import { main } from '../../snmp-retention-main';
 import { MetricRetentionService, RetentionError } from './retention-service';
 import { readLongInterfaceHistory } from './history-reader';
-import { DAY_MS, HOUR_MS, TABLES, addDays, floorDay, floorHour, tsParam } from './retention-calendar';
+import { DAY_MS, HOUR_MS, TABLES, addDays, daysBetween, floorDay, floorHour, partitionName, tsParam } from './retention-calendar';
 
 /**
  * História + Trends em PostgreSQL REAL e DESCARTÁVEL (deploy/snmp-retention-lab/pg-lab.sh). Recusa qualquer outro banco.
@@ -367,6 +371,7 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     const hotStart = await migrate(svc, 14);
     await svc.cutover();
     await svc.drainLegacy(hotStart);
+    await svc.dropLegacy(hotStart, await count(TABLES.legacy)); // o descarte contínuo só vale sem a legada
     await svc.maintain({ allowDrop: false }); // em NOW
     const later = mk({ now: () => LATER });
     const m1 = (await later.maintain({ allowDrop: false })) as { dropped: string[] };
@@ -529,6 +534,7 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     expect(sevenDayOracle(FAST, before, NOW)).toBeGreaterThan(150);
     await svc.cutover();
     await svc.drainLegacy(hotStart);
+    await svc.dropLegacy(hotStart, await count(TABLES.legacy));
     await svc.maintain({ allowDrop: false });
     const after = await readLongInterfaceHistory(db, FAST, '7d', NOW);
     expect(after.map((p) => [p.timestamp, p.sampleCount, p.rxBps])).toEqual(before.map((p) => [p.timestamp, p.sampleCount, p.rxBps])); // migrar não muda o gráfico
@@ -581,4 +587,268 @@ describe.skipIf(!url)('retenção SNMP History + Trends — PostgreSQL real', ()
     expect(await count(TABLES.raw, `"timestamp" >= '${tsParam(hotStart)}'`)).toBe(hotLegacy);
     expect(legacyTotal).toBeGreaterThan(hotLegacy);
   });
+
+  // ===================================================================== 12. manutenção automática (timer): falhas, interrupção, dados ausentes, espaço
+  /** Estado igual ao de produção após a migração: tabela particionada com a janela quente, legada drenada (e descartada se `dropLegacy`). */
+  async function operating({ dropLegacy = true, rawDays = 14 } = {}) {
+    const svc = mk();
+    const hotStart = await migrate(svc, rawDays);
+    await svc.cutover();
+    await svc.drainLegacy(hotStart);
+    if (dropLegacy) await svc.dropLegacy(hotStart, await count(TABLES.legacy));
+    return { svc, hotStart };
+  }
+  /** Envolve o banco para falhar em instruções escolhidas (inclusive dentro de transações). */
+  const faulty = (shouldFail: (sql: string, params: unknown[]) => boolean, base: RetentionDb = db): RetentionDb => ({
+    query: <T>(sql: string, params: unknown[] = []) => base.query<T>(sql, params),
+    exec: (sql: string, params: unknown[] = []) => {
+      if (shouldFail(sql, params)) return Promise.reject(new Error('falha injetada'));
+      return base.exec(sql, params);
+    },
+    tx: (fn, options) => base.tx((tx) => fn(faulty(shouldFail, tx)), options),
+  });
+  const at = (now: Date, options: ConstructorParameters<typeof MetricRetentionService>[1] = {}, database: RetentionDb = db) =>
+    new MetricRetentionService(database, { now: () => now, sleep: async () => undefined, ...options });
+  const verifiedDays = async () =>
+    (await q<{ d: Date }>(`SELECT "dayStart" AS d FROM "${TABLES.ledger}" WHERE "source" = 'PARTITION' AND "verifiedAt" IS NOT NULL ORDER BY 1`)).map((r) => new Date(r.d).toISOString().slice(0, 10));
+  const attached = async () => (await mk().listPartitions()).filter((p) => !p.isDefault).map((p) => p.name);
+  const failedChecks = async (svc: MetricRetentionService) => (await svc.health()).filter((c) => !c.ok).map((c) => c.name);
+
+  it('primeiro ciclo (estado de produção): fecha só os dias quentes já encerrados, mantém partições à frente, não descarta nada e é idempotente', async () => {
+    const { svc, hotStart } = await operating({ dropLegacy: false });
+    const planned = (await svc.plan()) as { daysToClose: Array<{ day: string }>; legacyPresent: boolean };
+    expect(planned.legacyPresent).toBe(true);
+    const expected = daysBetween(hotStart, addDays(floorDay(NOW), -1)).map((d) => d.toISOString().slice(0, 10));
+    expect(planned.daysToClose.map((d) => d.day)).toEqual(expected);
+    expect(await verifiedDays()).toEqual([]); // plan é somente leitura
+    const first = await svc.maintain({ allowDrop: false });
+    expect(first.problems).toEqual([]);
+    expect(first.closedDays.map((d) => d.day)).toEqual(expected);
+    expect(first.closedDays.every((d) => d.verified)).toBe(true);
+    expect(first.pendingDays).toEqual([]);
+    expect(first.dropped).toEqual([]);
+    expect(await verifiedDays()).toEqual(expected);
+    expect(await failedChecks(svc)).toEqual([]);
+    const second = await svc.maintain({ allowDrop: false });
+    expect(second.closedDays).toEqual([]);
+    expect(second.createdPartitions).toEqual([]);
+  });
+
+  it('ciclo diário: o dia só fecha depois de 2 h de folga; a cobertura de partições à frente se mantém em 15 dias', async () => {
+    await operating();
+    await mk().maintain({ allowDrop: false });
+    const today = floorDay(NOW);
+    for (let d = 1; d <= 4; d++) {
+      const midnight = addDays(today, d);
+      const early = await at(new Date(midnight.getTime() + HOUR_MS)).maintain({ allowDrop: false });
+      expect(early.closedDays).toEqual([]);
+      const late = await at(new Date(midnight.getTime() + 2 * HOUR_MS + 17 * 60_000)).maintain({ allowDrop: false });
+      expect(late.closedDays.map((c) => c.day)).toEqual([addDays(midnight, -1).toISOString().slice(0, 10)]);
+      expect(late.problems).toEqual([]);
+      const names = new Set(await attached());
+      for (let ahead = 0; ahead <= 14; ahead++) expect(names.has(partitionName(TABLES.raw, addDays(midnight, ahead)))).toBe(true);
+    }
+  });
+
+  it('com a legada presente o descarte fica BLOQUEADO mesmo com --allow-drop', async () => {
+    await operating({ dropLegacy: false });
+    const later = at(LATER);
+    const before = await attached();
+    const report = await later.maintain({ allowDrop: true });
+    expect(report.dropBlocked).toBe('LEGACY_PRESENT');
+    expect(report.dropped).toEqual([]);
+    expect(await attached()).toEqual(expect.arrayContaining(before));
+  });
+
+  it('erro de agregação num dia: os outros dias são processados, NENHUMA partição é descartada; a rodada seguinte recupera e então descarta', async () => {
+    await operating();
+    await mk().maintain({ allowDrop: false });
+    const bad = new Date('2026-11-21T00:00:00.000Z');
+    await seed(TABLES.raw, bad, new Date(bad.getTime() + 3 * HOUR_MS), 600);
+    const broken = at(LATER, {}, faulty((sql, params) => sql.includes(`INSERT INTO "${TABLES.hourly}"`) && String(params[0]).startsWith('2026-11-21')));
+    const report = await broken.maintain({ allowDrop: true });
+    expect(report.problems.map((p) => [p.step, p.day])).toEqual([['close', '2026-11-21']]);
+    expect(report.pendingDays).toEqual(['2026-11-21']);
+    expect(report.closedDays.map((c) => c.day)).toEqual(['2026-11-20', '2026-11-22', '2026-11-23']);
+    expect(report.dropBlocked).toBe('AGGREGATION_FAILED');
+    expect(report.dropped).toEqual([]);
+    const recovered = await at(LATER).maintain({ allowDrop: true });
+    expect(recovered.problems).toEqual([]);
+    expect(recovered.closedDays.map((c) => c.day)).toEqual(['2026-11-21']);
+    expect(recovered.dropped.length).toBeGreaterThan(0);
+  });
+
+  it('interrupção no meio da agregação de um dia: o dia não é registrado; repetir produz o mesmo resultado de uma execução sem falha', async () => {
+    const { hotStart } = await operating();
+    const target = hotStart.toISOString().slice(0, 10);
+    let hours = 0;
+    const crashing = mk({ batchSleepMs: 1, sleep: async () => { hours += 1; if (hours === 10) throw new Error('queda simulada'); } });
+    const first = await crashing.maintain({ allowDrop: false, maxCloseDays: 1 });
+    expect(first.problems[0]).toMatchObject({ step: 'close', day: target });
+    expect(await verifiedDays()).toEqual([]);
+    const retry = await mk().maintain({ allowDrop: false, maxCloseDays: 1 });
+    expect(retry.closedDays).toMatchObject([{ day: target, verified: true }]);
+    expect(retry.pendingDays.length).toBeGreaterThan(0); // limite por rodada respeitado
+    for (const iface of [FAST, SLOW, NOSPEED]) {
+      const hour = new Date(hotStart.getTime() + 9 * HOUR_MS);
+      expect((await hourly(iface, hour))!.rawCount).toBe(expectedHour(iface, hour, 600).raw);
+    }
+  });
+
+  it('queda entre desanexar e apagar: a transação desfaz tudo; nunca sobra partição desanexada', async () => {
+    await operating();
+    await mk().maintain({ allowDrop: false });
+    await at(LATER).maintain({ allowDrop: false });
+    const before = await attached();
+    const broken = at(LATER, {}, faulty((sql) => sql.startsWith(`DROP TABLE "${TABLES.raw}_p`)));
+    const report = await broken.maintain({ allowDrop: true });
+    expect(report.problems.map((p) => p.step)).toEqual(['drop']);
+    expect(await attached()).toEqual(before);
+    expect(await failedChecks(at(LATER))).not.toContain('sem_particao_desanexada');
+    const ok = await at(LATER).maintain({ allowDrop: true });
+    expect(ok.dropped.length).toBeGreaterThan(0);
+    expect(await failedChecks(at(LATER))).not.toContain('sem_particao_desanexada');
+  });
+
+  it('agregado apagado depois da verificação: a partição NÃO é descartada; o dia é reagregado e só então sai', async () => {
+    const { hotStart } = await operating();
+    await mk().maintain({ allowDrop: false });
+    await at(LATER).maintain({ allowDrop: false });
+    const name = partitionName(TABLES.raw, hotStart);
+    await x(`DELETE FROM "${TABLES.hourly}" WHERE "bucketStart" >= $1::timestamp AND "bucketStart" < $2::timestamp AND "interfaceId" = $3`, [tsParam(hotStart), tsParam(addDays(hotStart, 1)), FAST]);
+    const direct = await at(LATER).dropExpiredPartitions();
+    expect(direct.skipped.find((s) => s.name === name)?.reason).toContain('agregados somam');
+    expect(await attached()).toContain(name);
+    const report = await at(LATER).maintain({ allowDrop: true });
+    expect(report.closedDays.map((c) => c.day)).toEqual([hotStart.toISOString().slice(0, 10)]);
+    expect(report.dropped).toContain(name);
+    expect((await hourly(FAST, new Date(hotStart.getTime() + HOUR_MS)))!.rawCount).toBe(6);
+  });
+
+  it('dia sem nenhuma amostra (coleta parada) fecha como verificado com zero linhas e não vira dado artificial', async () => {
+    const { hotStart } = await operating();
+    const gap = addDays(hotStart, 2);
+    await x(`DELETE FROM "${TABLES.raw}" WHERE "timestamp" >= $1::timestamp AND "timestamp" < $2::timestamp`, [tsParam(gap), tsParam(addDays(gap, 1))]);
+    const report = await mk().maintain({ allowDrop: false });
+    expect(report.closedDays.find((c) => c.day === gap.toISOString().slice(0, 10))).toMatchObject({ rawRows: 0, verified: true });
+    expect(await count(TABLES.hourly, `"bucketStart" >= '${tsParam(gap)}' AND "bucketStart" < '${tsParam(addDays(gap, 1))}'`)).toBe(0);
+    expect(report.problems).toEqual([]);
+  });
+
+  it('falta de espaço: não agrega (pausa retomável), mas descarta o que já está verificado; com espaço, conclui', async () => {
+    await operating();
+    await mk().maintain({ allowDrop: false });
+    const hourlyBefore = await count(TABLES.hourly);
+    const full = await at(LATER, { freeBytes: () => 1, minFreeBytes: 1024 ** 3 }).maintain({ allowDrop: true });
+    expect(full.diskLow).toContain('espaço livre');
+    expect(full.closedDays).toEqual([]);
+    expect(full.liveHours).toBe(0);
+    expect(full.pendingDays).toEqual(['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-23']);
+    expect(full.dropped.length).toBeGreaterThan(0);
+    expect(await count(TABLES.hourly)).toBe(hourlyBefore);
+    const resumed = await at(LATER).maintain({ allowDrop: true });
+    expect(resumed.diskLow).toBeNull();
+    expect(resumed.closedDays.map((c) => c.day)).toEqual(['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-23']);
+  });
+
+  it('timer parado além da cobertura: amostras caem na DEFAULT, são agregadas, as partições seguintes voltam a ser criadas e a rodada pede atenção', async () => {
+    await operating();
+    await mk().maintain({ allowDrop: false });
+    const lost = new Date('2026-12-10T00:00:00.000Z'); // depois do fim da cobertura (20/11 + 14 d)
+    await seed(TABLES.raw, lost, new Date(lost.getTime() + 2 * HOUR_MS), 600);
+    const resumedAt = new Date('2026-12-15T09:00:00.000Z');
+    expect(await failedChecks(at(resumedAt))).toEqual(expect.arrayContaining(['particoes_a_frente', 'particao_default_vazia', 'dias_fechados_verificados']));
+    const report = await at(resumedAt).maintain({ allowDrop: true });
+    expect(report.problems.map((p) => [p.step, p.day])).toEqual([['default', '2026-12-10']]);
+    expect(report.closedDays.find((c) => c.day === '2026-12-10')).toMatchObject({ rawRows: 36, verified: true });
+    expect(await count(`${TABLES.raw}_default`)).toBe(36); // nada é apagado nem movido sem decisão
+    expect(await failedChecks(at(resumedAt))).toEqual(['particao_default_vazia']);
+  });
+
+  it('linhas de HOJE na DEFAULT impedem só a partição de hoje; as demais são criadas', async () => {
+    await operating();
+    await mk().maintain({ allowDrop: false });
+    const resumedAt = new Date('2026-12-15T09:00:00.000Z');
+    await seed(TABLES.raw, new Date('2026-12-15T07:00:00.000Z'), new Date('2026-12-15T08:00:00.000Z'), 600);
+    const report = await at(resumedAt).maintain({ allowDrop: false });
+    expect(report.problems.filter((p) => p.step === 'partitions').map((p) => p.day)).toEqual(['2026-12-15']);
+    const names = new Set(await attached());
+    expect(names.has(partitionName(TABLES.raw, new Date('2026-12-16T00:00:00.000Z')))).toBe(true);
+    expect(names.has(partitionName(TABLES.raw, new Date('2026-12-29T00:00:00.000Z')))).toBe(true);
+  });
+
+  it('bloqueio concorrente no descarte: não trava, registra e tenta na rodada seguinte', async () => {
+    const { hotStart } = await operating();
+    await mk().maintain({ allowDrop: false });
+    await at(LATER).maintain({ allowDrop: false });
+    const name = partitionName(TABLES.raw, hotStart);
+    const other = new PrismaClient({ datasources: { db: { url: `${url}?connection_limit=1` } } });
+    try {
+      await other.$transaction(
+        async (tx) => {
+          await tx.$executeRawUnsafe(`LOCK TABLE "${name}" IN ROW EXCLUSIVE MODE`); // como uma gravação tardia ainda aberta
+          const result = await at(LATER).dropExpiredPartitions();
+          expect(result.skipped.find((s) => s.name === name)?.reason).toContain('bloqueio não obtido');
+          expect(result.dropped).not.toContain(name);
+        },
+        { timeout: 60_000 },
+      );
+    } finally {
+      await other.$disconnect();
+    }
+    expect((await at(LATER).dropExpiredPartitions()).dropped).toContain(name);
+  }, 90_000);
+
+  // ===================================================================== 13. CLI executado como o systemd executa (registro, códigos de saída, trava)
+  it('CLI maintain/health: registra resultado, último sucesso, respeita a trava e não vaza a URL do banco', async () => {
+    const real = new MetricRetentionService(db, { sleep: async () => undefined });
+    const now = new Date();
+    await seed(TABLES.raw, addDays(floorDay(now), -3), new Date(now.getTime() - 60_000), 600);
+    await real.prepareShadow(addDays(floorDay(now), -8));
+    await real.backfillHot(addDays(floorDay(now), -8), 5000);
+    await real.cutover();
+    const dir = mkdtempSync(path.join(tmpdir(), 'snmp-ret-'));
+    const previous = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = url!;
+    const lines: string[] = [];
+    const common = ['--data-path', dir, '--min-free-gb', '0', '--state-dir', path.join(dir, 'state')];
+    const run = (extra: string[]) => main(['maintain', ...common, '--report-dir', path.join(dir, 'log'), '--batch-sleep-ms', '0', '--max-wal-mb-s', '0', ...extra], (l) => lines.push(l));
+    const runs = () => readFileSync(path.join(dir, 'log', 'runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { outcome: string; exitCode: number });
+    try {
+      expect(await run([])).toBe(0); // sem --execute: só informa
+      expect(existsSync(path.join(dir, 'log'))).toBe(false);
+      // legada presente + sem --allow-drop: sucesso
+      expect(await run(['--execute'])).toBe(0);
+      expect(runs().map((r) => r.outcome)).toEqual(['ok']);
+      expect(existsSync(path.join(dir, 'state', 'last-success.json'))).toBe(true);
+      expect(await main(['health', ...common], (l) => lines.push(l))).toBe(0);
+      // --allow-drop com a legada presente: atenção (4)
+      expect(await run(['--execute', '--allow-drop'])).toBe(4);
+      expect(runs().at(-1)).toMatchObject({ outcome: 'attention', exitCode: 4 });
+      // outra sessão segurando a trava: 3, registrado
+      const holder = new PrismaClient({ datasources: { db: { url: `${url}?connection_limit=1` } } });
+      try {
+        await holder.$queryRawUnsafe('SELECT pg_advisory_lock(726150001)::text AS l');
+        expect(await run(['--execute'])).toBe(3);
+        expect(await main(['status', ...common], () => undefined)).toBe(0); // leitura não depende da trava
+        expect(await main(['health', ...common], () => undefined)).toBe(0);
+        await holder.$queryRawUnsafe('SELECT pg_advisory_unlock(726150001) AS l');
+      } finally {
+        await holder.$disconnect();
+      }
+      expect(runs().at(-1)).toMatchObject({ outcome: 'skipped_locked', exitCode: 3 });
+      // falta de espaço: 75
+      expect(await main(['maintain', '--execute', '--data-path', dir, '--min-free-gb', '999999', '--report-dir', path.join(dir, 'log')], (l) => lines.push(l))).toBe(75);
+      expect(runs().at(-1)).toMatchObject({ outcome: 'disk_low', exitCode: 75 });
+      // falha de conexão: 1, registrada sem senha
+      process.env.DATABASE_URL = 'postgresql://postgres:segredo-que-nao-pode-vazar@127.0.0.1:1/netvision_retention_test';
+      expect(await run(['--execute'])).toBe(1);
+      expect(runs().at(-1)).toMatchObject({ outcome: 'failed', exitCode: 1 });
+      expect(`${lines.join('\n')}${readFileSync(path.join(dir, 'log', 'runs.jsonl'), 'utf8')}`).not.toContain('segredo-que-nao-pode-vazar');
+    } finally {
+      if (previous === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

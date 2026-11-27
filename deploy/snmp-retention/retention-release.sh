@@ -5,14 +5,17 @@
 #   unlink                             volta current para previous (rollback do pacote)
 #   units-install                      copia service/timer para o systemd e faz daemon-reload; NAO habilita nem inicia
 #   timer-enable | timer-disable       habilita/desabilita o timer horario (so DEPOIS do cutover)
+#   units-remove                       rollback do agendamento: desabilita o timer e remove service/timer (mantem releases, configuracao e registros)
+#   health                             verificacoes da retencao (somente leitura), incluindo a idade do ultimo sucesso
 #   status                             mostra releases, current, previous e estado do timer
-# Variaveis (testes): RET_ROOT RET_CONF SYSTEMD_DIR SYSTEMCTL RET_MIN_FREE_MB
+# Variaveis (testes): RET_ROOT RET_CONF SYSTEMD_DIR SYSTEMCTL RET_MIN_FREE_MB RET_STATE
 set -euo pipefail
 ROOT=${RET_ROOT:-/opt/netvision-snmp-retention}
 CONF=${RET_CONF:-/etc/netvision-snmp-retention}
 SD=${SYSTEMD_DIR:-/etc/systemd/system}
 SYSTEMCTL=${SYSTEMCTL:-systemctl}
 MIN_FREE_MB=${RET_MIN_FREE_MB:-1024}
+STATE=${RET_STATE:-/var/lib/netvision-snmp-retention}
 cmd=${1:-status}; shift || true
 case "$cmd" in
   install)
@@ -49,11 +52,19 @@ case "$cmd" in
     install -m 0644 "$d/netvision-snmp-retention.timer" "$SD/netvision-snmp-retention.timer"
     "$SYSTEMCTL" daemon-reload
     echo "units instaladas (NAO habilitadas)" ;;
+  units-remove)
+    "$SYSTEMCTL" disable --now netvision-snmp-retention.timer >/dev/null 2>&1 || true
+    "$SYSTEMCTL" stop netvision-snmp-retention.service >/dev/null 2>&1 || true
+    rm -f "$SD/netvision-snmp-retention.service" "$SD/netvision-snmp-retention.timer"
+    "$SYSTEMCTL" daemon-reload
+    "$SYSTEMCTL" reset-failed netvision-snmp-retention.service >/dev/null 2>&1 || true
+    echo "units removidas (releases, retention.env e registros mantidos)" ;;
+  health) exec "$ROOT/current/deploy/snmp-retention/snmp-retention.sh" health --min-free-gb 1 --state-dir "$STATE" "$@" ;;
   timer-enable) "$SYSTEMCTL" enable --now netvision-snmp-retention.timer ;;
   timer-disable) "$SYSTEMCTL" disable --now netvision-snmp-retention.timer ;;
   status)
     echo "releases:"; ls -1 "$ROOT/releases" 2>/dev/null | sed 's/^/  /' || true
     echo "current : $(readlink "$ROOT/current" 2>/dev/null || echo -)"; echo "previous: $(readlink "$ROOT/previous" 2>/dev/null || echo -)"
     "$SYSTEMCTL" is-enabled netvision-snmp-retention.timer 2>/dev/null || echo "timer: nao habilitado" ;;
-  *) echo "uso: $0 install|link|unlink|units-install|timer-enable|timer-disable|status"; exit 2 ;;
+  *) echo "uso: $0 install|link|unlink|units-install|units-remove|timer-enable|timer-disable|health|status"; exit 2 ;;
 esac
