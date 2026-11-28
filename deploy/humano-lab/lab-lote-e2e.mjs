@@ -29,7 +29,7 @@ const plan = (await call(admin, 'GET', '/api/diagnostics/batch/plan')).json;
 const by = Object.fromEntries(plan.items.map((i) => [i.hostId, i]));
 ok('1.2 os 3 equipamentos: GRANT, ativa na aprovacao, chave TOFU (sem pre-captura, sem confirmacao manual)', PE.every((id) => by[id].action === 'GRANT' && by[id].activation === 'ACTIVE_ON_APPROVAL' && by[id].hostKey.state === 'TOFU' && by[id].hostKey.fingerprint === null), JSON.stringify(plan.summary));
 ok('1.3 F1A: EXCLUDED por HOST_DENIED, sem perfil proposto', by[F1A].action === 'EXCLUDED' && by[F1A].assessment.reasons.join() === 'HOST_DENIED' && by[F1A].draft === null);
-ok('1.4 operacoes propostas somente leitura (6 display/ping; sem TRACE)', by['host-lab-1'].draft.operations.join() === 'VERSION,LSR,LOOPBACKS,VSI,INTERFACE,PING');
+ok('1.4 operacoes propostas somente leitura (display/ping + MAC; sem TRACE/TRUNK)', by['host-lab-1'].draft.operations.join() === 'VERSION,LSR,LOOPBACKS,VSI,INTERFACE,PING,MAC');
 ok('1.5 nenhum SSH foi aberto pela revisao', (await Promise.all(PE.map(eq))).every((e) => e.stats.tcpConnections === 0));
 
 console.log('################ 2 — APROVACAO EM LOTE dos 3 (ADMIN; sem pre-captura de chave)');
