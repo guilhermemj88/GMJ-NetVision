@@ -451,6 +451,19 @@ export class VsiDiagnosticService {
             : 'INCONCLUSIVE',
     });
   }
+  /** A divergência de chave interrompe a investigação: sem este check o resultado só diria "etapa interrompida". */
+  private hostKeyAlert(r: Result, host: HostRecord, category: Category) {
+    this.check(
+      r,
+      host.id,
+      category,
+      'Chave SSH do equipamento',
+      'INSUFFICIENT_DATA',
+      `SSH_DIAGNOSTIC_HOST_KEY_MISMATCH: a chave SSH apresentada por ${host.name} difere da esperada; conexão recusada antes do envio da senha. Alerta de segurança: confirmar a identidade do equipamento antes de nova execução.`,
+      [],
+      false,
+    );
+  }
   private stage(job: Job, value: string) {
     job.result.stage = value;
     job.result.progress ??= [];
@@ -753,6 +766,7 @@ export class VsiDiagnosticService {
           );
         } catch (error) {
           errorCode = this.safeCode(error);
+          if (errorCode === 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH') this.hostKeyAlert(r, host, 'MAC');
           if (
             job.controller.signal.aborted ||
             errorCode === 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH' ||
@@ -1123,6 +1137,7 @@ export class VsiDiagnosticService {
           );
         } catch (error) {
           errorCode = this.safeCode(error);
+          if (errorCode === 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH') this.hostKeyAlert(r, host, 'LOOPBACK_REACHABILITY');
           if (errorCode === 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH' || errorCode === 'INVENTORY_CHANGED')
             throw error;
           if (errorCode === 'SSH_DIAGNOSTIC_PROBE_NOT_AUTHORIZED') refusal = probeNotAuthorizedMessage(host.name, error);

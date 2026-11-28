@@ -1400,6 +1400,19 @@ describe('Aprendizado MAC da VSI (etapa final, somente leitura, sem alterar o ve
     const r = await finish(f);
     expect(r.macLearning).toBeUndefined();
     expect(r.checks.some((c) => c.label === 'Investigação parcial' && c.status === 'INSUFFICIENT_DATA')).toBe(true);
+    // o motivo de segurança aparece no resultado, no PE certo
+    const alert = r.checks.find((c) => c.message.startsWith('SSH_DIAGNOSTIC_HOST_KEY_MISMATCH:'))!;
+    expect(alert).toMatchObject({ hostId: 'B', category: 'MAC', status: 'INSUFFICIENT_DATA', required: false });
+    expect(alert.message).toContain('BHE-VTA-S6750-MPLS-01');
+    expect(r.overallStatus).toBe('INSUFFICIENT_DATA');
+  });
+  it('mismatch de chave de host no ping também é declarado no resultado e interrompe', async () => {
+    const f = fixture({ pingFail: { A: 'SSH_DIAGNOSTIC_HOST_KEY_MISMATCH' } });
+    const r = await finish(f);
+    const alert = r.checks.find((c) => c.message.startsWith('SSH_DIAGNOSTIC_HOST_KEY_MISMATCH:'))!;
+    expect(alert).toMatchObject({ hostId: 'A', category: 'LOOPBACK_REACHABILITY', status: 'INSUFFICIENT_DATA' });
+    expect(f.run).toHaveBeenCalledTimes(1);
+    expect(r.overallStatus).toBe('INSUFFICIENT_DATA');
   });
 });
 
