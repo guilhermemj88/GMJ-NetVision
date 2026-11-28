@@ -199,6 +199,16 @@ describe('parseMacTable', () => {
   it('paginacao => incompleta', () => {
     expect(parseMacTable(S.MAC_WITH_AC_AND_PW + '\n---- More ----').complete).toBe(false);
   });
+  it('linhas sem a linha de total => incompleta (saida cortada ou formato nao homologado)', () => {
+    const cut = S.MAC_WITH_AC_AND_PW.replace('Total items displayed = 2\n', '');
+    expect(parseMacTable(cut)).toMatchObject({ complete: false, incompleteReason: 'NO_TOTAL', declaredTotal: null });
+  });
+  it.each(['Total: 5', 'Info: The VSI was not found.', '10 MAC address entries'])(
+    'texto livre %j sem linhas nem total NAO e tabela vazia',
+    (body) => {
+      expect(parseMacTable(`<PE>display mac-address vsi X\n${body}\n<PE>`)).toMatchObject({ complete: false, entries: [], incompleteReason: 'NO_TOTAL_OR_ROWS' });
+    },
+  );
 });
 
 describe('parseInterfaceConfig', () => {

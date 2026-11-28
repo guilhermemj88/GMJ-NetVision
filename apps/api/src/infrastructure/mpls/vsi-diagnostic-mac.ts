@@ -139,7 +139,7 @@ export function analyzeMacCapture(input: MacCaptureInput): AnalyzedMac {
         input,
         'UNSUPPORTED',
         'DEVICE_ERROR_OR_PAGING',
-        'O equipamento respondeu ao comando MAC com erro de sintaxe ou com paginação (More); o cliente SSH interrompeu a sessão por segurança. Não se conclui nada sobre o circuito.',
+        'A sessão MAC foi interrompida por segurança: o equipamento devolveu mensagem de erro (sintaxe não aceita ou falta de permissão da conta), pediu interação ou paginou a saída (More). A causa exata não é distinguida e a saída não foi preservada. Não se conclui nada sobre o circuito.',
       );
     if (/TIMEOUT/.test(code))
       return base(
@@ -187,13 +187,25 @@ export function analyzeMacCapture(input: MacCaptureInput): AnalyzedMac {
   };
   if (parsed.incompleteReason === 'PAGED')
     return mk('TRUNCATED', 'MAC_PAGED', 'A saída foi paginada pelo equipamento (More). Tabela incompleta; não indica falha do circuito.');
-  if (parsed.incompleteReason === 'OUT_OF_SCOPE')
-    return mk('ERROR', 'MAC_OUT_OF_SCOPE', 'A saída contém linhas de OUTRA VSI. Tabela descartada: não é confiável como tabela desta VSI.');
+  // Cada linha precisa nomear ESTA VSI na coluna VLAN/VSI/BD: linha de outra VSI, de VLAN/BD ou de formato desconhecido
+  // significa que a resposta nao e (comprovadamente) a tabela pedida.
+  if (parsed.incompleteReason === 'OUT_OF_SCOPE' || parsed.entries.some((e) => e.vsiColumn !== input.vsiName))
+    return mk(
+      'ERROR',
+      'MAC_OUT_OF_SCOPE',
+      'A saída contém linhas que não são desta VSI (outra VSI, VLAN/BD ou coluna VLAN/VSI/BD não reconhecida). Tabela descartada: não é confiável como tabela desta VSI.',
+    );
   if (parsed.incompleteReason === 'TOTAL_MISMATCH')
     return mk(
       'TRUNCATED',
       'MAC_TOTAL_MISMATCH',
       `Total declarado (${parsed.declaredTotal}) difere das linhas reconhecidas (${all.length}): resposta truncada ou formato de linha não reconhecido. Tabela tratada como incompleta.`,
+    );
+  if (parsed.incompleteReason === 'NO_TOTAL')
+    return mk(
+      'TRUNCATED',
+      'MAC_TOTAL_MISSING',
+      `A saída traz ${all.length} linha(s) MAC, mas não a linha de total do equipamento: resposta truncada ou formato não homologado. Tabela tratada como incompleta.`,
     );
   if (parsed.incompleteReason === 'NO_TOTAL_OR_ROWS')
     return mk('ERROR', 'MAC_FORMAT_UNRECOGNIZED', 'Formato da saída não reconhecido (sem linhas MAC nem total). Evidência bruta preservada.');

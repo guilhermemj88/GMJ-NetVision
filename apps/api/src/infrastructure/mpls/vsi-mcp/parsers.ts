@@ -188,7 +188,7 @@ export interface ParsedMacTable {
   /** Linhas cuja coluna VSI nomeia OUTRA VSI: a consulta vazou do escopo pedido. */
   outOfScope?: number;
   /** Por que a tabela nao e completa (para distinguir truncamento de formato desconhecido). */
-  incompleteReason?: 'PAGED' | 'TOTAL_MISMATCH' | 'OUT_OF_SCOPE' | 'NO_TOTAL_OR_ROWS' | null;
+  incompleteReason?: 'PAGED' | 'TOTAL_MISMATCH' | 'OUT_OF_SCOPE' | 'NO_TOTAL' | 'NO_TOTAL_OR_ROWS' | null;
 }
 
 const macTypeClass = (t: string): MacTypeClass =>
@@ -227,10 +227,11 @@ export function parseMacTable(raw: string, expectedVsi?: string): ParsedMacTable
   // VRP V800: "Total items displayed = N"; YunShan V600: "Total items: N".
   const total = /Total items(?: displayed)?\s*[=:]\s*(\d+)/i.exec(text)?.[1];
   const declaredTotal = total === undefined ? null : Number(total);
+  // Completude exige a evidencia do proprio equipamento: a linha de total, igual as linhas lidas. Sem ela (saida cortada ou
+  // formato nao homologado) nada e completo; em particular, tabela vazia so existe com "total 0" (texto livre nao serve).
   let incompleteReason: ParsedMacTable['incompleteReason'] = null;
-  if (declaredTotal !== null && declaredTotal !== entries.length) incompleteReason = 'TOTAL_MISMATCH';
-  else if (declaredTotal === null && !(entries.length > 0 || /no mac|0 mac|not found/i.test(text) || /Total/i.test(text)))
-    incompleteReason = 'NO_TOTAL_OR_ROWS';
+  if (declaredTotal === null) incompleteReason = entries.length > 0 ? 'NO_TOTAL' : 'NO_TOTAL_OR_ROWS';
+  else if (declaredTotal !== entries.length) incompleteReason = 'TOTAL_MISMATCH';
   // Consulta que devolveu linhas de OUTRA VSI nao e confiavel como "tabela desta VSI".
   if (outOfScope > 0) incompleteReason = 'OUT_OF_SCOPE';
   return { complete: incompleteReason === null, entries, declaredTotal, outOfScope, incompleteReason };

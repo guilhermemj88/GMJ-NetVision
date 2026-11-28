@@ -281,3 +281,38 @@ describe('correlação entre os dois PEs sem inventar origem ou direção', () =
     expect(c.notes.join(' ')).toMatch(/TODAS as entradas/);
   });
 });
+
+describe('completude exige evidencia do equipamento (nunca vazia/completa por palpite)', () => {
+  it('linhas sem a linha de total = TRUNCATED/MAC_TOTAL_MISSING e fora da comparacao', () => {
+    const cut = table([['0011-2233-4455', 'Eth-Trunk1']]).replace('\nTotal items displayed = 1', '');
+    const a = analyze('LOCAL', cut);
+    expect(a.table).toMatchObject({ state: 'TRUNCATED', reason: 'MAC_TOTAL_MISSING', declaredTotal: null, parsedCount: 1 });
+    expect(a.all).toEqual([]);
+  });
+  it.each([
+    ['palavra Total sem o total de itens', 'Total: 5'],
+    ['"not found"', 'Info: The VSI was not found.'],
+    ['contagem que termina em zero ("10 MAC")', '10 MAC address entries'],
+    ['"No MAC" em texto livre, sem total', 'Info: No MAC address entry.'],
+  ])('resposta inesperada com %s = formato nao reconhecido, nunca VAZIA', (_label, body) => {
+    const a = analyze('LOCAL', `<PE>${cmd}\n${body}\n<PE>`);
+    expect(a.table).toMatchObject({ state: 'ERROR', reason: 'MAC_FORMAT_UNRECOGNIZED', entries: [] });
+    expect(macCheck(a.table).status).toBe('INSUFFICIENT_DATA');
+  });
+  it.each([
+    ['VLAN', '1041/-/-'],
+    ['bridge-domain', '-/-/10'],
+    ['coluna desconhecida', '1041'],
+  ])('linha de %s numa consulta por VSI = ERROR/MAC_OUT_OF_SCOPE', (_label, column) => {
+    const a = analyze('LOCAL', table([['0011-2233-4455', 'Eth-Trunk1']]).replace(`-/${VSI}/-`, column));
+    expect(a.table).toMatchObject({ state: 'ERROR', reason: 'MAC_OUT_OF_SCOPE' });
+    expect(a.all).toEqual([]);
+  });
+  it('erro de CLI/paginacao: a mensagem cita sintaxe, permissao e paginacao sem afirmar qual foi', () => {
+    const a = analyze('LOCAL', null, 'SSH_DIAGNOSTIC_INTERACTION_OR_ERROR');
+    expect(a.table.message).toMatch(/sintaxe/);
+    expect(a.table.message).toMatch(/permissão/);
+    expect(a.table.message).toMatch(/paginou/);
+    expect(a.table.message).toMatch(/Não se conclui nada sobre o circuito/);
+  });
+});

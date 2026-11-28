@@ -186,6 +186,19 @@ describe('CENARIO A ponta a ponta (coletor falso, mesma politica)', () => {
     expect(sessions.flatMap((s) => s.commands)).not.toContain('display mac-address vsi L2-PPPOE-3901');
   });
 
+  it.each([
+    ['total divergente', S.MAC_WITH_AC_AND_PW.replace('= 2', '= 40')],
+    ['sem a linha de total', S.MAC_WITH_AC_AND_PW.replace('Total items displayed = 2\n', '')],
+    ['resposta inesperada', '<PE-A>display mac-address vsi L2-PPPOE-3901\nTotal: 5\n<PE-A>'],
+  ])('get_vsi_mac_table com tabela incompleta (%s) => INCONCLUSIVE, nunca OK', async (_label, mac) => {
+    const { collector } = fakeCollector({ 'h-a': { ...outputs['h-a'], 'display mac-address vsi L2-PPPOE-3901': mac } });
+    const { tools } = build({ live: collector });
+    const r = await tools.call('get_vsi_mac_table', { hostId: 'h-a', vsiName: 'L2-PPPOE-3901', approvalId: APPROVAL_A, homologation: true }, ADMIN);
+    expect(r.status).toBe('INCONCLUSIVE');
+    expect(r.errors[0]?.code).toBe('MAC_TABLE_INCOMPLETE');
+    expect(r.evidence.some((e) => e.command === 'display mac-address vsi L2-PPPOE-3901')).toBe(true);
+  });
+
   it('interfaces explicitas evitam a segunda sessao', async () => {
     const { collector, sessions } = fakeCollector(outputs);
     const { tools } = build({ live: collector }, [{ ...persistedVsi(), name: 'L2-PPPOE-3901' } as MplsVsi]);

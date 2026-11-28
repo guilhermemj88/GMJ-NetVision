@@ -601,6 +601,8 @@ export function diagnoseEndpoint(f: EndpointFacts): EndpointDiagnosis {
           ? `Total declarado (${f.macs?.declaredTotal}) difere das linhas lidas (${f.macs?.entries.length}): saida truncada ou formato inesperado.`
           : reason === 'PAGED'
             ? 'A saida foi paginada (More): captura descartada.'
+            : reason === 'NO_TOTAL'
+              ? 'A saida nao trouxe a linha de total: truncada ou em formato nao homologado.'
             : 'Sem a tabela MAC (ausente, truncada pelo limite de saida ou nao suportada) nao ha como avaliar aprendizado nem a presenca de trafego.',
       caveat: null, evidence: macEv });
   }

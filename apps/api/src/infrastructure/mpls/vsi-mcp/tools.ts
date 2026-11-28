@@ -633,7 +633,8 @@ export class VsiMcpTools {
       if (skipped.some((s) => s.operation.kind === 'VSI_MAC'))
         return this.envelope(tool, { ...base, status: 'NOT_SUPPORTED', errors: [{ code: 'MAC_QUERY_NOT_HOMOLOGATED', message: 'Consulta de MAC por VSI ainda sem comprovacao nesta familia/versao.', hostId: host.id }] });
       const m = facts.macs;
-      if (!m) return this.envelope(tool, { ...base, status: 'INCONCLUSIVE', errors: [{ code: 'MAC_TABLE_INCOMPLETE', message: 'Saida de MAC ausente ou incompleta.', hostId: host.id }] });
+      // Tabela parcial (paginada, sem total, total divergente, formato desconhecido ou outra VSI) nunca e resposta OK.
+      if (!m || !m.complete) return this.envelope(tool, { ...base, status: 'INCONCLUSIVE', errors: [{ code: 'MAC_TABLE_INCOMPLETE', message: 'Saida de MAC ausente ou incompleta.', hostId: host.id }] });
       // Contagem por origem vem do resumo do correlator (AC/PW so com evidencia; o resto e nao classificado).
       const summary = diagnoseEndpoint(facts).macSummary;
       return this.envelope(tool, { ...base, status: 'OK', data: {
