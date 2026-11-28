@@ -26,6 +26,9 @@ const installation = resolveInstallationModuleAvailability('DDOS_MITIGATION_UI',
 const nextConfig: NextConfig = {
   transpilePackages: ['@gmj/shared', '@gmj/ui'],
   output: 'standalone',
+  // O sistema nao usa o otimizador de imagens: desligado para nao expor o endpoint /_next/image (processa conteudo com a
+  // biblioteca nativa sharp/libvips, alvo de falhas graves como a CVE-2026-96889).
+  images: { unoptimized: true },
   env: {
     NEXT_PUBLIC_INSTALLATION_HOSTNAME: process.env.NETVISION_INSTALLATION_HOSTNAME ?? osHostname(),
     NEXT_PUBLIC_INSTALLATION_ID: process.env.NETVISION_INSTALLATION_ID ?? '',
