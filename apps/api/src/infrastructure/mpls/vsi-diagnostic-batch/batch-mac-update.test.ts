@@ -131,6 +131,43 @@ describe('operação MAC nos perfis do lote', () => {
     expect((await store.get(first.batchId)).status).toBe('APPROVED');
   });
 
+  it('um só equipamento: aprovar o UPDATE de um host dá MAC somente a ele, e reverter devolve o perfil de 6 operações', async () => {
+    const { store } = await approvedLegacyBatch();
+    const byHost = async () => new Map((await store.readProfiles()).map((p) => [p.hostId, p]));
+    const before = await byHost();
+    const plan = planOf({ profiles: [...before.values()], known: [] });
+    const record = await store.approve({
+      plan,
+      planHash: plan.planHash,
+      hostIds: ['b'],
+      approvedBy: 'admin',
+      reason: 'Homologação do MAC em um único equipamento',
+    });
+    const during = await byHost();
+    expect(during.get('b')!.operations).toContain('MAC');
+    expect(during.get('a')).toEqual(before.get('a'));
+    await store.revert({ batchId: record.batchId, revertedBy: 'admin', reason: 'Fim da homologação de um equipamento' });
+    expect(await byHost()).toEqual(before);
+  });
+
+  it('não existe renovação sem MAC: perfil de 6 operações expirado também vira UPDATE com MAC', async () => {
+    const { store } = await approvedLegacyBatch();
+    const profiles = await store.readProfiles();
+    const afterExpiry = buildBatchPlan({
+      hosts,
+      facts,
+      ctx: { denied: new Set(), now: Date.parse(profiles[0]!.expiresAt) + 1000 },
+      manualProfiles: [],
+      batchProfiles: profiles,
+      trustedKeys: [],
+      hostKeyPolicy: 'TOFU',
+      knownHostKeys: [],
+      ttlDays: 7,
+    });
+    expect(afterExpiry.summary.byAction).toEqual({ UPDATE: 2 });
+    expect(afterExpiry.items.every((i) => i.draft!.operations.includes('MAC'))).toBe(true);
+  });
+
   it('antes da nova aprovação nada muda: planejar não escreve perfis (a permissão nunca é ampliada automaticamente)', async () => {
     const { dir, store } = await approvedLegacyBatch();
     const before = readFileSync(join(dir, 'profiles.json'), 'utf8');
