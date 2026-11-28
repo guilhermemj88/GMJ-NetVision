@@ -7,6 +7,7 @@ import {
   MAC_STATE_LABEL,
   macComparisonSummary,
   macCountLabel,
+  macNoInconsistencyText,
   macStateTone,
   macSyntaxLabel,
 } from './mac-model';
@@ -147,7 +148,7 @@ export function MacLearningPanel({
             ))}
           </ul>
         ) : c.state === 'COMPARED' ? (
-          <p className={styles.empty}>Nenhuma inconsistência de origem encontrada entre os MACs em comum.</p>
+          <p className={styles.empty}>{macNoInconsistencyText(c)}</p>
         ) : null}
         {c.commonEntries.length > 0 ? (
           <details>

@@ -18,7 +18,9 @@ import { parseMacTable } from './vsi-mcp/parsers';
  * Regras de honestidade:
  *  - ausencia de MAC (tabela vazia, nao autorizado, nao suportado, timeout, truncado) NUNCA e falha de circuito;
  *  - cada situacao tem um estado proprio e um codigo de motivo;
- *  - `source` (AC/PW) vem do PROPRIO campo Learned-From; direcao do trafego nunca e inferida;
+ *  - `source` PW so quando o PROPRIO Learned-From traz o peer/PW; AC so quando a interface e um AC desta VSI observado na
+ *    execucao (ou pai/filha dele). Outra interface fica UNKNOWN: pode ser porta de acesso da VLAN ou a interface de saida do
+ *    tunel do PW (docs/HOMOLOGACAO_VSI_MCP_VLAN_MAC.md, secao 6). Direcao do trafego nunca e inferida;
  *  - o PW so e relacionado ao outro PE quando o Learned-From traz o IP do peer e ele e comparavel.
  */
 
@@ -59,6 +61,8 @@ export interface MacCaptureInput {
   command: string | null;
   stdout: string | null;
   errorCode?: string | undefined;
+  /** ACs da VSI observados no `display vsi ... verbose` DESTA execucao. Ausente = nenhuma interface e presumida AC. */
+  acInterfaces?: readonly string[] | undefined;
 }
 export interface AnalyzedMac {
   table: VsiMacEndpointTable;
@@ -115,6 +119,18 @@ export function macNotExecuted(
 
 const sourceOf = (e: { source: VsiMacEntry['source'] }) => e.source;
 
+/** A tabela MAC abrevia o tipo da interface (GE = GigabitEthernet; XGE = XGigabitEthernet). */
+const canonicalInterface = (name: string): string =>
+  name.replace(/^XGE(?=\d)/i, 'XGigabitEthernet').replace(/^GE(?=\d)/i, 'GigabitEthernet').toLowerCase();
+
+/** O proprio AC, ou a interface pai/filha dele (a VRP mostra a interface principal quando o AC e uma subinterface). */
+function isAttachmentInterface(learnedFrom: string, acInterfaces: readonly string[]): boolean {
+  const name = canonicalInterface(learnedFrom);
+  return acInterfaces
+    .map(canonicalInterface)
+    .some((ac) => ac === name || ac.startsWith(`${name}.`) || name.startsWith(`${ac}.`));
+}
+
 function summarize(entries: VsiMacEntry[]): VsiMacSourceCount[] {
   const by = new Map<string, VsiMacSourceCount>();
   for (const e of entries) {
@@ -169,7 +185,7 @@ export function analyzeMacCapture(input: MacCaptureInput): AnalyzedMac {
   const all: VsiMacEntry[] = parsed.entries.map((e) => ({
     mac: e.mac,
     learnedFrom: e.learnedFrom,
-    source: e.side,
+    source: e.side === 'AC' && !isAttachmentInterface(e.learnedFrom, input.acInterfaces ?? []) ? 'UNKNOWN' : e.side,
     type: e.type,
     ageSeconds: e.ageSeconds ?? null,
   }));
@@ -217,8 +233,12 @@ export function analyzeMacCapture(input: MacCaptureInput): AnalyzedMac {
   return mk(
     'COLLECTED',
     null,
-    `${all.length} MAC(s) aprendido(s): ${ac} em AC, ${pw} via PW${rest ? `, ${rest} de origem não identificada` : ''}${
+    `${all.length} MAC(s) aprendido(s): ${ac} em AC, ${pw} via PW${rest ? `, ${rest} de origem não classificada` : ''}${
       all.length > MAC_ENTRY_CAP ? `. Exibidos os primeiros ${MAC_ENTRY_CAP}; a saída bruta está na evidência.` : '.'
+    }${
+      rest
+        ? ' Origem não classificada: o Learned-From não traz peer/PW nem um AC observado nesta VSI (pode ser porta de acesso da VLAN ou a interface de saída do túnel do PW).'
+        : ''
     }`,
   );
 }
@@ -249,7 +269,7 @@ function relate(
 const NOTE_ONE_SIDED =
   'MAC presente em apenas um PE não é falha: depende de tráfego recente, aging e de quem transmitiu. Não indica direção nem causa.';
 const NOTE_SOURCE =
-  'AC/PW refletem somente o campo Learned-From de cada PE; o NetVision não infere a direção do tráfego.';
+  'PW só quando o Learned-From traz o peer/PW; AC só quando a interface é um AC da VSI observado nesta execução (ou pai/filha dele). Demais interfaces ficam não classificadas; o NetVision não infere a direção do tráfego.';
 
 /** Correlaciona as duas tabelas COMPLETAS. Nao inventa origem/direcao: so afirma o que o Learned-From permite. */
 export function compareMacTables(

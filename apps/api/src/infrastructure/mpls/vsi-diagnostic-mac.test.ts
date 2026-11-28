@@ -37,8 +37,15 @@ const id = (role: 'LOCAL' | 'REMOTE') => ({
   vsiName: VSI,
 });
 const cmd = `display mac-address vsi ${VSI}`;
-const analyze = (role: 'LOCAL' | 'REMOTE', stdout: string | null, errorCode?: string, vsiName = VSI): AnalyzedMac =>
-  analyzeMacCapture({ ...id(role), vsiName, command: cmd, stdout, errorCode });
+/** ACs da VSI nos cenarios sinteticos (no diagnostico real vem do `display vsi ... verbose` da propria execucao). */
+const SYNTHETIC_ACS = ['Eth-Trunk1', 'Eth-Trunk2', 'Eth-Trunk3', 'GigabitEthernet0/0/1', 'GigabitEthernet0/0/2', 'GigabitEthernet0/0/9'];
+const analyze = (
+  role: 'LOCAL' | 'REMOTE',
+  stdout: string | null,
+  errorCode?: string,
+  vsiName = VSI,
+  acInterfaces: readonly string[] = SYNTHETIC_ACS,
+): AnalyzedMac => analyzeMacCapture({ ...id(role), vsiName, command: cmd, stdout, errorCode, acInterfaces });
 const LOCAL_LB = '10.100.101.255';
 const REMOTE_LB = '10.100.101.12';
 
@@ -108,22 +115,23 @@ describe('sintaxe por release (segundo capturas reais existentes)', () => {
 });
 
 describe('parser MAC com capturas REAIS (S6750 V600R024 e S6730 V200R022)', () => {
-  it('S6750: 2 MACs, origem AC (Eth-Trunk), idade em segundos, total declarado', () => {
-    const a = analyze('LOCAL', s6750(), undefined, S6750_VSI);
+  it('S6750: 2 MACs, AC e Vlanif (Learned-From nao prova AC), idade em segundos, total declarado', () => {
+    // AC real desta VSI: Vlanif3066. As portas Eth-Trunk nao comprovam acesso (docs/HOMOLOGACAO_VSI_MCP_VLAN_MAC.md, secao 6).
+    const a = analyze('LOCAL', s6750(), undefined, S6750_VSI, ['Vlanif3066']);
     expect(a.table).toMatchObject({ state: 'COLLECTED', declaredTotal: 2, parsedCount: 2, reason: null });
     expect(a.table.entries).toEqual([
-      { mac: '14eb-08bf-0001', learnedFrom: 'Eth-Trunk1', source: 'AC', type: 'dynamic', ageSeconds: 131161 },
-      { mac: 'f0a9-511e-0002', learnedFrom: 'Eth-Trunk6', source: 'AC', type: 'dynamic', ageSeconds: 131156 },
+      { mac: '14eb-08bf-0001', learnedFrom: 'Eth-Trunk1', source: 'UNKNOWN', type: 'dynamic', ageSeconds: 131161 },
+      { mac: 'f0a9-511e-0002', learnedFrom: 'Eth-Trunk6', source: 'UNKNOWN', type: 'dynamic', ageSeconds: 131156 },
     ]);
     expect(a.table.bySource).toEqual([
-      { learnedFrom: 'Eth-Trunk1', source: 'AC', count: 1 },
-      { learnedFrom: 'Eth-Trunk6', source: 'AC', count: 1 },
+      { learnedFrom: 'Eth-Trunk1', source: 'UNKNOWN', count: 1 },
+      { learnedFrom: 'Eth-Trunk6', source: 'UNKNOWN', count: 1 },
     ]);
   });
   it('S6730: 127 MACs sem coluna Age ("Total items displayed = 127"), agrupados por Eth-Trunk', () => {
-    const a = analyze('REMOTE', s6730(), undefined, S6730_VSI);
+    const a = analyze('REMOTE', s6730(), undefined, S6730_VSI, ['Eth-Trunk17.3072']);
     expect(a.table).toMatchObject({ state: 'COLLECTED', declaredTotal: 127, parsedCount: 127 });
-    expect(a.table.entries[0]).toMatchObject({ mac: '00e4-0600-0001', source: 'AC', ageSeconds: null });
+    expect(a.table.entries[0]).toMatchObject({ mac: '00e4-0600-0001', source: 'UNKNOWN', ageSeconds: null });
     expect(a.table.bySource.map((s) => [s.learnedFrom, s.count])).toEqual([
       ['Eth-Trunk1', 125],
       ['Eth-Trunk17', 2],
@@ -279,6 +287,48 @@ describe('correlação entre os dois PEs sem inventar origem ou direção', () =
     expect(c.common).toBe(1);
     expect(c.commonEntries[0]!.relation).toBe('AC_LOCAL_PW_REMOTE');
     expect(c.notes.join(' ')).toMatch(/TODAS as entradas/);
+  });
+});
+
+describe('origem AC exige o AC observado na VSI (regressao: captura real do S6730, AC Eth-Trunk17.3072 com PW up)', () => {
+  it('125 MACs em Eth-Trunk1 ficam NAO CLASSIFICADOS; so os 2 em Eth-Trunk17 (pai do AC) contam como AC', () => {
+    const a = analyze('LOCAL', s6730(), undefined, S6730_VSI, ['Eth-Trunk17.3072']);
+    expect(a.table.bySource).toEqual([
+      { learnedFrom: 'Eth-Trunk1', source: 'UNKNOWN', count: 125 },
+      { learnedFrom: 'Eth-Trunk17', source: 'AC', count: 2 },
+    ]);
+    expect(a.table.message).toContain('2 em AC');
+    expect(a.table.message).toContain('125 de origem não classificada');
+    expect(a.table.message).toMatch(/saída do túnel do PW/);
+  });
+  it('sem AC observado nesta execucao, nenhuma interface e presumida AC', () => {
+    const a = analyzeMacCapture({ ...id('LOCAL'), vsiName: S6730_VSI, command: cmd, stdout: s6730() });
+    expect(new Set(a.all.map((e) => e.source))).toEqual(new Set(['UNKNOWN']));
+  });
+  it('MAC remoto exibido na interface de saida do tunel NAO vira "AC nos dois PEs" (falso alarme de loop)', () => {
+    const local = analyze('LOCAL', table([['0011-2233-4455', 'Eth-Trunk1']]), undefined, VSI, ['Eth-Trunk17.3072']);
+    const remote = analyze('REMOTE', table([['0011-2233-4455', 'GigabitEthernet0/0/2']]), undefined, VSI, ['GigabitEthernet0/0/2.100']);
+    const c = compareMacTables(local, remote, { local: LOCAL_LB, remote: REMOTE_LB });
+    expect(c).toMatchObject({ state: 'COMPARED', common: 1, inconsistencies: [] });
+    expect(c.commonEntries[0]!.relation).toBe('UNKNOWN_SOURCE');
+    expect(c.notes.join(' ')).toMatch(/não classificad/);
+  });
+  it('aceita o proprio AC, a interface pai/filha e a abreviacao da tabela (GE/XGE); nao casa por prefixo de texto', () => {
+    const rows = table([
+      ['0000-0000-0001', 'GE0/0/1'],
+      ['0000-0000-0002', 'GE0/0/10'],
+      ['0000-0000-0003', 'XGE0/0/2'],
+      ['0000-0000-0004', 'Eth-Trunk5.200'],
+      ['0000-0000-0005', 'Eth-Trunk50'],
+    ]);
+    const a = analyze('LOCAL', rows, undefined, VSI, ['GigabitEthernet0/0/1.100', 'XGigabitEthernet0/0/2', 'Eth-Trunk5']);
+    expect(a.all.map((e) => [e.learnedFrom, e.source])).toEqual([
+      ['GE0/0/1', 'AC'],
+      ['GE0/0/10', 'UNKNOWN'],
+      ['XGE0/0/2', 'AC'],
+      ['Eth-Trunk5.200', 'AC'],
+      ['Eth-Trunk50', 'UNKNOWN'],
+    ]);
   });
 });
 

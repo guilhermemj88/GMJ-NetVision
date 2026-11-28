@@ -1157,7 +1157,8 @@ describe('Aprendizado MAC da VSI (etapa final, somente leitura, sem alterar o ve
   it('coleta nos DOIS PEs, preserva a saída bruta e correlaciona sem inventar direção', async () => {
     const f = fixture({
       mac: {
-        A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1'], ['0011-2233-4466', 'Eth-Trunk1']]) },
+        // AC observado ao vivo nos dois PEs destas capturas: Vlanif1041.
+        A: { stdout: rows([['0011-2233-4455', 'Vlanif1041'], ['0011-2233-4466', 'Vlanif1041']]) },
         B: { stdout: rows([['0011-2233-4455', A_LB], ['0011-2233-4477', 'Vlanif900']]) },
       },
     });
@@ -1353,11 +1354,27 @@ describe('Aprendizado MAC da VSI (etapa final, somente leitura, sem alterar o ve
     expect(failed(r)).toEqual(failed(await baseline()));
     expect(r.overallStatus).toBe((await baseline()).overallStatus);
   });
+  it('AC observado na VSI desta execução chega à classificação; porta física fora dele não vira AC nem inconsistência', async () => {
+    const f = fixture({
+      mac: {
+        A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1'], ['0011-2233-4466', 'Vlanif1041']]) },
+        B: { stdout: rows([['0011-2233-4455', 'Eth-Trunk6']]) },
+      },
+    });
+    const r = await finish(f);
+    expect(r.macLearning!.endpoints[0]!.entries.map((e) => [e.learnedFrom, e.source])).toEqual([
+      ['Eth-Trunk1', 'UNKNOWN'],
+      ['Vlanif1041', 'AC'],
+    ]);
+    expect(r.macLearning!.comparison).toMatchObject({ state: 'COMPARED', common: 1, inconsistencies: [] });
+    expect(r.macLearning!.comparison.commonEntries[0]!.relation).toBe('UNKNOWN_SOURCE');
+    expect(r.warnings.some((w) => w.startsWith('MAC_INCONSISTENCY:'))).toBe(false);
+  });
   it('inconsistência (mesmo MAC em AC nos dois PEs) é apontada, mas não altera o veredito principal', async () => {
     const f = fixture({
       mac: {
-        A: { stdout: rows([['0011-2233-4455', 'Eth-Trunk1']]) },
-        B: { stdout: rows([['0011-2233-4455', 'Vlanif900']]) },
+        A: { stdout: rows([['0011-2233-4455', 'Vlanif1041']]) },
+        B: { stdout: rows([['0011-2233-4455', 'Vlanif1041']]) },
       },
     });
     const r = await finish(f);

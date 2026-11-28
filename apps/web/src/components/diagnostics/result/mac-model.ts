@@ -81,6 +81,13 @@ export function macComparisonSummary(c: VsiMacComparison): string {
     : base;
 }
 
+/** Texto quando a comparação não apontou nada: nunca sugere que MACs de origem não classificada foram verificados. */
+export function macNoInconsistencyText(c: VsiMacComparison): string {
+  return c.commonEntries.some((e) => e.relation === 'UNKNOWN_SOURCE' || e.relation === 'PW_PEER_NOT_VERIFIED')
+    ? 'Nenhuma inconsistência apontada. Há MACs em comum com origem não classificada ou peer não comparável: neles a coerência NÃO foi avaliada.'
+    : 'Nenhuma inconsistência de origem encontrada entre os MACs em comum.';
+}
+
 export interface MacSectionView {
   tone: Tone;
   summary: string;

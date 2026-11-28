@@ -188,6 +188,29 @@ describe('seção "Aprendizado MAC — VSI"', () => {
     expect(section.textContent).toContain('AC nos dois PEs (inconsistência)');
   });
 
+  it('com origem não classificada em MAC comum, não declara que a coerência foi verificada', async () => {
+    await render(
+      withMac(
+        mac([table('LOCAL'), table('REMOTE')], {
+          ...NO_CMP,
+          state: 'COMPARED',
+          common: 1,
+          commonEntries: [
+            {
+              mac: '14eb-08bf-0001',
+              local: { learnedFrom: 'Eth-Trunk1', source: 'UNKNOWN' },
+              remote: { learnedFrom: 'Eth-Trunk6', source: 'UNKNOWN' },
+              relation: 'UNKNOWN_SOURCE',
+            },
+          ],
+        }),
+      ),
+    );
+    const text = container.querySelector('[data-testid="mac-comparison"]')!.textContent!;
+    expect(text).toContain('a coerência NÃO foi avaliada');
+    expect(text).not.toContain('Nenhuma inconsistência de origem encontrada');
+  });
+
   it('abre a saída bruta preservada como evidência', async () => {
     const evidence = {
       id: 'ev-mac-local',

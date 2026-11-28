@@ -59,6 +59,8 @@ type Job = {
   access: Map<string, HostAccess>;
   /** Plataforma confirmada por PE nesta execução (só quando a coleta principal terminou limpa). */
   platforms: Map<string, string>;
+  /** ACs da VSI observados por PE nesta execução: única prova de que uma interface da tabela MAC é de acesso. */
+  attachments: Map<string, string[]>;
   /** PE remoto selecionado (para a etapa MAC). */
   remoteHost?: HostRecord;
 };
@@ -228,6 +230,7 @@ export class VsiDiagnosticService {
         macWireCommands: 0,
         access: new Map(),
         platforms: new Map(),
+        attachments: new Map(),
         result,
         controller,
         host,
@@ -615,7 +618,10 @@ export class VsiDiagnosticService {
         : 'LoopBack não comprovada nesta execução; management IP não é substituto.',
     );
     const facts = v ? observeVsi(v, vsi.name, prompt) : null;
-    if (facts) endpoint.observedVsi = facts;
+    if (facts) {
+      endpoint.observedVsi = facts;
+      job.attachments.set(host.id, facts.attachments.map((a) => a.interfaceName));
+    }
     this.check(
       r,
       host.id,
@@ -771,6 +777,7 @@ export class VsiDiagnosticService {
           command: sent ? command : null,
           stdout,
           errorCode: errorCode ?? (stdout === null ? 'SSH_DIAGNOSTIC_INCOMPLETE' : undefined),
+          acInterfaces: job.attachments.get(host.id),
         });
         if (sent)
           analyzed.table.evidenceId =
