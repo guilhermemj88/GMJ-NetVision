@@ -255,3 +255,25 @@ describe('modelo de apresentação MAC', () => {
     ).toBe('attention');
   });
 });
+
+describe('colunas opcionais da tabela MAC', () => {
+  const headers = (name: string) =>
+    [...container.querySelectorAll(`table[aria-label="Tabela MAC — ${name}"] th`)].map((th) => th.textContent);
+  const local = 'BHE-VTA-S6750-MPLS-01';
+
+  it('VLAN e idade só viram coluna quando o equipamento as informa', async () => {
+    const without = await render(
+      withMac(mac([table('LOCAL', { entries: [{ mac: '14eb-08bf-0001', learnedFrom: 'Eth-Trunk1', source: 'AC', type: 'dynamic', ageSeconds: null, vlan: null }] })])),
+    );
+    expect(headers(local)).toEqual(['MAC', 'Learned-From', 'Natureza', 'Tipo']);
+    expect(without).toContain('Não informado pelo equipamento nesta tabela: VLAN e idade.');
+  });
+  it('mostra a VLAN informada', async () => {
+    const text = await render(
+      withMac(mac([table('LOCAL', { entries: [{ mac: '14eb-08bf-0001', learnedFrom: 'Eth-Trunk1', source: 'AC', type: 'dynamic', ageSeconds: 10, vlan: '3066' }] })])),
+    );
+    expect(headers(local)).toEqual(['MAC', 'Learned-From', 'VLAN', 'Natureza', 'Tipo', 'Idade (s)']);
+    expect(text).toContain('3066');
+    expect(text).not.toContain('Não informado pelo equipamento nesta tabela');
+  });
+});

@@ -9,6 +9,7 @@ import { VsiDiagnosticPanel } from '../vsi-diagnostic-panel';
 import { canArmLegacy, canExecuteLegacy, legacyAvailability, serviceCollectionAvailability } from './central/availability';
 import { HostPicker } from './central/host-picker';
 import { VsiInventoryCard } from './central/inventory-card';
+import { MacAuthorizationNote } from './central/mac-authorization-note';
 import { McpAdminArea } from './mcp/mcp-admin-area';
 import { VsiServiceWorkspace } from './service/service-workspace';
 import central from './central/central.module.css';
@@ -246,6 +247,7 @@ export function DiagnosticsWorkspace() {
             {legacyState === 'available' && canExecute && !selectedVsi ? (
               <p className={central.note}>Selecione equipamento e VSI (etapa 1) para usar o diagnóstico VSI/VPLS.</p>
             ) : null}
+            {legacyState === 'available' && canExecute && selectedVsi ? <MacAuthorizationNote hostId={selectedVsi.hostId} /> : null}
             {legacyState === 'available' && canExecute && selectedVsi ? (
               <VsiDiagnosticPanel hostId={selectedVsi.hostId} vsiId={selectedVsi.id} diagnosticEnabled canArm={canArm} canExecute={canExecute} />
             ) : null}

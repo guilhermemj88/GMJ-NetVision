@@ -24,6 +24,9 @@ function EndpointColumn({
 }) {
   const raw = table.evidenceId ? evidence.find((item) => item.id === table.evidenceId) : undefined;
   const tone = macStateTone(table.state);
+  // Colunas opcionais aparecem somente quando o equipamento realmente informou o dado.
+  const withVlan = table.entries.some((entry) => entry.vlan);
+  const withAge = table.entries.some((entry) => entry.ageSeconds !== null);
   return (
     <div className={styles.compareColumn} data-testid={`mac-${table.role.toLowerCase()}`}>
       <h5 className={styles.compareTitle}>
@@ -83,9 +86,10 @@ function EndpointColumn({
                 <tr>
                   <th>MAC</th>
                   <th>Learned-From</th>
+                  {withVlan ? <th>VLAN</th> : null}
                   <th>Natureza</th>
                   <th>Tipo</th>
-                  <th>Idade (s)</th>
+                  {withAge ? <th>Idade (s)</th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -95,14 +99,20 @@ function EndpointColumn({
                       <code>{entry.mac}</code>
                     </td>
                     <td>{entry.learnedFrom}</td>
+                    {withVlan ? <td>{entry.vlan ?? '—'}</td> : null}
                     <td>{MAC_SOURCE_LABEL[entry.source]}</td>
                     <td>{entry.type}</td>
-                    <td>{entry.ageSeconds ?? '—'}</td>
+                    {withAge ? <td>{entry.ageSeconds ?? '—'}</td> : null}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {withVlan && withAge ? null : (
+            <p className={styles.probeNote}>
+              Não informado pelo equipamento nesta tabela: {[withVlan ? null : 'VLAN', withAge ? null : 'idade'].filter(Boolean).join(' e ')}.
+            </p>
+          )}
         </details>
       ) : null}
     </div>

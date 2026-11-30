@@ -1,4 +1,5 @@
 import {
+  type VsiMacAuthorization,
   ALERT_CENTER_DEFAULT_LIMIT,
   type AddDeviceResult,
   type Alarm,
@@ -649,6 +650,9 @@ export interface VsiDiagnosticStatus {
 }
 export function getVsiDiagnosticStatus(): Promise<VsiDiagnosticStatus> {
   return request<VsiDiagnosticStatus>('/api/diagnostics/status');
+}
+export function getVsiMacAuthorization(hostId: string): Promise<VsiMacAuthorization> {
+  return request<VsiMacAuthorization>(`/api/hosts/${encodeURIComponent(hostId)}/mpls/mac-authorization`);
 }
 export function getHostMpls(
   hostId: string,
