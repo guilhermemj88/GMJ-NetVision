@@ -470,7 +470,16 @@ export class VsiDiagnosticService {
     job.result.progress.push({ stage: value, at: new Date().toISOString() });
   }
   private safeCode(error: unknown): string {
-    const code = error instanceof Error ? error.message : '';
+    const raw = error instanceof Error ? error.message : '';
+    // Mensagens genericas do cliente SSH viram codigo objetivo (sem usuario, senha ou endereco).
+    const code =
+      raw === 'SSH authentication failed'
+        ? 'SSH_AUTHENTICATION_FAILED'
+        : raw === 'SSH connection timeout'
+          ? 'SSH_CONNECTION_TIMEOUT'
+          : raw === 'SSH host is unreachable'
+            ? 'SSH_HOST_UNREACHABLE'
+            : raw;
     return /^(?:SSH_[A-Z_]+|VALIDATED_COMMAND_PROFILE_REQUIRED|INVALID_CONTEXT_PROFILE|INVENTORY_CHANGED|PROFILE_EXPIRED|NOT_HOMOLOGATED|DIAGNOSTIC_ABORTED|AC_NOT_PROVEN)$/.test(
       code,
     )
@@ -747,6 +756,8 @@ export class VsiDiagnosticService {
       else {
         this.stage(job, `Aprendizado MAC: ${host.name}`);
         let stdout = null as string | null;
+        // Saida de sessao interrompida: vira evidencia incompleta e orienta a classificacao, nunca vira tabela.
+        let partial = null as string | null;
         let errorCode: string | undefined;
         const start = Date.now();
         try {
@@ -759,7 +770,9 @@ export class VsiDiagnosticService {
               (c) => this.auditCommand(job, host, c, 'MAC'),
               (observation) => {
                 this.addEvidence(job, host, observation);
-                if (observation.command === command) stdout = observation.stdout;
+                if (observation.command !== command) return;
+                if (observation.complete) stdout = observation.stdout;
+                else partial = observation.stdout;
               },
               Math.min(limits.commandMs, remaining - reserveMs - MAC_SAFETY_MARGIN_MS),
             ),
@@ -777,19 +790,21 @@ export class VsiDiagnosticService {
         const sent = (job.access.get(host.id)?.macSent ?? []).includes(command);
         if (sent && stdout === null) {
           // Comando enviado sem saida completa: a tentativa fica visivel como evidencia incompleta.
-          this.addEvidence(job, host, {
-            command,
-            stdout: '',
-            complete: false,
-            completedAt: new Date().toISOString(),
-            durationMs: Date.now() - start,
-          });
-          if (errorCode) r.evidence.at(-1)!.errorCode = errorCode;
+          if (partial === null)
+            this.addEvidence(job, host, {
+              command,
+              stdout: '',
+              complete: false,
+              completedAt: new Date().toISOString(),
+              durationMs: Date.now() - start,
+            });
+          const attempt = r.evidence.filter((e) => e.hostId === host.id && e.command === command).at(-1);
+          if (errorCode && attempt) attempt.errorCode = errorCode;
         }
         analyzed = analyzeMacCapture({
           ...id,
           command: sent ? command : null,
-          stdout,
+          stdout: stdout ?? (errorCode ? partial : null),
           errorCode: errorCode ?? (stdout === null ? 'SSH_DIAGNOSTIC_INCOMPLETE' : undefined),
           acInterfaces: job.attachments.get(host.id),
         });

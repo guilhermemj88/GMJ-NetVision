@@ -158,6 +158,21 @@ export interface VsiMacEntry {
   source: 'AC' | 'PW' | 'UNKNOWN';
   type: string;
   ageSeconds: number | null;
+  /** VLAN da coluna VLAN/VSI/BD; null quando o equipamento nao informa. */
+  vlan?: string | null;
+}
+/** O que o perfil vigente permite para a consulta MAC de um equipamento (leitura de perfis; nada e enviado ao equipamento). */
+export interface VsiMacAuthorization {
+  state:
+    | 'AUTHORIZED'
+    | 'PROFILE_WITHOUT_MAC'
+    | 'PROFILE_EXPIRED'
+    | 'NO_PROFILE'
+    | 'AMBIGUOUS_PROFILE'
+    | 'PLATFORM_UNSUPPORTED'
+    | 'HOST_DENIED';
+  message: string;
+  expiresAt: string | null;
 }
 export interface VsiMacSourceCount {
   learnedFrom: string;

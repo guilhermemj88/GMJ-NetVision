@@ -52,12 +52,15 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
     if (user.role !== 'ADMIN') throw new BatchError('FORBIDDEN', 'Autorização em lote exige ADMIN', 403);
     return user;
   };
-  const planFor = async (ttlDays: number, includeMac: boolean) => {
+  const planFor = async (ttlDays: number, includeMac: boolean, macHomologationHostId?: string) => {
+    // Homologacao: sempre 1 dia, um equipamento.
+    if (macHomologationHostId !== undefined && ttlDays !== 1)
+      throw new BatchError('MAC_HOMOLOGATION_TTL', 'A homologação MAC vale no máximo 1 dia (ttlDays=1)', 400);
     const inventory = await deps.inventory.load();
     const manual = await readVsiAccessProfiles(env.VSI_DIAGNOSTIC_ACCESS_FILE);
     const batchProfiles = await deps.store.readProfiles();
     const trustedKeys = [...fromProfiles(manual, 'HUMAN_PROFILE'), ...fromProfiles(batchProfiles, 'BATCH_PROFILE'), ...((await deps.extraTrustedKeys?.()) ?? [])];
-    return buildBatchPlan({
+    const plan = buildBatchPlan({
       hosts: inventory.hosts,
       facts: inventory.facts,
       ctx: { denied: vsiMcpDeniedHosts(env), now: now() },
@@ -68,7 +71,20 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
       knownHostKeys: await deps.store.readKnownHostKeys(),
       ttlDays,
       includeMac,
+      macHomologationHostId,
     });
+    if (macHomologationHostId !== undefined) {
+      const item = plan.items.find((i) => i.hostId === macHomologationHostId);
+      if (!item?.actionable || !item.draft?.operations.includes('MAC'))
+        throw new BatchError(
+          'MAC_HOMOLOGATION_UNAVAILABLE',
+          item?.action === 'MANUAL'
+            ? 'Equipamento gerenciado pelo arquivo manual: a homologação MAC não é feita pelo lote'
+            : 'Equipamento inelegível ou sem ação possível para a homologação MAC',
+          409,
+        );
+    }
+    return plan;
   };
   const sendError = (error: unknown): never => {
     throw error;
@@ -76,9 +92,12 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
 
   app.get('/api/diagnostics/batch/plan', async (request) => {
     await admin(request);
-    // `includeMac=true` e o UNICO modo de um plano propor MAC a quem ainda nao a tem.
-    const { ttlDays, includeMac } = z.object({ ttlDays: ttl, includeMac: z.enum(['true', 'false']).optional() }).strict().parse(request.query ?? {});
-    return planFor(ttlDays, includeMac === 'true').catch(sendError);
+    // `includeMac=true` propoe MAC so a releases homologadas; as demais exigem `macHomologationHostId` (um equipamento).
+    const { ttlDays, includeMac, macHomologationHostId } = z
+      .object({ ttlDays: ttl, includeMac: z.enum(['true', 'false']).optional(), macHomologationHostId: hostId.optional() })
+      .strict()
+      .parse(request.query ?? {});
+    return planFor(ttlDays, includeMac === 'true', macHomologationHostId).catch(sendError);
   });
   app.get('/api/diagnostics/batch', async (request) => {
     await admin(request);
@@ -107,10 +126,12 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
   app.post('/api/diagnostics/batch/approve', async (request, reply) => {
     const user = await admin(request);
     const body = z
-      .object({ planHash: z.string().regex(/^[0-9a-f]{64}$/), hostIds: z.array(hostId).min(1).max(100), reason: z.string().min(1).max(240), ttlDays: ttl, includeMac: z.boolean().optional() })
+      .object({ planHash: z.string().regex(/^[0-9a-f]{64}$/), hostIds: z.array(hostId).min(1).max(100), reason: z.string().min(1).max(240), ttlDays: ttl, includeMac: z.boolean().optional(), macHomologationHostId: hostId.optional() })
       .strict()
       .parse(request.body ?? {});
-    const plan = await planFor(body.ttlDays, body.includeMac === true); // recalculado AGORA a partir do inventario real; o hash revisado precisa coincidir
+    if (body.macHomologationHostId !== undefined && (body.hostIds.length !== 1 || body.hostIds[0] !== body.macHomologationHostId))
+      throw new BatchError('MAC_HOMOLOGATION_SINGLE_HOST', 'A aprovação de homologação MAC leva somente o equipamento nomeado', 400);
+    const plan = await planFor(body.ttlDays, body.includeMac === true, body.macHomologationHostId); // recalculado AGORA a partir do inventario real; o hash revisado precisa coincidir
     const record = await deps.store.approve({ plan, planHash: body.planHash, hostIds: body.hostIds, approvedBy: user.username, reason: body.reason, now: now() });
     log({ batchId: record.batchId, by: user.username, hosts: record.hosts.length }, 'vsi-diagnostic-batch: lote aprovado');
     return reply.code(201).send(record);

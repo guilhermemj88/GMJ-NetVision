@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { AuthUser } from '@gmj/shared';
+import type { AuthUser, VsiMacAuthorization } from '@gmj/shared';
 import { z } from 'zod';
 import {
   VsiDiagnosticError,
@@ -43,6 +43,8 @@ export function registerVsiDiagnosticRoutes(
   approvals: VsiDiagnosticApprovalStore,
   /** Equipamentos excluidos do diagnostico (ex.: F1A): nunca recebem aprovacao nem execucao. */
   isHostDenied?: (hostId: string) => boolean,
+  /** Situacao da consulta MAC do equipamento (so perfis e cadastro; nunca credencial nem SSH). null = equipamento inexistente. */
+  macAuthorization?: (hostId: string) => Promise<VsiMacAuthorization | null>,
 ) {
   /**
    * Estado do recurso para a UI. Registrada ANTES do gate: precisa responder tanto
@@ -66,6 +68,7 @@ export function registerVsiDiagnosticRoutes(
           'Diagnostico VSI desabilitado nesta instalacao (VSI_DIAGNOSTIC_ENABLED=false).',
         enabled: false,
       });
+    app.get('/api/hosts/:hostId/mpls/mac-authorization', disabled);
     app.post('/api/hosts/:hostId/mpls/vsis/:vsiId/diagnose', disabled);
     app.post('/api/hosts/:hostId/mpls/vsis/:vsiId/diagnostic-approvals', disabled);
     app.get('/api/hosts/:hostId/mpls/vsis/:vsiId/diagnostics/:diagnosticId', disabled);
@@ -82,6 +85,17 @@ export function registerVsiDiagnosticRoutes(
       .parse(request.query ?? {});
     return user;
   };
+  app.get('/api/hosts/:hostId/mpls/mac-authorization', async (request, reply) => {
+    const user = await authorize(request, false);
+    if (!['ADMIN', 'OPERATOR'].includes(user.role))
+      throw new VsiDiagnosticError('Consulta de autorização MAC exige ADMIN ou OPERATOR', 403);
+    const { hostId } = z.object({ hostId: z.string().min(1).max(100) }).strict().parse(request.params);
+    if (isHostDenied?.(hostId))
+      return reply.send({ state: 'HOST_DENIED', message: 'Equipamento excluído do diagnóstico VSI: consulta MAC não permitida.', expiresAt: null });
+    const answer = await macAuthorization?.(hostId);
+    if (!answer) throw new VsiDiagnosticError('Equipamento não encontrado', 404);
+    return reply.send(answer);
+  });
   app.post('/api/hosts/:hostId/mpls/vsis/:vsiId/diagnostic-approvals', async (request, reply) => {
     const user = await authorize(request, true);
     if (user.role !== 'ADMIN')

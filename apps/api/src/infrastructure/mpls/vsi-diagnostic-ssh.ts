@@ -5,7 +5,7 @@ import type { ObservedPing } from './vsi-probe-observation';
 import { readFile, lstat } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { z } from 'zod';
-import { VSI_DIAGNOSTIC_LIMITS, type HostRecord } from '@gmj/shared';
+import { VSI_DIAGNOSTIC_LIMITS, type HostRecord, type VsiMacAuthorization } from '@gmj/shared';
 import { isMacPlatform } from './vsi-diagnostic-mac';
 import type { HostRepository } from '../persistence/host-repository';
 import { SshClientImpl } from '../ssh/ssh-client-impl';
@@ -179,6 +179,48 @@ export class VsiProbeNotAuthorizedError extends Error {
     super('SSH_DIAGNOSTIC_PROBE_NOT_AUTHORIZED');
   }
 }
+/** Operacoes que a coleta MAC exige no MESMO perfil. */
+export const MAC_REQUIRED_OPERATIONS = Object.freeze(['VERSION', 'LSR', 'LOOPBACKS', 'VSI', 'INTERFACE', 'MAC'] as const);
+
+/** Resposta para a tela, com os mesmos criterios de selecao de perfil do runner. So le cadastro e perfis. */
+export function assessMacAuthorization(
+  host: Pick<HostRecord, 'id' | 'ssh'>,
+  profiles: readonly VsiAccessProfile[],
+  now = Date.now(),
+): VsiMacAuthorization {
+  const answer = (state: VsiMacAuthorization['state'], message: string, expiresAt: string | null = null): VsiMacAuthorization => ({
+    state,
+    message,
+    expiresAt,
+  });
+  const mine = profiles.filter(
+    (p) =>
+      p.hostId === host.id &&
+      p.endpoint === host.ssh?.host &&
+      p.port === host.ssh?.port &&
+      p.username === host.ssh?.username &&
+      p.context === (host.ssh?.contextCommand ?? null) &&
+      Date.parse(p.validFrom) <= now,
+  );
+  if (mine.length === 0)
+    return answer('NO_PROFILE', 'Sem perfil de diagnóstico para o cadastro atual deste equipamento: consulta MAC não autorizada.');
+  const valid = mine.filter((p) => Date.parse(p.expiresAt) > now);
+  if (valid.length === 0)
+    return answer('PROFILE_EXPIRED', 'O perfil de diagnóstico deste equipamento expirou: consulta MAC bloqueada.', mine.map((p) => p.expiresAt).sort().at(-1)!);
+  const withMac = valid.filter((p) => MAC_REQUIRED_OPERATIONS.every((op) => p.operations.includes(op)));
+  if (withMac.length === 0)
+    return answer(
+      'PROFILE_WITHOUT_MAC',
+      'O perfil permite o diagnóstico VSI, mas não a consulta MAC. A autorização MAC é separada e depende de um ADMIN.',
+      valid[0]!.expiresAt,
+    );
+  if (withMac.length > 1)
+    return answer('AMBIGUOUS_PROFILE', 'Há mais de um perfil válido com MAC para este equipamento: a consulta é recusada até restar um só.');
+  if (!['VRP_V200', 'YUNSHAN_V600'].includes(withMac[0]!.platform ?? ''))
+    return answer('PLATFORM_UNSUPPORTED', 'A plataforma do perfil não tem o comando MAC suportado.', withMac[0]!.expiresAt);
+  return answer('AUTHORIZED', 'Consulta MAC autorizada pelo perfil vigente. Ela só ocorre dentro de um diagnóstico aprovado.', withMac[0]!.expiresAt);
+}
+
 /** Existing server vault and existing SSH client; no parallel inventory or SSH implementation. */
 export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
   constructor(
@@ -483,7 +525,7 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
     timeoutMs: number,
   ): Promise<void> {
     const command = vsiCommand({ kind: 'MAC', argument: vsiName });
-    const profile = await this.profile(host, ['VERSION', 'LSR', 'LOOPBACKS', 'VSI', 'INTERFACE', 'MAC']);
+    const profile = await this.profile(host, [...MAC_REQUIRED_OPERATIONS]);
     if (!isMacPlatform(profile.platform)) throw new Error('NOT_HOMOLOGATED');
     if (profile.context !== null || profile.initialPrompt !== profile.expectedPrompt)
       throw new Error('INVALID_CONTEXT_PROFILE');
@@ -504,6 +546,8 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
     );
     let count = 0;
     let commandStarted = Date.now();
+    // Saida parcial (senha ja removida pelo cliente): preservada como evidencia INCOMPLETA se a sessao falhar apos o envio.
+    let partial = '';
     const sanitize = (v: string) => safeVsiOutput(v).split(credentials.password!).join('[REMOVIDO]');
     try {
       const client = new SshClientImpl({
@@ -527,8 +571,12 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
             if (Date.parse(profile.expiresAt) <= Date.now()) throw new Error('PROFILE_EXPIRED');
             if (sent !== expected[count]) throw new Error('UNAUTHORIZED_COMMAND_SEQUENCE');
             commandStarted = Date.now();
+            partial = '';
             audit(sent);
             count++;
+          },
+          onOutput: (stdout) => {
+            partial = stdout;
           },
           onCommandComplete: (item) => {
             const capture = { ...item, stdout: sanitize(item.stdout), complete: true };
@@ -542,6 +590,23 @@ export class InventoryVsiDiagnosticRunner implements VsiDiagnosticRunner {
       });
       await client.execute(profile.endpoint, [command]);
       if (count !== 2) throw new Error('SSH_DIAGNOSTIC_INCOMPLETE');
+    } catch (error) {
+      const stdout = count === 2 ? sanitize(partial) : '';
+      if (stdout.trim() && !signal.aborted) {
+        try {
+          observed({
+            command,
+            stdout,
+            complete: false,
+            completedAt: new Date().toISOString(),
+            durationMs: Date.now() - commandStarted,
+            sha256: createHash('sha256').update(stdout).digest('hex'),
+          });
+        } catch {
+          /* a falha original prevalece */
+        }
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);

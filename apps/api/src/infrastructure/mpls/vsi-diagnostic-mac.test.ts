@@ -120,8 +120,8 @@ describe('parser MAC com capturas REAIS (S6750 V600R024 e S6730 V200R022)', () =
     const a = analyze('LOCAL', s6750(), undefined, S6750_VSI, ['Vlanif3066']);
     expect(a.table).toMatchObject({ state: 'COLLECTED', declaredTotal: 2, parsedCount: 2, reason: null });
     expect(a.table.entries).toEqual([
-      { mac: '14eb-08bf-0001', learnedFrom: 'Eth-Trunk1', source: 'UNKNOWN', type: 'dynamic', ageSeconds: 131161 },
-      { mac: 'f0a9-511e-0002', learnedFrom: 'Eth-Trunk6', source: 'UNKNOWN', type: 'dynamic', ageSeconds: 131156 },
+      { mac: '14eb-08bf-0001', learnedFrom: 'Eth-Trunk1', source: 'UNKNOWN', type: 'dynamic', ageSeconds: 131161, vlan: null },
+      { mac: 'f0a9-511e-0002', learnedFrom: 'Eth-Trunk6', source: 'UNKNOWN', type: 'dynamic', ageSeconds: 131156, vlan: null },
     ]);
     expect(a.table.bySource).toEqual([
       { learnedFrom: 'Eth-Trunk1', source: 'UNKNOWN', count: 1 },

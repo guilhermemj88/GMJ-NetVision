@@ -120,8 +120,8 @@ describe('plano em lote: ações, diferenças e hash', () => {
     const ne8000 = mkHost('ne8000', { ip: '10.0.0.10' });
     const hosts = [novo, comChave, manual, negado, keep, renew, drift, caiu, conflito, ne8000];
     const f = facts({
-      novo: okFacts(SYS_S6730_R22), chave: okFacts(SYS_S6750), manual: okFacts(SYS_S6730_R22), F1A: okFacts(SYS_S6730_R22), keep: okFacts(SYS_S6730_R22),
-      renew: okFacts(SYS_S6730_R22), drift: okFacts(SYS_S6730_R22), caiu: okFacts(SYS_S6730_R22), conflito: okFacts(SYS_S6730_R22), ne8000: okFacts(SYS_NE8000),
+      novo: okFacts(SYS_S6730_R22), chave: okFacts(SYS_S6750), manual: okFacts(SYS_S6730_R22), F1A: okFacts(SYS_S6730_R22), keep: okFacts(SYS_S6730_R21),
+      renew: okFacts(SYS_S6730_R21), drift: okFacts(SYS_S6730_R21), caiu: okFacts(SYS_S6730_R22), conflito: okFacts(SYS_S6730_R22), ne8000: okFacts(SYS_NE8000),
     });
     const batchProfiles = [
       profileOf(keep),

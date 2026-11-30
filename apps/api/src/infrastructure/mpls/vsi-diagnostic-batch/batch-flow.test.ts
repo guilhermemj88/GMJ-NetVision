@@ -11,7 +11,7 @@ import { readEffectiveVsiAccessProfiles } from './effective-profiles';
 import { HUMAN_BATCH_BASE_OPERATIONS, HUMAN_BATCH_OPERATIONS } from './eligibility';
 import { buildBatchPlan } from './plan';
 import { BatchError, VsiDiagnosticBatchStore } from './store';
-import { FP_A, FP_B, FP_C, SYS_NE8000, SYS_S6730_R22, SYS_S6750, mkHost, okFacts } from './test-support';
+import { FP_A, FP_B, FP_C, SYS_NE8000, SYS_S6730_R21, SYS_S6730_R22, SYS_S6750, mkHost, okFacts } from './test-support';
 
 const closers: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -43,7 +43,7 @@ async function setup(opts: { batchEnabled?: boolean } = {}) {
   const s6750 = mkHost('s6750', { ip: '10.0.0.7', name: 'PE-S6750' });
   const hosts = [manualHost, trusted, pending, f1a, ne, down, s6750];
   const facts: Record<string, ReturnType<typeof okFacts>> = {
-    manual: okFacts(SYS_S6730_R22), trusted: okFacts(SYS_S6730_R22), pending: okFacts(SYS_S6730_R22), F1A: okFacts(SYS_S6730_R22, { autoMitigation: true }), ne: okFacts(SYS_NE8000),
+    manual: okFacts(SYS_S6730_R22), trusted: okFacts(SYS_S6730_R21), pending: okFacts(SYS_S6730_R22), F1A: okFacts(SYS_S6730_R22, { autoMitigation: true }), ne: okFacts(SYS_NE8000),
     down: okFacts(SYS_S6730_R22), s6750: okFacts(SYS_S6750),
   };
   const dir = tmp('vsi-batch-');
@@ -210,6 +210,30 @@ describe('lote do diagnóstico humano: rotas ADMIN, revisão e aprovação', () 
     expect(existsSync(join(e.dir, 'batches'))).toBe(false);
     expect((await e.call('POST', '/api/diagnostics/batch/approve', { ...body, planHash: mac.planHash, includeMac: true })).statusCode).toBe(201);
     expect((await readEffectiveVsiAccessProfiles(e.env)).find((p) => p.hostId === 'trusted')!.operations).toEqual([...HUMAN_BATCH_OPERATIONS]);
+  });
+
+  it('homologação MAC pelas rotas: um equipamento nomeado, 1 dia, sem arrastar os demais', async () => {
+    const e = await setup();
+    // release sem captura real: includeMac nao concede
+    const bulk = (await e.call('GET', '/api/diagnostics/batch/plan?includeMac=true')).json();
+    const pend = bulk.items.find((i: { hostId: string }) => i.hostId === 'pending');
+    expect(pend.draft.operations).toEqual([...HUMAN_BATCH_BASE_OPERATIONS]);
+    expect(pend.mac).toMatchObject({ included: false, releaseHomologated: false });
+    const url = '/api/diagnostics/batch/plan?macHomologationHostId=pending';
+    expect((await e.call('GET', url)).json().code).toBe('MAC_HOMOLOGATION_TTL'); // padrao 7 dias
+    expect((await e.call('GET', `${url}&ttlDays=2`)).statusCode).toBe(400);
+    for (const id of ['manual', 'ne', 'down', 'F1A', 'inexistente'])
+      expect((await e.call('GET', `/api/diagnostics/batch/plan?ttlDays=1&macHomologationHostId=${id}`)).statusCode, id).toBe(409);
+    const plan = (await e.call('GET', `${url}&ttlDays=1`)).json();
+    expect(plan.items.filter((i: { draft?: { operations: string[] } }) => i.draft?.operations.includes('MAC')).map((i: { hostId: string }) => i.hostId)).toEqual(['pending']);
+    const body = { planHash: plan.planHash, reason: 'Homologar MAC em um PE', ttlDays: 1, macHomologationHostId: 'pending' };
+    const two = await e.call('POST', '/api/diagnostics/batch/approve', { ...body, hostIds: ['pending', 'trusted'] });
+    expect([two.statusCode, two.json().code]).toEqual([400, 'MAC_HOMOLOGATION_SINGLE_HOST']);
+    expect((await e.call('POST', '/api/diagnostics/batch/approve', { ...body, hostIds: ['trusted'] })).statusCode).toBe(400);
+    expect((await e.call('POST', '/api/diagnostics/batch/approve', { ...body, hostIds: ['pending'], ttlDays: 7 })).statusCode).toBe(400);
+    expect(existsSync(join(e.dir, 'batches'))).toBe(false);
+    expect((await e.call('POST', '/api/diagnostics/batch/approve', { ...body, hostIds: ['pending'] })).statusCode).toBe(201);
+    expect(SYS_S6730_R21).not.toBe(SYS_S6730_R22);
   });
 
   it('F1A no store mesmo com plano adulterado: nunca ganha perfil (defesa em profundidade)', async () => {

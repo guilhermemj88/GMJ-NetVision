@@ -35,6 +35,17 @@ export const isMacPlatform = (value: string | null | undefined): value is MacPla
   MAC_PLATFORMS.includes(value as MacPlatform);
 
 /**
+ * Releases com captura real do comando MAC. CATALOGO UNICO: define a sintaxe homologada e quem pode receber MAC no lote
+ * sem nomeacao explicita. Incluir uma release aqui exige captura real homologada.
+ */
+export const MAC_HOMOLOGATED_RELEASES: Readonly<Record<MacPlatform, readonly string[]>> = Object.freeze({
+  VRP_V200: Object.freeze(['V200R021C00SPC100']),
+  YUNSHAN_V600: Object.freeze(['V600R024C00SPC500']),
+});
+export const macReleaseHomologated = (platform: string | null | undefined, release: string | null | undefined): boolean =>
+  isMacPlatform(platform) && !!release && MAC_HOMOLOGATED_RELEASES[platform].includes(release.toUpperCase());
+
+/**
  * Situacao da sintaxe por release, SEGUNDO CAPTURAS REAIS ja existentes no repositorio:
  *  - S6750 YunShan V600R024C00SPC500: homologada (2026-11-09, fixture s6750-vta-3066-20261109, colunas com Age, "Total items: N");
  *  - S6730 V200R021C00SPC100: capturada (2026-11-17, fixture likee-3072-mcp-20261117, 127 MACs, "Total items displayed = N");
@@ -43,9 +54,9 @@ export const isMacPlatform = (value: string | null | undefined): value is MacPla
 export function macSyntaxFor(versionOutput: string | null | undefined): VsiMacEndpointTable['syntax'] {
   const text = versionOutput ?? '';
   const s6730 = /Version 5\.170 \(S6730 (V200R0\d\dC00SPC\d{3})\)/i.exec(text)?.[1];
-  if (s6730) return { release: `S6730 ${s6730}`, status: s6730 === 'V200R021C00SPC100' ? 'HOMOLOGATED' : 'CANDIDATE' };
+  if (s6730) return { release: `S6730 ${s6730}`, status: macReleaseHomologated('VRP_V200', s6730) ? 'HOMOLOGATED' : 'CANDIDATE' };
   const s6750 = /Version 1\.24\.0\.1 \(S6700 (V600R024C00SPC\d{3})\)/i.exec(text)?.[1];
-  if (s6750) return { release: `S6750 ${s6750}`, status: s6750 === 'V600R024C00SPC500' ? 'HOMOLOGATED' : 'CANDIDATE' };
+  if (s6750) return { release: `S6750 ${s6750}`, status: macReleaseHomologated('YUNSHAN_V600', s6750) ? 'HOMOLOGATED' : 'CANDIDATE' };
   return { release: null, status: 'UNKNOWN' };
 }
 
@@ -108,6 +119,8 @@ export function macNotExecuted(
     TIME_BUDGET:
       'O tempo restante da execução era insuficiente para a coleta MAC; ela foi omitida para não comprometer o veredito principal.',
     NOT_REACHED: 'A investigação terminou antes desta etapa; a tabela MAC não foi consultada neste PE.',
+    PROFILE_EXPIRED:
+      'O perfil de diagnóstico deste PE está expirado. Nenhuma consulta MAC é aceita até um ADMIN aprovar um novo perfil.',
   };
   return base(
     { ...input, command: null, stdout: null },
@@ -142,6 +155,63 @@ function summarize(entries: VsiMacEntry[]): VsiMacSourceCount[] {
   return [...by.values()].sort((a, b) => b.count - a.count || a.learnedFrom.localeCompare(b.learnedFrom));
 }
 
+/** Falhas de conexao/sessao com texto objetivo: nunca trazem usuario, senha ou endereco. */
+const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
+  SSH_AUTHENTICATION_FAILED:
+    'Falha de autenticação SSH: o equipamento recusou o login da conta cadastrada. Tabela indisponível; não indica falha do circuito.',
+  SSH_HOST_UNREACHABLE:
+    'Equipamento inalcançável por SSH (conexão recusada ou sem rota). Tabela indisponível; não indica falha do circuito.',
+  SSH_DIAGNOSTIC_HOST_KEY_MISMATCH:
+    'A chave de host apresentada difere da registrada: conexão bloqueada antes de qualquer comando. Verificar o equipamento antes de nova tentativa.',
+  SSH_CREDENTIAL_UNAVAILABLE: 'Não há credencial SSH utilizável no cadastro deste equipamento. Nenhum comando foi enviado.',
+  SSH_DIAGNOSTIC_PREPARATION_UNCONFIRMED:
+    'O equipamento não confirmou a preparação da sessão (paginação). O comando MAC não foi enviado.',
+  INVALID_CONTEXT_PROFILE: 'O perfil de acesso não é compatível com a coleta MAC (contexto ou prompt). Nenhum comando foi enviado.',
+};
+
+/** Linha de erro do proprio equipamento (curta), para o operador saber o que foi recusado. */
+const deviceErrorLine = (text: string): string | null =>
+  /^[ \t]*((?:Error:|%[ \t]*Error)[^\r\n]{0,160})/im.exec(text)?.[1]?.trim() ?? null;
+
+/** Classifica o que o equipamento devolveu quando a sessao foi interrompida por seguranca (saida parcial preservada). */
+function classifyInterrupted(input: MacCaptureInput, partial: string): AnalyzedMac {
+  if (/----\s*More\s*----|--More--/i.test(partial))
+    return base(input, 'TRUNCATED', 'MAC_PAGED', 'A saída foi paginada pelo equipamento (More). Tabela incompleta; não indica falha do circuito.');
+  if (/\[Y\/N\]|\(y\/n\)|password\s*[:?]/i.test(partial))
+    return base(input, 'ERROR', 'DEVICE_REQUESTED_INTERACTION', 'O equipamento pediu interação (confirmação ou senha); a sessão foi encerrada. Tabela indisponível.');
+  const line = deviceErrorLine(partial);
+  if (line && /Unrecognized command|Wrong parameter|Incomplete command|command is incomplete|Too many parameters|Ambiguous command/i.test(line))
+    return base(
+      input,
+      'UNSUPPORTED',
+      'DEVICE_REJECTED_COMMAND',
+      `O equipamento rejeitou o comando MAC ("${line}"). Sintaxe não aceita nesta versão ou falta de permissão da conta (o VRP pode responder igual nos dois casos). Não se conclui nada sobre o circuito.`,
+    );
+  if (line && /permission|privilege|not authori[sz]ed|unauthori[sz]ed/i.test(line))
+    return base(
+      input,
+      'NOT_AUTHORIZED',
+      'DEVICE_PERMISSION_DENIED',
+      `O equipamento negou permissão para o comando MAC ("${line}"). O privilégio da conta é decisão do administrador do equipamento.`,
+    );
+  if (line)
+    return base(input, 'ERROR', 'DEVICE_ERROR', `O equipamento devolveu erro ao comando MAC ("${line}"). Tabela indisponível; não indica falha do circuito.`);
+  return base(
+    input,
+    'ERROR',
+    'DEVICE_ERROR_OR_PAGING',
+    'A sessão MAC foi interrompida por segurança e a resposta não permite identificar a causa. Tabela indisponível; não indica falha do circuito.',
+  );
+}
+
+/** VLAN da coluna VLAN/VSI/BD, apenas quando o equipamento a preenche (as capturas homologadas trazem "-"). */
+function vlanColumn(raw: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const row = /^[ \t]*[*#]?[ \t]*([0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})[ \t]+(\d{1,4})\/\S*[ \t]+(\S+)/gim;
+  for (const m of raw.matchAll(row)) out.set(`${m[1]!.toLowerCase()}|${m[3]!}`, m[2]!);
+  return out;
+}
+
 /** Classifica UMA captura (ou ausencia dela) de um PE em um estado distinto. */
 export function analyzeMacCapture(input: MacCaptureInput): AnalyzedMac {
   const code = input.errorCode;
@@ -150,6 +220,9 @@ export function analyzeMacCapture(input: MacCaptureInput): AnalyzedMac {
       return base(input, 'NOT_AUTHORIZED', 'PROFILE_LACKS_MAC', macNotExecuted(input, 'NOT_AUTHORIZED', 'PROFILE_LACKS_MAC').table.message);
     if (code === 'NOT_HOMOLOGATED' || code === 'UNHOMOLOGATED_PLATFORM')
       return base(input, 'UNSUPPORTED', 'PLATFORM_NOT_HOMOLOGATED', macNotExecuted(input, 'UNSUPPORTED', 'PLATFORM_NOT_HOMOLOGATED').table.message);
+    if (code === 'PROFILE_EXPIRED')
+      return base(input, 'NOT_AUTHORIZED', 'PROFILE_EXPIRED', macNotExecuted(input, 'NOT_AUTHORIZED', 'PROFILE_EXPIRED').table.message);
+    if (code === 'SSH_DIAGNOSTIC_INTERACTION_OR_ERROR' && input.stdout) return classifyInterrupted(input, input.stdout);
     if (code === 'SSH_DIAGNOSTIC_INTERACTION_OR_ERROR')
       return base(
         input,
@@ -171,7 +244,7 @@ export function analyzeMacCapture(input: MacCaptureInput): AnalyzedMac {
         'MAC_OUTPUT_LIMIT',
         `A saída excedeu o limite de ${Math.round(VSI_DIAGNOSTIC_LIMITS.macOutputBytes / 1024)} KiB e foi interrompida. Tabela grande: consulte manualmente; não indica falha do circuito.`,
       );
-    return base(input, 'ERROR', code, `A coleta MAC falhou (${code}). Tabela indisponível; não indica falha do circuito.`);
+    return base(input, 'ERROR', code, FAILURE_MESSAGES[code] ?? `A coleta MAC falhou (${code}). Tabela indisponível; não indica falha do circuito.`);
   }
   const stdout = input.stdout ?? '';
   const parsed = parseMacTable(stdout, input.vsiName);
@@ -182,8 +255,10 @@ export function analyzeMacCapture(input: MacCaptureInput): AnalyzedMac {
       'DEVICE_REJECTED_COMMAND',
       'O equipamento rejeitou a sintaxe do comando MAC. Sintaxe não suportada nesta versão; nenhuma conclusão sobre o circuito.',
     );
+  const vlans = vlanColumn(stdout);
   const all: VsiMacEntry[] = parsed.entries.map((e) => ({
     mac: e.mac,
+    vlan: vlans.get(`${e.mac}|${e.learnedFrom}`) ?? null,
     learnedFrom: e.learnedFrom,
     source: e.side === 'AC' && !isAttachmentInterface(e.learnedFrom, input.acInterfaces ?? []) ? 'UNKNOWN' : e.side,
     type: e.type,

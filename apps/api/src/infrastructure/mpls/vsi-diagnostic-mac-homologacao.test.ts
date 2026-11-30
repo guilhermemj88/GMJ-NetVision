@@ -315,7 +315,7 @@ describe('homologacao simulada (servico + runner + SSH reais contra equipamentos
     ['saida acima do limite de bytes', table(Array.from({ length: 1500 }, (_, i) => row(`0000-0000-${i.toString(16).padStart(4, '0')}`, 'Eth-Trunk1'))), 'TRUNCATED', 'MAC_OUTPUT_LIMIT'],
     ['canal encerrado no meio da saida', { closeAfter: row('0011-2233-4455', 'Eth-Trunk1') }, 'ERROR', 'SSH_DIAGNOSTIC_INCOMPLETE'],
     ['prompt diferente do perfil', { prompt: '<OUTRO-EQUIPAMENTO>', body: table([], 0) }, 'ERROR', 'SSH_DIAGNOSTIC_CONTEXT_MISMATCH'],
-    ['pedido de senha no meio da sessao', { raw: 'Password:' }, 'UNSUPPORTED', 'DEVICE_ERROR_OR_PAGING'],
+    ['pedido de senha no meio da sessao', { raw: 'Password:' }, 'ERROR', 'DEVICE_ERROR_OR_PAGING'],
   ] as const)('nenhuma conclusao: %s', async (_label, local, state, reason) => {
     const base = await baseline();
     const r = await (await lab({ local: local as MacReply })).run();
@@ -328,6 +328,22 @@ describe('homologacao simulada (servico + runner + SSH reais contra equipamentos
     expect(endpoint(r, 'LOCAL').message).toMatch(/permissão/i);
     expect(endpoint(r, 'LOCAL').message).toMatch(/sintaxe/i);
     expect(endpoint(r, 'LOCAL').message).toMatch(/Não se conclui nada sobre o circuito/);
+  });
+
+  it.each([
+    ['comando nao reconhecido', "                  ^\nError: Unrecognized command found at '^' position.", 'UNSUPPORTED', 'DEVICE_REJECTED_COMMAND'],
+    ['permissao negada', 'Error: Permission denied.', 'NOT_AUTHORIZED', 'DEVICE_PERMISSION_DENIED'],
+    ['erro do proprio equipamento', 'Error: The VSI does not exist.', 'ERROR', 'DEVICE_ERROR'],
+    ['paginacao', `${table([row('0011-2233-4455', 'Eth-Trunk1')], null)}\n  ---- More ----`, 'TRUNCATED', 'MAC_PAGED'],
+  ])('sessao interrompida por %s: estado proprio e resposta preservada como evidencia incompleta', async (_label, local, state, reason) => {
+    const r = await (await lab({ local })).run();
+    expect(endpoint(r, 'LOCAL')).toMatchObject({ state, reason, entries: [], command: MAC_COMMAND });
+    const kept = r.evidence.filter((e) => e.hostId === 'A' && e.command === MAC_COMMAND);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ complete: false, errorCode: 'SSH_DIAGNOSTIC_INTERACTION_OR_ERROR' });
+    expect(kept[0]!.output.length).toBeGreaterThan(0);
+    expect(endpoint(r, 'LOCAL').evidenceId).toBe(kept[0]!.id);
+    expect(JSON.stringify(r)).not.toContain(PASSWORD);
   });
 
   it('perfil sem a operacao MAC (producao hoje): nenhum comando MAC no fio, estado NOT_AUTHORIZED e veredito igual', async () => {

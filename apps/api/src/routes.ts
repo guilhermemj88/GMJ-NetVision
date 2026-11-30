@@ -63,7 +63,7 @@ import {
 import { isPublicRoute } from './infrastructure/security/public-routes';
 import { VsiDiagnosticService } from './infrastructure/mpls/vsi-diagnostic-service';
 import { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagnostic-approval';
-import { InventoryVsiDiagnosticRunner } from './infrastructure/mpls/vsi-diagnostic-ssh';
+import { assessMacAuthorization, InventoryVsiDiagnosticRunner } from './infrastructure/mpls/vsi-diagnostic-ssh';
 import { registerBgpRoutes } from './bgp-routes';
 import { registerPhysicalRoutes } from './physical-routes';
 
@@ -891,6 +891,10 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     (request) => auth.userForToken(request.cookies.netvision_session),
     vsiApprovals,
     (hostId) => vsiMcpDeniedHosts(process.env).has(hostId),
+    async (hostId) => {
+      const host = await hosts.getHost(hostId);
+      return host ? assessMacAuthorization(host, await readEffectiveVsiAccessProfiles(process.env)) : null;
+    },
   );
   app.addHook('onClose', () => vsiDiagnostics.close());
   // Diagnostico VSI/MPLS por MCP (extensao do diagnostico acima). Default desligado:

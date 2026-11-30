@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { macReleaseHomologated } from '../vsi-diagnostic-mac';
 import type { CoverageFacts } from '../vsi-mcp/coverage-policy';
 import type { VsiAccessProfile } from '../vsi-diagnostic-ssh';
 import {
@@ -80,12 +81,23 @@ export interface PlanItem {
   existing: { source: 'MANUAL' | 'BATCH' | null; validUntil: string | null };
   diff: DiffEntry[];
   note: string | null;
+  /** Situacao da operacao MAC neste item (so em itens com rascunho). */
+  mac: MacGrant | null;
+}
+export interface MacGrant {
+  included: boolean;
+  releaseHomologated: boolean;
+  /** Por que entra: pedido em release homologada, autorizacao anterior preservada ou homologacao nomeada. */
+  basis: 'REQUESTED' | 'PRESERVED' | 'HOMOLOGATION' | null;
+  note: string | null;
 }
 export interface BatchPlan {
   generatedAt: string;
   ttlDays: number;
   /** O ADMIN pediu explicitamente a operacao MAC neste plano. */
   includeMac: boolean;
+  /** Unico equipamento nomeado para homologacao do MAC em release ainda sem captura real. */
+  macHomologationHostId: string | null;
   planHash: string;
   summary: {
     total: number;
@@ -121,8 +133,13 @@ export interface PlanInput {
   /** Chaves ja aprendidas pelo TOFU (armazem do lote). */
   knownHostKeys?: readonly KnownHostKeyInfo[];
   ttlDays: number;
-  /** Pedido EXPLICITO do ADMIN para acrescentar a operacao MAC (padrao: nao). Perfil do lote que ja tem MAC a mantem. */
+  /**
+   * Pedido EXPLICITO do ADMIN para acrescentar a operacao MAC (padrao: nao). Vale somente para releases com MAC homologado.
+   * Perfil do lote que ja tem MAC em release homologada a mantem.
+   */
   includeMac?: boolean | undefined;
+  /** Nomeacao de UM equipamento para homologar o MAC em release ainda nao homologada. */
+  macHomologationHostId?: string | undefined;
   /** Janela, antes da expiracao, em que um perfil do lote passa a propor RENOVACAO. */
   renewBeforeMs?: number;
 }
@@ -198,6 +215,30 @@ function hostKeyFor(
   return { state: 'NEEDS_CONFIRMATION', source: null, fingerprint: null, note: 'Chave SSH ainda não confirmada por fonte independente.' };
 }
 
+/**
+ * MAC e autorizacao propria: nunca acompanha o diagnostico VSI. Release homologada recebe quando pedida e mantem o que ja foi
+ * aprovado; release nao homologada so recebe quando o equipamento e nomeado, e nunca a carrega para uma nova aprovacao.
+ */
+function macGrant(a: HumanAssessment, requested: boolean, had: boolean, named: boolean): MacGrant {
+  const homologated = macReleaseHomologated(a.platform, a.release);
+  if (named)
+    return {
+      included: true,
+      releaseHomologated: homologated,
+      basis: 'HOMOLOGATION',
+      note: homologated ? null : `Homologação nomeada: ${a.release} ainda sem captura real do comando MAC. A permissão não é carregada para a próxima aprovação.`,
+    };
+  if (homologated && (requested || had))
+    return { included: true, releaseHomologated: true, basis: had ? 'PRESERVED' : 'REQUESTED', note: null };
+  const note =
+    !homologated && had
+      ? `Aprovar este item REMOVE a MAC: ${a.release} não é homologada. Para manter, nomear o equipamento na homologação.`
+      : !homologated && requested
+        ? `MAC não incluída: ${a.release} não é homologada. Só por nomeação do equipamento para homologação.`
+        : null;
+  return { included: false, releaseHomologated: homologated, basis: null, note };
+}
+
 const NO_KEY: HostKeyState = { state: 'NOT_APPLICABLE', source: null, fingerprint: null, note: null };
 
 export function buildBatchPlan(input: PlanInput): BatchPlan {
@@ -213,7 +254,7 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
     const base = { hostId: host.id, name: host.name, assessment, existing: { source: null as 'MANUAL' | 'BATCH' | null, validUntil: null as string | null } };
     const item = (
       action: BatchAction,
-      extra: Partial<Pick<PlanItem, 'draft' | 'hostKey' | 'activation' | 'diff' | 'note' | 'existing'>> = {},
+      extra: Partial<Pick<PlanItem, 'draft' | 'hostKey' | 'activation' | 'diff' | 'note' | 'existing' | 'mac'>> = {},
     ): PlanItem => ({
       ...base,
       action,
@@ -223,6 +264,7 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
       activation: 'NONE',
       diff: [],
       note: null,
+      mac: null,
       ...extra,
     });
 
@@ -244,13 +286,14 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
       );
       continue;
     }
-    const draft = draftOf(host, assessment, includeMac || (current?.operations.includes('MAC') ?? false));
+    const mac = macGrant(assessment, includeMac, current?.operations.includes('MAC') ?? false, input.macHomologationHostId === host.id);
+    const draft = draftOf(host, assessment, mac.included);
     const policy = input.hostKeyPolicy ?? 'CONFIRMED';
     const known = input.knownHostKeys ?? [];
     let hostKey = hostKeyFor(draft, input.trustedKeys, policy, known);
     const activation = (hk: HostKeyState) => (hk.state === 'TRUSTED' || hk.state === 'TOFU' ? 'ACTIVE_ON_APPROVAL' : 'PENDING_HOST_KEY');
     if (!current) {
-      items.push(item('GRANT', { draft, hostKey, activation: activation(hostKey), existing }));
+      items.push(item('GRANT', { draft, hostKey, activation: activation(hostKey), existing, mac }));
       continue;
     }
     // Existe perfil do lote: compara a identidade derivada do inventario.
@@ -270,8 +313,9 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
           activation: activation(hostKey),
           diff,
           existing,
+          mac,
           note: onlyOperations
-            ? 'Operações autorizadas do perfil vigente diferem do padrão do lote (ex.: acrescenta MAC). A atualização exige NOVA aprovação, preserva o histórico (perfil anterior registrado), a chave TOFU já aprendida e a trilha de auditoria.'
+            ? 'As operações autorizadas mudam (ex.: MAC). A atualização exige NOVA aprovação, preserva o histórico (perfil anterior registrado), a chave TOFU já aprendida e a trilha de auditoria.'
             : 'Cadastro do inventário divergiu do perfil vigente do lote.',
         }),
       );
@@ -283,8 +327,8 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
     const remaining = Date.parse(current.expiresAt) - now;
     items.push(
       remaining <= renewBefore
-        ? item('RENEW', { draft, hostKey, activation: 'ACTIVE_ON_APPROVAL', existing, note: remaining <= 0 ? 'Perfil do lote expirado.' : 'Perfil do lote perto de expirar.' })
-        : item('KEEP', { existing }),
+        ? item('RENEW', { draft, hostKey, activation: 'ACTIVE_ON_APPROVAL', existing, mac, note: remaining <= 0 ? 'Perfil do lote expirado.' : 'Perfil do lote perto de expirar.' })
+        : item('KEEP', { existing, mac }),
     );
   }
   items.sort((a, b) => a.name.localeCompare(b.name) || a.hostId.localeCompare(b.hostId));
@@ -317,11 +361,13 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
     k: [it.hostKey.state, it.hostKey.source, it.hostKey.fingerprint],
     r: it.assessment.reasons,
   }));
-  const planHash = createHash('sha256').update(JSON.stringify({ ttlDays, includeMac, canonical })).digest('hex');
+  const macHomologationHostId = input.macHomologationHostId ?? null;
+  const planHash = createHash('sha256').update(JSON.stringify({ ttlDays, includeMac, macHomologationHostId, canonical })).digest('hex');
   return {
     generatedAt: new Date(now).toISOString(),
     ttlDays,
     includeMac,
+    macHomologationHostId,
     planHash,
     summary: { total: items.length, eligible, notEligible: items.length - eligible, byReason, byAction, withoutCommandSupport, hostKeyTrusted: trusted, hostKeyNeedsConfirmation: needs, hostKeyTofu: tofu },
     items,

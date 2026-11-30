@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { HUMAN_BATCH_OPERATIONS } from './eligibility';
 import { buildBatchPlan, type BatchPlan } from './plan';
 import { VsiDiagnosticBatchStore } from './store';
-import { FP_A, SYS_S6730_R22, SYS_S6750, mkHost, okFacts } from './test-support';
+import { FP_A, SYS_S6730_R21, SYS_S6750, mkHost, okFacts } from './test-support';
 
 /**
  * Inclusão da operação MAC nos perfis do LOTE: como atualizar o lote já aprovado SEM perder histórico, chave TOFU nem auditoria.
@@ -17,7 +17,8 @@ const hosts = [
   mkHost('a', { ip: '10.0.0.1', name: 'PE-A' }),
   mkHost('b', { ip: '10.0.0.2', name: 'PE-B', model: 'S6750' }),
 ];
-const facts = (id: string) => okFacts(id === 'b' ? SYS_S6750 : SYS_S6730_R22);
+// Releases com MAC homologado: o bloqueio das nao homologadas e coberto em mac-homologation-gate.test.ts.
+const facts = (id: string) => okFacts(id === 'b' ? SYS_S6750 : SYS_S6730_R21);
 const planOf = (store: { profiles: unknown[]; known: unknown[] }, includeMac = true): BatchPlan =>
   buildBatchPlan({
     includeMac,
