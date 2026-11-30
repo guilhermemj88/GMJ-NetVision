@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { classifyHuaweiVersion } from '../vsi-mcp/platform';
 import { parseVsiAccessProfile, type VsiAccessProfile } from '../vsi-diagnostic-ssh';
-import { assessHumanDiagnostic, HUMAN_BATCH_OPERATIONS, HUMAN_HOMOLOGATED_PLATFORMS, BATCH_REASON_MESSAGES, type BatchContext } from './eligibility';
+import { assessHumanDiagnostic, HUMAN_BATCH_BASE_OPERATIONS, HUMAN_BATCH_OPERATIONS, HUMAN_HOMOLOGATED_PLATFORMS, BATCH_REASON_MESSAGES, type BatchContext } from './eligibility';
 import { buildBatchPlan, type TrustedHostKey } from './plan';
 import { FP_A, FP_B, FP_C, SYS_CISCO, SYS_NE8000, SYS_S6730_OLD, SYS_S6730_R21, SYS_S6730_R22, SYS_S6750, mkHost, okFacts } from './test-support';
 
@@ -192,7 +192,8 @@ describe('plano em lote: ações, diferenças e hash', () => {
     for (const it of plan.items.filter((i) => i.draft)) {
       expect(it.draft).not.toHaveProperty('fingerprint');
       expect(it.draft).not.toHaveProperty('expiresAt');
-      expect(it.draft!.operations).toEqual([...HUMAN_BATCH_OPERATIONS]);
+      // MAC so com includeMac ou quando o perfil vigente do lote ja a tinha
+      expect(it.draft!.operations).toEqual(it.existing.source === 'BATCH' ? [...HUMAN_BATCH_OPERATIONS] : [...HUMAN_BATCH_BASE_OPERATIONS]);
       expect(it.draft).toMatchObject({ context: null, vendor: 'HUAWEI', disablePagingTemporary: true });
     }
   });

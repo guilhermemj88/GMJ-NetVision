@@ -3,6 +3,7 @@ import type { CoverageFacts } from '../vsi-mcp/coverage-policy';
 import type { VsiAccessProfile } from '../vsi-diagnostic-ssh';
 import {
   assessHumanDiagnostic,
+  HUMAN_BATCH_BASE_OPERATIONS,
   HUMAN_BATCH_OPERATIONS,
   HUMAN_HOMOLOGATED_PLATFORMS,
   profileIdentity,
@@ -83,6 +84,8 @@ export interface PlanItem {
 export interface BatchPlan {
   generatedAt: string;
   ttlDays: number;
+  /** O ADMIN pediu explicitamente a operacao MAC neste plano. */
+  includeMac: boolean;
   planHash: string;
   summary: {
     total: number;
@@ -118,6 +121,8 @@ export interface PlanInput {
   /** Chaves ja aprendidas pelo TOFU (armazem do lote). */
   knownHostKeys?: readonly KnownHostKeyInfo[];
   ttlDays: number;
+  /** Pedido EXPLICITO do ADMIN para acrescentar a operacao MAC (padrao: nao). Perfil do lote que ja tem MAC a mantem. */
+  includeMac?: boolean | undefined;
   /** Janela, antes da expiracao, em que um perfil do lote passa a propor RENOVACAO. */
   renewBeforeMs?: number;
 }
@@ -132,7 +137,7 @@ const COMMAND_SUPPORT_REASONS: ReadonlySet<BatchReason> = new Set([
 
 export const MAX_TTL_DAYS = 30;
 
-function draftOf(host: BatchHost, a: HumanAssessment): DraftProfile {
+function draftOf(host: BatchHost, a: HumanAssessment, withMac: boolean): DraftProfile {
   const evidence = `Inventário SNMP (sysDescr): ${a.versionEvidence ?? a.family ?? 'plataforma'} — confirmação ao vivo pelo display version no 1º uso`.slice(0, 240);
   return {
     hostId: host.id,
@@ -147,7 +152,7 @@ function draftOf(host: BatchHost, a: HumanAssessment): DraftProfile {
     firmwareEvidence: evidence,
     vendor: 'HUAWEI',
     disablePagingTemporary: true,
-    operations: [...HUMAN_BATCH_OPERATIONS],
+    operations: [...(withMac ? HUMAN_BATCH_OPERATIONS : HUMAN_BATCH_BASE_OPERATIONS)],
   };
 }
 
@@ -199,6 +204,7 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
   const ttlDays = Math.min(MAX_TTL_DAYS, Math.max(1, Math.trunc(input.ttlDays)));
   const renewBefore = input.renewBeforeMs ?? 48 * 3600 * 1000;
   const now = input.ctx.now;
+  const includeMac = input.includeMac === true;
   const items: PlanItem[] = [];
   for (const host of input.hosts) {
     const assessment = assessHumanDiagnostic(host, input.facts(host.id), input.ctx);
@@ -238,7 +244,7 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
       );
       continue;
     }
-    const draft = draftOf(host, assessment);
+    const draft = draftOf(host, assessment, includeMac || (current?.operations.includes('MAC') ?? false));
     const policy = input.hostKeyPolicy ?? 'CONFIRMED';
     const known = input.knownHostKeys ?? [];
     let hostKey = hostKeyFor(draft, input.trustedKeys, policy, known);
@@ -311,10 +317,11 @@ export function buildBatchPlan(input: PlanInput): BatchPlan {
     k: [it.hostKey.state, it.hostKey.source, it.hostKey.fingerprint],
     r: it.assessment.reasons,
   }));
-  const planHash = createHash('sha256').update(JSON.stringify({ ttlDays, canonical })).digest('hex');
+  const planHash = createHash('sha256').update(JSON.stringify({ ttlDays, includeMac, canonical })).digest('hex');
   return {
     generatedAt: new Date(now).toISOString(),
     ttlDays,
+    includeMac,
     planHash,
     summary: { total: items.length, eligible, notEligible: items.length - eligible, byReason, byAction, withoutCommandSupport, hostKeyTrusted: trusted, hostKeyNeedsConfirmation: needs, hostKeyTofu: tofu },
     items,

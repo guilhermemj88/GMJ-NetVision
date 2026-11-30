@@ -11,7 +11,7 @@ import { SshClientImpl } from '../../ssh/ssh-client-impl';
 import { InventoryVsiDiagnosticRunner, parseVsiAccessProfile, readVsiAccessProfiles } from '../vsi-diagnostic-ssh';
 import { registerVsiDiagnosticBatchRoutes, vsiDiagnosticHostKeyPolicy } from '../../../vsi-diagnostic-batch-routes';
 import { readEffectiveVsiAccessProfiles } from './effective-profiles';
-import { HUMAN_BATCH_OPERATIONS } from './eligibility';
+import { HUMAN_BATCH_BASE_OPERATIONS, HUMAN_BATCH_OPERATIONS } from './eligibility';
 import { buildBatchPlan, type KnownHostKeyInfo } from './plan';
 import { BatchError, VsiDiagnosticBatchStore, type HostKeySecurityAlert } from './store';
 import { FP_A, FP_B, SYS_S6730_R22, mkHost, okFacts } from './test-support';
@@ -208,7 +208,7 @@ describe('TOFU: plano e aprovação do lote', () => {
     expect(record.hosts.map((h) => [h.state, h.hostKey.source, h.hostKey.fingerprint])).toEqual([['ACTIVE', 'TOFU', null], ['ACTIVE', 'TOFU', null], ['ACTIVE', 'TOFU', null]]);
     const profiles = await store.readProfiles();
     expect(profiles).toHaveLength(3);
-    expect(profiles.every((p) => p.hostKeyPolicy === 'TOFU' && p.fingerprint === undefined && p.operations.join() === HUMAN_BATCH_OPERATIONS.join())).toBe(true);
+    expect(profiles.every((p) => p.hostKeyPolicy === 'TOFU' && p.fingerprint === undefined && p.operations.join() === HUMAN_BATCH_BASE_OPERATIONS.join())).toBe(true);
     expect(sha(manualFile)).toBe(before);
     expect(await store.verifyAuditChain()).toBe(true);
   });

@@ -52,7 +52,7 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
     if (user.role !== 'ADMIN') throw new BatchError('FORBIDDEN', 'Autorização em lote exige ADMIN', 403);
     return user;
   };
-  const planFor = async (ttlDays: number) => {
+  const planFor = async (ttlDays: number, includeMac: boolean) => {
     const inventory = await deps.inventory.load();
     const manual = await readVsiAccessProfiles(env.VSI_DIAGNOSTIC_ACCESS_FILE);
     const batchProfiles = await deps.store.readProfiles();
@@ -67,6 +67,7 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
       hostKeyPolicy: vsiDiagnosticHostKeyPolicy(env),
       knownHostKeys: await deps.store.readKnownHostKeys(),
       ttlDays,
+      includeMac,
     });
   };
   const sendError = (error: unknown): never => {
@@ -75,8 +76,9 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
 
   app.get('/api/diagnostics/batch/plan', async (request) => {
     await admin(request);
-    const { ttlDays } = z.object({ ttlDays: ttl }).strict().parse(request.query ?? {});
-    return planFor(ttlDays).catch(sendError);
+    // `includeMac=true` e o UNICO modo de um plano propor MAC a quem ainda nao a tem.
+    const { ttlDays, includeMac } = z.object({ ttlDays: ttl, includeMac: z.enum(['true', 'false']).optional() }).strict().parse(request.query ?? {});
+    return planFor(ttlDays, includeMac === 'true').catch(sendError);
   });
   app.get('/api/diagnostics/batch', async (request) => {
     await admin(request);
@@ -105,10 +107,10 @@ export function registerVsiDiagnosticBatchRoutes(app: FastifyInstance, deps: Bat
   app.post('/api/diagnostics/batch/approve', async (request, reply) => {
     const user = await admin(request);
     const body = z
-      .object({ planHash: z.string().regex(/^[0-9a-f]{64}$/), hostIds: z.array(hostId).min(1).max(100), reason: z.string().min(1).max(240), ttlDays: ttl })
+      .object({ planHash: z.string().regex(/^[0-9a-f]{64}$/), hostIds: z.array(hostId).min(1).max(100), reason: z.string().min(1).max(240), ttlDays: ttl, includeMac: z.boolean().optional() })
       .strict()
       .parse(request.body ?? {});
-    const plan = await planFor(body.ttlDays); // recalculado AGORA a partir do inventario real; o hash revisado precisa coincidir
+    const plan = await planFor(body.ttlDays, body.includeMac === true); // recalculado AGORA a partir do inventario real; o hash revisado precisa coincidir
     const record = await deps.store.approve({ plan, planHash: body.planHash, hostIds: body.hostIds, approvedBy: user.username, reason: body.reason, now: now() });
     log({ batchId: record.batchId, by: user.username, hosts: record.hosts.length }, 'vsi-diagnostic-batch: lote aprovado');
     return reply.code(201).send(record);

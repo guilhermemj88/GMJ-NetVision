@@ -18,20 +18,16 @@ export const HUMAN_HOMOLOGATED_PLATFORMS = Object.freeze({
 } as const);
 export type HumanPlatform = keyof typeof HUMAN_HOMOLOGATED_PLATFORMS;
 
+/** Operacoes PADRAO dos perfis do lote (as que `validate()` do runner exige); todas somente leitura. TRACE e TRUNK nunca entram. */
+export const HUMAN_BATCH_BASE_OPERATIONS = Object.freeze(['VERSION', 'LSR', 'LOOPBACKS', 'VSI', 'INTERFACE', 'PING'] as const);
+
 /**
- * Operacoes dos perfis do lote; todas somente leitura. TRACE e TRUNK nunca entram. As 6 primeiras sao as que `validate()` do runner
- * exige; `MAC` (aprendizado MAC da VSI selecionada, etapa informativa) e a 7a: um perfil antigo de 6 operacoes continua valido
- * (a etapa MAC responde NOT_AUTHORIZED) e so passa a ter MAC por uma NOVA aprovacao (acao UPDATE do plano), nunca automaticamente.
+ * Conjunto COMPLETO do lote. `MAC` (aprendizado MAC da VSI selecionada, etapa informativa) e a 7a operacao e e OPCIONAL: so entra
+ * num perfil quando o ADMIN pede explicitamente (`includeMac`) ou quando o perfil vigente do lote ja a tem (aprovacao anterior).
+ * Conceder, renovar ou atualizar sem esse pedido nunca acrescenta MAC; um perfil de 6 operacoes continua valido (a etapa MAC
+ * responde NOT_AUTHORIZED).
  */
-export const HUMAN_BATCH_OPERATIONS = Object.freeze([
-  'VERSION',
-  'LSR',
-  'LOOPBACKS',
-  'VSI',
-  'INTERFACE',
-  'PING',
-  'MAC',
-] as const);
+export const HUMAN_BATCH_OPERATIONS = Object.freeze([...HUMAN_BATCH_BASE_OPERATIONS, 'MAC'] as const);
 
 export type BatchReason =
   | 'HOST_DENIED'

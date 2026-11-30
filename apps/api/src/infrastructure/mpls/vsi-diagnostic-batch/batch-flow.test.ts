@@ -8,7 +8,7 @@ import type { AuthUser, HostRecord } from '@gmj/shared';
 import { InventoryVsiDiagnosticRunner, parseVsiAccessProfile } from '../vsi-diagnostic-ssh';
 import { registerVsiDiagnosticBatchRoutes } from '../../../vsi-diagnostic-batch-routes';
 import { readEffectiveVsiAccessProfiles } from './effective-profiles';
-import { HUMAN_BATCH_OPERATIONS } from './eligibility';
+import { HUMAN_BATCH_BASE_OPERATIONS, HUMAN_BATCH_OPERATIONS } from './eligibility';
 import { buildBatchPlan } from './plan';
 import { BatchError, VsiDiagnosticBatchStore } from './store';
 import { FP_A, FP_B, FP_C, SYS_NE8000, SYS_S6730_R22, SYS_S6750, mkHost, okFacts } from './test-support';
@@ -149,7 +149,7 @@ describe('lote do diagnóstico humano: rotas ADMIN, revisão e aprovação', () 
     expect(sha(e.manualFile)).toBe(manualSha);
     // o perfil gerado valida no schema do runner, so com leitura e sem TRACE
     const active = (await readEffectiveVsiAccessProfiles(e.env)).find((p) => p.hostId === 'trusted')!;
-    expect(active.operations).toEqual([...HUMAN_BATCH_OPERATIONS]);
+    expect(active.operations).toEqual([...HUMAN_BATCH_BASE_OPERATIONS]); // aprovado sem includeMac: sem MAC
     expect(active.fingerprint).toBe(FP_B);
     expect(Date.parse(active.expiresAt) - Date.parse(active.validFrom)).toBe(7 * 86_400_000);
     expect(e.decrypt).not.toHaveBeenCalled();
@@ -195,6 +195,21 @@ describe('lote do diagnóstico humano: rotas ADMIN, revisão e aprovação', () 
     expect((await ap({ ...ok, planHash: again.json().planHash })).statusCode).not.toBe(500);
     expect((await ap(ok)).statusCode).toBe(409); // mesmo plano/hosts: duplicado (ou revisao obsoleta, pois o plano mudou)
     expect((await e.call('POST', '/api/diagnostics/batch/approve', { ...ok, extra: 1 })).statusCode).toBe(400); // schema estrito
+  });
+
+  it('MAC pelas rotas: só com includeMac=true no plano E na aprovação; hash revisado sem MAC não aprova com MAC', async () => {
+    const e = await setup();
+    const plain = (await e.call('GET', '/api/diagnostics/batch/plan')).json();
+    const mac = (await e.call('GET', '/api/diagnostics/batch/plan?includeMac=true')).json();
+    expect([plain.includeMac, mac.includeMac]).toEqual([false, true]);
+    expect((await e.call('GET', '/api/diagnostics/batch/plan?includeMac=1')).statusCode).toBe(400);
+    const body = { hostIds: ['trusted'], reason: 'Habilitar PE com chave confiável' };
+    expect((await e.call('POST', '/api/diagnostics/batch/approve', { ...body, planHash: plain.planHash, includeMac: true })).statusCode).toBe(409);
+    expect((await e.call('POST', '/api/diagnostics/batch/approve', { ...body, planHash: mac.planHash })).statusCode).toBe(409);
+    expect((await e.call('POST', '/api/diagnostics/batch/approve', { ...body, planHash: mac.planHash, includeMac: 'true' })).statusCode).toBe(400);
+    expect(existsSync(join(e.dir, 'batches'))).toBe(false);
+    expect((await e.call('POST', '/api/diagnostics/batch/approve', { ...body, planHash: mac.planHash, includeMac: true })).statusCode).toBe(201);
+    expect((await readEffectiveVsiAccessProfiles(e.env)).find((p) => p.hostId === 'trusted')!.operations).toEqual([...HUMAN_BATCH_OPERATIONS]);
   });
 
   it('F1A no store mesmo com plano adulterado: nunca ganha perfil (defesa em profundidade)', async () => {

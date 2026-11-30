@@ -18,8 +18,9 @@ const hosts = [
   mkHost('b', { ip: '10.0.0.2', name: 'PE-B', model: 'S6750' }),
 ];
 const facts = (id: string) => okFacts(id === 'b' ? SYS_S6750 : SYS_S6730_R22);
-const planOf = (store: { profiles: unknown[]; known: unknown[] }): BatchPlan =>
+const planOf = (store: { profiles: unknown[]; known: unknown[] }, includeMac = true): BatchPlan =>
   buildBatchPlan({
+    includeMac,
     hosts,
     facts,
     ctx: { denied: new Set(), now: Date.now() },
@@ -150,10 +151,10 @@ describe('operação MAC nos perfis do lote', () => {
     expect(await byHost()).toEqual(before);
   });
 
-  it('não existe renovação sem MAC: perfil de 6 operações expirado também vira UPDATE com MAC', async () => {
+  it('renovação sem pedir MAC: perfil de 6 operações expirado vira RENEW com as MESMAS 6 operações', async () => {
     const { store } = await approvedLegacyBatch();
     const profiles = await store.readProfiles();
-    const afterExpiry = buildBatchPlan({
+    const input = {
       hosts,
       facts,
       ctx: { denied: new Set(), now: Date.parse(profiles[0]!.expiresAt) + 1000 },
@@ -163,9 +164,40 @@ describe('operação MAC nos perfis do lote', () => {
       hostKeyPolicy: 'TOFU',
       knownHostKeys: [],
       ttlDays: 7,
-    });
-    expect(afterExpiry.summary.byAction).toEqual({ UPDATE: 2 });
-    expect(afterExpiry.items.every((i) => i.draft!.operations.includes('MAC'))).toBe(true);
+    } satisfies Parameters<typeof buildBatchPlan>[0];
+    const afterExpiry = buildBatchPlan(input);
+    expect(afterExpiry.includeMac).toBe(false);
+    expect(afterExpiry.summary.byAction).toEqual({ RENEW: 2 });
+    expect(afterExpiry.items.map((i) => [i.diff, i.draft!.operations])).toEqual([
+      [[], LEGACY_SIX],
+      [[], LEGACY_SIX],
+    ]);
+    // MAC só com pedido explícito, e o hash revisado de um modo não aprova o outro
+    const withMac = buildBatchPlan({ ...input, includeMac: true });
+    expect(withMac.summary.byAction).toEqual({ UPDATE: 2 });
+    expect(withMac.planHash).not.toBe(afterExpiry.planHash);
+    await expect(
+      store.approve({ plan: afterExpiry, planHash: withMac.planHash, hostIds: ['a'], approvedBy: 'admin', reason: 'Hash do plano com MAC no plano sem MAC' }),
+    ).rejects.toMatchObject({ code: 'PLAN_STALE' });
+    // aprovar a renovação grava 6 operações: ninguém ganha MAC
+    await store.approve({ plan: afterExpiry, planHash: afterExpiry.planHash, hostIds: ['a', 'b'], approvedBy: 'admin', reason: 'Renovação do lote sem ampliar permissões', now: input.ctx.now });
+    expect((await store.readProfiles()).map((p) => [...p.operations])).toEqual([LEGACY_SIX, LEGACY_SIX]);
+  });
+
+  it('padrão (sem pedido): concessão nova nasce sem MAC, perfil vigente de 6 fica KEEP e quem já tem MAC a mantém', async () => {
+    const fresh = planOf({ profiles: [], known: [] }, false);
+    expect(fresh.items.map((i) => [i.action, i.draft!.operations])).toEqual([
+      ['GRANT', LEGACY_SIX],
+      ['GRANT', LEGACY_SIX],
+    ]);
+    const { store } = await approvedLegacyBatch();
+    expect(planOf({ profiles: await store.readProfiles(), known: [] }, false).summary.byAction).toEqual({ KEEP: 2 });
+    const one = planOf({ profiles: await store.readProfiles(), known: [] }, true);
+    await store.approve({ plan: one, planHash: one.planHash, hostIds: ['b'], approvedBy: 'admin', reason: 'MAC explicitamente em um equipamento' });
+    const after = await store.readProfiles();
+    expect(planOf({ profiles: after, known: [] }, false).summary.byAction).toEqual({ KEEP: 2 });
+    const expiring = buildBatchPlan({ hosts, facts, ctx: { denied: new Set(), now: Date.parse(after[0]!.expiresAt) + 1000 }, manualProfiles: [], batchProfiles: after, trustedKeys: [], hostKeyPolicy: 'TOFU', knownHostKeys: [], ttlDays: 7 });
+    expect(Object.fromEntries(expiring.items.map((i) => [i.hostId, i.draft!.operations.includes('MAC')]))).toEqual({ a: false, b: true });
   });
 
   it('antes da nova aprovação nada muda: planejar não escreve perfis (a permissão nunca é ampliada automaticamente)', async () => {
