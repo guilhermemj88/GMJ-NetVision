@@ -31,7 +31,10 @@ ok('1.2 os 3 equipamentos: GRANT, ativa na aprovacao, chave TOFU (sem pre-captur
 ok('1.3 F1A: EXCLUDED por HOST_DENIED, sem perfil proposto', by[F1A].action === 'EXCLUDED' && by[F1A].assessment.reasons.join() === 'HOST_DENIED' && by[F1A].draft === null);
 const planMac = (await call(admin, 'GET', '/api/diagnostics/batch/plan?includeMac=true')).json;
 ok('1.4 padrao: 6 operacoes somente leitura, SEM MAC (sem TRACE/TRUNK)', by['host-lab-1'].draft.operations.join() === 'VERSION,LSR,LOOPBACKS,VSI,INTERFACE,PING');
-ok('1.4b MAC somente com includeMac=true, e com outro hash de plano', planMac.items.find((i) => i.hostId === 'host-lab-1').draft.operations.join() === 'VERSION,LSR,LOOPBACKS,VSI,INTERFACE,PING,MAC' && planMac.planHash !== plan.planHash);
+ok('1.4b includeMac nao concede a release sem captura real (V200R022) e explica', planMac.items.every((i) => !i.draft?.operations.includes('MAC')) && /nao|não/.test(planMac.items.find((i) => i.hostId === 'host-lab-1').mac.note));
+const planHom = (await call(admin, 'GET', '/api/diagnostics/batch/plan?ttlDays=1&macHomologationHostId=host-lab-1')).json;
+ok('1.4c homologacao nomeada: MAC somente no equipamento pedido, com outro hash', planHom.items.filter((i) => i.draft?.operations.includes('MAC')).map((i) => i.hostId).join() === 'host-lab-1' && planHom.planHash !== plan.planHash);
+ok('1.4d homologacao exige 1 dia', (await call(admin, 'GET', '/api/diagnostics/batch/plan?macHomologationHostId=host-lab-1')).status === 400);
 ok('1.5 nenhum SSH foi aberto pela revisao', (await Promise.all(PE.map(eq))).every((e) => e.stats.tcpConnections === 0));
 
 console.log('################ 2 — APROVACAO EM LOTE dos 3 (ADMIN; sem pre-captura de chave)');
