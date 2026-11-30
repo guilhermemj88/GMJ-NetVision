@@ -60,6 +60,7 @@ import {
   denialLogFields,
   isVsiMcpServiceAccount,
 } from './infrastructure/mpls/vsi-mcp/service-account-guard';
+import { isPublicRoute } from './infrastructure/security/public-routes';
 import { VsiDiagnosticService } from './infrastructure/mpls/vsi-diagnostic-service';
 import { VsiDiagnosticApprovalStore } from './infrastructure/mpls/vsi-diagnostic-approval';
 import { InventoryVsiDiagnosticRunner } from './infrastructure/mpls/vsi-diagnostic-ssh';
@@ -2551,15 +2552,14 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   }));
 
   // ---- Authentication ----
-  const isPublicApiPath = (pathname: string) =>
-    pathname === '/api/auth/login' ||
-    pathname.startsWith('/api/public/') ||
-    // n8n inbound tem autenticacao propria por token (Bearer)
-    pathname === '/api/integrations/n8n/mitigation-command';
-
   app.addHook('preHandler', async (request, reply) => {
-    const pathname = request.url.split('?')[0] ?? '';
-    if (!pathname.startsWith('/api/') || isPublicApiPath(pathname)) return;
+    // P0-3: decide pelo padrao da rota casada, nunca pela URL crua (codificada ou absoluta).
+    const pattern = request.routeOptions?.url;
+    if (pattern === undefined || request.is404) {
+      // Nenhuma rota casada: nao ha handler nem dado. Mantem o 401 de sempre para /api/ e o 404 do restante.
+      const unmatched = request.url.split('?')[0] ?? '';
+      if (!unmatched.startsWith('/api/') || unmatched.startsWith('/api/public/')) return;
+    } else if (isPublicRoute(request.method, pattern)) return;
     if (!(options.requireAuth ?? !config.DEMO_MODE)) return;
     const user = await auth.userForToken(request.cookies.netvision_session);
     if (!user) return reply.code(401).send({ message: 'Não autenticado' });
