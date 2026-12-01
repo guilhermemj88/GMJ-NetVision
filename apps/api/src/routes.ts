@@ -107,10 +107,16 @@ import { fastGrowthEnabled, fastGrowthProfile } from './infrastructure/snmp/fast
 import { FastSnmpReader } from './infrastructure/snmp/fast-snmp-reader';
 import {
   createFastPollerLease,
+  fastLeaseAllowsAction,
   fastPollerLeaseKey,
   withSingleConnection,
   type FastPollerLeaseClient,
 } from './infrastructure/snmp/fast-poller-lease';
+import { createFastLeaseSupervisor } from './infrastructure/snmp/fast-lease-supervisor';
+import {
+  createFastCoverageMonitor,
+  type CoverageProfileInput,
+} from './infrastructure/snmp/fast-coverage';
 import {
   createSimulatedFastTrafficReader,
   fastReaderModeFromEnv,
@@ -1497,6 +1503,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   });
   if (fastConfig.autoAllEnforce === true && fastLease.status().enabled !== true)
     throw new Error('AUTO_ALL_ENFORCE_REQUIRES_LEASE');
+  /** Idade maxima da ultima confirmacao da posse para o AUTO agir (o supervisor confirma a cada 5 s). */
+  const FAST_LEASE_FRESH_MS = 20_000;
   // Autorizar `*` (todos os descobertos) exige o escopo AUTO-ALL ligado. Sem
   // isso o curinga autorizaria perfis que o coletor nem mede.
   if (lifecycleSettings.profiles.includes('*') && fastConfig.autoAllEnforce !== true)
@@ -2037,7 +2045,10 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
           if (lifecycleSettings.enabled && !lifecycleReady) return [];
           // A second API may serve diagnostics, but cannot independently count
           // the owner's FAST observations. Known lease loss also stops decisions.
-          if (fastConfig.autoAllEnforce === true && !fastLease.status().acquired) return [];
+          // Fail-closed COM FRESCOR: a posse precisa ter sido confirmada ha pouco. Posse perdida (ou nao
+          // confirmada) nao decide nem mitiga ate uma nova aquisicao valida (fast-lease-supervisor).
+          if (!fastLeaseAllowsAction(fastConfig.autoAllEnforce === true, fastLease, FAST_LEASE_FRESH_MS))
+            return [];
           const decisions = usePilotRuntime
             ? await lifecycle!.tickPilot()
             : await mitigationAutoEngine.tick();
@@ -2201,6 +2212,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   app.get('/api/bgp/mitigation/fast-poller', async () => ({
     ...fastPoller.status(),
     lease: fastLease.status(),
+    leaseSupervisor: fastLeaseSupervisor.status(),
+    coverage: fastCoverageMonitor.last(),
     profiles: fastScopeProfileIds().map((profileId) => {
       const decision =
         mitigationAutoEngine.getDecisions().find((d) => d.profileId === profileId) ?? null;
@@ -2233,33 +2246,94 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       )
       .map((d) => d.profileId),
   }));
-  if (!config.DEMO_MODE) {
-    if (fastLease.status().enabled) {
-      void fastLease.acquire().then((acquired) => {
-        if (acquired) {
-          fastPoller.start();
-          return;
-        }
-        app.log.warn(
-          { key: fastLease.status().key, error: fastLease.status().lastError },
-          'fast-poller: lease nao adquirida — coleta NAO iniciada neste processo',
-        );
-      });
-    } else {
+  // Posse do FAST SUPERVISIONADA: adquire na partida E readquire sozinha depois de uma perda (queda do
+  // PostgreSQL, sessao encerrada). Antes, a perda era definitiva ate reiniciar a API (incidente 01/12/2026).
+  const fastLeaseSupervisor = createFastLeaseSupervisor({
+    lease: fastLease,
+    logger: {
+      info: (meta, message) => app.log.info(meta, message),
+      warn: (meta, message) => app.log.warn(meta, message),
+      error: (meta, message) => app.log.error(meta, message),
+    },
+    onAcquired: () => {
+      // Baseline novo: a primeira leitura depois de uma lacuna nunca vira taxa sobre contadores velhos.
+      fastPoller.resetCollectionState();
       fastPoller.start();
-    }
+    },
+    onLost: async () => {
+      await fastPoller.stop();
+    },
+  });
+  if (!config.DEMO_MODE) {
+    if (fastLease.status().enabled) fastLeaseSupervisor.start();
+    else fastPoller.start();
   }
-  // Perda da posse (conexao caiu) para a coleta imediatamente: fail-closed.
-  const fastLeaseTimer = fastLease.status().enabled
-    ? setInterval(() => {
-        void fastLease.verify().then((held) => {
-          if (held) return;
-          app.log.error({ key: fastLease.status().key }, 'fast-poller: lease perdida — parando coleta');
-          void fastPoller.stop();
-        });
-      }, 15_000)
-    : null;
-  fastLeaseTimer?.unref?.();
+  // Cobertura do monitoramento: o log estruturado `auto: cobertura` (a cada 60 s) e lido pelo watchdog.
+  const fastCoverageMonitor = createFastCoverageMonitor({
+    logger: {
+      info: (meta, message) => app.log.info(meta, message),
+      warn: (meta, message) => app.log.warn(meta, message),
+      error: (meta, message) => app.log.error(meta, message),
+    },
+    collect: async () => {
+      const rows = await prismaClient.$queryRawUnsafe<
+        Array<{
+          id: string;
+          mode: string;
+          enabled: boolean;
+          family: string;
+          name: string;
+          oper: string | null;
+          last_sample: Date | null;
+        }>
+      >(
+        `SELECT p.id, p.mode::text AS mode, p.enabled, p."addressFamily"::text AS family, i.name,
+                i."operStatus"::text AS oper,
+                (SELECT max(s."timestamp") FROM "InterfaceMetricSample" s
+                  WHERE s."interfaceId" = p."interfaceId"
+                    AND s."timestamp" > (now() AT TIME ZONE 'utc') - interval '1 hour') AS last_sample
+           FROM "BgpMitigationProfile" p JOIN "Interface" i ON i.id = p."interfaceId"`,
+      );
+      const recent = await prismaClient.$queryRawUnsafe<Array<{ n: bigint | number }>>(
+        `SELECT count(*) AS n FROM "InterfaceMetricSample"
+          WHERE "timestamp" > (now() AT TIME ZONE 'utc') - interval '5 minutes'`,
+      );
+      const status = autoRuntimeRef?.getStatus() ?? null;
+      const decisions = new Map((status?.decisions ?? []).map((d) => [d.profileId, d]));
+      const supervisor = fastLeaseSupervisor.status();
+      const profiles: CoverageProfileInput[] = rows.map((row) => {
+        const decision = decisions.get(row.id);
+        return {
+          profileId: row.id,
+          mode: row.mode,
+          enabled: row.enabled,
+          interfaceName: row.name,
+          family: row.family,
+          operStatus: row.oper,
+          // `timestamp` e gravado em UTC sem fuso: reinterpreta como UTC.
+          lastSnmpSampleAt: row.last_sample ? Date.parse(row.last_sample.toISOString()) : null,
+          decision: decision
+            ? { at: Date.parse(decision.at), outcome: decision.outcome, reason: decision.reason }
+            : null,
+        };
+      });
+      return {
+        lease: {
+          enabled: fastLease.status().enabled,
+          held: fastLease.heldWithin(FAST_LEASE_FRESH_MS),
+          unheldForMs: supervisor.unheldForMs,
+        },
+        engine: {
+          running: (status?.state ?? 'STOPPED') !== 'STOPPED',
+          lastTickAt: status?.lastTickAt ? Date.parse(status.lastTickAt) : null,
+          intervalMs: status?.evaluationIntervalMs ?? 5_000,
+        },
+        snmpSamplesRecent: Number(recent[0]?.n ?? 0),
+        profiles,
+      };
+    },
+  });
+  if (!config.DEMO_MODE && mitigationEngineConfig.mode === 'AUTO') fastCoverageMonitor.start();
   // ---- AUTO-ALL: AUTO derivado da DESCRIPTION ------------------------------
   // Sweep idempotente que escreve SOMENTE `mode` + a PROVENIENCIA do AUTO.
   // Nunca toca runtime, mitigacao, Huawei, exclusoes administrativas ou direcao.
@@ -2342,7 +2416,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   }
   app.addHook('onClose', async () => {
     // (a espera pelo ACTIVATE em andamento esta no hook registrado POR ULTIMO, que roda PRIMEIRO)
-    if (fastLeaseTimer) clearInterval(fastLeaseTimer);
+    fastCoverageMonitor.stop();
+    await fastLeaseSupervisor.stop();
     await fastPoller.stop();
     await fastLease.release();
     await fastLeaseDb?.$disconnect();

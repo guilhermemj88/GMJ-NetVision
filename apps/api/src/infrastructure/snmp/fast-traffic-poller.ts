@@ -178,6 +178,22 @@ export class FastTrafficPoller {
     await Promise.allSettled(this.active.values());
   }
 
+  /**
+   * Descarta TODO o estado de coleta (baselines, epocas, entradas, agendas). Usado ao readquirir a lease
+   * depois de uma lacuna: a primeira leitura volta a ser BASELINE, nunca uma taxa calculada sobre
+   * contadores de antes da lacuna. So tem efeito com o coletor parado.
+   */
+  resetCollectionState(): void {
+    if (this.timer) return;
+    this.baseline.clear();
+    this.epochs.clear();
+    this.entries.clear();
+    this.intervals.clear();
+    this.schedules.clear();
+    this.nextRefreshAt = 0;
+    this.lastError = null;
+  }
+
   /** Injectable clock + explicit drain make the complete scheduler testable. */
   async runDue(): Promise<void> {
     if (this.stopped || this.deps.config.mode === 'OFF') return;
