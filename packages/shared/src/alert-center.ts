@@ -98,6 +98,7 @@ export const ALERT_CENTER_TYPE_OPTIONS: readonly AlertCenterTypeOption[] = [
   { value: 'INTERFACE_CRC', label: 'CRC/FCS (regra)', category: 'ALARM' },
   { value: 'INTERFACE_DISCARDS', label: 'DESCARTES (regra)', category: 'ALARM' },
   { value: 'OPTICAL_RX_DEGRADATION', label: 'RX ÓPTICO (regra)', category: 'ALARM' },
+  { value: 'JUNIPER_DDOS_MITIGATION', label: 'MITIGAÇÃO DDoS JUNIPER', category: 'ALARM' },
   { value: 'CRC_FCS', label: 'CRC/FCS (ocorrência)', category: 'OCCURRENCE' },
   { value: 'DISCARDS', label: 'DISCARDS (ocorrência)', category: 'OCCURRENCE' },
 ];

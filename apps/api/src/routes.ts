@@ -191,6 +191,26 @@ import {
   PrismaMitigationSchemaProbe,
 } from './infrastructure/bgp/mitigation/mitigation-schema-probe';
 import { registerMitigationRoutes } from './mitigation-routes';
+import { registerJuniperDdosLiberarRoutes } from './juniper-ddos-liberar-routes';
+import {
+  JuniperDdosLiberarService,
+  loadJuniperDdosLiberarConfigSafe,
+} from './infrastructure/ddos/juniper-ddos-liberar-service';
+import { createJunosExecSessionFactory } from './infrastructure/ddos/junos-exec-session';
+import {
+  JuniperDdosLiberarTrafficService,
+  loadJuniperDdosLiberarTrafficConfig,
+} from './infrastructure/ddos/juniper-ddos-liberar-traffic';
+import { PrismaJuniperDdosLiberarSampleTimes } from './infrastructure/ddos/juniper-ddos-liberar-sample-times';
+import {
+  JuniperDdosMitigationMonitor,
+  loadJuniperDdosMonitorConfig,
+} from './infrastructure/ddos/juniper-ddos-mitigation-monitor';
+import {
+  InMemoryJuniperDdosMitigationStore,
+  PrismaJuniperDdosMitigationStore,
+} from './infrastructure/ddos/juniper-ddos-mitigation-store';
+import { PrismaJuniperDdosAlarmSink } from './infrastructure/ddos/juniper-ddos-alarm-sink';
 import { diagnoseMitigationTelemetry } from './infrastructure/bgp/mitigation/mitigation-telemetry';
 import { PrismaMitigationTelemetryReader } from './infrastructure/bgp/mitigation/prisma-mitigation-telemetry-reader';
 import {
@@ -538,6 +558,8 @@ interface RouteRegistrationOptions {
   credentialEncryptionKey?: string | null;
   requireAuth?: boolean;
   simulatedFastTrafficScript?: FastSimulationScript;
+  /** Testes: injeta o serviço do `ddos_liberar` (padrão: lido do ENV, desligado). */
+  juniperDdosLiberar?: JuniperDdosLiberarService;
 }
 
 /** ENV numerica opcional: ausente/vazia vira `undefined` (usa default). */
@@ -2413,6 +2435,72 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       approvedFamilyPairs,
     },
   });
+  // Secao DoS/DDoS: consulta SOMENTE LEITURA ao `op ddos_liberar.py` do Juniper.
+  // Modulo independente: nao toca mitigacao/AUTO/executor; desligado por padrao;
+  // so executa por pedido manual (sem polling, sem execucao na subida).
+  const juniperDdosLiberarConfig = loadJuniperDdosLiberarConfigSafe();
+  if (juniperDdosLiberarConfig.configError) {
+    app.log.error({ error: juniperDdosLiberarConfig.configError }, 'ddos_liberar: configuracao invalida, consulta bloqueada');
+  }
+  const juniperDdosLiberarService =
+    options.juniperDdosLiberar ??
+    new JuniperDdosLiberarService({
+      config: juniperDdosLiberarConfig,
+      // Autenticação só por chave dedicada (arquivo): sem inventário e sem cofre de senhas.
+      session: createJunosExecSessionFactory({ timeoutMs: 45_000, readyTimeoutMs: 10_000, maxOutputBytes: 1024 * 1024 }),
+      log: app.log,
+    });
+  // Tráfego dos clientes: só LÊ o que o poller SNMP existente gravou (sem polling novo).
+  const juniperDdosLiberarTrafficConfig = loadJuniperDdosLiberarTrafficConfig(process.env, {
+    sshHost: juniperDdosLiberarConfig.sshHost,
+    pollingEnabled: !config.DEMO_MODE && config.SNMP_POLLING_ENABLED,
+  });
+  if (juniperDdosLiberarTrafficConfig.configError) {
+    app.log.error({ error: juniperDdosLiberarTrafficConfig.configError }, 'ddos_liberar: SNMP do painel nao configurado');
+  }
+  const juniperDdosLiberarTraffic = new JuniperDdosLiberarTrafficService({
+    config: juniperDdosLiberarTrafficConfig,
+    liberar: juniperDdosLiberarService,
+    hosts,
+    // Só leitura dos horários das últimas amostras (intervalo observado); nada em DEMO.
+    ...(config.DEMO_MODE ? {} : { sampleTimes: new PrismaJuniperDdosLiberarSampleTimes(prismaClient) }),
+  });
+  // Monitor de transições (entrada/saída de mitigação) → alarmes JUNIPER_DDOS_MITIGATION na Central.
+  // Desligado por padrão; só lê o script e alerta (nenhum comando de mitigação/BGP). Mídia pelo MESMO
+  // notificador dos alarmes de rede (NETWORK_ALARMS), nunca pelo canal BGP_MITIGATION do Huawei.
+  const juniperDdosMonitorConfig = loadJuniperDdosMonitorConfig(process.env, {
+    deviceId: juniperDdosLiberarTrafficConfig.snmpDeviceId,
+    deviceLabel: juniperDdosLiberarConfig.deviceLabel,
+  });
+  if (juniperDdosMonitorConfig.configError) {
+    app.log.error({ error: juniperDdosMonitorConfig.configError }, 'ddos_liberar: configuracao do monitor invalida');
+  }
+  const juniperDdosMonitor = new JuniperDdosMitigationMonitor({
+    config: juniperDdosMonitorConfig,
+    liberar: juniperDdosLiberarService,
+    traffic: juniperDdosLiberarTraffic,
+    store: config.DEMO_MODE
+      ? new InMemoryJuniperDdosMitigationStore()
+      : new PrismaJuniperDdosMitigationStore(prismaClient),
+    alarms: config.DEMO_MODE
+      ? null
+      : new PrismaJuniperDdosAlarmSink(prismaClient, (alarmId) => alarmRepository.findById(alarmId)),
+    notifier: {
+      notifyOpened: (alarm, options) =>
+        alarmMediaHolder.notifier?.notifyOpened(alarm, options) ?? Promise.resolve(),
+      notifyEscalated: (alarm, options) =>
+        alarmMediaHolder.notifier?.notifyEscalated(alarm, options) ?? Promise.resolve(),
+      notifyResolved: (alarm, options) =>
+        alarmMediaHolder.notifier?.notifyResolved(alarm, options) ?? Promise.resolve(),
+    },
+    log: app.log,
+  });
+  registerJuniperDdosLiberarRoutes(app, {
+    service: juniperDdosLiberarService,
+    traffic: juniperDdosLiberarTraffic,
+    monitor: juniperDdosMonitor,
+    currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
+  });
   registerMediaRoutes(app, {
     media: mediaService,
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
@@ -2514,9 +2602,13 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       });
     }
     if (!config.DEMO_MODE && config.SNMP_POLLING_ENABLED) poller.start();
+    // Só agenda se DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=true (e a consulta não estiver bloqueada).
+    if (!config.DEMO_MODE) juniperDdosMonitor.start();
   });
   app.addHook('onClose', async () => {
     poller.stop();
+    juniperDdosMonitor.stop();
+    await juniperDdosMonitor.idle();
     // Fase Prisma-pool: os repositorios compartilham UM client, entao um unico
     // disconnect encerra todas as conexoes do processo.
     await physicalRepository.disconnect();

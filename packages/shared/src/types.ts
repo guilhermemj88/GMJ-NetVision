@@ -54,7 +54,12 @@ export type AlarmType =
   | 'INTERFACE_ERRORS'
   | 'INTERFACE_CRC'
   | 'INTERFACE_DISCARDS'
-  | 'OPTICAL_RX_DEGRADATION';
+  | 'OPTICAL_RX_DEGRADATION'
+  /**
+   * Juniper MX204: cliente em desvio segundo `op ddos_liberar.py` (somente leitura).
+   * Aberto/resolvido SÓ pelo monitor da seção DoS/DDoS; nunca por regra métrica.
+   */
+  | 'JUNIPER_DDOS_MITIGATION';
 /** Tipos metricos que podem ser governados por AlarmRule nesta fase. */
 export type MetricAlarmType =
   | 'INTERFACE_ERRORS'
@@ -248,6 +253,39 @@ export interface AlarmMetadata {
   speedBps?: number | undefined;
   /** Motivo administrativo da resolucao (disable/delete da regra). */
   resolutionReason?: AlarmResolutionReason | undefined;
+  /** JUNIPER_DDOS_MITIGATION: contexto do evento (valores literais do script + SNMP). */
+  ddos?: JuniperDdosAlarmMetadata | undefined;
+}
+
+/** Contexto seguro de um alarme JUNIPER_DDOS_MITIGATION (nenhum segredo, nenhum comando). */
+export interface JuniperDdosAlarmMetadata {
+  source: 'JUNIPER_DDOS_LIBERAR';
+  cliente: string;
+  interfaces: string[];
+  modo: string;
+  /** Situação literal anterior e atual (ex.: `normal` → `DESVIADO (mitigacao)`). */
+  fromSituacao: string | null;
+  toSituacao: string;
+  /** Horário da coleta do script que detectou a entrada. */
+  observedAt: string;
+  /** true = cliente já estava desviado na primeira coleta (baseline, sem notificação). */
+  baseline: boolean;
+  snmpInterfaceName: string | null;
+  rxBps: number | null;
+  txBps: number | null;
+  sampleAt: string | null;
+  eventId: string;
+  /** Preenchido na recuperação. */
+  recovery?: {
+    observedAt: string;
+    /** NORMAL = listado como `normal`; NOT_LISTED = ausente numa saída completa do script. */
+    reason: 'NORMAL' | 'NOT_LISTED';
+    toSituacao: string | null;
+    rxBps: number | null;
+    txBps: number | null;
+    sampleAt: string | null;
+    eventId: string;
+  } | undefined;
 }
 
 /** Motivo administrativo seguro de uma resolucao sem recuperacao real. */

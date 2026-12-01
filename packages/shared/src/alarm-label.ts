@@ -57,6 +57,8 @@ export function alarmTypeLabel(type: string): string {
       return 'DESCARTES';
     case 'OPTICAL_RX_DEGRADATION':
       return 'RX OPTICO';
+    case 'JUNIPER_DDOS_MITIGATION':
+      return 'MITIGAÇÃO DDoS JUNIPER';
     default:
       return type;
   }
