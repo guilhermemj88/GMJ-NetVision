@@ -1,5 +1,7 @@
 # Alertas automáticos de mitigação: Juniper MX204
 
+> **Superado em 01/12/2026** por `RELATORIO-JUNIPER-DDOS-RELEASE-01-12.md`. Duas afirmações daqui estavam erradas: saída cortada podia virar recuperação falsa, e alarmes do tipo novo **quebram** a leitura nas versões anteriores (não ficam visíveis nelas).
+
 Branch `feature/ddos-juniper-painel-mx204`, base API `5a9a44e` / Web `2c4dd70`. Desenvolvimento e testes **locais**:
 nenhum SSH real, deploy, restart, migration em produção, push ou merge. O MX204 não foi modificado.
 
