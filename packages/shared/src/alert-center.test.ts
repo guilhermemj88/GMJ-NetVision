@@ -100,6 +100,7 @@ describe('tipos da Central', () => {
       'INTERFACE_CRC',
       'INTERFACE_DISCARDS',
       'OPTICAL_RX_DEGRADATION',
+      'JUNIPER_DDOS_MITIGATION',
       'CRC_FCS',
       'DISCARDS',
     ]);
