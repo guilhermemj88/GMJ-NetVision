@@ -111,6 +111,8 @@ function harness(options: {
   alarms?: InMemoryJuniperDdosAlarmSink;
   transport?: FakeTransport;
   control?: { monitorEnabled: boolean; mediaEnabled: boolean } | null;
+  /** false = Central desligada (padrão de produção). */
+  central?: boolean;
   startAt?: string;
   host?: HostRecord | null;
 } = {}): Harness {
@@ -163,7 +165,7 @@ function harness(options: {
     liberar,
     traffic,
     store,
-    alarms,
+    alarms: options.central === false ? null : alarms,
     transport,
     now: () => new Date(clock),
     newId: () => `${prefix}-${++ids}`,
@@ -648,6 +650,23 @@ describe('notificações: entrega, duplicidade e reenvio', () => {
     await h.cycle();
     expect(kinds(h.store)).toEqual(['BASELINE:']);
     expect((await h.monitor.status()).clients.find((c) => c.cliente === 'CETRO')?.modo).toBe('observar');
+  });
+});
+
+describe('Central de Alertas desligada (padrão)', () => {
+  it('fluxo completo sem gravar NENHUM alarme: estado, histórico e Telegram iguais', async () => {
+    const h = harness({ central: false });
+    await h.cycle();
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    await h.cycle();
+    h.setOutput(withCetro('normal'));
+    await h.cycle();
+    expect(h.alarms.alarms).toEqual([]);
+    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO', 'RECOVERY:CETRO']);
+    expect(h.store.events.slice(1).map((e) => [e.alertStatus, e.alarmId])).toEqual([['CENTRAL_OFF', null], ['CENTRAL_OFF', null]]);
+    expect(h.transport.sent()).toEqual(['ENTRADA:ddos:CETRO', 'SAIDA:ddos:CETRO']);
+    expect((await h.monitor.status()).centralEnabled).toBe(false);
   });
 });
 

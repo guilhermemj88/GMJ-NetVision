@@ -356,6 +356,8 @@ export type JuniperDdosMitigationAlertStatus =
   | 'NO_OPEN_ALARM'
   /** Sem interface SNMP associada: o evento fica registrado, mas o alarme não é criado. */
   | 'NO_ALARM_ANCHOR'
+  /** Gravação na Central de Alertas desligada neste servidor (evento, painel e Telegram não dependem dela). */
+  | 'CENTRAL_OFF'
   /** Evento sem alarme por natureza (marco BASELINE). */
   | 'NONE';
 
@@ -410,6 +412,8 @@ export interface JuniperDdosMonitorStatusDto {
   enabled: boolean;
   /** Teto definido no servidor (ENV). `false` = a chave não pode ser ligada pela Web. */
   permitted: { monitor: boolean; media: boolean };
+  /** Alarmes na Central de Alertas (`DDOS_JUNIPER_LIBERAR_CENTRAL_ENABLED`). */
+  centralEnabled: boolean;
   /** Chaves operacionais; null = banco indisponível. */
   control: JuniperDdosMonitorControlDto | null;
   intervalSeconds: number;

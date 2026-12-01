@@ -35,7 +35,7 @@ import { planTransitions, type JuniperDdosStoredState, type JuniperDdosTransitio
  *  - coleta com falha ou cortada → registrada uma vez por período; nenhum estado muda e
  *    nenhuma recuperação é inferida;
  *  - transições (ver `planTransitions`) viram, na MESMA transação, estado + evento +
- *    notificação na fila; o alarme JUNIPER_DDOS_MITIGATION aparece na Central;
+ *    notificação na fila; o alarme JUNIPER_DDOS_MITIGATION na Central é opcional (ver `alarms`);
  *  - a fila sai pelo transporte existente dos alarmes de rede (`NETWORK_ALARMS` → n8n);
  *  - NENHUM comando de mitigação, BGP ou configuração: só lê e avisa.
  */
@@ -61,6 +61,11 @@ export interface JuniperDdosMonitorDependencies {
   };
   traffic: { traffic(): Promise<JuniperDdosLiberarTrafficDto> } | null;
   store: JuniperDdosMitigationStore;
+  /**
+   * Alarmes na Central (tabela Alarm); `null` = desligado, que é o padrão. Só pode ser ligado quando NENHUM processo
+   * antigo lê a mesma tabela: um cliente Prisma anterior à migration falha ao ler o tipo novo
+   * ("Value 'JUNIPER_DDOS_MITIGATION' not found in enum 'AlarmType'").
+   */
   alarms: JuniperDdosAlarmSink | null;
   transport: AlarmNotificationTransport | null;
   /** Melhor esforço: marca na Central que o alarme foi notificado. */
@@ -448,8 +453,9 @@ export class JuniperDdosMitigationMonitor {
     traffic: JuniperDdosLiberarTrafficRowDto | null,
   ): Promise<{ alarmId: string | null; alertStatus: JuniperDdosMitigationAlertStatus }> {
     const { alarms, config } = this.deps;
+    if (!alarms) return { alarmId: null, alertStatus: 'CENTRAL_OFF' };
     // Sem interface SNMP não há âncora para a tabela Alarm: fica o evento, o painel e o Telegram.
-    if (!alarms || !config.deviceId || !interfaceId) return { alarmId: null, alertStatus: 'NO_ALARM_ANCHOR' };
+    if (!config.deviceId || !interfaceId) return { alarmId: null, alertStatus: 'NO_ALARM_ANCHOR' };
     const metadata: JuniperDdosAlarmMetadata = {
       source: 'JUNIPER_DDOS_LIBERAR',
       cliente: transition.cliente,
@@ -486,7 +492,7 @@ export class JuniperDdosMitigationMonitor {
     traffic: JuniperDdosLiberarTrafficRowDto | null,
   ): Promise<{ alarmId: string | null; alertStatus: JuniperDdosMitigationAlertStatus }> {
     const { alarms, config } = this.deps;
-    if (!alarms) return { alarmId: null, alertStatus: 'NO_OPEN_ALARM' };
+    if (!alarms) return { alarmId: null, alertStatus: 'CENTRAL_OFF' };
     const open = transition.alarmId ? null : await alarms.findOpen(transition.cliente);
     const targetId = transition.alarmId ?? open?.id ?? null;
     if (!targetId) return { alarmId: null, alertStatus: 'NO_OPEN_ALARM' };
@@ -605,6 +611,7 @@ export class JuniperDdosMitigationMonitor {
       state,
       enabled: effective.monitor,
       permitted: { monitor: config.enabled, media: config.mediaEnabled },
+      centralEnabled: this.deps.alarms !== null,
       control,
       intervalSeconds: Math.round(config.intervalMs / 1_000),
       mediaEnabled: effective.media,

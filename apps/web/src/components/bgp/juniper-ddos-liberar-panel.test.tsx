@@ -187,6 +187,7 @@ async function render(options: { status?: JuniperDdosLiberarStatusDto | Error; t
     state: 'DISABLED',
     enabled: false,
     permitted: { monitor: false, media: false },
+    centralEnabled: false,
     control: { monitorEnabled: false, mediaEnabled: false, updatedAt: null, updatedBy: null },
     clients: [],
     intervalSeconds: 30,
@@ -361,6 +362,12 @@ describe('Juniper MX204 — Clientes e Mitigação DDoS', () => {
     ui.querySelectorAll('pre').forEach((pre) => pre.remove());
     expect(ui.textContent).not.toMatch(/liberar cliente|ddos_liberar cliente|desativar mitiga/i);
     expect(el.querySelector('[data-testid="juniper-liberar-raw"]')?.textContent).toContain('op ddos_liberar cliente <CLIENTE>');
+  });
+
+  it('saída cortada: aviso de que ausência na lista não significa fora da mitigação', async () => {
+    const base = status();
+    await render({ status: status({ lastSuccess: { ...base.lastSuccess!, parse: { ...base.lastSuccess!.parse, complete: false } } }) });
+    expect(el.textContent).toContain('Cliente ausente aqui NÃO significa fora da mitigação');
   });
 
   it('mantém a saída original do script como evidência', async () => {

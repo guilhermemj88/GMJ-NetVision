@@ -64,6 +64,7 @@ const ALERT_LABELS: Record<JuniperDdosMitigationEventDto['alertStatus'], string>
   ALARM_RESOLVED: 'alarme resolvido',
   NO_OPEN_ALARM: 'sem alarme aberto',
   NO_ALARM_ANCHOR: 'sem interface SNMP — alarme não criado',
+  CENTRAL_OFF: 'fora da Central',
   NONE: '—',
 };
 
@@ -221,9 +222,9 @@ export function JuniperDdosMonitorSection() {
       ) : (
         <>
           <span>
-            {data.enabled ? `Consulta automática a cada ${formatSeconds(data.intervalSeconds)}` : 'Consulta automática desligada'} ·
-            alertas na Central de Alertas
-            {data.mediaEnabled ? ' e no Telegram (canal de alarmes de rede)' : ' (Telegram desligado)'}
+            {data.enabled ? `Consulta automática a cada ${formatSeconds(data.intervalSeconds)}` : 'Consulta automática desligada'} ·{' '}
+            {data.mediaEnabled ? 'Telegram ligado (canal de alarmes de rede)' : 'Telegram desligado'} ·{' '}
+            {data.centralEnabled ? 'alarmes na Central de Alertas' : 'sem alarmes na Central de Alertas'}
           </span>
           {admin && controls ? (
             <span className={styles.controls} data-testid="juniper-liberar-controls">

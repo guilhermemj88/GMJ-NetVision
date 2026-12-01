@@ -2482,9 +2482,12 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     store: config.DEMO_MODE
       ? new InMemoryJuniperDdosMitigationStore()
       : new PrismaJuniperDdosMitigationStore(prismaClient),
-    alarms: config.DEMO_MODE
-      ? null
-      : new PrismaJuniperDdosAlarmSink(prismaClient, (alarmId) => alarmRepository.findById(alarmId)),
+    // Central (tabela Alarm): DESLIGADA por padrão. Processos com cliente Prisma anterior à migration que usam o
+    // mesmo banco (prévias, MCP) e a API do retorno falham ao ler um alarme do tipo novo. Ligar só depois de atualizá-los.
+    alarms:
+      config.DEMO_MODE || process.env.DDOS_JUNIPER_LIBERAR_CENTRAL_ENABLED !== 'true'
+        ? null
+        : new PrismaJuniperDdosAlarmSink(prismaClient, (alarmId) => alarmRepository.findById(alarmId)),
     // Mesmo transporte (canal NETWORK_ALARMS, sender, log de entregas) dos alarmes de rede. Em DEMO nada sai.
     transport: config.DEMO_MODE ? null : alarmTransport,
     markNotified: async (record, at) => {

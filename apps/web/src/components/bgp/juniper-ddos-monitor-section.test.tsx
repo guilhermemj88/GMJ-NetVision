@@ -53,6 +53,7 @@ function status(over: Partial<JuniperDdosMonitorStatusDto> = {}): JuniperDdosMon
     state: 'OK',
     enabled: true,
     permitted: { monitor: true, media: true },
+    centralEnabled: true,
     control: { monitorEnabled: true, mediaEnabled: true, updatedAt: null, updatedBy: null },
     intervalSeconds: 30,
     mediaEnabled: true,
@@ -127,7 +128,7 @@ describe('Alertas automáticos do MX204', () => {
     const text = el.textContent ?? '';
     expect(el.querySelector('[data-testid="juniper-liberar-monitor-state"]')?.textContent).toBe('MONITORANDO');
     expect(text).toContain('Consulta automática a cada 30 s');
-    expect(text).toContain('Central de Alertas e no Telegram');
+    expect(text).toContain('Telegram ligado (canal de alarmes de rede) · alarmes na Central de Alertas');
     expect(text).toContain('Em mitigação agora: CETRO');
     const items = [...el.querySelectorAll('li')].map((li) => li.textContent ?? '');
     expect(items[0]).toContain('ORFAO: RECUPERAÇÃO (DESVIADO (mitigacao) → deixou de ser listado)');
@@ -153,9 +154,15 @@ describe('Alertas automáticos do MX204', () => {
     const text = el.textContent ?? '';
     expect(el.querySelector('[data-testid="juniper-liberar-monitor-state"]')?.textContent).toBe('DESLIGADO');
     expect(text).toContain('Consulta automática desligada');
-    expect(text).toContain('(Telegram desligado)');
+    expect(text).toContain('Telegram desligado');
     expect(text).toContain('Nenhum evento registrado.');
     expect(text).toContain('Em mitigação agora: nenhum cliente');
+  });
+
+  it('Central desligada: diz isso, e o evento não promete alarme', async () => {
+    await render(status({ centralEnabled: false, recentEvents: [event({ alarmId: null, alertStatus: 'CENTRAL_OFF' })] }));
+    expect(el.textContent).toContain('sem alarmes na Central de Alertas');
+    expect(el.textContent).toContain('fora da Central');
   });
 
   it('sem interface SNMP: o evento diz que o alarme não foi criado', async () => {

@@ -376,6 +376,12 @@ describe('ddos_liberar: isolamento (código)', () => {
     }
   });
 
+  it('a Central só é usada com o teto explícito: alarme do tipo novo quebraria processos antigos no mesmo banco', () => {
+    const source = code('routes.ts');
+    expect(source).toMatch(/config\.DEMO_MODE \|\| process\.env\.DDOS_JUNIPER_LIBERAR_CENTRAL_ENABLED !== 'true'\s*\? null\s*: new PrismaJuniperDdosAlarmSink/);
+    expect(source.match(/new PrismaJuniperDdosAlarmSink/g)).toHaveLength(1);
+  });
+
   it('o sink só escreve alarmes do próprio tipo (nenhum outro AlarmType literal)', () => {
     const source = code('infrastructure/ddos/juniper-ddos-alarm-sink.ts');
     expect(source).toMatch(/JUNIPER_DDOS_ALARM_TYPE = 'JUNIPER_DDOS_MITIGATION'/);
