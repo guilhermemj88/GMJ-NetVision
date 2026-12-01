@@ -73,7 +73,7 @@ function status(rows: readonly JuniperDdosLiberarRow[] | null): JuniperDdosLiber
           durationMs: 3_000,
           command: 'op ddos_liberar.py',
           scriptSha256: null,
-          parse: { status: 'PARSED', rows: [...rows], unparsedLines: [], otherLines: [], layout: 'COLUMNS', errorText: null },
+          parse: { status: 'PARSED', rows: [...rows], unparsedLines: [], otherLines: [], layout: 'COLUMNS', errorText: null, complete: true },
           rawOutput: '',
           rawOutputTruncated: false,
           stderr: '',
@@ -374,13 +374,14 @@ describe('leitor dos horários das amostras (Prisma, só leitura)', () => {
         },
       },
     };
-    const sampleTimes = new PrismaJuniperDdosLiberarSampleTimes(prisma as never);
+    const sampleTimes = new PrismaJuniperDdosLiberarSampleTimes(prisma as never, () => Date.parse('2026-11-25T12:00:00.000Z'));
+    const gte = new Date('2026-11-24T12:00:00.000Z');
     const result = await sampleTimes.recentSampleTimes(['if-1', 'if-2', 'if-1'], 7);
     expect([...result.keys()]).toEqual(['if-1', 'if-2']);
     expect(result.get('if-1')).toEqual([at(0), at(390)]);
     expect(queries).toEqual([
-      { where: { interfaceId: 'if-1' }, orderBy: { timestamp: 'desc' }, take: 7, select: { timestamp: true } },
-      { where: { interfaceId: 'if-2' }, orderBy: { timestamp: 'desc' }, take: 7, select: { timestamp: true } },
+      { where: { interfaceId: 'if-1', timestamp: { gte } }, orderBy: { timestamp: 'desc' }, take: 7, select: { timestamp: true } },
+      { where: { interfaceId: 'if-2', timestamp: { gte } }, orderBy: { timestamp: 'desc' }, take: 7, select: { timestamp: true } },
     ]);
   });
 

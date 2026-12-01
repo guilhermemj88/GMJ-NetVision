@@ -144,6 +144,8 @@ function columnRow(line: string, offsets: readonly number[]): JuniperDdosLiberar
 
 const ERROR_LINE = /^\s*(?:error:|Traceback \(most recent call last\))/i;
 const NO_CLIENTS_LINE = /^\s*Nenhum cliente cadastrado\.\s*$/;
+/** ÚLTIMA linha que `mostrar()` imprime (script revisado 84b35f1b…): prova de que a saída não foi cortada. */
+const LAST_LINE = /^\s*Para tirar da mitigacao: op ddos_liberar cliente <CLIENTE>\s*$/;
 
 /**
  * Lê a saída de `op ddos_liberar.py`.
@@ -211,6 +213,7 @@ export function parseDdosLiberarOutput(output: string): JuniperDdosLiberarParseR
       otherLines,
       layout: null,
       errorText: errorLine ? errorLine.trim().slice(0, 500) : null,
+      complete: false,
     };
   }
 
@@ -221,5 +224,9 @@ export function parseDdosLiberarOutput(output: string): JuniperDdosLiberarParseR
     otherLines,
     layout: header.layout,
     errorText: null,
+    complete:
+      unparsedLines.length === 0 &&
+      otherLines.some((line) => LAST_LINE.test(line)) &&
+      (rows.length > 0 || otherLines.some((line) => NO_CLIENTS_LINE.test(line))),
   };
 }

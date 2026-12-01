@@ -20,6 +20,8 @@ import type {
  * por isso a interface NÃO entra na chave (evita falsa recuperação + falsa entrada).
  *
  * Regras:
+ *  - saída INCOMPLETA (sem a última linha do script, ou com linha não interpretada): as linhas
+ *    recebidas valem, mas nenhuma ausência é concluída e o baseline não é estabelecido;
  *  - primeira coleta válida (baseline ainda não registrado — marco EXPLÍCITO,
  *    não "tabela vazia", para uma 1ª saída sem clientes não virar baseline de novo):
  *    grava o estado;
@@ -59,6 +61,8 @@ export interface JuniperDdosStoredState {
   firstSeenAt: Date;
   lastSeenAt: Date;
   lastChangedAt: Date;
+  /** A entrada em desvio foi observada (false = já estava desviado no baseline: início desconhecido). */
+  startKnown: boolean;
   alarmId: string | null;
 }
 
@@ -82,6 +86,8 @@ export interface JuniperDdosTransition {
   previousObservedAt: Date | null;
   /** alarmId do estado anterior (para a recuperação). */
   alarmId: string | null;
+  /** RECOVERY: quando a entrada foi observada; null = início desconhecido (baseline). */
+  startedAt: Date | null;
 }
 
 export interface JuniperDdosTransitionPlan {
@@ -118,7 +124,7 @@ export function groupRowsByClient(rows: readonly JuniperDdosLiberarRow[]): Junip
 
 /** Saída que permite concluir "cliente não listado = não desviado". */
 export function isCompleteOutput(parse: JuniperDdosLiberarParseResult): boolean {
-  return (parse.status === 'PARSED' || parse.status === 'EMPTY') && parse.unparsedLines.length === 0;
+  return (parse.status === 'PARSED' || parse.status === 'EMPTY') && parse.unparsedLines.length === 0 && parse.complete;
 }
 
 export function planTransitions(input: {
@@ -131,6 +137,8 @@ export function planTransitions(input: {
   const { previous, parse, observedAt } = input;
   const baseline = !input.baselineEstablished;
   const complete = isCompleteOutput(parse);
+  // Baseline só com a lista inteira: senão, um cliente fora do trecho recebido viraria "entrada" depois.
+  if (baseline && !complete) return { baseline: false, complete, transitions: [], nextStates: [...input.previous], unknown: [] };
   const observed = groupRowsByClient(parse.rows);
   const previousByClient = new Map(previous.map((state) => [state.cliente, state]));
   const seen = new Set<string>();
@@ -160,6 +168,7 @@ export function planTransitions(input: {
       firstSeenAt: prev?.firstSeenAt ?? observedAt,
       lastSeenAt: observedAt,
       lastChangedAt: prev && prev.present && prev.state === state ? prev.lastChangedAt : observedAt,
+      startKnown: state === 'DIVERTED' && (changed ? !baseline : (prev?.startKnown ?? false)),
       alarmId: prev?.alarmId ?? null,
     };
     nextStates.push(next);
@@ -170,6 +179,7 @@ export function planTransitions(input: {
       modo: client.modo,
       previousObservedAt: prev?.lastSeenAt ?? null,
       alarmId: prev?.alarmId ?? null,
+      startedAt: prev?.state === 'DIVERTED' && prev.startKnown ? prev.lastChangedAt : null,
     };
     if (baseline) {
       if (state === 'DIVERTED') {
@@ -200,7 +210,7 @@ export function planTransitions(input: {
       continue;
     }
     // Ausente numa saída completa: não está desviado (o script lista todo desvio).
-    nextStates.push({ ...prev, present: false, state: 'NORMAL', lastChangedAt: prev.state === 'DIVERTED' ? observedAt : prev.lastChangedAt });
+    nextStates.push({ ...prev, present: false, state: 'NORMAL', startKnown: false, lastChangedAt: prev.state === 'DIVERTED' ? observedAt : prev.lastChangedAt });
     if (prev.state === 'DIVERTED') {
       transitions.push({
         kind: 'RECOVERY',
@@ -212,6 +222,7 @@ export function planTransitions(input: {
         reason: 'NOT_LISTED',
         previousObservedAt: prev.lastSeenAt,
         alarmId: prev.alarmId,
+        startedAt: prev.startKnown ? prev.lastChangedAt : null,
       });
     }
   }

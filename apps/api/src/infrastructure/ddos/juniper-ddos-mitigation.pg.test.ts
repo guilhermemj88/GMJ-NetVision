@@ -9,7 +9,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Alarm, JuniperDdosLiberarTrafficDto, NetworkInterface } from '@gmj/shared';
 import { PrismaClient } from '../../generated/prisma/index.js';
-import { AlarmNotificationService } from '../../application/alarm-notification-service';
 import { AlertCenterService } from '../../application/alert-center-service';
 import { PrismaAlarmRepository } from '../alarms/prisma-alarm-repository';
 import { PrismaAlertCenterRepository } from '../alarms/prisma-alert-center-repository';
@@ -18,7 +17,8 @@ import { DEFAULT_DDOS_LIBERAR_SCRIPT_PATH, REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256 }
 import { checksumOutput } from './juniper-ddos-liberar.fixtures';
 import { JuniperDdosLiberarService, type JuniperDdosLiberarConfig } from './juniper-ddos-liberar-service';
 import { PrismaJuniperDdosAlarmSink } from './juniper-ddos-alarm-sink';
-import { PrismaJuniperDdosMitigationStore } from './juniper-ddos-mitigation-store';
+import { PrismaJuniperDdosMitigationStore, systemEvent } from './juniper-ddos-mitigation-store';
+import type { MediaDeliveryOutcome } from '../media/n8n-media-transport';
 import { JuniperDdosMitigationMonitor } from './juniper-ddos-mitigation-monitor';
 import { JunosExecError, type JunosExecSessionFactory } from './junos-exec-session';
 
@@ -77,16 +77,21 @@ describe.skipIf(!URL)('mitigação Juniper × PostgreSQL real (laboratório)', (
   it('schema: duas tabelas novas, índices, valor novo no enum e migration registrada', async () => {
     const tables = await prisma.$queryRaw<Array<{ table_name: string }>>`
       SELECT table_name FROM information_schema.tables
-       WHERE table_schema = 'public' AND table_name IN ('JuniperDdosMitigationState', 'JuniperDdosMitigationEvent')
+       WHERE table_schema = 'public' AND table_name IN ('JuniperDdosMitigationState', 'JuniperDdosMitigationEvent', 'JuniperDdosNotification', 'JuniperDdosMonitorControl')
        ORDER BY table_name`;
-    expect(tables.map((t) => t.table_name)).toEqual(['JuniperDdosMitigationEvent', 'JuniperDdosMitigationState']);
+    expect(tables.map((t) => t.table_name)).toEqual(['JuniperDdosMitigationEvent', 'JuniperDdosMitigationState', 'JuniperDdosMonitorControl', 'JuniperDdosNotification']);
     const indexes = await prisma.$queryRaw<Array<{ indexname: string }>>`
-      SELECT indexname FROM pg_indexes WHERE tablename IN ('JuniperDdosMitigationState', 'JuniperDdosMitigationEvent') ORDER BY indexname`;
+      SELECT indexname FROM pg_indexes WHERE tablename LIKE 'JuniperDdos%' ORDER BY indexname`;
     expect(indexes.map((i) => i.indexname)).toEqual([
       'JuniperDdosMitigationEvent_cliente_observedAt_idx',
       'JuniperDdosMitigationEvent_observedAt_idx',
       'JuniperDdosMitigationEvent_pkey',
       'JuniperDdosMitigationState_pkey',
+      'JuniperDdosMonitorControl_pkey',
+      'JuniperDdosNotification_cliente_createdAt_idx',
+      'JuniperDdosNotification_eventId_key',
+      'JuniperDdosNotification_pkey',
+      'JuniperDdosNotification_status_nextAttemptAt_idx',
     ]);
     const values = await prisma.$queryRaw<Array<{ v: string }>>`SELECT unnest(enum_range(NULL::"AlarmType"))::text AS v`;
     expect(values.map((v) => v.v)).toEqual([
@@ -99,8 +104,8 @@ describe.skipIf(!URL)('mitigação Juniper × PostgreSQL real (laboratório)', (
     ]);
     const applied = await prisma.$queryRaw<Array<{ migration_name: string; finished: boolean }>>`
       SELECT migration_name, finished_at IS NOT NULL AS finished FROM _prisma_migrations
-       WHERE migration_name = '20261125000000_juniper_ddos_mitigation_monitor'`;
-    expect(applied).toEqual([{ migration_name: '20261125000000_juniper_ddos_mitigation_monitor', finished: true }]);
+       WHERE migration_name = '20261201120000_juniper_ddos_mitigation_monitor'`;
+    expect(applied).toEqual([{ migration_name: '20261201120000_juniper_ddos_mitigation_monitor', finished: true }]);
   });
 
   it('fluxo completo com dois restarts: baseline, falha, entrada, recuperação — sem duplicata, mídia exatamente 2x', async () => {
@@ -115,6 +120,10 @@ describe.skipIf(!URL)('mitigação Juniper × PostgreSQL real (laboratório)', (
     let stdout = output([['CETRO', 'ae0.3530', 'desviar', 'normal'], ['SUPERNET', 'ae0.3078', 'desviar', 'normal']]);
     let failure: Error | null = null;
     let commands: string[] = [];
+    let delivery: 'ok' | 'http500' | 'timeout' = 'ok';
+    const store = new PrismaJuniperDdosMitigationStore(prisma);
+    // Sem linha de chave: tudo desligado.
+    expect(await store.control()).toMatchObject({ monitorEnabled: false, mediaEnabled: false });
     const session: JunosExecSessionFactory = async (_target, work) => {
       if (failure) throw failure;
       return work(async (command) => {
@@ -158,23 +167,27 @@ describe.skipIf(!URL)('mitigação Juniper × PostgreSQL real (laboratório)', (
           };
         },
       };
-      const notifier = new AlarmNotificationService({
-        alarms: alarmRepository,
-        transport: {
-          publish: async (event, alarm: Alarm) => {
-            captured.push({ event, payload: buildNetworkAlarmWebhookPayload(alarm, event) });
-            return { ok: true, skipped: false, httpStatus: 200, latencyMs: 1, safeError: null, event };
-          },
+      const transport = {
+        publish: async (event: NetworkAlarmEvent, alarm: Alarm): Promise<MediaDeliveryOutcome> => {
+          captured.push({ event, payload: buildNetworkAlarmWebhookPayload(alarm, event) });
+          const base = { event, skipped: false, latencyMs: 1 };
+          if (delivery === 'http500') return { ...base, ok: false, httpStatus: 500, safeError: 'Webhook respondeu HTTP 500' };
+          if (delivery === 'timeout') return { ...base, ok: false, httpStatus: null, safeError: 'Timeout ao chamar o webhook' };
+          return { ...base, ok: true, httpStatus: 200, safeError: null };
         },
-        now: () => new Date(clock),
-      });
+      };
       const monitor = new JuniperDdosMitigationMonitor({
         config: { enabled: true, intervalMs: 60_000, mediaEnabled: true, severity: 'MAJOR', deviceId: ids.device, deviceLabel: 'BHE-VTA-MX204-BGP-01' },
         liberar,
         traffic,
         store: new PrismaJuniperDdosMitigationStore(prisma),
         alarms: new PrismaJuniperDdosAlarmSink(prisma, (id) => alarmRepository.findById(id)),
-        notifier,
+        transport,
+        markNotified: async (record, at) => {
+          if (record.alarm.id === record.eventId) return;
+          if (record.kind === 'RECOVERY') await alarmRepository.markAlarmResolutionNotified(record.alarm.id, at);
+          else await alarmRepository.markAlarmNotified(record.alarm.id, { notifiedSeverity: record.alarm.severity, notifiedAt: at });
+        },
         now: () => new Date(clock),
       });
       return { monitor };
@@ -184,11 +197,14 @@ describe.skipIf(!URL)('mitigação Juniper × PostgreSQL real (laboratório)', (
       await m.tick();
     };
     const kinds = async () =>
-      (await prisma.juniperDdosMitigationEvent.findMany({ orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }] })).map((e) => `${e.kind}:${e.cliente}`);
+      (await prisma.juniperDdosMitigationEvent.findMany({ where: { kind: { in: ['BASELINE', 'BASELINE_DIVERTED', 'ENTRY', 'RECOVERY'] } }, orderBy: [{ observedAt: 'asc' }, { cliente: 'asc' }] })).map((e) => `${e.kind}:${e.cliente}`);
     const juniperAlarms = () => prisma.alarm.findMany({ where: { type: 'JUNIPER_DDOS_MITIGATION' }, orderBy: { startedAt: 'asc' } });
 
     // --- processo 1: baseline, entrada, repetição, falha ---
     let { monitor } = boot();
+    await cycle(monitor);
+    expect(commands).toEqual([]); // desligado: nenhum SSH
+    await monitor.setControl({ monitorEnabled: true, mediaEnabled: true }, 'lab');
     await cycle(monitor);
     expect(await kinds()).toEqual(['BASELINE:']);
     expect(await juniperAlarms()).toEqual([]);
@@ -212,6 +228,13 @@ describe.skipIf(!URL)('mitigação Juniper × PostgreSQL real (laboratório)', (
     expect((await monitor.status()).state).toBe('COLLECTION_UNAVAILABLE');
     expect((await juniperAlarms())[0]!.endedAt).toBeNull();
     failure = null;
+    expect(await store.openCollectionFailure()).toMatchObject({ code: 'SSH_UNAVAILABLE' });
+    // saída cortada: só as primeiras linhas chegaram — ninguém é dado como recuperado
+    const full = stdout;
+    stdout = output([['SUPERNET', 'ae0.3078', 'desviar', 'normal']]).split('\n').slice(0, 2).join('\n') + '\n';
+    await cycle(monitor);
+    expect((await juniperAlarms())[0]!.endedAt).toBeNull();
+    stdout = full;
 
     // --- processo 2 ("restart"): mesmo estado não gera nada; depois recuperação ---
     ({ monitor } = boot());
@@ -233,13 +256,16 @@ describe.skipIf(!URL)('mitigação Juniper × PostgreSQL real (laboratório)', (
     expect(alarms[0]!.resolutionNotifiedAt).toBeInstanceOf(Date);
     expect(alarms[0]!.message).toContain('CETRO SAIU da mitigação');
 
-    // Mídia: exatamente uma abertura e uma resolução, payload NETWORK_ALARMS sem gráfico.
-    expect(captured.map((c) => c.event)).toEqual(['NETWORK_ALARM_OPENED', 'NETWORK_ALARM_RESOLVED']);
-    expect(captured[0]!.payload).toMatchObject({ purpose: 'NETWORK_ALARMS', event: 'OPENED', type: 'JUNIPER_DDOS_MITIGATION', interfaceName: 'ae0.3530', currentValue: 0.04, unit: 'Mbps (RX)' });
-    expect(captured[0]!.payload.message).toContain('CETRO ENTROU em mitigação');
-    expect(captured[1]!.payload).toMatchObject({ event: 'RESOLVED', type: 'JUNIPER_DDOS_MITIGATION' });
-    expect(captured[1]!.payload.message).toContain('CETRO SAIU da mitigação');
+    // Mídia: exatamente uma entrada e uma saída POR CLIENTE (inclusive o sem interface SNMP), payload NETWORK_ALARMS sem gráfico.
+    const sent = captured.map((c) => `${c.event === 'NETWORK_ALARM_RESOLVED' ? 'SAIDA' : 'ENTRADA'}:${c.payload.metricKey}`).sort();
+    expect(sent).toEqual(['ENTRADA:ddos:CETRO', 'ENTRADA:ddos:ORFAO', 'SAIDA:ddos:CETRO', 'SAIDA:ddos:ORFAO']);
+    const entry = captured.find((c) => c.payload.metricKey === 'ddos:CETRO' && c.payload.event === 'OPENED')!.payload;
+    expect(entry).toMatchObject({ purpose: 'NETWORK_ALARMS', type: 'JUNIPER_DDOS_MITIGATION', interfaceName: 'ae0.3530', deviceName: 'BHE-VTA-MX204-BGP-01' });
+    expect(entry.message).toContain('🚨 DDoS — Mitigação Juniper');
     expect(captured.every((c) => c.payload.media === undefined)).toBe(true);
+    const rows = await prisma.juniperDdosNotification.findMany();
+    expect(rows.map((r) => [r.status, r.attempts])).toEqual(Array.from({ length: 4 }, () => ['SENT', 1]));
+    expect(rows[0]!.alarm).toMatchObject({ type: 'JUNIPER_DDOS_MITIGATION' });
 
     // Só os dois comandos da allowlist saíram pela sessão.
     expect(new Set(commands)).toEqual(new Set(['file checksum sha-256 /var/db/scripts/op/ddos_liberar.py', 'op ddos_liberar.py']));
@@ -271,13 +297,58 @@ describe.skipIf(!URL)('mitigação Juniper × PostgreSQL real (laboratório)', (
         SELECT "metricKey" FROM "Alarm" WHERE type = 'JUNIPER_DDOS_MITIGATION' AND "endedAt" IS NULL
          GROUP BY "metricKey" HAVING count(*) > 1) d`;
     expect(Number(openPerClient[0]!.n)).toBe(0);
+
+    // --- falha do n8n, restart no meio e reenvio controlado ---
+    const status = async () => (await prisma.juniperDdosNotification.findMany({ where: { cliente: 'SUPERNET' }, orderBy: { createdAt: 'asc' } })).map((r) => `${r.kind}:${r.status}`);
+    captured.length = 0;
+    delivery = 'http500';
+    stdout = output([['CETRO', 'ae0.3530', 'desviar', 'normal'], ['SUPERNET', 'ae0.3078', 'desviar', D]]);
+    await cycle(monitor);
+    expect(await status()).toEqual(['ENTRY:FAILED']);
+    ({ monitor } = boot()); // restart com a notificação na fila
+    delivery = 'timeout';
+    clock += 600_000;
+    await cycle(monitor);
+    expect(await status()).toEqual(['ENTRY:UNCERTAIN']);
+    clock += 3_600_000;
+    delivery = 'ok';
+    await cycle(monitor);
+    expect(captured).toHaveLength(2); // UNCERTAIN não se repete sozinha
+    const pending = (await prisma.juniperDdosNotification.findFirst({ where: { cliente: 'SUPERNET' } }))!;
+    await monitor.resend(pending.id, 'lab');
+    expect(await status()).toEqual(['ENTRY:SENT']);
+    await expect(monitor.resend(pending.id, 'lab')).rejects.toMatchObject({ code: 'NOT_RESENDABLE' });
+    expect(captured).toHaveLength(3);
+
+    // --- unicidade e atomicidade garantidas pelo BANCO ---
+    const before = await prisma.juniperDdosMitigationEvent.count();
+    const record = { id: 'dup', eventId: pending.eventId, kind: 'ENTRY' as const, cliente: 'SUPERNET', status: 'PENDING' as const, alarm: pending.alarm as unknown as Alarm, attempts: 0, nextAttemptAt: new Date(clock), expiresAt: new Date(clock), lastAttemptAt: null, sentAt: null, httpStatus: null, error: null, resentBy: null, createdAt: new Date(clock) };
+    await expect(store.commit({ states: [], events: [systemEvent({ id: 'evt-rollback', kind: 'BASELINE', observedAt: new Date(clock) })], notifications: [record] })).rejects.toThrow();
+    expect(await prisma.juniperDdosMitigationEvent.count()).toBe(before); // o evento da mesma transação não ficou
+    // dez processos disputando a mesma notificação: um só leva
+    await prisma.juniperDdosNotification.create({ data: { ...record, id: 'corrida', eventId: 'evt-corrida', alarm: pending.alarm as object } });
+    const claims = await Promise.all(Array.from({ length: 10 }, () => store.claimNotification('corrida', new Date(clock))));
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    await prisma.juniperDdosNotification.delete({ where: { id: 'corrida' } });
+
+    // --- Telegram desligado: evento registrado, nada enviado ---
+    captured.length = 0;
+    await monitor.setControl({ mediaEnabled: false }, 'lab');
+    stdout = output([['CETRO', 'ae0.3530', 'desviar', 'normal'], ['SUPERNET', 'ae0.3078', 'desviar', 'normal']]);
+    await cycle(monitor);
+    expect(await status()).toEqual(['ENTRY:SENT', 'RECOVERY:MEDIA_OFF']);
+    await monitor.setControl({ mediaEnabled: true }, 'lab');
+    await cycle(monitor);
+    expect(captured).toEqual([]);
+    const dto = (await store.listRecentEvents(50)).find((e) => e.cliente === 'SUPERNET' && e.kind === 'RECOVERY');
+    expect(dto?.notification).toMatchObject({ status: 'MEDIA_OFF', attempts: 0 });
   });
 
   it('Central de Alertas: filtro pelo tipo novo, rótulo e busca por "mitigação"; outros tipos continuam listados', async () => {
     const center = new AlertCenterService(new PrismaAlertCenterRepository(prisma));
     const juniper = await center.list({ state: 'ALL', types: ['JUNIPER_DDOS_MITIGATION'] });
-    expect(juniper.items.length).toBe(1);
-    expect(juniper.items[0]).toMatchObject({ category: 'ALARM', type: 'JUNIPER_DDOS_MITIGATION', typeLabel: 'MITIGAÇÃO DDoS JUNIPER', interfaceName: 'ae0.3530', state: 'RESOLVED' });
+    expect(juniper.items.length).toBe(2);
+    expect(juniper.items.find((item) => item.interfaceName === 'ae0.3530')).toMatchObject({ category: 'ALARM', type: 'JUNIPER_DDOS_MITIGATION', typeLabel: 'MITIGAÇÃO DDoS JUNIPER', interfaceName: 'ae0.3530', state: 'RESOLVED' });
     const search = await center.list({ state: 'ALL', search: 'mitigação' });
     expect(search.items.map((item) => item.type)).toContain('JUNIPER_DDOS_MITIGATION');
     const all = await center.list({ state: 'ALL' });

@@ -7,33 +7,44 @@ import type {
   JuniperDdosLiberarTrafficDto,
   JuniperDdosLiberarTrafficRowDto,
   JuniperDdosMitigationAlertStatus,
+  JuniperDdosMonitorControlDto,
   JuniperDdosMonitorStatusDto,
+  JuniperDdosNotificationDto,
 } from '@gmj/shared';
-import type { AlarmNotifier } from '../../application/alarm-notification-service';
+import type { AlarmNotificationTransport } from '../alarms/n8n-alarm-transport';
 import type { JuniperDdosAlarmSink } from './juniper-ddos-alarm-sink';
 import type { JuniperDdosLiberarCollectionOutcome } from './juniper-ddos-liberar-service';
-import type { JuniperDdosMitigationStore } from './juniper-ddos-mitigation-store';
-import { planTransitions, type JuniperDdosTransition } from './juniper-ddos-mitigation-transitions';
+import { alarmRxMbps, centralMessage, formatAlarmTime, notificationAlarm } from './juniper-ddos-messages';
+import {
+  systemEvent,
+  type JuniperDdosMitigationStore,
+  type JuniperDdosNewEvent,
+  type JuniperDdosNotificationRecord,
+} from './juniper-ddos-mitigation-store';
+import { JuniperDdosNotificationDispatcher, NOTIFICATION_TTL_MS, RESEND_TTL_MS } from './juniper-ddos-notification-dispatcher';
+import { planTransitions, type JuniperDdosStoredState, type JuniperDdosTransition } from './juniper-ddos-mitigation-transitions';
 
 /**
  * Monitor periódico de mitigação do Juniper MX204 (SOMENTE LEITURA).
  *
  *  - agenda `collectScheduled()` da consulta existente (mesma chave Ed25519,
  *    host key fixada e conferência do SHA-256 do script antes de cada execução);
- *  - também processa as coletas MANUAIS (botão "Atualizar situação");
- *  - coleta com falha → estado COLLECTION_UNAVAILABLE; nenhum estado muda e
+ *  - também processa as coletas MANUAIS (botão "Atualizar situação") enquanto ligado;
+ *  - duas travas independentes, ambas desligadas por padrão: o ENV é o teto (só muda
+ *    com deploy) e a chave operacional no banco liga/desliga sem reiniciar a API;
+ *  - coleta com falha ou cortada → registrada uma vez por período; nenhum estado muda e
  *    nenhuma recuperação é inferida;
- *  - transições (ver `planTransitions`) viram eventos persistidos e alarmes
- *    JUNIPER_DDOS_MITIGATION na Central de Alertas;
- *  - mídia (Telegram via n8n) pelo MESMO serviço dos alarmes de rede
- *    (`NETWORK_ALARMS`), com dedupe persistido no alarme e retentativa;
- *    desligada por padrão (`DDOS_JUNIPER_LIBERAR_ALERT_MEDIA_ENABLED`);
- *  - NENHUM comando de mitigação, BGP ou configuração: só lê e alerta.
+ *  - transições (ver `planTransitions`) viram, na MESMA transação, estado + evento +
+ *    notificação na fila; o alarme JUNIPER_DDOS_MITIGATION aparece na Central;
+ *  - a fila sai pelo transporte existente dos alarmes de rede (`NETWORK_ALARMS` → n8n);
+ *  - NENHUM comando de mitigação, BGP ou configuração: só lê e avisa.
  */
 
 export interface JuniperDdosMonitorConfig {
+  /** Teto do ENV para o monitor periódico. */
   enabled: boolean;
   intervalMs: number;
+  /** Teto do ENV para o Telegram. */
   mediaEnabled: boolean;
   severity: AlarmSeverity;
   /** Id do MX204 no inventário (âncora do alarme). */
@@ -46,11 +57,14 @@ export interface JuniperDdosMonitorDependencies {
   liberar: {
     collectScheduled(): Promise<unknown>;
     onCollection(listener: (outcome: JuniperDdosLiberarCollectionOutcome) => Promise<void> | void): void;
+    status?(): Promise<{ state: string }>;
   };
   traffic: { traffic(): Promise<JuniperDdosLiberarTrafficDto> } | null;
   store: JuniperDdosMitigationStore;
   alarms: JuniperDdosAlarmSink | null;
-  notifier: AlarmNotifier | null;
+  transport: AlarmNotificationTransport | null;
+  /** Melhor esforço: marca na Central que o alarme foi notificado. */
+  markNotified?: (record: JuniperDdosNotificationRecord, at: Date) => Promise<void>;
   now?: () => Date;
   newId?: () => string;
   log?: {
@@ -63,37 +77,21 @@ export interface JuniperDdosMonitorDependencies {
   };
 }
 
-const RESOLUTION_RETRY_WINDOW_MS = 24 * 60 * 60_000;
-
-/** bits/s → "152,3 Mbps" / "1,25 Gbps" (texto do alarme/Telegram). */
-export function formatAlarmBps(bps: number | null | undefined): string {
-  if (bps === null || bps === undefined || !Number.isFinite(bps) || bps < 0) return 'indisponível';
-  if (bps >= 1e9) return `${(bps / 1e9).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Gbps`;
-  const mbps = bps / 1e6;
-  return `${mbps.toLocaleString('pt-BR', { maximumFractionDigits: mbps >= 100 ? 1 : mbps >= 1 ? 2 : 3 })} Mbps`;
+export class JuniperDdosControlNotPermittedError extends Error {
+  constructor(readonly what: 'MONITOR' | 'MEDIA') {
+    super(what === 'MONITOR' ? 'Monitor não permitido neste servidor' : 'Telegram não permitido neste servidor');
+    this.name = 'JuniperDdosControlNotPermittedError';
+  }
 }
 
-/** RX em Mbps para `currentValue` (o n8n exibe o número cru com a unidade). */
-export function alarmRxMbps(bps: number | null | undefined): number | null {
-  if (bps === null || bps === undefined || !Number.isFinite(bps) || bps < 0) return null;
-  return Math.round((bps / 1e6) * 100) / 100;
-}
-
-function formatAlarmTime(date: Date): string {
-  return date.toLocaleString('pt-BR', {
-    timeZone: 'America/Sao_Paulo',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function trafficText(traffic: JuniperDdosLiberarTrafficRowDto | null): string {
-  if (!traffic || (traffic.rxBps === null && traffic.txBps === null)) return 'tráfego SNMP indisponível';
-  return `RX ${formatAlarmBps(traffic.rxBps)} / TX ${formatAlarmBps(traffic.txBps)} (SNMP)`;
+export class JuniperDdosResendError extends Error {
+  constructor(
+    readonly code: 'NOT_FOUND' | 'MEDIA_OFF' | 'NOT_RESENDABLE',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'JuniperDdosResendError';
+  }
 }
 
 export class JuniperDdosMitigationMonitor {
@@ -106,8 +104,21 @@ export class JuniperDdosMitigationMonitor {
   private unavailableSince: string | null = null;
   private lastFailureCode: JuniperDdosLiberarErrorCode | null = null;
   private consecutiveFailures = 0;
+  /** A falha atual já está no histórico (também true se sobrou aberta de antes do restart). */
+  private failureRecorded = false;
+  /** Falha aberta no banco ainda não verificada neste processo. */
+  private failureLoaded = false;
+  private readonly dispatcher: JuniperDdosNotificationDispatcher;
 
   constructor(private readonly deps: JuniperDdosMonitorDependencies) {
+    this.dispatcher = new JuniperDdosNotificationDispatcher({
+      store: deps.store,
+      transport: deps.transport,
+      mediaEnabled: async () => this.effective(await deps.store.control()).media,
+      ...(deps.markNotified ? { onSent: deps.markNotified } : {}),
+      now: () => this.now(),
+      ...(deps.log ? { log: deps.log } : {}),
+    });
     // Ouve TODAS as coletas (agendadas e manuais); processa em série.
     deps.liberar.onCollection((outcome) => this.enqueue(outcome));
   }
@@ -116,6 +127,14 @@ export class JuniperDdosMitigationMonitor {
     return this.deps.now?.() ?? new Date();
   }
 
+  private effective(control: JuniperDdosMonitorControlDto): { monitor: boolean; media: boolean } {
+    return {
+      monitor: this.deps.config.enabled && control.monitorEnabled,
+      media: this.deps.config.mediaEnabled && control.mediaEnabled,
+    };
+  }
+
+  /** Agenda o relógio se o ENV permitir. Cada disparo consulta a chave: desligada = nenhum SSH. */
   start(): void {
     if (!this.deps.config.enabled || this.timer) return;
     const timers = this.deps.timers ?? {
@@ -137,7 +156,7 @@ export class JuniperDdosMitigationMonitor {
     this.timer = null;
   }
 
-  /** Um ciclo agendado: pede a coleta; o processamento chega pelo ouvinte. */
+  /** Um ciclo agendado: pede a coleta (o processamento chega pelo ouvinte) e depois trata a fila de saída. */
   async tick(): Promise<void> {
     if (this.ticking) {
       // Ciclo anterior ainda rodando (SSH lento, banco lento): não empilha outro.
@@ -146,16 +165,34 @@ export class JuniperDdosMitigationMonitor {
     }
     this.ticking = true;
     try {
-      await this.deps.liberar.collectScheduled();
+      if (await this.monitorOn()) await this.deps.liberar.collectScheduled();
     } catch {
       // a consulta já registra a falha e notifica o ouvinte
     } finally {
       try {
         await this.queue;
+        await this.dispatcher.run();
       } finally {
         this.ticking = false;
       }
     }
+  }
+
+  /** Banco fora = não coleta: sem estado anterior não há como comparar nem registrar. */
+  private async monitorOn(): Promise<boolean> {
+    try {
+      return this.effective(await this.deps.store.control()).monitor;
+    } catch (error) {
+      this.warn('CONTROL_UNAVAILABLE', error);
+      return false;
+    }
+  }
+
+  private warn(outcome: string, error: unknown): void {
+    this.deps.log?.warn(
+      { event: 'juniper-ddos-monitor', outcome, error: error instanceof Error ? error.message.slice(0, 200) : 'erro' },
+      'monitor ddos_liberar: operacao nao concluida',
+    );
   }
 
   /** Disparos descartados porque o ciclo anterior ainda não tinha terminado. */
@@ -166,40 +203,76 @@ export class JuniperDdosMitigationMonitor {
   /** Aguarda o processamento pendente (testes e encerramento ordenado). */
   async idle(): Promise<void> {
     await this.queue;
+    await this.dispatcher.run();
   }
 
   private enqueue(outcome: JuniperDdosLiberarCollectionOutcome): Promise<void> {
-    this.queue = this.queue.then(() => this.process(outcome)).catch((error) => {
-      this.deps.log?.warn(
-        { event: 'juniper-ddos-monitor', outcome: 'PROCESSING_FAILED', error: error instanceof Error ? error.message : 'erro' },
-        'monitor ddos_liberar: falha ao processar coleta',
-      );
-    });
+    this.queue = this.queue
+      .then(() => this.process(outcome))
+      .catch((error) => this.warn('PROCESSING_FAILED', error));
     return this.queue;
   }
 
   private async process(outcome: JuniperDdosLiberarCollectionOutcome): Promise<void> {
-    if (!this.deps.config.enabled) return;
+    if (!(await this.monitorOn())) return;
     if (!outcome.ok) {
       // Falha: coleta indisponível. Nada muda; nenhuma recuperação inferida.
-      this.consecutiveFailures++;
-      this.unavailableSince ??= outcome.failure.at;
-      this.lastFailureCode = outcome.failure.code;
+      await this.collectionFailed(outcome.failure.code, new Date(outcome.failure.at));
       return;
     }
     const { collection } = outcome;
+    await this.processCollection(collection);
+    if (!collection.parse.complete) {
+      await this.collectionFailed('OUTPUT_INCOMPLETE', new Date(collection.finishedAt));
+      return;
+    }
+    this.lastValidCollectionAt = collection.finishedAt;
+    await this.collectionRestored(new Date(collection.finishedAt));
+  }
+
+  private async loadOpenFailure(): Promise<void> {
+    if (this.failureLoaded) return;
+    const open = await this.deps.store.openCollectionFailure();
+    this.failureLoaded = true;
+    if (!open) return;
+    this.failureRecorded = true;
+    this.unavailableSince = open.at.toISOString();
+  }
+
+  private async collectionFailed(code: JuniperDdosLiberarErrorCode, at: Date): Promise<void> {
+    this.consecutiveFailures++;
+    this.unavailableSince ??= at.toISOString();
+    this.lastFailureCode = code;
+    await this.loadOpenFailure();
+    if (this.failureRecorded) return;
+    // Um registro por período de falha (repetições só contam), com o início real mesmo se o banco demorou a voltar.
+    await this.deps.store.commit({
+      states: [],
+      events: [systemEvent({ id: this.newId(), kind: 'COLLECTION_UNAVAILABLE', observedAt: new Date(this.unavailableSince), detail: code })],
+      notifications: [],
+    });
+    this.failureRecorded = true;
+  }
+
+  private async collectionRestored(at: Date): Promise<void> {
+    await this.loadOpenFailure();
+    if (this.failureRecorded) {
+      await this.deps.store.commit({
+        states: [],
+        events: [systemEvent({ id: this.newId(), kind: 'COLLECTION_RESTORED', observedAt: at })],
+        notifications: [],
+      });
+    }
+    this.failureRecorded = false;
     this.consecutiveFailures = 0;
     this.unavailableSince = null;
     this.lastFailureCode = null;
-    this.lastValidCollectionAt = collection.finishedAt;
-    await this.processValidCollection(collection);
-    await this.retryNotifications();
   }
 
-  private async processValidCollection(collection: JuniperDdosLiberarCollectionDto): Promise<void> {
+  private async processCollection(collection: JuniperDdosLiberarCollectionDto): Promise<void> {
     const { store } = this.deps;
     const observedAt = new Date(collection.finishedAt);
-    const [previous, baselineAt] = await Promise.all([store.loadStates(), store.baselineAt()]);
+    const [previous, baselineAt, control] = await Promise.all([store.loadStates(), store.baselineAt(), store.control()]);
     const plan = planTransitions({
       previous,
       parse: collection.parse,
@@ -207,36 +280,29 @@ export class JuniperDdosMitigationMonitor {
       baselineEstablished: baselineAt !== null,
     });
 
-    const traffic = plan.transitions.length > 0 ? await this.trafficByClient() : new Map();
+    const traffic = plan.transitions.length > 0 ? await this.trafficByClient() : new Map<string, JuniperDdosLiberarTrafficRowDto>();
     const statesByClient = new Map(plan.nextStates.map((state) => [state.cliente, state]));
+    const events: JuniperDdosNewEvent[] = [];
+    const notifications: JuniperDdosNotificationRecord[] = [];
 
+    // 1) Central (idempotente por cliente: se a gravação abaixo falhar, o próximo ciclo reencontra o mesmo alarme).
     for (const transition of plan.transitions) {
-      const alarmId = await this.handleTransition(transition, observedAt, traffic.get(transition.cliente) ?? null);
+      const row = traffic.get(transition.cliente) ?? null;
+      const { event, alarmId } = await this.handleTransition(transition, observedAt, row);
+      events.push(event);
       const state = statesByClient.get(transition.cliente);
       if (state) state.alarmId = transition.kind === 'RECOVERY' ? null : (alarmId ?? state.alarmId);
+      // Baseline: estado atual registrado SEM notificar (não é um evento novo e o início é desconhecido).
+      if (transition.kind === 'ENTRY' || transition.kind === 'RECOVERY') {
+        notifications.push(this.newNotification(transition, observedAt, row, event, this.effective(control).media));
+      }
     }
+    if (plan.baseline) events.push(systemEvent({ id: this.newId(), kind: 'BASELINE', observedAt }));
 
-    await store.saveStates([...statesByClient.values()]);
-    if (plan.baseline) {
-      await store.recordEvent({
-        id: this.newId(),
-        kind: 'BASELINE',
-        cliente: '',
-        interfaces: [],
-        fromSituacao: null,
-        toSituacao: null,
-        reason: null,
-        observedAt,
-        previousObservedAt: null,
-        snmpInterfaceId: null,
-        snmpInterfaceName: null,
-        rxBps: null,
-        txBps: null,
-        sampleAt: null,
-        alarmId: null,
-        alertStatus: 'NONE',
-      });
-    }
+    // 2) Estado + eventos + fila de saída: tudo ou nada.
+    await store.commit({ states: [...statesByClient.values()], events, notifications });
+    await this.closeOrphanAlarms(plan.complete, statesByClient, plan.unknown, observedAt);
+
     if (plan.transitions.length > 0 || plan.unknown.length > 0) {
       this.deps.log?.info(
         {
@@ -248,6 +314,77 @@ export class JuniperDdosMitigationMonitor {
         'monitor ddos_liberar: coleta processada',
       );
     }
+  }
+
+  /**
+   * Alarme aberto para cliente que o estado GRAVADO diz não estar desviado (processo morreu ou banco caiu entre
+   * abrir o alarme e gravar a entrada, e o cliente saiu antes do ciclo seguinte): fecha na Central, sem Telegram.
+   */
+  private async closeOrphanAlarms(
+    complete: boolean,
+    states: Map<string, JuniperDdosStoredState>,
+    unknown: readonly string[],
+    observedAt: Date,
+  ): Promise<void> {
+    const { alarms, config } = this.deps;
+    if (!alarms || !complete) return;
+    try {
+      for (const open of await alarms.listOpen()) {
+        if (!open.cliente || unknown.includes(open.cliente) || states.get(open.cliente)?.state === 'DIVERTED') continue;
+        await alarms.resolve(open.id, {
+          endedAt: observedAt,
+          message: `${config.deviceLabel}: ${open.cliente} não está em mitigação (conferido em ${formatAlarmTime(observedAt)})`,
+          recovery: {
+            observedAt: observedAt.toISOString(),
+            reason: states.get(open.cliente)?.present ? 'NORMAL' : 'NOT_LISTED',
+            toSituacao: states.get(open.cliente)?.situacao ?? null,
+            rxBps: null,
+            txBps: null,
+            sampleAt: null,
+            eventId: '',
+          },
+        });
+      }
+    } catch (error) {
+      this.warn('ORPHAN_ALARM_CHECK_FAILED', error);
+    }
+  }
+
+  private newNotification(
+    transition: JuniperDdosTransition,
+    observedAt: Date,
+    traffic: JuniperDdosLiberarTrafficRowDto | null,
+    event: JuniperDdosNewEvent,
+    media: boolean,
+  ): JuniperDdosNotificationRecord {
+    const { config } = this.deps;
+    const now = this.now();
+    return {
+      id: this.newId(),
+      eventId: event.id,
+      kind: transition.kind === 'RECOVERY' ? 'RECOVERY' : 'ENTRY',
+      cliente: transition.cliente,
+      status: media ? 'PENDING' : 'MEDIA_OFF',
+      alarm: notificationAlarm({
+        transition,
+        observedAt,
+        traffic,
+        deviceId: config.deviceId,
+        deviceLabel: config.deviceLabel,
+        severity: config.severity,
+        eventId: event.id,
+        alarmId: event.alarmId,
+      }),
+      attempts: 0,
+      nextAttemptAt: now,
+      expiresAt: new Date(now.getTime() + NOTIFICATION_TTL_MS),
+      lastAttemptAt: null,
+      sentAt: null,
+      httpStatus: null,
+      error: null,
+      resentBy: null,
+      createdAt: now,
+    };
   }
 
   private async trafficByClient(): Promise<Map<string, JuniperDdosLiberarTrafficRowDto>> {
@@ -270,40 +407,37 @@ export class JuniperDdosMitigationMonitor {
     transition: JuniperDdosTransition,
     observedAt: Date,
     traffic: JuniperDdosLiberarTrafficRowDto | null,
-  ): Promise<string | null> {
+  ): Promise<{ event: JuniperDdosNewEvent; alarmId: string | null }> {
     const eventId = this.newId();
     const anchor = traffic?.match === 'MATCHED' && traffic.snmpInterface ? traffic.snmpInterface : null;
-    const trafficFields = {
-      snmpInterfaceId: anchor?.id ?? null,
-      snmpInterfaceName: anchor?.name ?? null,
-      rxBps: traffic?.rxBps ?? null,
-      txBps: traffic?.txBps ?? null,
-      sampleAt: traffic?.sampleAt ? new Date(traffic.sampleAt) : null,
-    };
-    let alarmId: string | null = null;
-    let alertStatus: JuniperDdosMitigationAlertStatus;
-
-    if (transition.kind === 'RECOVERY') {
-      ({ alarmId, alertStatus } = await this.resolveAlarm(transition, observedAt, eventId, traffic));
-    } else {
-      ({ alarmId, alertStatus } = await this.openAlarm(transition, observedAt, eventId, anchor?.id ?? null, traffic));
-    }
-
-    await this.deps.store.recordEvent({
-      id: eventId,
-      kind: transition.kind,
-      cliente: transition.cliente,
-      interfaces: transition.interfaces,
-      fromSituacao: transition.fromSituacao,
-      toSituacao: transition.toSituacao,
-      reason: transition.reason,
-      observedAt,
-      previousObservedAt: transition.previousObservedAt,
-      ...trafficFields,
+    const { alarmId, alertStatus } =
+      transition.kind === 'RECOVERY'
+        ? await this.resolveAlarm(transition, observedAt, eventId, traffic)
+        : await this.openAlarm(transition, observedAt, eventId, anchor?.id ?? null, traffic);
+    return {
       alarmId,
-      alertStatus,
-    });
-    return alarmId;
+      event: {
+        id: eventId,
+        kind: transition.kind,
+        cliente: transition.cliente,
+        interfaces: transition.interfaces,
+        modo: transition.modo,
+        fromSituacao: transition.fromSituacao,
+        toSituacao: transition.toSituacao,
+        reason: transition.reason,
+        observedAt,
+        previousObservedAt: transition.previousObservedAt,
+        snmpInterfaceId: anchor?.id ?? null,
+        snmpInterfaceName: anchor?.name ?? null,
+        rxBps: traffic?.rxBps ?? null,
+        txBps: traffic?.txBps ?? null,
+        sampleAt: traffic?.sampleAt ? new Date(traffic.sampleAt) : null,
+        alarmId,
+        alertStatus,
+        detail: null,
+        actor: null,
+      },
+    };
   }
 
   private async openAlarm(
@@ -313,9 +447,9 @@ export class JuniperDdosMitigationMonitor {
     interfaceId: string | null,
     traffic: JuniperDdosLiberarTrafficRowDto | null,
   ): Promise<{ alarmId: string | null; alertStatus: JuniperDdosMitigationAlertStatus }> {
-    const { alarms, config, notifier } = this.deps;
+    const { alarms, config } = this.deps;
+    // Sem interface SNMP não há âncora para a tabela Alarm: fica o evento, o painel e o Telegram.
     if (!alarms || !config.deviceId || !interfaceId) return { alarmId: null, alertStatus: 'NO_ALARM_ANCHOR' };
-    const baseline = transition.kind === 'BASELINE_DIVERTED';
     const metadata: JuniperDdosAlarmMetadata = {
       source: 'JUNIPER_DDOS_LIBERAR',
       cliente: transition.cliente,
@@ -324,33 +458,24 @@ export class JuniperDdosMitigationMonitor {
       fromSituacao: transition.fromSituacao,
       toSituacao: transition.toSituacao ?? '',
       observedAt: observedAt.toISOString(),
-      baseline,
+      baseline: transition.kind === 'BASELINE_DIVERTED',
       snmpInterfaceName: traffic?.snmpInterface?.name ?? null,
       rxBps: traffic?.rxBps ?? null,
       txBps: traffic?.txBps ?? null,
       sampleAt: traffic?.sampleAt ?? null,
       eventId,
     };
-    const message = baseline
-      ? `${config.deviceLabel}: ${transition.cliente} já estava em mitigação na primeira coleta (${transition.toSituacao}) · ${transition.interfaces.join(', ')} · ${trafficText(traffic)}`
-      : `${config.deviceLabel}: ${transition.cliente} ENTROU em mitigação em ${formatAlarmTime(observedAt)} (${transition.fromSituacao ?? 'não listado'} → ${transition.toSituacao}) · ${transition.interfaces.join(', ')} · ${trafficText(traffic)}`;
     const opened = await alarms.openOrGet({
       deviceId: config.deviceId,
       interfaceId,
       cliente: transition.cliente,
       severity: config.severity,
-      message,
+      message: centralMessage(transition, observedAt, traffic, config.deviceLabel),
       currentValue: alarmRxMbps(traffic?.rxBps),
       metadata,
       startedAt: observedAt,
     });
     if (!opened) return { alarmId: null, alertStatus: 'NO_ALARM_ANCHOR' };
-    if (opened.created) {
-      // Baseline: estado atual registrado na Central SEM notificar (não é um evento novo).
-      await this.safeNotify(() =>
-        notifier?.notifyOpened(opened.alarm, { mediaEnabled: config.mediaEnabled && !baseline }) ?? Promise.resolve(),
-      );
-    }
     return { alarmId: opened.alarm.id, alertStatus: opened.created ? 'ALARM_OPENED' : 'ALARM_ALREADY_OPEN' };
   }
 
@@ -360,16 +485,14 @@ export class JuniperDdosMitigationMonitor {
     eventId: string,
     traffic: JuniperDdosLiberarTrafficRowDto | null,
   ): Promise<{ alarmId: string | null; alertStatus: JuniperDdosMitigationAlertStatus }> {
-    const { alarms, config, notifier } = this.deps;
+    const { alarms, config } = this.deps;
     if (!alarms) return { alarmId: null, alertStatus: 'NO_OPEN_ALARM' };
     const open = transition.alarmId ? null : await alarms.findOpen(transition.cliente);
     const targetId = transition.alarmId ?? open?.id ?? null;
     if (!targetId) return { alarmId: null, alertStatus: 'NO_OPEN_ALARM' };
-    const to = transition.reason === 'NOT_LISTED' ? 'deixou de ser listado' : transition.toSituacao;
     const resolved = await alarms.resolve(targetId, {
       endedAt: observedAt,
-      // O n8n reexibe `message` no RESOLVED: a mensagem passa a descrever a SAÍDA.
-      message: `${config.deviceLabel}: ${transition.cliente} SAIU da mitigação em ${formatAlarmTime(observedAt)} (${transition.fromSituacao} → ${to}) · ${transition.interfaces.join(', ')} · ${trafficText(traffic)}`,
+      message: centralMessage(transition, observedAt, traffic, config.deviceLabel),
       currentValue: alarmRxMbps(traffic?.rxBps),
       recovery: {
         observedAt: observedAt.toISOString(),
@@ -381,83 +504,143 @@ export class JuniperDdosMitigationMonitor {
         eventId,
       },
     });
-    if (!resolved) return { alarmId: targetId, alertStatus: 'NO_OPEN_ALARM' };
-    await this.safeNotify(() => notifier?.notifyResolved(resolved, { mediaEnabled: config.mediaEnabled }) ?? Promise.resolve());
-    return { alarmId: resolved.id, alertStatus: 'ALARM_RESOLVED' };
-  }
-
-  /** Retentativa: o serviço de notificação só reenvia o que não foi marcado (dedupe persistido). */
-  private async retryNotifications(): Promise<void> {
-    const { alarms, notifier, config } = this.deps;
-    if (!alarms || !notifier) return;
-    try {
-      for (const alarm of await alarms.listOpenUnnotified()) {
-        const baseline = alarm.metadata?.ddos?.baseline === true;
-        await this.safeNotify(() => notifier.notifyOpened(alarm, { mediaEnabled: config.mediaEnabled && !baseline }));
-      }
-      const since = new Date(this.now().getTime() - RESOLUTION_RETRY_WINDOW_MS);
-      for (const alarm of await alarms.listResolvedUnnotified(since)) {
-        await this.safeNotify(() => notifier.notifyResolved(alarm, { mediaEnabled: config.mediaEnabled }));
-      }
-    } catch {
-      // retentativa é best effort
-    }
-  }
-
-  private async safeNotify(send: () => Promise<void>): Promise<void> {
-    try {
-      await send();
-    } catch {
-      // mídia nunca afeta o monitor
-    }
+    return { alarmId: targetId, alertStatus: resolved ? 'ALARM_RESOLVED' : 'NO_OPEN_ALARM' };
   }
 
   private newId(): string {
     return this.deps.newId?.() ?? `jdm_${randomUUID()}`;
   }
 
+  // -------------------------------------------------------------------------
+  // Chaves operacionais e reenvio (ADMIN; a rota confere o papel)
+  // -------------------------------------------------------------------------
+
+  /** Liga/desliga monitor e Telegram, cada um por si. Ligar exige permissão do ENV; desligar sempre pode. */
+  async setControl(
+    patch: { monitorEnabled?: boolean | undefined; mediaEnabled?: boolean | undefined },
+    username: string,
+  ): Promise<JuniperDdosMonitorStatusDto> {
+    const { config, store } = this.deps;
+    if (patch.monitorEnabled === true && !config.enabled) throw new JuniperDdosControlNotPermittedError('MONITOR');
+    if (patch.mediaEnabled === true && !config.mediaEnabled) throw new JuniperDdosControlNotPermittedError('MEDIA');
+    const current = await store.control();
+    const next = {
+      monitorEnabled: patch.monitorEnabled ?? current.monitorEnabled,
+      mediaEnabled: patch.mediaEnabled ?? current.mediaEnabled,
+    };
+    const now = this.now();
+    const events: JuniperDdosNewEvent[] = [];
+    if (next.monitorEnabled !== current.monitorEnabled) {
+      events.push(systemEvent({ id: this.newId(), kind: next.monitorEnabled ? 'MONITOR_ON' : 'MONITOR_OFF', observedAt: now, actor: username }));
+    }
+    if (next.mediaEnabled !== current.mediaEnabled) {
+      events.push(systemEvent({ id: this.newId(), kind: next.mediaEnabled ? 'MEDIA_ON' : 'MEDIA_OFF', observedAt: now, actor: username }));
+    }
+    if (events.length > 0) {
+      await store.setControl({ ...next, updatedAt: now, updatedBy: username }, events);
+      this.deps.log?.info(
+        { event: 'juniper-ddos-monitor', control: next, actor: username },
+        'monitor ddos_liberar: chave operacional alterada',
+      );
+      // Telegram desligado: tira da fila o que ainda não saiu, agora.
+      await this.dispatcher.run();
+    }
+    return this.status();
+  }
+
+  /** Reenvio controlado de UMA notificação não entregue (ou de entrega incerta). */
+  async resend(id: string, username: string): Promise<JuniperDdosNotificationDto> {
+    const { store } = this.deps;
+    if (!this.effective(await store.control()).media) throw new JuniperDdosResendError('MEDIA_OFF', 'Telegram desligado: nada é enviado');
+    const now = this.now();
+    if (!(await store.requeueNotification(id, { at: now, expiresAt: new Date(now.getTime() + RESEND_TTL_MS), by: username }))) {
+      const found = await store.findNotification(id);
+      throw found
+        ? new JuniperDdosResendError('NOT_RESENDABLE', `Notificação em ${found.status} não pode ser reenviada`)
+        : new JuniperDdosResendError('NOT_FOUND', 'Notificação não encontrada');
+    }
+    this.deps.log?.info({ event: 'juniper-ddos-notification', id, actor: username }, 'notificacao juniper: reenvio pedido');
+    await this.dispatcher.run();
+    const after = await store.findNotification(id);
+    if (!after) throw new JuniperDdosResendError('NOT_FOUND', 'Notificação não encontrada');
+    return after;
+  }
+
+  async events(limit: number, before?: Date) {
+    return this.deps.store.listRecentEvents(limit, before);
+  }
+
   async status(): Promise<JuniperDdosMonitorStatusDto> {
     const { config, store } = this.deps;
-    const [baselineAt, states, recentEvents] = await Promise.all([
+    const [control, baselineAt, states, recentEvents, openFailure, consult] = await Promise.all([
+      store.control().catch(() => null),
       store.baselineAt().catch(() => null),
       store.loadStates().catch(() => []),
       store.listRecentEvents(20).catch(() => []),
+      store.openCollectionFailure().catch(() => null),
+      this.deps.liberar.status?.().catch(() => null) ?? null,
     ]);
+    const effective = control ? this.effective(control) : { monitor: false, media: false };
+    const unavailableSince = this.unavailableSince ?? (this.failureLoaded ? null : (openFailure?.at.toISOString() ?? null));
+    const lastSeen = states.reduce<string | null>((latest, item) => {
+      const seen = item.lastSeenAt.toISOString();
+      return latest === null || seen > latest ? seen : latest;
+    }, null);
+    const lastValidCollectionAt = this.lastValidCollectionAt ?? lastSeen;
     const state: JuniperDdosMonitorStatusDto['state'] = !config.enabled
       ? 'DISABLED'
-      : this.unavailableSince
-        ? 'COLLECTION_UNAVAILABLE'
-        : baselineAt || this.lastValidCollectionAt
-          ? 'OK'
-          : 'WAITING_BASELINE';
+      : control === null
+        ? 'CONTROL_UNAVAILABLE'
+        : !effective.monitor
+          ? 'DISABLED'
+          : consult?.state === 'BLOCKED'
+            ? 'BLOCKED'
+            : unavailableSince
+              ? 'COLLECTION_UNAVAILABLE'
+              : baselineAt
+                ? 'OK'
+                : 'WAITING_BASELINE';
+    const listed = states.filter((item) => item.present).sort((a, b) => a.cliente.localeCompare(b.cliente));
     return {
       state,
-      enabled: config.enabled,
+      enabled: effective.monitor,
+      permitted: { monitor: config.enabled, media: config.mediaEnabled },
+      control,
       intervalSeconds: Math.round(config.intervalMs / 1_000),
-      mediaEnabled: config.mediaEnabled,
+      mediaEnabled: effective.media,
       baselineAt: baselineAt?.toISOString() ?? null,
-      lastValidCollectionAt: this.lastValidCollectionAt,
-      unavailableSince: this.unavailableSince,
-      lastFailureCode: this.lastFailureCode,
+      lastValidCollectionAt,
+      unavailableSince,
+      lastFailureCode: this.lastFailureCode ?? (unavailableSince ? ((openFailure?.code as JuniperDdosLiberarErrorCode | undefined) ?? null) : null),
       consecutiveFailures: this.consecutiveFailures,
       skippedCycles: this.skippedTicks,
-      divertedClients: states.filter((item) => item.present && item.state === 'DIVERTED').map((item) => item.cliente).sort(),
+      divertedClients: listed.filter((item) => item.state === 'DIVERTED').map((item) => item.cliente),
+      clients: listed.map((item) => ({
+        cliente: item.cliente,
+        interfaces: [...item.interfaces],
+        modo: item.modo,
+        situacao: item.situacao,
+        diverted: item.state === 'DIVERTED',
+        lastSeenAt: item.lastSeenAt.toISOString(),
+        changedAt: item.lastChangedAt.toISOString(),
+        startKnown: item.startKnown,
+      })),
       recentEvents,
     };
   }
 }
 
-/** Padrão de homologação: 60 s (60 sessões SSH/hora no MX204). */
+/** Padrão: 60 s (60 sessões SSH/hora no MX204). */
 export const DEFAULT_MONITOR_INTERVAL_SECONDS = 60;
 
 const SEVERITIES: readonly AlarmSeverity[] = ['CRITICAL', 'MAJOR', 'WARNING', 'INFO'];
 
 /**
  * Configuração do monitor (valores inválidos voltam ao padrão, com motivo no log):
- *  - DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=true          liga (padrão: desligado);
+ *  - DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=true          PERMITE o monitor (padrão: não). Ligar é na chave operacional;
  *  - DDOS_JUNIPER_LIBERAR_MONITOR_INTERVAL_SECONDS     15..3600 (padrão 60);
  *  - DDOS_JUNIPER_LIBERAR_ALERT_SEVERITY               CRITICAL|MAJOR|WARNING|INFO (padrão MAJOR);
- *  - DDOS_JUNIPER_LIBERAR_ALERT_MEDIA_ENABLED=true     Telegram/n8n (padrão: só Central).
+ *  - DDOS_JUNIPER_LIBERAR_ALERT_MEDIA_ENABLED=true     PERMITE o Telegram (padrão: não). Ligar é na chave operacional.
  */
 export function loadJuniperDdosMonitorConfig(
   env: Record<string, string | undefined>,

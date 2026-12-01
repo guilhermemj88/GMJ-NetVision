@@ -232,6 +232,19 @@
   color: var(--cyan);
   font-weight: 600;
 }
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--amber);
+}
 .linkButton {
   background: none;
   border: 1px solid var(--line);

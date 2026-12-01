@@ -2024,6 +2024,8 @@ model JuniperDdosMitigationState {
   firstSeenAt   DateTime
   lastSeenAt    DateTime
   lastChangedAt DateTime
+  /// true = a entrada em desvio foi OBSERVADA pelo monitor; false = ja estava desviado na 1a coleta (inicio desconhecido).
+  startKnown    Boolean  @default(false)
   alarmId       String?
   updatedAt     DateTime @updatedAt
 }
@@ -2031,10 +2033,12 @@ model JuniperDdosMitigationState {
 /// Transicoes detectadas (entrada/recuperacao) e o baseline de clientes ja desviados.
 model JuniperDdosMitigationEvent {
   id                 String    @id @default(cuid())
-  /// BASELINE (marco da 1a coleta valida) | ENTRY | RECOVERY | BASELINE_DIVERTED
+  /// BASELINE (marco da 1a coleta valida) | ENTRY | RECOVERY | BASELINE_DIVERTED | COLLECTION_UNAVAILABLE |
+  /// COLLECTION_RESTORED | MONITOR_ON | MONITOR_OFF | MEDIA_ON | MEDIA_OFF
   kind               String
   cliente            String
   interfaces         String[]
+  modo               String?
   fromSituacao       String?
   toSituacao         String?
   /// RECOVERY: NORMAL (listado como normal) | NOT_LISTED (ausente numa saida completa).
@@ -2049,8 +2053,49 @@ model JuniperDdosMitigationEvent {
   alarmId            String?
   /// ALARM_OPENED | ALARM_RESOLVED | ALARM_ALREADY_OPEN | NO_ALARM_ANCHOR | NO_OPEN_ALARM | NONE
   alertStatus        String
+  /// Codigo da falha de coleta (nunca saida bruta).
+  detail             String?
+  /// Usuario que ligou/desligou o monitor ou a midia.
+  actor              String?
   createdAt          DateTime  @default(now())
 
   @@index([observedAt])
   @@index([cliente, observedAt])
+}
+
+/// Fila de saida das notificacoes Juniper (gravada na MESMA transacao do evento): no maximo uma por evento.
+/// O envio usa o transporte existente dos alarmes de rede (NETWORK_ALARMS -> n8n); aqui ficam dedupe, retentativa e resultado.
+model JuniperDdosNotification {
+  id            String    @id
+  eventId       String    @unique
+  /// ENTRY | RECOVERY
+  kind          String
+  cliente       String
+  /// PENDING | SENDING | SENT | FAILED | UNCERTAIN | NO_CHANNEL | MEDIA_OFF | EXPIRED
+  status        String
+  /// Alarme de exibicao enviado ao n8n (sem segredo e sem comando).
+  alarm         Json
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime
+  expiresAt     DateTime
+  lastAttemptAt DateTime?
+  sentAt        DateTime?
+  httpStatus    Int?
+  /// Texto seguro (sem URL, token ou corpo de resposta).
+  error         String?
+  resentBy      String?
+  createdAt     DateTime
+  updatedAt     DateTime  @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([cliente, createdAt])
+}
+
+/// Chaves operacionais do monitor (linha unica `default`). Ausente = tudo desligado. O ENV continua sendo o teto.
+model JuniperDdosMonitorControl {
+  id             String   @id
+  monitorEnabled Boolean  @default(false)
+  mediaEnabled   Boolean  @default(false)
+  updatedAt      DateTime
+  updatedBy      String
 }

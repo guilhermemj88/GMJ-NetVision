@@ -93,7 +93,7 @@ function status(over: Partial<JuniperDdosLiberarStatusDto> = {}): JuniperDdosLib
       durationMs: 3000,
       command: 'op ddos_liberar.py',
       scriptSha256: '84b35f1bcbce9338a8ac23e1bf96d643221ae081ae5fa680304a9a5c8cd4100b',
-      parse: { status: 'PARSED', rows: ROWS, unparsedLines: [], otherLines: [], layout: 'COLUMNS', errorText: null },
+      parse: { status: 'PARSED', rows: ROWS, unparsedLines: [], otherLines: [], layout: 'COLUMNS', errorText: null, complete: true },
       rawOutput: RAW,
       rawOutputTruncated: false,
       stderr: '',
@@ -186,6 +186,9 @@ async function render(options: { status?: JuniperDdosLiberarStatusDto | Error; t
   api.getJuniperDdosMonitor.mockResolvedValue({
     state: 'DISABLED',
     enabled: false,
+    permitted: { monitor: false, media: false },
+    control: { monitorEnabled: false, mediaEnabled: false, updatedAt: null, updatedBy: null },
+    clients: [],
     intervalSeconds: 30,
     mediaEnabled: false,
     baselineAt: null,

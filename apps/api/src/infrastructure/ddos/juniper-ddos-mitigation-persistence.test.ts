@@ -4,7 +4,7 @@ import { ALERT_CENTER_TYPE_OPTIONS, METRIC_ALARM_TYPES, alarmTypeLabel, alertCen
 import { buildNetworkAlarmWebhookPayload } from '../alarms/n8n-alarm-transport';
 import { isChartableAlarmType } from '../media/alarm-chart-snapshot';
 import { PrismaJuniperDdosAlarmSink, juniperDdosAlarmKey } from './juniper-ddos-alarm-sink';
-import { PrismaJuniperDdosMitigationStore } from './juniper-ddos-mitigation-store';
+import { PrismaJuniperDdosMitigationStore, systemEvent } from './juniper-ddos-mitigation-store';
 
 type Row = Record<string, unknown> & { id: string };
 
@@ -117,60 +117,54 @@ describe('sink Prisma dos alarmes JUNIPER_DDOS_MITIGATION', () => {
     expect(fake.writes).toEqual([]);
   });
 
-  it('pendências de mídia: abertos sem notificação e resolvidos sem notificação de resolução', async () => {
+  it('listOpen: só alarmes abertos do próprio tipo, com o cliente', async () => {
     const fake = fakeAlarmPrisma();
+    fake.rows.push({ id: 'x1', type: 'INTERFACE_DOWN', endedAt: null, metricKey: 'ddos:FALSO' });
     const sink = new PrismaJuniperDdosAlarmSink(fake.prisma as never, fake.findById);
-    await sink.openOrGet(open('A'));
+    const { alarm: a } = (await sink.openOrGet(open('A')))!;
     const { alarm: b } = (await sink.openOrGet(open('B')))!;
-    fake.rows[0]!.notifiedAt = new Date();
     const recovery = { observedAt: 'x', reason: 'NORMAL' as const, toSituacao: 'normal', rxBps: null, txBps: null, sampleAt: null, eventId: 'e' };
-    await sink.resolve(b.id, { endedAt: new Date('2026-11-25T10:00:00.000Z'), recovery });
-    expect((await sink.listOpenUnnotified()).map((a) => a.id)).toEqual([]);
-    expect((await sink.listResolvedUnnotified(new Date('2026-11-25T09:00:00.000Z'))).map((a) => a.id)).toEqual([b.id]);
-    expect(await sink.listResolvedUnnotified(new Date('2026-11-25T11:00:00.000Z'))).toEqual([]);
+    await sink.resolve(b.id, { endedAt: new Date(), recovery });
+    expect(await sink.listOpen()).toEqual([{ id: a.id, cliente: 'A' }]);
   });
 });
 
 describe('store Prisma do monitor', () => {
-  it('upsert por cliente numa transação; eventos com DTO; baseline = 1º evento BASELINE', async () => {
-    const upserts: unknown[] = [];
-    const events: Array<Record<string, unknown>> = [];
+  it('estado, evento e notificação numa ÚNICA transação; nada a gravar = nenhuma transação', async () => {
+    const operations: string[] = [];
+    let transactions = 0;
+    const model = (name: string) => ({
+      upsert: () => operations.push(`${name}.upsert`),
+      create: () => operations.push(`${name}.create`),
+    });
     const prisma = {
-      juniperDdosMitigationState: {
-        findMany: async () => [],
-        upsert: (args: unknown) => {
-          upserts.push(args);
-          return args;
-        },
+      juniperDdosMitigationState: model('state'),
+      juniperDdosMitigationEvent: model('event'),
+      juniperDdosNotification: model('notification'),
+      $transaction: async () => {
+        transactions++;
       },
-      juniperDdosMitigationEvent: {
-        create: async ({ data }: { data: Record<string, unknown> }) => {
-          events.push(data);
-          return data;
-        },
-        findMany: async () => [...events].reverse(),
-        findFirst: async () => events.find((event) => event.kind === 'BASELINE') ?? null,
-      },
-      $transaction: async (operations: unknown[]) => operations,
     };
     const store = new PrismaJuniperDdosMitigationStore(prisma as never);
-    expect(await store.baselineAt()).toBeNull();
+    await store.commit({ states: [], events: [], notifications: [] });
+    expect(transactions).toBe(0);
     const t = new Date('2026-11-25T10:00:00.000Z');
-    await store.saveStates([
-      { cliente: 'CETRO', interfaces: ['ae0.3530'], modo: 'desviar', situacao: 'normal', state: 'NORMAL', present: true, firstSeenAt: t, lastSeenAt: t, lastChangedAt: t, alarmId: null },
-    ]);
-    expect(upserts).toEqual([
-      expect.objectContaining({ where: { cliente: 'CETRO' }, create: expect.objectContaining({ cliente: 'CETRO', state: 'NORMAL' }) }),
-    ]);
-    await store.saveStates([]);
-    expect(upserts).toHaveLength(1);
-    await store.recordEvent({
-      id: 'evt-1', kind: 'BASELINE', cliente: '', interfaces: [], fromSituacao: null, toSituacao: null, reason: null,
-      observedAt: t, previousObservedAt: null, snmpInterfaceId: null, snmpInterfaceName: null, rxBps: null, txBps: null,
-      sampleAt: null, alarmId: null, alertStatus: 'NONE',
+    await store.commit({
+      states: [
+        { cliente: 'CETRO', interfaces: ['ae0.3530'], modo: 'desviar', situacao: 'normal', state: 'NORMAL', present: true, firstSeenAt: t, lastSeenAt: t, lastChangedAt: t, startKnown: false, alarmId: null },
+      ],
+      events: [systemEvent({ id: 'evt-1', kind: 'BASELINE', observedAt: t })],
+      notifications: [
+        { id: 'n1', eventId: 'evt-1', kind: 'ENTRY', cliente: 'CETRO', status: 'PENDING', alarm: {} as Alarm, attempts: 0, nextAttemptAt: t, expiresAt: t, lastAttemptAt: null, sentAt: null, httpStatus: null, error: null, resentBy: null, createdAt: t },
+      ],
     });
-    expect(await store.baselineAt()).toEqual(t);
-    expect((await store.listRecentEvents(10))[0]).toMatchObject({ id: 'evt-1', kind: 'BASELINE', observedAt: t.toISOString() });
+    expect(operations).toEqual(['state.upsert', 'event.create', 'notification.create']);
+    expect(transactions).toBe(1);
+  });
+
+  it('chave operacional ausente = tudo desligado', async () => {
+    const store = new PrismaJuniperDdosMitigationStore({ juniperDdosMonitorControl: { findUnique: async () => null } } as never);
+    expect(await store.control()).toEqual({ monitorEnabled: false, mediaEnabled: false, updatedAt: null, updatedBy: null });
   });
 });
 

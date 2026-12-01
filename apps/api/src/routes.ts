@@ -2467,7 +2467,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   });
   // Monitor de transições (entrada/saída de mitigação) → alarmes JUNIPER_DDOS_MITIGATION na Central.
   // Desligado por padrão; só lê o script e alerta (nenhum comando de mitigação/BGP). Mídia pelo MESMO
-  // notificador dos alarmes de rede (NETWORK_ALARMS), nunca pelo canal BGP_MITIGATION do Huawei.
+  // transporte dos alarmes de rede (NETWORK_ALARMS), nunca pelo canal BGP_MITIGATION do Huawei.
   const juniperDdosMonitorConfig = loadJuniperDdosMonitorConfig(process.env, {
     deviceId: juniperDdosLiberarTrafficConfig.snmpDeviceId,
     deviceLabel: juniperDdosLiberarConfig.deviceLabel,
@@ -2485,13 +2485,12 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     alarms: config.DEMO_MODE
       ? null
       : new PrismaJuniperDdosAlarmSink(prismaClient, (alarmId) => alarmRepository.findById(alarmId)),
-    notifier: {
-      notifyOpened: (alarm, options) =>
-        alarmMediaHolder.notifier?.notifyOpened(alarm, options) ?? Promise.resolve(),
-      notifyEscalated: (alarm, options) =>
-        alarmMediaHolder.notifier?.notifyEscalated(alarm, options) ?? Promise.resolve(),
-      notifyResolved: (alarm, options) =>
-        alarmMediaHolder.notifier?.notifyResolved(alarm, options) ?? Promise.resolve(),
+    // Mesmo transporte (canal NETWORK_ALARMS, sender, log de entregas) dos alarmes de rede. Em DEMO nada sai.
+    transport: config.DEMO_MODE ? null : alarmTransport,
+    markNotified: async (record, at) => {
+      if (record.alarm.id === record.eventId) return; // cliente sem alarme na Central
+      if (record.kind === 'RECOVERY') await alarmRepository.markAlarmResolutionNotified(record.alarm.id, at);
+      else await alarmRepository.markAlarmNotified(record.alarm.id, { notifiedSeverity: record.alarm.severity, notifiedAt: at });
     },
     log: app.log,
   });
@@ -2602,7 +2601,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       });
     }
     if (!config.DEMO_MODE && config.SNMP_POLLING_ENABLED) poller.start();
-    // Só agenda se DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=true (e a consulta não estiver bloqueada).
+    // Só agenda se DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=true; cada disparo ainda confere a chave operacional no banco.
     if (!config.DEMO_MODE) juniperDdosMonitor.start();
   });
   app.addHook('onClose', async () => {

@@ -45,6 +45,11 @@ export interface JuniperDdosLiberarParseResult {
   layout: 'PIPE' | 'COLUMNS' | null;
   /** Mensagem de erro do equipamento, quando `COMMAND_ERROR`. */
   errorText: string | null;
+  /**
+   * A saída chegou até o FIM: a última linha que o script imprime foi recebida e toda linha
+   * da tabela foi entendida. `false` = saída cortada/estranha: não permite concluir ausências.
+   */
+  complete: boolean;
 }
 
 /**
@@ -71,6 +76,8 @@ export type JuniperDdosLiberarErrorCode =
   | 'SCRIPT_CHANGED'
   | 'COMMAND_ERROR'
   | 'OUTPUT_UNRECOGNIZED'
+  /** Saída cortada (sem a última linha do script): nenhuma ausência é concluída. */
+  | 'OUTPUT_INCOMPLETE'
   | 'INTERNAL_ERROR';
 
 export type JuniperDdosLiberarBlockedReason =
@@ -263,16 +270,80 @@ export type JuniperDdosMitigationSituation = 'NORMAL' | 'DIVERTED' | 'UNKNOWN';
 
 /**
  * Estado do monitor:
- *  - DISABLED: `DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED` diferente de `true` (ou consulta bloqueada);
+ *  - DISABLED: desligado (não permitido pelo ENV ou desligado na chave operacional);
+ *  - BLOCKED: ligado, mas a consulta está bloqueada (configuração incompleta);
+ *  - CONTROL_UNAVAILABLE: a chave não pôde ser lida do banco (nenhuma coleta é feita);
  *  - WAITING_BASELINE: ligado, ainda sem coleta válida (nenhum alerta possível);
  *  - OK: última coleta válida processada;
  *  - COLLECTION_UNAVAILABLE: a última coleta falhou (SSH, timeout, hash, saída inválida).
  *    Nenhum estado muda e nenhuma recuperação é inferida enquanto durar.
  */
-export type JuniperDdosMonitorState = 'DISABLED' | 'WAITING_BASELINE' | 'OK' | 'COLLECTION_UNAVAILABLE';
+export type JuniperDdosMonitorState =
+  | 'DISABLED'
+  | 'BLOCKED'
+  | 'CONTROL_UNAVAILABLE'
+  | 'WAITING_BASELINE'
+  | 'OK'
+  | 'COLLECTION_UNAVAILABLE';
 
 /** BASELINE = marco da primeira coleta válida (nenhum alerta); BASELINE_DIVERTED = cliente já desviado nela. */
-export type JuniperDdosMitigationEventKind = 'BASELINE' | 'ENTRY' | 'RECOVERY' | 'BASELINE_DIVERTED';
+export type JuniperDdosMitigationEventKind =
+  | 'BASELINE'
+  | 'ENTRY'
+  | 'RECOVERY'
+  | 'BASELINE_DIVERTED'
+  /** Início / fim de um período sem coleta válida (não muda o estado de ninguém). */
+  | 'COLLECTION_UNAVAILABLE'
+  | 'COLLECTION_RESTORED'
+  /** Chaves operacionais acionadas por um ADMIN. */
+  | 'MONITOR_ON'
+  | 'MONITOR_OFF'
+  | 'MEDIA_ON'
+  | 'MEDIA_OFF';
+
+/**
+ * Notificação (Telegram pelo n8n, canal de alarmes de rede). No máximo UMA por evento:
+ *  - PENDING / FAILED: será tentada (de novo) automaticamente até o prazo;
+ *  - SENDING: envio em andamento;
+ *  - SENT: o n8n confirmou;
+ *  - UNCERTAIN: sem resposta do n8n; pode ter sido entregue, por isso NÃO é repetida sozinha;
+ *  - NO_CHANNEL: canal de alarmes de rede não configurado;
+ *  - MEDIA_OFF: Telegram desligado no momento (nunca é enviada depois);
+ *  - EXPIRED: não entregue dentro do prazo.
+ */
+export type JuniperDdosNotificationStatus =
+  | 'PENDING'
+  | 'SENDING'
+  | 'SENT'
+  | 'FAILED'
+  | 'UNCERTAIN'
+  | 'NO_CHANNEL'
+  | 'MEDIA_OFF'
+  | 'EXPIRED';
+
+/** Só estes podem ser reenviados por um ADMIN. */
+export const JUNIPER_DDOS_RESENDABLE_STATUSES = [
+  'FAILED',
+  'UNCERTAIN',
+  'NO_CHANNEL',
+  'EXPIRED',
+] as const satisfies readonly JuniperDdosNotificationStatus[];
+
+export interface JuniperDdosNotificationDto {
+  id: string;
+  eventId: string;
+  kind: 'ENTRY' | 'RECOVERY';
+  cliente: string;
+  status: JuniperDdosNotificationStatus;
+  attempts: number;
+  createdAt: string;
+  lastAttemptAt: string | null;
+  nextAttemptAt: string | null;
+  sentAt: string | null;
+  httpStatus: number | null;
+  error: string | null;
+  resentBy: string | null;
+}
 
 export type JuniperDdosMitigationAlertStatus =
   /** Alarme aberto na Central (entrada ou baseline). */
@@ -293,6 +364,7 @@ export interface JuniperDdosMitigationEventDto {
   kind: JuniperDdosMitigationEventKind;
   cliente: string;
   interfaces: string[];
+  modo: string | null;
   fromSituacao: string | null;
   toSituacao: string | null;
   reason: 'NORMAL' | 'NOT_LISTED' | null;
@@ -304,11 +376,42 @@ export interface JuniperDdosMitigationEventDto {
   sampleAt: string | null;
   alarmId: string | null;
   alertStatus: JuniperDdosMitigationAlertStatus;
+  /** Código da falha (COLLECTION_UNAVAILABLE). */
+  detail: string | null;
+  /** Quem acionou (MONITOR_ON/OFF, MEDIA_ON/OFF). */
+  actor: string | null;
+  notification: JuniperDdosNotificationDto | null;
+}
+
+/** Última observação válida de um cliente (persistida; sobrevive a restart). */
+export interface JuniperDdosMonitoredClientDto {
+  cliente: string;
+  interfaces: string[];
+  modo: string;
+  situacao: string;
+  diverted: boolean;
+  lastSeenAt: string;
+  /** Quando o estado atual foi observado pela primeira vez. */
+  changedAt: string;
+  /** false = já estava em mitigação na 1ª coleta: o início real é desconhecido. */
+  startKnown: boolean;
+}
+
+export interface JuniperDdosMonitorControlDto {
+  monitorEnabled: boolean;
+  mediaEnabled: boolean;
+  updatedAt: string | null;
+  updatedBy: string | null;
 }
 
 export interface JuniperDdosMonitorStatusDto {
   state: JuniperDdosMonitorState;
+  /** Efetivo: permitido pelo ENV E ligado na chave. */
   enabled: boolean;
+  /** Teto definido no servidor (ENV). `false` = a chave não pode ser ligada pela Web. */
+  permitted: { monitor: boolean; media: boolean };
+  /** Chaves operacionais; null = banco indisponível. */
+  control: JuniperDdosMonitorControlDto | null;
   intervalSeconds: number;
   /** Telegram/n8n pelo canal de alarmes de rede (`NETWORK_ALARMS`). */
   mediaEnabled: boolean;
@@ -326,5 +429,7 @@ export interface JuniperDdosMonitorStatusDto {
   skippedCycles: number;
   /** Clientes atualmente em desvio segundo a última observação válida. */
   divertedClients: string[];
+  /** Clientes da última observação válida (listados na última saída completa). */
+  clients: JuniperDdosMonitoredClientDto[];
   recentEvents: JuniperDdosMitigationEventDto[];
 }

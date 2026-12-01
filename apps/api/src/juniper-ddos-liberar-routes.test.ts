@@ -23,7 +23,9 @@ import type { JunosExecSessionFactory } from './infrastructure/ddos/junos-exec-s
 
 const user = (role: AuthUser['role']): AuthUser => ({ id: `u-${role}`, username: role.toLowerCase(), email: '', name: role, role });
 
-function build(options: { config?: Partial<JuniperDdosLiberarConfig>; role?: AuthUser['role'] | null } = {}) {
+function build(
+  options: { config?: Partial<JuniperDdosLiberarConfig>; role?: AuthUser['role'] | null; permitted?: boolean; on?: boolean } = {},
+) {
   const commands: string[] = [];
   const session: JunosExecSessionFactory = async (_target, work) =>
     work(async (command) => {
@@ -32,7 +34,7 @@ function build(options: { config?: Partial<JuniperDdosLiberarConfig>; role?: Aut
         command,
         stdout: command.startsWith('file checksum')
           ? checksumOutput(DEFAULT_DDOS_LIBERAR_SCRIPT_PATH, REVIEWED_SHA)
-          : DDOS_LIBERAR_PIPE_OUTPUT,
+          : `${DDOS_LIBERAR_PIPE_OUTPUT}\nPara tirar da mitigacao: op ddos_liberar cliente <CLIENTE>\n`,
         stderr: '',
         exitCode: 0,
       };
@@ -79,13 +81,15 @@ function build(options: { config?: Partial<JuniperDdosLiberarConfig>; role?: Aut
     liberar: service,
     hosts: { getHost },
   });
+  const store = new InMemoryJuniperDdosMitigationStore();
+  store.controlRow = { monitorEnabled: options.on ?? true, mediaEnabled: false, updatedAt: null, updatedBy: null };
   const monitor = new JuniperDdosMitigationMonitor({
-    config: { enabled: true, intervalMs: 30_000, mediaEnabled: false, severity: 'MAJOR', deviceId: 'host-mx204', deviceLabel: 'MX' },
+    config: { enabled: options.permitted ?? true, intervalMs: 30_000, mediaEnabled: false, severity: 'MAJOR', deviceId: 'host-mx204', deviceLabel: 'MX' },
     liberar: service,
     traffic,
-    store: new InMemoryJuniperDdosMitigationStore(),
+    store,
     alarms: null,
-    notifier: null,
+    transport: null,
   });
   const app = Fastify();
   const role = options.role === undefined ? 'OPERATOR' : options.role;
@@ -95,7 +99,7 @@ function build(options: { config?: Partial<JuniperDdosLiberarConfig>; role?: Aut
     monitor,
     currentUser: async () => (role ? user(role) : null),
   });
-  return { app, commands };
+  return { app, commands, store };
 }
 
 describe('rotas ddos_liberar', () => {
@@ -180,6 +184,84 @@ describe('rotas ddos_liberar', () => {
     expect(after.recentEvents.map((event: { kind: string }) => event.kind)).toEqual(['BASELINE']);
   });
 
+  it('consulta manual funciona com o monitor DESLIGADO e não altera estado, histórico nem notificações', async () => {
+    const { app, commands, store } = build({ on: false, permitted: false });
+    const response = await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().lastSuccess.parse.rows).toEqual(OPERATOR_ROWS);
+    expect(commands.at(-1)).toBe('op ddos_liberar.py');
+    expect([store.states.size, store.events.length, store.notifications.length]).toEqual([0, 0, 0]);
+  });
+
+  describe('chaves operacionais e reenvio', () => {
+    const CONTROL = '/api/bgp/mitigation/juniper-liberar/control';
+    const RESEND = '/api/bgp/mitigation/juniper-liberar/notifications/n1/resend';
+
+    it.each([
+      [null, 401],
+      ['VIEWER', 403],
+      ['OPERATOR', 403],
+    ] as const)('%s não liga, não desliga e não reenvia (%d)', async (role, code) => {
+      const { app, store } = build({ role, on: false });
+      const control = await app.inject({ method: 'PUT', url: CONTROL, payload: { monitorEnabled: true, confirm: true } });
+      const resend = await app.inject({ method: 'POST', url: RESEND, payload: { confirm: true } });
+      expect([control.statusCode, resend.statusCode]).toEqual([code, code]);
+      expect(store.controlRow.monitorEnabled).toBe(false);
+      expect(store.events).toEqual([]);
+    });
+
+    it('ADMIN liga e desliga com confirmação; não abre SSH e registra quem foi', async () => {
+      const { app, store, commands } = build({ role: 'ADMIN', on: false });
+      const on = await app.inject({ method: 'PUT', url: CONTROL, payload: { monitorEnabled: true, confirm: true } });
+      expect(on.statusCode).toBe(200);
+      expect(on.json()).toMatchObject({ enabled: true, mediaEnabled: false, control: { monitorEnabled: true, updatedBy: 'admin' } });
+      const off = await app.inject({ method: 'PUT', url: CONTROL, payload: { monitorEnabled: false, confirm: true } });
+      expect(off.json()).toMatchObject({ state: 'DISABLED', enabled: false });
+      expect(store.events.map((e) => `${e.kind}:${e.actor}`)).toEqual(['MONITOR_ON:admin', 'MONITOR_OFF:admin']);
+      expect(commands).toEqual([]);
+    });
+
+    it.each([
+      [{}],
+      [{ confirm: true }],
+      [{ monitorEnabled: true }],
+      [{ monitorEnabled: true, confirm: false }],
+      [{ monitorEnabled: 'true', confirm: true }],
+      [{ monitorEnabled: true, confirm: true, cliente: 'CETRO' }],
+    ])('corpo inválido é recusado (400): %j', async (payload) => {
+      const { app, store } = build({ role: 'ADMIN', on: false });
+      expect((await app.inject({ method: 'PUT', url: CONTROL, payload })).statusCode).toBe(400);
+      expect(store.controlRow.monitorEnabled).toBe(false);
+    });
+
+    it('ENV não permite: 409 e nada muda (Telegram e monitor são independentes)', async () => {
+      const { app, store } = build({ role: 'ADMIN', on: false });
+      const media = await app.inject({ method: 'PUT', url: CONTROL, payload: { mediaEnabled: true, confirm: true } });
+      expect(media.statusCode).toBe(409);
+      expect(media.json().code).toBe('MEDIA_NOT_PERMITTED');
+      expect(store.controlRow).toMatchObject({ monitorEnabled: false, mediaEnabled: false });
+    });
+
+    it('reenvio: exige confirmação, Telegram ligado e notificação existente', async () => {
+      const { app } = build({ role: 'ADMIN' });
+      expect((await app.inject({ method: 'POST', url: RESEND, payload: {} })).statusCode).toBe(400);
+      const off = await app.inject({ method: 'POST', url: RESEND, payload: { confirm: true } });
+      expect([off.statusCode, off.json().code]).toEqual([409, 'MEDIA_OFF']);
+    });
+
+    it('GET events: paginação por data e parâmetro inválido recusado', async () => {
+      const { app } = build();
+      await app.inject({ method: 'POST', url: '/api/bgp/mitigation/juniper-liberar/refresh', payload: {} });
+      const ok = await app.inject({ method: 'GET', url: '/api/bgp/mitigation/juniper-liberar/events?limit=10' });
+      expect(ok.json().items.map((e: { kind: string }) => e.kind)).toEqual(['BASELINE']);
+      const before = await app.inject({ method: 'GET', url: '/api/bgp/mitigation/juniper-liberar/events?before=2020-01-01T00:00:00.000Z' });
+      expect(before.json().items).toEqual([]);
+      for (const bad of ['limit=0', 'limit=1000', 'before=ontem', 'cliente=CETRO']) {
+        expect((await app.inject({ method: 'GET', url: `/api/bgp/mitigation/juniper-liberar/events?${bad}` })).statusCode).toBe(400);
+      }
+    });
+  });
+
   it('GET monitor sem monitor configurado: 404', async () => {
     const app = Fastify();
     const service = new JuniperDdosLiberarService({
@@ -227,6 +309,8 @@ describe('ddos_liberar: isolamento (código)', () => {
     'infrastructure/ddos/juniper-ddos-mitigation-store.ts',
     'infrastructure/ddos/juniper-ddos-mitigation-monitor.ts',
     'infrastructure/ddos/juniper-ddos-alarm-sink.ts',
+    'infrastructure/ddos/juniper-ddos-notification-dispatcher.ts',
+    'infrastructure/ddos/juniper-ddos-messages.ts',
   ];
   /** Arquivos do caminho SSH: não leem nem o inventário. */
   const SSH_FILES = [
@@ -283,6 +367,8 @@ describe('ddos_liberar: isolamento (código)', () => {
       'infrastructure/ddos/juniper-ddos-alarm-sink.ts',
       'infrastructure/ddos/juniper-ddos-mitigation-store.ts',
       'infrastructure/ddos/juniper-ddos-mitigation-transitions.ts',
+      'infrastructure/ddos/juniper-ddos-notification-dispatcher.ts',
+      'infrastructure/ddos/juniper-ddos-messages.ts',
     ]) {
       const source = code(file);
       expect(source).not.toMatch(/NotificationPublisher|notification-publisher|mitigation-webhook|BGP_MITIGATION|MitigationNotification/);

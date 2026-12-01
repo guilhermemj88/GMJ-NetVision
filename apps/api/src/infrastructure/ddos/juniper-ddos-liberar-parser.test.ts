@@ -43,6 +43,7 @@ describe('ddos_liberar: parser das quatro colunas', () => {
   it('formato REAL sem clientes: "Nenhum cliente cadastrado." é EMPTY, sem linha não interpretada', () => {
     const parsed = parseDdosLiberarOutput(DDOS_LIBERAR_REAL_EMPTY_OUTPUT);
     expect(parsed.status).toBe('EMPTY');
+    expect(parsed.complete).toBe(true);
     expect(parsed.rows).toEqual([]);
     expect(parsed.unparsedLines).toEqual([]);
     expect(parsed.otherLines).toEqual([
@@ -86,6 +87,19 @@ describe('ddos_liberar: parser das quatro colunas', () => {
       ['CLIENTE       INTERFACE   MODO      SITUACAO', 'REDE ALFA     ae0.10      desviar   normal'].join('\n'),
     );
     expect(parsed.rows).toEqual([{ cliente: 'REDE ALFA', interface: 'ae0.10', modo: 'desviar', situacao: 'normal' }]);
+  });
+
+  it('complete: só quando a última linha do script chegou; qualquer corte deixa a saída incompleta', () => {
+    const full = DDOS_LIBERAR_REAL_OUTPUT;
+    expect(parseDdosLiberarOutput(full).complete).toBe(true);
+    expect(parseDdosLiberarOutput(full.replace(/\n/g, '\r\n')).complete).toBe(true);
+    // corta em CADA posição antes do fim do rodapé: nunca pode parecer completa
+    const end = full.trimEnd().length;
+    for (let cut = 0; cut < end; cut++) expect(parseDdosLiberarOutput(full.slice(0, cut)).complete).toBe(false);
+    const empty = DDOS_LIBERAR_REAL_EMPTY_OUTPUT;
+    for (let cut = 0; cut < empty.trimEnd().length; cut++) expect(parseDdosLiberarOutput(empty.slice(0, cut)).complete).toBe(false);
+    // rodapé sem nenhuma linha e sem "Nenhum cliente cadastrado." não prova lista vazia
+    expect(parseDdosLiberarOutput('CLIENTE INTERFACE MODO SITUACAO\n\nPara tirar da mitigacao: op ddos_liberar cliente <CLIENTE>\n').complete).toBe(false);
   });
 
   it('cabeçalho presente e nenhuma linha: EMPTY', () => {

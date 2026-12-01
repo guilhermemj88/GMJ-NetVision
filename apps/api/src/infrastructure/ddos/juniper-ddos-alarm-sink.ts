@@ -17,6 +17,11 @@ export function juniperDdosAlarmKey(cliente: string): string {
   return `ddos:${cliente}`;
 }
 
+/** Inverso de `juniperDdosAlarmKey`; chave estranha vira '' (nunca é tratada como cliente). */
+export function juniperDdosAlarmClient(metricKey: string | null | undefined): string {
+  return metricKey?.startsWith('ddos:') ? metricKey.slice('ddos:'.length) : '';
+}
+
 export interface JuniperDdosAlarmOpenInput {
   deviceId: string;
   interfaceId: string;
@@ -43,10 +48,8 @@ export interface JuniperDdosAlarmSink {
   findOpen(cliente: string): Promise<Alarm | null>;
   /** Resolve SÓ se ainda estiver aberto; devolve null se já estava resolvido/inexistente. */
   resolve(alarmId: string, input: JuniperDdosAlarmResolveInput): Promise<Alarm | null>;
-  /** Alarmes deste tipo ainda sem notificação de abertura (retentativa de mídia). */
-  listOpenUnnotified(): Promise<Alarm[]>;
-  /** Alarmes deste tipo resolvidos e ainda sem notificação de resolução (desde `since`). */
-  listResolvedUnnotified(since: Date): Promise<Alarm[]>;
+  /** Alarmes abertos DESTE tipo (conferência com o estado gravado). */
+  listOpen(): Promise<Array<{ id: string; cliente: string }>>;
 }
 
 type SinkClient = Pick<PrismaClient, 'alarm'>;
@@ -113,27 +116,13 @@ export class PrismaJuniperDdosAlarmSink implements JuniperDdosAlarmSink {
     return updated.count === 1 ? this.findById(row.id) : null;
   }
 
-  async listOpenUnnotified(): Promise<Alarm[]> {
+  async listOpen(): Promise<Array<{ id: string; cliente: string }>> {
     const rows = await this.prisma.alarm.findMany({
-      where: { type: JUNIPER_DDOS_ALARM_TYPE, endedAt: null, notifiedAt: null },
-      select: { id: true },
-      take: 100,
+      where: { type: JUNIPER_DDOS_ALARM_TYPE, endedAt: null },
+      select: { id: true, metricKey: true },
+      take: 500,
     });
-    return this.load(rows.map((row) => row.id));
-  }
-
-  async listResolvedUnnotified(since: Date): Promise<Alarm[]> {
-    const rows = await this.prisma.alarm.findMany({
-      where: { type: JUNIPER_DDOS_ALARM_TYPE, endedAt: { gte: since }, resolutionNotifiedAt: null },
-      select: { id: true },
-      take: 100,
-    });
-    return this.load(rows.map((row) => row.id));
-  }
-
-  private async load(ids: string[]): Promise<Alarm[]> {
-    const alarms = await Promise.all(ids.map((id) => this.findById(id)));
-    return alarms.filter((alarm): alarm is Alarm => alarm !== null);
+    return rows.map((row) => ({ id: row.id, cliente: juniperDdosAlarmClient(row.metricKey) }));
   }
 }
 
@@ -191,13 +180,9 @@ export class InMemoryJuniperDdosAlarmSink implements JuniperDdosAlarmSink {
     return alarm;
   }
 
-  async listOpenUnnotified(): Promise<Alarm[]> {
-    return this.alarms.filter((alarm) => alarm.endedAt === null && !alarm.notifiedAt);
-  }
-
-  async listResolvedUnnotified(since: Date): Promise<Alarm[]> {
-    return this.alarms.filter(
-      (alarm) => alarm.endedAt !== null && Date.parse(alarm.endedAt) >= since.getTime() && !alarm.resolutionNotifiedAt,
-    );
+  async listOpen(): Promise<Array<{ id: string; cliente: string }>> {
+    return this.alarms
+      .filter((alarm) => alarm.endedAt === null)
+      .map((alarm) => ({ id: alarm.id, cliente: juniperDdosAlarmClient(alarm.metricKey) }));
   }
 }

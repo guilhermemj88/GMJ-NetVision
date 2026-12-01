@@ -70,6 +70,7 @@ const ERROR_LABELS: Record<JuniperDdosLiberarErrorCode, string> = {
   SCRIPT_CHANGED: 'Script diferente da versão revisada — script não executado',
   COMMAND_ERROR: 'O script/equipamento reportou erro',
   OUTPUT_UNRECOGNIZED: 'Saída em formato não reconhecido',
+  OUTPUT_INCOMPLETE: 'Saída cortada',
   INTERNAL_ERROR: 'Falha interna',
 };
 
@@ -179,8 +180,8 @@ export function JuniperDdosLiberarPanel() {
     queryKey: STATUS_KEY,
     queryFn: getJuniperDdosLiberarStatus,
     retry: false,
-    // GET não abre SSH; só acompanha uma consulta em andamento.
-    refetchInterval: (query) => (query.state.data?.running ? 2_000 : false),
+    // GET não abre SSH: acompanha a consulta em andamento e mostra as coletas do monitor.
+    refetchInterval: (query) => (query.state.data?.running ? 2_000 : TRAFFIC_REFRESH_MS),
   });
   const traffic = useQuery({
     queryKey: TRAFFIC_KEY,
@@ -469,6 +470,11 @@ export function JuniperDdosLiberarPanel() {
                 Histórico SNMP · {chartRow.cliente} · {chartInterface.name} (ifIndex {chartInterface.ifIndex})
               </div>
               <MetricCharts networkInterface={chartInterface} />
+            </div>
+          ) : null}
+          {!success.parse.complete ? (
+            <div className={styles.notice} role="alert">
+              A saída chegou incompleta: a lista pode estar cortada. Cliente ausente aqui NÃO significa fora da mitigação.
             </div>
           ) : null}
           {success.parse.unparsedLines.length > 0 ? (

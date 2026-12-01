@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Alarm, HostRecord } from '@gmj/shared';
 import { makeHost, makeInterface } from '../../test-fixtures';
-import type { AlarmNotifier } from '../../application/alarm-notification-service';
+import type { AlarmNotificationTransport, NetworkAlarmEvent } from '../alarms/n8n-alarm-transport';
+import type { MediaDeliveryOutcome } from '../media/n8n-media-transport';
 import { DEFAULT_DDOS_LIBERAR_SCRIPT_PATH, REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256 } from './juniper-ddos-liberar-parser';
 import { checksumOutput } from './juniper-ddos-liberar.fixtures';
 import { JuniperDdosLiberarService, type JuniperDdosLiberarConfig } from './juniper-ddos-liberar-service';
@@ -60,27 +61,32 @@ const LIBERAR_CONFIG: JuniperDdosLiberarConfig = {
   evidenceBytes: 65_536,
 };
 
-class FakeNotifier implements AlarmNotifier {
-  readonly calls: Array<{ kind: 'OPENED' | 'RESOLVED'; alarmId: string; mediaEnabled: boolean }> = [];
-  /** Simula entrega falha (não marca) nas primeiras N tentativas de mídia. */
-  failNext = 0;
-  async notifyOpened(alarm: Alarm, options: { mediaEnabled: boolean }): Promise<void> {
-    if (alarm.notifiedAt) return;
-    this.calls.push({ kind: 'OPENED', alarmId: alarm.id, mediaEnabled: options.mediaEnabled });
-    if (options.mediaEnabled && this.failNext > 0) {
-      this.failNext--;
-      return; // falha: não marca (como o serviço real)
+type Mode = 'ok' | 'http500' | 'timeout' | 'network' | 'no-channel' | 'throw';
+
+/** Transporte simulado: guarda o que SERIA enviado; nenhuma rede. */
+class FakeTransport implements AlarmNotificationTransport {
+  readonly calls: Array<{ event: NetworkAlarmEvent; alarm: Alarm }> = [];
+  mode: Mode = 'ok';
+  async publish(event: NetworkAlarmEvent, alarm: Alarm): Promise<MediaDeliveryOutcome> {
+    this.calls.push({ event, alarm });
+    const base = { event, skipped: false, ok: false, latencyMs: 1 };
+    switch (this.mode) {
+      case 'ok':
+        return { ...base, ok: true, httpStatus: 200, safeError: null };
+      case 'http500':
+        return { ...base, httpStatus: 500, safeError: 'Webhook respondeu HTTP 500' };
+      case 'timeout':
+        return { ...base, httpStatus: null, safeError: 'Timeout ao chamar o webhook' };
+      case 'network':
+        return { ...base, httpStatus: null, safeError: 'Falha de rede ao chamar o webhook' };
+      case 'no-channel':
+        return { ...base, skipped: true, httpStatus: null, safeError: 'Webhook não configurado' };
+      case 'throw':
+        throw new Error('banco caiu ao registrar o log');
     }
-    alarm.notifiedAt = new Date().toISOString();
   }
-  async notifyEscalated(): Promise<void> {}
-  async notifyResolved(alarm: Alarm, options?: { mediaEnabled: boolean }): Promise<void> {
-    if (alarm.resolutionNotifiedAt) return;
-    this.calls.push({ kind: 'RESOLVED', alarmId: alarm.id, mediaEnabled: options?.mediaEnabled ?? true });
-    alarm.resolutionNotifiedAt = new Date().toISOString();
-  }
-  media() {
-    return this.calls.filter((call) => call.mediaEnabled);
+  sent() {
+    return this.calls.map((call) => `${call.event === 'NETWORK_ALARM_RESOLVED' ? 'SAIDA' : 'ENTRADA'}:${call.alarm.metricKey}`);
   }
 }
 
@@ -89,7 +95,9 @@ interface Harness {
   liberar: JuniperDdosLiberarService;
   store: InMemoryJuniperDdosMitigationStore;
   alarms: InMemoryJuniperDdosAlarmSink;
-  notifier: FakeNotifier;
+  transport: FakeTransport;
+  clock(): number;
+  advance(ms: number): void;
   commands: string[];
   setOutput(rows: Array<[string, string, string, string]> | string): void;
   fail(error: Error | null): void;
@@ -101,7 +109,9 @@ function harness(options: {
   monitor?: Partial<JuniperDdosMonitorConfig>;
   store?: InMemoryJuniperDdosMitigationStore;
   alarms?: InMemoryJuniperDdosAlarmSink;
-  notifier?: FakeNotifier;
+  transport?: FakeTransport;
+  control?: { monitorEnabled: boolean; mediaEnabled: boolean } | null;
+  startAt?: string;
   host?: HostRecord | null;
 } = {}): Harness {
   let stdout = output(NORMAL_ALL);
@@ -120,7 +130,7 @@ function harness(options: {
       };
     });
   };
-  let clock = Date.parse('2026-11-25T10:00:00.000Z');
+  let clock = Date.parse(options.startAt ?? '2026-11-25T10:00:00.000Z');
   const liberar = new JuniperDdosLiberarService({
     config: LIBERAR_CONFIG,
     session,
@@ -134,7 +144,11 @@ function harness(options: {
   });
   const store = options.store ?? new InMemoryJuniperDdosMitigationStore();
   const alarms = options.alarms ?? new InMemoryJuniperDdosAlarmSink();
-  const notifier = options.notifier ?? new FakeNotifier();
+  const transport = options.transport ?? new FakeTransport();
+  if (options.control !== null && !options.store) {
+    store.controlRow = { monitorEnabled: true, mediaEnabled: true, updatedAt: null, updatedBy: null, ...options.control };
+  }
+  const prefix = `evt-${Math.random().toString(36).slice(2, 8)}`;
   let ids = 0;
   const monitor = new JuniperDdosMitigationMonitor({
     config: {
@@ -150,16 +164,20 @@ function harness(options: {
     traffic,
     store,
     alarms,
-    notifier,
+    transport,
     now: () => new Date(clock),
-    newId: () => `evt-${++ids}`,
+    newId: () => `${prefix}-${++ids}`,
   });
   return {
     monitor,
     liberar,
     store,
     alarms,
-    notifier,
+    transport,
+    clock: () => clock,
+    advance: (ms) => {
+      clock += ms;
+    },
     commands,
     setOutput: (rows) => {
       stdout = typeof rows === 'string' ? rows : output(rows);
@@ -193,7 +211,7 @@ describe('monitor de mitigação Juniper: baseline e transições', () => {
     expect(h.alarms.alarms).toHaveLength(1);
     const alarm = h.alarms.alarms[0]!;
     expect(alarm).toMatchObject({ type: 'JUNIPER_DDOS_MITIGATION', severity: 'MAJOR', deviceId: 'host-mx204', interfaceId: 'if-623', endedAt: null });
-    expect(alarm.message).toContain('CETRO ENTROU em mitigação em ');
+    expect(alarm.message).toContain('CETRO ENTROU em mitigação, detectado em 25/11/2026, 07:01:00');
     expect(alarm.message).toContain('(normal → DESVIADO (mitigacao)) · ae0.3530 · RX 0,04 Mbps / TX 68,96 Mbps (SNMP)');
     expect(alarm).toMatchObject({ currentValue: 0.04, unit: 'Mbps (RX)' });
     expect(alarm.metadata?.ddos).toMatchObject({
@@ -209,26 +227,26 @@ describe('monitor de mitigação Juniper: baseline e transições', () => {
     const entry = h.store.events[1]!;
     expect(entry).toMatchObject({ alertStatus: 'ALARM_OPENED', alarmId: alarm.id, snmpInterfaceName: 'ae0.3530', rxBps: 39_590, txBps: 68_961_749 });
     expect(entry.sampleAt).toBeInstanceOf(Date);
-    expect(h.notifier.media()).toEqual([{ kind: 'OPENED', alarmId: alarm.id, mediaEnabled: true }]);
+    expect(h.transport.sent()).toEqual(['ENTRADA:ddos:CETRO']);
     expect((await h.monitor.status()).divertedClients).toEqual(['CETRO']);
 
     await h.cycle(); // mesmo estado: nada
     await h.cycle();
     expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO']);
     expect(h.alarms.alarms).toHaveLength(1);
-    expect(h.notifier.media()).toHaveLength(1);
+    expect(h.transport.calls).toHaveLength(1);
 
     h.setOutput(withCetro('normal'));
     await h.cycle(); // recuperação
     expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO', 'RECOVERY:CETRO']);
     expect(alarm.endedAt).not.toBeNull();
     expect(alarm.metadata?.ddos?.recovery).toMatchObject({ reason: 'NORMAL', toSituacao: 'normal' });
-    // o n8n reexibe `message` no RESOLVED: a mensagem passa a descrever a SAÍDA
-    expect(alarm.message).toContain('CETRO SAIU da mitigação em ');
+    expect(alarm.message).toContain('CETRO SAIU da mitigação, detectado em ');
     expect(alarm.message).toContain('(DESVIADO (mitigacao) → normal)');
     expect(alarm.message).not.toContain('ENTROU');
     expect(h.store.events[2]).toMatchObject({ alertStatus: 'ALARM_RESOLVED', alarmId: alarm.id, fromSituacao: D, toSituacao: 'normal' });
-    expect(h.notifier.media().map((call) => call.kind)).toEqual(['OPENED', 'RESOLVED']);
+    expect(h.transport.sent()).toEqual(['ENTRADA:ddos:CETRO', 'SAIDA:ddos:CETRO']);
+    expect(h.store.notifications.map((n) => [n.kind, n.status, n.attempts])).toEqual([['ENTRY', 'SENT', 1], ['RECOVERY', 'SENT', 1]]);
     expect((await h.monitor.status()).divertedClients).toEqual([]);
 
     await h.cycle();
@@ -241,12 +259,14 @@ describe('monitor de mitigação Juniper: baseline e transições', () => {
     await h.cycle();
     expect(kinds(h.store)).toEqual(['BASELINE_DIVERTED:CETRO', 'BASELINE:']);
     expect(h.alarms.alarms[0]!.metadata?.ddos?.baseline).toBe(true);
-    expect(h.notifier.calls).toEqual([{ kind: 'OPENED', alarmId: h.alarms.alarms[0]!.id, mediaEnabled: false }]);
-    expect(h.notifier.media()).toEqual([]);
+    expect(h.store.notifications).toEqual([]);
+    expect(h.transport.calls).toEqual([]);
+    expect((await h.monitor.status()).clients.find((c) => c.cliente === 'CETRO')).toMatchObject({ diverted: true, startKnown: false });
     // Recuperação depois é real e notifica.
     h.setOutput(withCetro('normal'));
     await h.cycle();
-    expect(h.notifier.media().map((call) => call.kind)).toEqual(['RESOLVED']);
+    expect(h.transport.sent()).toEqual(['SAIDA:ddos:CETRO']);
+    expect(h.transport.calls[0]!.alarm.message).toContain('Início da mitigação: desconhecido (já estava ativa na primeira coleta)');
   });
 
   it('primeira saída sem clientes registra baseline; a 1ª entrada depois disso NOTIFICA', async () => {
@@ -257,7 +277,7 @@ describe('monitor de mitigação Juniper: baseline e transições', () => {
     h.setOutput([['CETRO', 'ae0.3530', 'desviar', D]]);
     await h.cycle();
     expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO']);
-    expect(h.notifier.media()).toHaveLength(1);
+    expect(h.transport.calls).toHaveLength(1);
   });
 });
 
@@ -282,18 +302,19 @@ describe('monitor de mitigação Juniper: falhas nunca viram recuperação', () 
     expect(status).toMatchObject({ state: 'COLLECTION_UNAVAILABLE', lastFailureCode: code, consecutiveFailures: 2 });
     expect(status.unavailableSince).toBeTruthy();
     expect(alarm.endedAt).toBeNull();
-    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO']);
-    expect(h.notifier.media().map((call) => call.kind)).toEqual(['OPENED']);
+    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO', 'COLLECTION_UNAVAILABLE:']);
+    expect(h.store.events.at(-1)).toMatchObject({ detail: code });
+    expect(h.transport.calls).toHaveLength(1);
     // Volta a coleta com o MESMO estado: nada acontece; com normal: recuperação real.
     h.fail(null);
     h.checksum(REVIEWED_DDOS_LIBERAR_SCRIPT_SHA256);
     h.setOutput(withCetro(D));
     await h.cycle();
     expect((await h.monitor.status()).state).toBe('OK');
-    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO']);
+    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO', 'COLLECTION_UNAVAILABLE:', 'COLLECTION_RESTORED:']);
     h.setOutput(withCetro('normal'));
     await h.cycle();
-    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO', 'RECOVERY:CETRO']);
+    expect(kinds(h.store).at(-1)).toBe('RECOVERY:CETRO');
   });
 
   it('hash alterado: o script NÃO é executado (só o checksum sai pelo canal)', async () => {
@@ -301,7 +322,7 @@ describe('monitor de mitigação Juniper: falhas nunca viram recuperação', () 
     h.checksum('c'.repeat(64));
     await h.cycle();
     expect(h.commands).toEqual(['file checksum sha-256 /var/db/scripts/op/ddos_liberar.py']);
-    expect(h.store.events).toEqual([]);
+    expect(kinds(h.store)).toEqual(['COLLECTION_UNAVAILABLE:']);
   });
 
   it('saída incompleta (linha não interpretada) não recupera cliente ausente', async () => {
@@ -311,7 +332,7 @@ describe('monitor de mitigação Juniper: falhas nunca viram recuperação', () 
     const partial = [line('CLIENTE', 'INTERFACE', 'MODO', 'SITUACAO'), 'linha estranha sem colunas', ''].join('\n');
     h.setOutput(partial);
     await h.cycle();
-    expect(kinds(h.store)).toEqual(['BASELINE_DIVERTED:ORFAO', 'BASELINE:']);
+    expect(kinds(h.store)).toEqual(['BASELINE_DIVERTED:ORFAO', 'BASELINE:', 'COLLECTION_UNAVAILABLE:']);
     expect((await h.monitor.status()).divertedClients).toEqual(['ORFAO']);
   });
 
@@ -328,52 +349,391 @@ describe('monitor de mitigação Juniper: persistência e restart', () => {
   it('após restart (novo processo, mesmo banco) não há falso alerta; a próxima transição é detectada', async () => {
     const store = new InMemoryJuniperDdosMitigationStore();
     const alarms = new InMemoryJuniperDdosAlarmSink();
+    store.controlRow = { monitorEnabled: true, mediaEnabled: true, updatedAt: null, updatedBy: null };
     const first = harness({ store, alarms });
     await first.cycle();
     first.setOutput(withCetro(D));
     await first.cycle();
     expect(alarms.alarms).toHaveLength(1);
 
-    const notifier = new FakeNotifier();
-    const second = harness({ store, alarms, notifier }); // "restart": memória zerada, banco preservado
+    const transport = new FakeTransport();
+    const second = harness({ store, alarms, transport, startAt: '2026-11-25T11:00:00.000Z' }); // "restart": memória zerada, banco preservado
     second.setOutput(withCetro(D));
     await second.cycle();
     expect(kinds(store)).toEqual(['BASELINE:', 'ENTRY:CETRO']);
-    expect(notifier.calls).toEqual([]);
+    expect(transport.calls).toEqual([]);
     second.setOutput(withCetro('normal'));
     await second.cycle();
     expect(kinds(store)).toEqual(['BASELINE:', 'ENTRY:CETRO', 'RECOVERY:CETRO']);
     expect(alarms.alarms[0]!.endedAt).not.toBeNull();
-    expect(notifier.media().map((call) => call.kind)).toEqual(['RESOLVED']);
+    expect(transport.sent()).toEqual(['SAIDA:ddos:CETRO']);
   });
 
-  it('entrada repetida com alarme já aberto (ex.: estado não gravado antes de um crash): sem alarme duplicado', async () => {
+  it('banco cai ao gravar a entrada: alarme já aberto é reaproveitado, UM evento e UMA notificação', async () => {
+    const h = harness();
+    await h.cycle();
+    h.setOutput(withCetro(D));
+    h.store.failNextCommits = 1;
+    await h.cycle();
+    expect(kinds(h.store)).toEqual(['BASELINE:']);
+    expect(h.transport.calls).toEqual([]);
+    await h.cycle();
+    await h.cycle();
+    expect(h.alarms.alarms).toHaveLength(1);
+    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO']);
+    expect(h.store.events.at(-1)).toMatchObject({ alertStatus: 'ALARM_ALREADY_OPEN' });
+    expect(h.transport.calls).toHaveLength(1);
+  });
+
+  it('banco cai ao gravar a saída: UM evento de recuperação e UMA notificação', async () => {
     const h = harness();
     await h.cycle();
     h.setOutput(withCetro(D));
     await h.cycle();
-    // simula perda do estado gravado depois de o alarme já existir
-    h.store.states.set('CETRO', { ...h.store.states.get('CETRO')!, state: 'NORMAL', situacao: 'normal', alarmId: null });
+    h.setOutput(withCetro('normal'));
+    h.store.failNextCommits = 1;
     await h.cycle();
-    expect(h.alarms.alarms).toHaveLength(1);
-    expect(h.store.events.at(-1)).toMatchObject({ kind: 'ENTRY', alertStatus: 'ALARM_ALREADY_OPEN' });
-    expect(h.notifier.media()).toHaveLength(1);
+    await h.cycle();
+    await h.cycle();
+    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO', 'RECOVERY:CETRO']);
+    expect(h.transport.sent()).toEqual(['ENTRADA:ddos:CETRO', 'SAIDA:ddos:CETRO']);
+    expect(h.alarms.alarms[0]!.endedAt).not.toBeNull();
   });
 
-  it('falha de entrega da mídia: retentativa no ciclo seguinte (dedupe pelo alarme)', async () => {
-    const notifier = new FakeNotifier();
-    notifier.failNext = 2; // falha na entrada e na retentativa do mesmo ciclo
-    const h = harness({ notifier });
+  it('alarme aberto que ficou sem entrada gravada e o cliente já saiu: fecha na Central, sem Telegram', async () => {
+    const h = harness();
+    await h.cycle();
+    h.setOutput(withCetro(D));
+    h.store.failNextCommits = 1;
+    await h.cycle();
+    expect(h.alarms.alarms[0]!.endedAt).toBeNull();
+    h.setOutput(withCetro('normal'));
+    await h.cycle();
+    expect(h.alarms.alarms[0]!.endedAt).not.toBeNull();
+    expect(kinds(h.store)).toEqual(['BASELINE:']);
+    expect(h.transport.calls).toEqual([]);
+  });
+
+  it('banco fora do ar: nenhuma coleta, nenhum SSH; volta e segue do estado gravado', async () => {
+    const h = harness();
+    await h.cycle();
+    const executed = h.commands.length;
+    h.store.down = true;
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    expect(h.commands.length).toBe(executed);
+    expect((await h.monitor.status()).state).toBe('CONTROL_UNAVAILABLE');
+    h.store.down = false;
+    await h.cycle();
+    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO']);
+    expect(h.transport.calls).toHaveLength(1);
+  });
+
+  it('falha de coleta aberta sobrevive ao restart: não é registrada de novo e o retorno fecha o período', async () => {
+    const store = new InMemoryJuniperDdosMitigationStore();
+    store.controlRow = { monitorEnabled: true, mediaEnabled: true, updatedAt: null, updatedBy: null };
+    const first = harness({ store });
+    await first.cycle();
+    first.fail(new JunosExecError('TIMEOUT', 'x'));
+    await first.cycle();
+    const second = harness({ store, startAt: '2026-11-25T11:00:00.000Z' });
+    expect((await second.monitor.status())).toMatchObject({ state: 'COLLECTION_UNAVAILABLE', lastFailureCode: 'TIMEOUT' });
+    second.fail(new JunosExecError('SSH_UNAVAILABLE', 'x'));
+    await second.cycle();
+    second.fail(null);
+    await second.cycle();
+    expect(kinds(store)).toEqual(['BASELINE:', 'COLLECTION_UNAVAILABLE:', 'COLLECTION_RESTORED:']);
+    expect((await second.monitor.status()).state).toBe('OK');
+  });
+});
+
+describe('monitor de mitigação Juniper: saída cortada', () => {
+  const header = line('CLIENTE', 'INTERFACE', 'MODO', 'SITUACAO');
+
+  it.each([
+    ['só o cabeçalho', `${header}\n`],
+    ['sem a última linha do script', [header, line('SUPERNET', 'ae0.3078', 'desviar', 'normal'), ''].join('\n')],
+    ['cortada no meio de uma linha', [header, line('SUPERNET', 'ae0.3078', 'desviar', 'normal'), 'CETRO    ae0.'].join('\n')],
+  ])('%s: nenhuma recuperação presumida; período registrado como OUTPUT_INCOMPLETE', async (_name, stdout) => {
+    const h = harness();
     await h.cycle();
     h.setOutput(withCetro(D));
     await h.cycle();
-    expect(h.alarms.alarms[0]!.notifiedAt).toBeFalsy();
+    h.setOutput(stdout);
     await h.cycle();
-    expect(h.alarms.alarms[0]!.notifiedAt).toBeTruthy();
-    expect(notifier.media().map((call) => call.kind)).toEqual(['OPENED', 'OPENED', 'OPENED']);
+    expect(kinds(h.store)).toEqual(['BASELINE:', 'ENTRY:CETRO', 'COLLECTION_UNAVAILABLE:']);
+    expect(h.store.events.at(-1)).toMatchObject({ detail: 'OUTPUT_INCOMPLETE' });
+    expect(h.alarms.alarms[0]!.endedAt).toBeNull();
+    expect((await h.monitor.status())).toMatchObject({ state: 'COLLECTION_UNAVAILABLE', divertedClients: ['CETRO'] });
+    expect(h.transport.sent()).toEqual(['ENTRADA:ddos:CETRO']);
+  });
+
+  it('a linha que chegou inteira ainda vale: entrada é avisada mesmo com a saída cortada depois', async () => {
+    const h = harness();
     await h.cycle();
-    expect(notifier.media()).toHaveLength(3);
-    expect(h.alarms.alarms).toHaveLength(1);
+    h.setOutput([header, line('CETRO', 'ae0.3530', 'desviar', D), ''].join('\n'));
+    await h.cycle();
+    expect(kinds(h.store)).toContain('ENTRY:CETRO');
+  });
+
+  it('primeira coleta cortada NÃO vira baseline (senão o resto da lista viraria entrada falsa)', async () => {
+    const h = harness();
+    h.setOutput([header, line('SUPERNET', 'ae0.3078', 'desviar', 'normal'), ''].join('\n'));
+    await h.cycle();
+    expect(kinds(h.store)).toEqual(['COLLECTION_UNAVAILABLE:']);
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    expect(kinds(h.store)).toEqual(['COLLECTION_UNAVAILABLE:', 'BASELINE_DIVERTED:CETRO', 'BASELINE:', 'COLLECTION_RESTORED:']);
+    expect(h.transport.calls).toEqual([]);
+  });
+});
+
+describe('notificações: entrega, duplicidade e reenvio', () => {
+  async function entered(mode: Mode) {
+    const h = harness();
+    h.transport.mode = mode;
+    await h.cycle();
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    return { h, record: h.store.notifications[0]! };
+  }
+
+  it.each(['http500', 'network'] as const)('%s: FAILED e nova tentativa com espera crescente, uma única entrega', async (mode) => {
+    const { h, record } = await entered(mode);
+    expect(record).toMatchObject({ status: 'FAILED', attempts: 1 });
+    expect(record.nextAttemptAt.getTime() - h.clock()).toBe(60_000);
+    await h.cycle(); // 30 s depois: ainda não
+    expect(h.transport.calls).toHaveLength(1);
+    await h.cycle(); // 60 s: 2ª tentativa
+    expect(h.transport.calls).toHaveLength(2);
+    expect(h.store.notifications[0]!.nextAttemptAt.getTime() - h.clock()).toBe(120_000);
+    h.transport.mode = 'ok';
+    h.advance(120_000);
+    await h.cycle();
+    await h.cycle();
+    expect(h.store.notifications[0]).toMatchObject({ status: 'SENT', attempts: 3, error: null });
+    expect(h.transport.calls).toHaveLength(3);
+  });
+
+  it('n8n fora durante toda a mitigação: entrada e saída saem em ORDEM, uma vez cada, quando ele volta', async () => {
+    const { h } = await entered('http500');
+    h.setOutput(withCetro('normal'));
+    await h.cycle();
+    expect(h.store.notifications.map((n) => n.status)).toEqual(['FAILED', 'PENDING']);
+    h.transport.mode = 'ok';
+    h.advance(600_000);
+    await h.cycle();
+    expect(h.store.notifications.map((n) => n.status)).toEqual(['SENT', 'SENT']);
+    expect(h.transport.sent()).toEqual(['ENTRADA:ddos:CETRO', 'ENTRADA:ddos:CETRO', 'SAIDA:ddos:CETRO']);
+  });
+
+  it('a retentativa continua mesmo com o MX204 inacessível', async () => {
+    const { h } = await entered('http500');
+    h.fail(new JunosExecError('SSH_UNAVAILABLE', 'x'));
+    h.transport.mode = 'ok';
+    h.advance(60_000);
+    await h.cycle();
+    expect(h.store.notifications[0]!.status).toBe('SENT');
+  });
+
+  it.each(['timeout', 'throw'] as const)('%s: UNCERTAIN (pode ter chegado) — nunca repete sozinha; ADMIN reenvia uma vez', async (mode) => {
+    const { h, record } = await entered(mode);
+    expect(record.status).toBe('UNCERTAIN');
+    h.advance(3_600_000);
+    await h.cycle();
+    expect(h.transport.calls).toHaveLength(1);
+    h.transport.mode = 'ok';
+    const after = await h.monitor.resend(record.id, 'admin');
+    expect(after).toMatchObject({ status: 'SENT', resentBy: 'admin', attempts: 2 });
+    await expect(h.monitor.resend(record.id, 'admin')).rejects.toMatchObject({ code: 'NOT_RESENDABLE' });
+    await h.cycle();
+    expect(h.transport.calls).toHaveLength(2);
+  });
+
+  it('processo morreu no meio do envio (SENDING órfão): vira UNCERTAIN, sem reenvio automático', async () => {
+    const { h } = await entered('ok');
+    Object.assign(h.store.notifications[0]!, { status: 'SENDING', lastAttemptAt: new Date(h.clock()) });
+    await h.cycle();
+    expect(h.store.notifications[0]!.status).toBe('SENDING');
+    h.advance(120_000);
+    await h.cycle();
+    expect(h.store.notifications[0]!.status).toBe('UNCERTAIN');
+    expect(h.transport.calls).toHaveLength(1);
+  });
+
+  it('canal não configurado: NO_CHANNEL visível, sem tentativa em laço', async () => {
+    const { h, record } = await entered('no-channel');
+    expect(record.status).toBe('NO_CHANNEL');
+    await h.cycle();
+    await h.cycle();
+    expect(h.transport.calls).toHaveLength(1);
+  });
+
+  it('prazo esgotado: EXPIRED, e o reenvio do ADMIN reabre o prazo', async () => {
+    const { h, record } = await entered('http500');
+    h.advance(6 * 3_600_000);
+    await h.cycle();
+    expect(h.store.notifications[0]!.status).toBe('EXPIRED');
+    h.transport.mode = 'ok';
+    expect(await h.monitor.resend(record.id, 'admin')).toMatchObject({ status: 'SENT' });
+  });
+
+  it('dois disparos simultâneos da fila entregam uma vez só', async () => {
+    const { h } = await entered('http500');
+    h.transport.mode = 'ok';
+    h.advance(600_000);
+    await Promise.all([h.monitor.idle(), h.monitor.idle(), h.monitor.idle()]);
+    expect(h.transport.calls).toHaveLength(2); // 1 falha + 1 entrega
+  });
+
+  it('reenvio com Telegram desligado é recusado; id inexistente = NOT_FOUND', async () => {
+    const { h, record } = await entered('timeout');
+    await expect(h.monitor.resend('nao-existe', 'admin')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await h.monitor.setControl({ mediaEnabled: false }, 'admin');
+    await expect(h.monitor.resend(record.id, 'admin')).rejects.toMatchObject({ code: 'MEDIA_OFF' });
+    expect(h.transport.calls).toHaveLength(1);
+  });
+
+  it('vários clientes: falha de um não segura o outro', async () => {
+    const h = harness();
+    await h.cycle();
+    h.transport.mode = 'http500';
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    h.transport.mode = 'ok';
+    h.setOutput(withCetro(D).map((r) => (r[0] === 'SUPERNET' ? [r[0], r[1], r[2], D] : r) as [string, string, string, string]));
+    await h.cycle();
+    expect(h.store.notifications.map((n) => `${n.cliente}:${n.status}`)).toEqual(['CETRO:FAILED', 'SUPERNET:SENT']);
+  });
+
+  it('texto do Telegram no modelo pedido, com o horário da detecção', async () => {
+    const { h } = await entered('ok');
+    expect(h.transport.calls[0]!.alarm.message).toBe(
+      [
+        '🚨 DDoS — Mitigação Juniper',
+        '',
+        'Equipamento: BHE-VTA-MX204-BGP-01',
+        'Cliente: CETRO',
+        'Interface: ae0.3530',
+        'Modo: desviar',
+        'Situação: mitigado — DESVIADO (mitigacao)',
+        'Detectado em: 25/11/2026, 07:01:00',
+        'Última observação anterior: 25/11/2026, 07:00:30',
+        'Tráfego: RX 0,04 Mbps / TX 68,96 Mbps (SNMP)',
+      ].join('\n'),
+    );
+    h.setOutput(withCetro('normal'));
+    await h.cycle();
+    expect(h.transport.calls[1]!.alarm.message).toContain(
+      ['✅ DDoS — Fim da mitigação Juniper', '', 'Equipamento: BHE-VTA-MX204-BGP-01', 'Cliente: CETRO'].join('\n'),
+    );
+    expect(h.transport.calls[1]!.alarm.message).toContain('Situação: normal\nDetectado em: 25/11/2026, 07:01:30\nMitigação detectada em: 25/11/2026, 07:01:00');
+    for (const { alarm } of h.transport.calls) expect(JSON.stringify(alarm)).not.toMatch(/ddos_liberar|set |commit|senha|token/i);
+  });
+
+  it('a situação decide, não o modo: "desviar" normal não avisa; "observar" DESVIADO avisa', async () => {
+    const h = harness();
+    await h.cycle();
+    expect(h.transport.calls).toEqual([]); // CETRO e SUPERNET em modo desviar, situação normal
+    h.setOutput(NORMAL_ALL.map((r) => (r[0] === 'TITAMNET' ? [r[0], r[1], r[2], D] : r) as [string, string, string, string]));
+    await h.cycle();
+    expect(h.transport.sent()).toEqual(['ENTRADA:ddos:TITAMNET']);
+    expect(h.transport.calls[0]!.alarm.message).toContain('Modo: observar');
+  });
+
+  it('mudança só de MODO não gera evento nem aviso', async () => {
+    const h = harness();
+    await h.cycle();
+    h.setOutput(NORMAL_ALL.map((r) => (r[0] === 'CETRO' ? [r[0], r[1], 'observar', r[3]] : r) as [string, string, string, string]));
+    await h.cycle();
+    expect(kinds(h.store)).toEqual(['BASELINE:']);
+    expect((await h.monitor.status()).clients.find((c) => c.cliente === 'CETRO')?.modo).toBe('observar');
+  });
+});
+
+describe('chaves operacionais: independentes e desligadas por padrão', () => {
+  it('sem linha no banco: nenhum SSH, nenhuma notificação, mesmo permitido pelo ENV', async () => {
+    const h = harness({ control: null });
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    expect(h.commands).toEqual([]);
+    expect((await h.monitor.status())).toMatchObject({ state: 'DISABLED', enabled: false, mediaEnabled: false, permitted: { monitor: true, media: true } });
+  });
+
+  it('liga o monitor sem o Telegram; depois o Telegram: só os eventos seguintes são enviados', async () => {
+    const h = harness({ control: null });
+    await h.monitor.setControl({ monitorEnabled: true }, 'admin');
+    await h.cycle();
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    expect(h.transport.calls).toEqual([]);
+    expect(h.store.notifications[0]).toMatchObject({ kind: 'ENTRY', status: 'MEDIA_OFF' });
+    await h.monitor.setControl({ mediaEnabled: true }, 'admin');
+    await h.cycle();
+    expect(h.transport.calls).toEqual([]); // sem disparo retroativo
+    h.setOutput(withCetro('normal'));
+    await h.cycle();
+    expect(h.transport.sent()).toEqual(['SAIDA:ddos:CETRO']);
+    expect(kinds(h.store)).toEqual(['MONITOR_ON:', 'BASELINE:', 'ENTRY:CETRO', 'MEDIA_ON:', 'RECOVERY:CETRO']);
+    expect(h.store.events[0]).toMatchObject({ actor: 'admin' });
+  });
+
+  it('desligar o Telegram esvazia a fila na hora; religar não dispara o que ficou', async () => {
+    const h = harness();
+    h.transport.mode = 'http500';
+    await h.cycle();
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    await h.monitor.setControl({ mediaEnabled: false }, 'admin');
+    expect(h.store.notifications[0]!.status).toBe('MEDIA_OFF');
+    h.transport.mode = 'ok';
+    await h.monitor.setControl({ mediaEnabled: true }, 'admin');
+    h.advance(3_600_000);
+    await h.cycle();
+    expect(h.transport.calls).toHaveLength(1);
+  });
+
+  it('desligar o monitor para o SSH; ao religar, a mudança é avisada com a última observação anterior', async () => {
+    const h = harness();
+    await h.cycle();
+    await h.monitor.setControl({ monitorEnabled: false }, 'admin');
+    const executed = h.commands.length;
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    expect(h.commands.length).toBe(executed);
+    h.advance(3_600_000);
+    await h.monitor.setControl({ monitorEnabled: true }, 'admin');
+    await h.cycle();
+    expect(h.transport.calls[0]!.alarm.message).toContain('Última observação anterior: 25/11/2026, 07:00:30');
+  });
+
+  it('ENV não permite: ligar é recusado; desligar sempre pode', async () => {
+    const h = harness({ monitor: { enabled: false, mediaEnabled: false }, control: null });
+    await expect(h.monitor.setControl({ monitorEnabled: true }, 'admin')).rejects.toMatchObject({ what: 'MONITOR' });
+    await expect(h.monitor.setControl({ mediaEnabled: true }, 'admin')).rejects.toMatchObject({ what: 'MEDIA' });
+    await expect(h.monitor.setControl({ monitorEnabled: false, mediaEnabled: false }, 'admin')).resolves.toMatchObject({ state: 'DISABLED' });
+    expect(h.store.events).toEqual([]);
+  });
+
+  it('ENV permite só o monitor: chave do Telegram ligada no banco não envia', async () => {
+    const h = harness({ monitor: { mediaEnabled: false } });
+    await h.cycle();
+    h.setOutput(withCetro(D));
+    await h.cycle();
+    expect(h.transport.calls).toEqual([]);
+    expect(h.store.notifications[0]!.status).toBe('MEDIA_OFF');
+  });
+
+  it('consulta bloqueada com o monitor ligado: estado BLOCKED visível', async () => {
+    const h = harness();
+    LIBERAR_CONFIG.enabled = false;
+    try {
+      await h.cycle();
+      expect((await h.monitor.status()).state).toBe('BLOCKED');
+      expect(h.commands).toEqual([]);
+    } finally {
+      LIBERAR_CONFIG.enabled = true;
+    }
   });
 });
 
@@ -385,6 +745,9 @@ describe('monitor de mitigação Juniper: âncora, mídia e agendamento', () => 
     await h.cycle();
     expect(h.store.events.at(-1)).toMatchObject({ kind: 'ENTRY', cliente: 'ORFAO', alertStatus: 'NO_ALARM_ANCHOR', alarmId: null });
     expect(h.alarms.alarms).toEqual([]);
+    // sem âncora não há alarme na Central, mas o Telegram sai
+    expect(h.transport.sent()).toEqual(['ENTRADA:ddos:ORFAO']);
+    expect(h.transport.calls[0]!.alarm).toMatchObject({ interfaceId: '', interfaceName: 'sem interface', id: h.store.events.at(-1)!.id });
   });
 
   it('inventário indisponível: evento registrado sem âncora (tráfego é contexto, não bloqueia)', async () => {
@@ -393,16 +756,6 @@ describe('monitor de mitigação Juniper: âncora, mídia e agendamento', () => 
     h.setOutput(withCetro(D));
     await h.cycle();
     expect(h.store.events.at(-1)).toMatchObject({ kind: 'ENTRY', alertStatus: 'NO_ALARM_ANCHOR', rxBps: null });
-  });
-
-  it('mídia desligada: alarme na Central, notificação marcada sem envio (sem disparo retroativo ao ligar)', async () => {
-    const h = harness({ monitor: { mediaEnabled: false } });
-    await h.cycle();
-    h.setOutput(withCetro(D));
-    await h.cycle();
-    expect(h.alarms.alarms).toHaveLength(1);
-    expect(h.notifier.media()).toEqual([]);
-    expect(h.notifier.calls).toEqual([{ kind: 'OPENED', alarmId: h.alarms.alarms[0]!.id, mediaEnabled: false }]);
   });
 
   it('monitor desligado: nada processado, mesmo com coleta manual', async () => {
@@ -455,7 +808,7 @@ describe('monitor de mitigação Juniper: âncora, mídia e agendamento', () => 
         traffic: null,
         store,
         alarms: null,
-        notifier: null,
+        transport: null,
         timers,
       });
     make(false).start();
@@ -528,13 +881,14 @@ describe('monitor de mitigação Juniper: concorrência, fila e timeout', () => 
   function build(session: JunosExecSessionFactory) {
     const liberar = new JuniperDdosLiberarService({ config: LIBERAR_CONFIG, session, readPrivateKey: async () => Buffer.from('k') });
     const store = new InMemoryJuniperDdosMitigationStore();
+    store.controlRow = { monitorEnabled: true, mediaEnabled: false, updatedAt: null, updatedBy: null };
     const monitor = new JuniperDdosMitigationMonitor({
       config: { enabled: true, intervalMs: 60_000, mediaEnabled: false, severity: 'MAJOR', deviceId: 'host-mx204', deviceLabel: 'MX' },
       liberar,
       traffic: null,
       store,
       alarms: new InMemoryJuniperDdosAlarmSink(),
-      notifier: new FakeNotifier(),
+      transport: new FakeTransport(),
     });
     return { liberar, store, monitor };
   }
@@ -591,7 +945,7 @@ describe('monitor de mitigação Juniper: concorrência, fila e timeout', () => 
     await slow;
     const status = await monitor.status();
     expect(status).toMatchObject({ state: 'COLLECTION_UNAVAILABLE', lastFailureCode: 'TIMEOUT', divertedClients: ['CETRO'] });
-    expect(store.events.map((event) => event.kind)).toEqual(['BASELINE_DIVERTED', 'BASELINE']);
+    expect(store.events.map((event) => event.kind)).toEqual(['BASELINE_DIVERTED', 'BASELINE', 'COLLECTION_UNAVAILABLE']);
     const after = monitor.tick();
     await settle();
     expect(gate.sessions()).toBe(3);

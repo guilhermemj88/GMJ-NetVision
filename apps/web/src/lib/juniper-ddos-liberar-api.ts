@@ -1,12 +1,19 @@
 // Cliente HTTP do painel Juniper MX204 (seção BGP → MITIGAÇÃO DDoS).
 //
-// Três operações, todas sem parâmetro de cliente:
+// Nenhuma operação tem parâmetro de cliente:
 //  - ler o estado da consulta ao script (nunca abre SSH);
 //  - pedir a atualização manual da situação (`op ddos_liberar.py`, sem argumentos);
-//  - ler o tráfego SNMP já coletado pelo poller existente (só banco).
+//  - ler o tráfego SNMP já coletado pelo poller existente (só banco);
+//  - ler o monitor e o histórico; ADMIN liga/desliga monitor e Telegram e reenvia uma notificação.
 // A forma do script que retira clientes da mitigação não existe no NetVision.
 
-import type { JuniperDdosLiberarStatusDto, JuniperDdosLiberarTrafficDto, JuniperDdosMonitorStatusDto } from '@gmj/shared';
+import type {
+  JuniperDdosLiberarStatusDto,
+  JuniperDdosLiberarTrafficDto,
+  JuniperDdosMitigationEventDto,
+  JuniperDdosMonitorStatusDto,
+  JuniperDdosNotificationDto,
+} from '@gmj/shared';
 import { request } from './api';
 
 export const getJuniperDdosLiberarStatus = () =>
@@ -24,6 +31,27 @@ export const getJuniperDdosLiberarTraffic = () =>
 /** Estado do monitor de transições (só leitura; não dispara coleta). */
 export const getJuniperDdosMonitor = () =>
   request<JuniperDdosMonitorStatusDto>('/api/bgp/mitigation/juniper-liberar/monitor');
+
+/** Histórico anterior a `before` (paginação). */
+export const getJuniperDdosEvents = (input: { limit: number; before: string }) =>
+  request<{ items: JuniperDdosMitigationEventDto[] }>(
+    `/api/bgp/mitigation/juniper-liberar/events?limit=${input.limit}&before=${encodeURIComponent(input.before)}`,
+  );
+
+export type JuniperDdosControlPatch = { monitorEnabled: boolean } | { mediaEnabled: boolean };
+
+/** Uma chave por vez (monitor OU Telegram). A API exige ADMIN e a confirmação. */
+export const setJuniperDdosControl = (patch: JuniperDdosControlPatch) =>
+  request<JuniperDdosMonitorStatusDto>('/api/bgp/mitigation/juniper-liberar/control', {
+    method: 'PUT',
+    body: JSON.stringify({ ...patch, confirm: true }),
+  });
+
+export const resendJuniperDdosNotification = (id: string) =>
+  request<JuniperDdosNotificationDto>(
+    `/api/bgp/mitigation/juniper-liberar/notifications/${encodeURIComponent(id)}/resend`,
+    { method: 'POST', body: '{"confirm":true}' },
+  );
 
 /** Segundos → "45 s", "6 min 30 s", "1 h 5 min" (intervalos e idades de amostra). */
 export function formatSeconds(seconds: number | null | undefined): string {

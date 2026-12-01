@@ -21,7 +21,7 @@ const row = (cliente: string, situacao: string, iface = `ae0.${cliente.length}`,
 });
 
 function parse(rows: JuniperDdosLiberarRow[], extra: Partial<JuniperDdosLiberarParseResult> = {}): JuniperDdosLiberarParseResult {
-  return { status: rows.length ? 'PARSED' : 'EMPTY', rows, unparsedLines: [], otherLines: [], layout: 'COLUMNS', errorText: null, ...extra };
+  return { status: rows.length ? 'PARSED' : 'EMPTY', rows, unparsedLines: [], otherLines: [], layout: 'COLUMNS', errorText: null, complete: true, ...extra };
 }
 
 function state(cliente: string, s: 'NORMAL' | 'DIVERTED', extra: Partial<JuniperDdosStoredState> = {}): JuniperDdosStoredState {
@@ -35,6 +35,7 @@ function state(cliente: string, s: 'NORMAL' | 'DIVERTED', extra: Partial<Juniper
     firstSeenAt: T0,
     lastSeenAt: T0,
     lastChangedAt: T0,
+    startKnown: s === 'DIVERTED',
     alarmId: s === 'DIVERTED' ? `alarm-${cliente}` : null,
     ...extra,
   };
@@ -65,6 +66,7 @@ describe('ddos_liberar: normalização da SITUACAO', () => {
     expect(isCompleteOutput(parse([]))).toBe(true);
     expect(isCompleteOutput(parse([row('A', 'normal')], { unparsedLines: ['lixo'] }))).toBe(false);
     expect(isCompleteOutput(parse([], { status: 'UNRECOGNIZED' }))).toBe(false);
+    expect(isCompleteOutput(parse([row('A', 'normal')], { complete: false }))).toBe(false);
   });
 });
 
@@ -100,6 +102,7 @@ describe('ddos_liberar: transições', () => {
         reason: null,
         previousObservedAt: T0,
         alarmId: null,
+        startedAt: null,
       },
     ]);
     expect(result.nextStates[0]).toMatchObject({ state: 'DIVERTED', lastChangedAt: T1, lastSeenAt: T1, firstSeenAt: T0 });
@@ -143,7 +146,7 @@ describe('ddos_liberar: transições', () => {
 
   it('"Nenhum cliente cadastrado." (saída real vazia e completa) recupera quem estava desviado', () => {
     const empty = parseDdosLiberarOutput(
-      ['CLIENTE              INTERFACE    MODO        SITUACAO', 'Nenhum cliente cadastrado.', ''].join('\n'),
+      ['CLIENTE              INTERFACE    MODO        SITUACAO', 'Nenhum cliente cadastrado.', '', 'Para tirar da mitigacao: op ddos_liberar cliente <CLIENTE>', ''].join('\n'),
     );
     const result = planTransitions({ previous: [state('CETRO', 'DIVERTED')], parse: empty, observedAt: T1, baselineEstablished: true });
     expect(result.complete).toBe(true);
