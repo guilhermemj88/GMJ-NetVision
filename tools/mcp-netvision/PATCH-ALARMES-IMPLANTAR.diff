@@ -1,0 +1,693 @@
+diff --git a/apps/api/src/alarm-routes.ts b/apps/api/src/alarm-routes.ts
+index d0e2bc0..8a2668f 100644
+--- a/apps/api/src/alarm-routes.ts
++++ b/apps/api/src/alarm-routes.ts
+@@ -1,7 +1,13 @@
+ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+ import { z } from 'zod';
+-import type { AlarmRuleDto, AuthUser, InterfaceOccurrence } from '@gmj/shared';
+-import type { AlarmRepository } from './infrastructure/alarms/alarm-repository';
++import {
++  ALARM_SEVERITIES,
++  ALARM_TYPES,
++  type AlarmRuleDto,
++  type AuthUser,
++  type InterfaceOccurrence,
++} from '@gmj/shared';
++import type { AlarmReadFilter, AlarmRepository } from './infrastructure/alarms/alarm-repository';
+ import type { AlarmRuleRecord, AlarmRuleRepository } from './infrastructure/alarms/alarm-rule-repository';
+ import { createAlarmRuleSchema } from './infrastructure/alarms/alarm-rule-schema';
+ import {
+@@ -61,6 +67,47 @@ const suppressionBodySchema = z
+   })
+   .strict();
+ 
++/** Query repetida (`?severity=A&severity=B`) ou unica; vazio = sem corte. */
++function toList<T extends string>(value: T | T[] | undefined): T[] | undefined {
++  if (value === undefined) return undefined;
++  const list = (Array.isArray(value) ? value : [value]).filter((item) => item.length > 0);
++  return list.length ? [...new Set(list)] : undefined;
++}
++
++const listField = <T extends readonly [string, ...string[]]>(values: T) =>
++  z.union([z.enum(values), z.array(z.enum(values))]).optional();
++
++/**
++ * Filtros de leitura compartilhados pelas rotas de alarme. Todos opcionais:
++ * sem nenhum parametro o resultado e exatamente o de antes.
++ */
++const alarmReadQuerySchema = z
++  .object({
++    deviceId: z.string().min(1).max(160).optional(),
++    interfaceId: z.string().min(1).max(160).optional(),
++    severity: listField(ALARM_SEVERITIES),
++    type: listField(ALARM_TYPES),
++    /** ISO 8601; data invalida e 400, nunca filtro ignorado em silencio. */
++    from: z.coerce.date().optional(),
++    to: z.coerce.date().optional(),
++  })
++  .strict();
++
++type AlarmReadQuery = z.infer<typeof alarmReadQuerySchema>;
++
++function toReadFilter(query: AlarmReadQuery): AlarmReadFilter {
++  const severity = toList(query.severity);
++  const type = toList(query.type);
++  return {
++    ...(query.deviceId ? { deviceId: query.deviceId } : {}),
++    ...(query.interfaceId ? { interfaceId: query.interfaceId } : {}),
++    ...(severity ? { severity } : {}),
++    ...(type ? { type } : {}),
++    ...(query.from ? { from: query.from } : {}),
++    ...(query.to ? { to: query.to } : {}),
++  };
++}
++
+ export function registerAlarmRoutes(
+   app: FastifyInstance,
+   dependencies: AlarmRouteDependencies,
+@@ -95,32 +142,67 @@ export function registerAlarmRoutes(
+ 
+   const idParams = z.object({ id: z.string().min(1).max(160) });
+ 
+-  app.get('/api/alarms', async () => alarms.listActive());
++  app.get('/api/alarms', async (request) => {
++    const query = alarmReadQuerySchema.parse(request.query);
++    const filter = toReadFilter(query);
++    return alarms.listActive(Object.keys(filter).length ? filter : undefined);
++  });
+ 
+   /**
+    * Ocorrencias recentes de CRC/FCS e discards: leitura derivada das amostras
+    * persistidas, sem criar alarme e sem duplicar contador.
++   *
++   * A rota e registrada SEMPRE (mesmo sem provider) para nao ser capturada por
++   * `/api/alarms/:id`: sem o read model a resposta e 404 explicito, nao um
++   * "alarme nao encontrado".
+    */
+-  if (occurrences) {
+-    app.get('/api/alarms/occurrences', async (request) => {
+-      const { minutes, limit } = z
+-        .object({
+-          minutes: z.coerce.number().int().min(1).max(120).default(15),
+-          limit: z.coerce.number().int().min(1).max(50).default(12),
+-        })
+-        .parse(request.query);
+-      return occurrences(minutes, limit);
+-    });
+-  }
++  app.get('/api/alarms/occurrences', async (request, reply) => {
++    if (!occurrences) {
++      return reply
++        .code(404)
++        .send({ message: 'Ocorrências recentes indisponíveis', code: 'OCCURRENCES_UNAVAILABLE' });
++    }
++    const { minutes, limit } = z
++      .object({
++        minutes: z.coerce.number().int().min(1).max(120).default(15),
++        limit: z.coerce.number().int().min(1).max(50).default(12),
++      })
++      .parse(request.query);
++    return occurrences(minutes, limit);
++  });
+ 
+   app.get('/api/alarms/history', async (request) => {
+-    const { limit, resolved } = z
++    const query = z
+       .object({
+         limit: z.coerce.number().int().min(1).max(500).default(100),
+         resolved: z.enum(['true', 'false']).default('false'),
++        offset: z.coerce.number().int().min(0).default(0),
++        deviceId: z.string().min(1).max(160).optional(),
++        interfaceId: z.string().min(1).max(160).optional(),
++        severity: listField(ALARM_SEVERITIES),
++        type: listField(ALARM_TYPES),
++        /** ISO 8601; janela aplicada sobre `startedAt` (primeira ocorrencia). */
++        from: z.coerce.date().optional(),
++        to: z.coerce.date().optional(),
+       })
++      .strict()
+       .parse(request.query);
+-    return alarms.listHistory(limit, { resolvedOnly: resolved === 'true' });
++    return alarms.listHistory(query.limit, {
++      resolvedOnly: query.resolved === 'true',
++      ...(query.offset ? { offset: query.offset } : {}),
++      ...toReadFilter(query),
++    });
++  });
++
++  /**
++   * Detalhe por id: distingue "nao existe" (404) de "nao esta na janela de um
++   * list. Le um alarme, aberto ou encerrado, sem exigir busca no historico.
++   */
++  app.get('/api/alarms/:id', async (request, reply) => {
++    const { id } = idParams.parse(request.params);
++    const alarm = await alarms.findById(id);
++    if (!alarm) return reply.code(404).send({ message: 'Alarme não encontrado', code: 'ALARM_NOT_FOUND' });
++    return alarm;
+   });
+ 
+   if (suppressions) {
+diff --git a/apps/api/src/infrastructure/alarms/alarm-repository.ts b/apps/api/src/infrastructure/alarms/alarm-repository.ts
+index 297bd1e..45ba3d0 100644
+--- a/apps/api/src/infrastructure/alarms/alarm-repository.ts
++++ b/apps/api/src/infrastructure/alarms/alarm-repository.ts
+@@ -1,4 +1,11 @@
+-import type { Alarm, AlarmMetadata, AlarmResolutionReason, AlarmSeverity, AlarmType, MetricAlarmType } from '@gmj/shared';
++import type {
++  Alarm,
++  AlarmMetadata,
++  AlarmResolutionReason,
++  AlarmSeverity,
++  AlarmType,
++  MetricAlarmType,
++} from '@gmj/shared';
+ 
+ export interface AlarmOpenInput {
+   deviceId: string;
+@@ -41,18 +48,41 @@ export interface AlarmNotifiedPatch {
+   notifiedAt: Date;
+ }
+ 
+-export interface AlarmHistoryOptions {
++export interface AlarmHistoryOptions extends AlarmReadFilter {
+   /**
+    * When true, return only resolved alarms (endedAt is not null), ordered by
+    * resolution time, most recent first. Otherwise return every alarm ordered by
+    * start time, most recent first.
+    */
+   resolvedOnly?: boolean;
++  /** Deslocamento na ordenacao, para paginacao sem carregar tudo. */
++  offset?: number | undefined;
++}
++
++/**
++ * Filtros de leitura de alarmes. Todos opcionais: ausente = sem corte, que e
++ * exatamente o comportamento anterior das rotas.
++ */
++export interface AlarmReadFilter {
++  deviceId?: string | undefined;
++  interfaceId?: string | undefined;
++  /** Severidades aceitas; vazio/ausente = todas. */
++  severity?: readonly AlarmSeverity[] | undefined;
++  /** Tipos aceitos; vazio/ausente = todos. */
++  type?: readonly AlarmType[] | undefined;
++  /**
++   * Inicio inclusivo da janela, aplicada sobre `startedAt` (primeira
++   * ocorrencia). Um alarme que comecou antes da janela e continua aberto nao
++   * casa — para "o que esta aberto agora" use listActive sem `from`.
++   */
++  from?: Date | undefined;
++  /** Fim inclusivo da janela, aplicada sobre `startedAt`. */
++  to?: Date | undefined;
+ }
+ 
+ export interface AlarmRepository {
+   /** Alarms that are still open (endedAt is null). */
+-  listActive(): Promise<Alarm[]>;
++  listActive(filter?: AlarmReadFilter): Promise<Alarm[]>;
+   /** Alarms ordered by start time, most recent first (see options for resolved). */
+   listHistory(limit: number, options?: AlarmHistoryOptions): Promise<Alarm[]>;
+   /** Um alarme por id (ACK e supressao operacional). */
+diff --git a/apps/api/src/infrastructure/alarms/demo-alarm-repository.ts b/apps/api/src/infrastructure/alarms/demo-alarm-repository.ts
+index 89ec199..e42844e 100644
+--- a/apps/api/src/infrastructure/alarms/demo-alarm-repository.ts
++++ b/apps/api/src/infrastructure/alarms/demo-alarm-repository.ts
+@@ -10,12 +10,26 @@ import type {
+   AlarmHistoryOptions,
+   AlarmNotifiedPatch,
+   AlarmOpenInput,
++  AlarmReadFilter,
+   AlarmRepository,
+   MetricAlarmEscalationInput,
+   MetricAlarmOpenInput,
+ } from './alarm-repository';
+ import { isMetricAlarmType } from './alarm-rule-schema';
+ 
++/** Mesmo recorte do filtro SQL, aplicado em memoria no modo DEMO. */
++function matchesReadFilter(alarm: Alarm, filter: AlarmReadFilter | undefined): boolean {
++  if (!filter) return true;
++  if (filter.deviceId && alarm.deviceId !== filter.deviceId) return false;
++  if (filter.interfaceId && alarm.interfaceId !== filter.interfaceId) return false;
++  if (filter.severity?.length && !filter.severity.includes(alarm.severity)) return false;
++  if (filter.type?.length && !filter.type.includes(alarm.type)) return false;
++  const startedAt = new Date(alarm.startedAt).getTime();
++  if (filter.from && startedAt < filter.from.getTime()) return false;
++  if (filter.to && startedAt > filter.to.getTime()) return false;
++  return true;
++}
++
+ /**
+  * In-memory fallback used in DEMO_MODE. Alarm detection does not run there
+  * (no SNMP polling), so this mostly serves the /api/alarms endpoints.
+@@ -23,21 +37,24 @@ import { isMetricAlarmType } from './alarm-rule-schema';
+ export class DemoAlarmRepository implements AlarmRepository {
+   private alarms: Alarm[] = [];
+ 
+-  async listActive(): Promise<Alarm[]> {
+-    return this.alarms.filter((alarm) => !alarm.endedAt);
++  async listActive(filter?: AlarmReadFilter): Promise<Alarm[]> {
++    return this.alarms.filter((alarm) => !alarm.endedAt && matchesReadFilter(alarm, filter));
+   }
+ 
+   async listHistory(limit: number, options?: AlarmHistoryOptions): Promise<Alarm[]> {
++    const offset = options?.offset && options.offset > 0 ? options.offset : 0;
+     if (options?.resolvedOnly) {
+       return this.alarms
+-        .filter((alarm) => alarm.endedAt)
++        .filter((alarm) => alarm.endedAt && matchesReadFilter(alarm, options))
+         .sort(
+           (a, b) =>
+             new Date(b.endedAt as string).getTime() - new Date(a.endedAt as string).getTime(),
+         )
+-        .slice(0, limit);
++        .slice(offset, offset + limit);
+     }
+-    return this.alarms.slice(0, limit);
++    return this.alarms
++      .filter((alarm) => matchesReadFilter(alarm, options))
++      .slice(offset, offset + limit);
+   }
+ 
+   async findLinkedInterfaceIds(interfaceIds: string[]): Promise<Set<string>> {
+diff --git a/apps/api/src/infrastructure/alarms/prisma-alarm-repository.ts b/apps/api/src/infrastructure/alarms/prisma-alarm-repository.ts
+index 80b6bb1..140ad7f 100644
+--- a/apps/api/src/infrastructure/alarms/prisma-alarm-repository.ts
++++ b/apps/api/src/infrastructure/alarms/prisma-alarm-repository.ts
+@@ -15,6 +15,7 @@ import type {
+   AlarmHistoryOptions,
+   AlarmNotifiedPatch,
+   AlarmOpenInput,
++  AlarmReadFilter,
+   AlarmRepository,
+   MetricAlarmEscalationInput,
+   MetricAlarmOpenInput,
+@@ -83,6 +84,26 @@ function alarmMessage(
+   return `${deviceName}: ${interfaceLabel} (${interfaceName}) DOWN desde ${formatAlarmDownSince(startedAt.toISOString())}`;
+ }
+ 
++/**
++ * Traduz o filtro de leitura para o `where` do Prisma. Ausente = sem
++ * restricao, preservando o resultado das rotas antes dos filtros existirem.
++ */
++function readWhere(filter: AlarmReadFilter | undefined): Prisma.AlarmWhereInput {
++  if (!filter) return {};
++  const where: Prisma.AlarmWhereInput = {};
++  if (filter.deviceId) where.deviceId = filter.deviceId;
++  if (filter.interfaceId) where.interfaceId = filter.interfaceId;
++  if (filter.severity?.length) where.severity = { in: [...filter.severity] as never[] };
++  if (filter.type?.length) where.type = { in: [...filter.type] as never[] };
++  if (filter.from || filter.to) {
++    const startedAt: Prisma.DateTimeFilter = {};
++    if (filter.from) startedAt.gte = filter.from;
++    if (filter.to) startedAt.lte = filter.to;
++    where.startedAt = startedAt;
++  }
++  return where;
++}
++
+ export class PrismaAlarmRepository implements AlarmRepository {
+   constructor(private readonly prisma: PrismaClient = prismaClient) {}
+ 
+@@ -90,9 +111,9 @@ export class PrismaAlarmRepository implements AlarmRepository {
+     await this.prisma.$disconnect();
+   }
+ 
+-  async listActive(): Promise<Alarm[]> {
++  async listActive(filter?: AlarmReadFilter): Promise<Alarm[]> {
+     const rows = await this.prisma.alarm.findMany({
+-      where: { endedAt: null },
++      where: { endedAt: null, ...readWhere(filter) },
+       include: alarmInclude,
+       orderBy: { startedAt: 'desc' },
+     });
+@@ -100,20 +121,25 @@ export class PrismaAlarmRepository implements AlarmRepository {
+   }
+ 
+   async listHistory(limit: number, options?: AlarmHistoryOptions): Promise<Alarm[]> {
++    const filter = readWhere(options);
++    const skip = options?.offset && options.offset > 0 ? options.offset : undefined;
+     if (options?.resolvedOnly) {
+       const rows = await this.prisma.alarm.findMany({
+-        where: { endedAt: { not: null } },
++        where: { endedAt: { not: null }, ...filter },
+         include: alarmInclude,
+         orderBy: { endedAt: 'desc' },
+         take: limit,
++        ...(skip ? { skip } : {}),
+       });
+       return rows.map(toAlarm);
+     }
+ 
+     const rows = await this.prisma.alarm.findMany({
++      where: filter,
+       include: alarmInclude,
+       orderBy: { startedAt: 'desc' },
+       take: limit,
++      ...(skip ? { skip } : {}),
+     });
+     return rows.map(toAlarm);
+   }
+diff --git a/packages/shared/src/types.ts b/packages/shared/src/types.ts
+index effc51a..06076c5 100644
+--- a/packages/shared/src/types.ts
++++ b/packages/shared/src/types.ts
+@@ -75,6 +75,25 @@ export const METRIC_ALARM_TYPES = [
+ ] as const satisfies readonly MetricAlarmType[];
+ export type AlarmSeverity = 'CRITICAL' | 'MAJOR' | 'WARNING' | 'INFO';
+ 
++/**
++ * Listas canonicas usadas pelos filtros de leitura da API e do MCP: o enum nao
++ * e repetido em cada schema (e nao fica desatualizado quando um tipo nasce).
++ */
++export const ALARM_TYPES = [
++  'INTERFACE_DOWN',
++  'INTERFACE_ERRORS',
++  'INTERFACE_CRC',
++  'INTERFACE_DISCARDS',
++  'OPTICAL_RX_DEGRADATION',
++  'JUNIPER_DDOS_MITIGATION',
++] as const satisfies readonly AlarmType[];
++export const ALARM_SEVERITIES = [
++  'CRITICAL',
++  'MAJOR',
++  'WARNING',
++  'INFO',
++] as const satisfies readonly AlarmSeverity[];
++
+ /**
+  * SIMULADOR do TESTAR ALARME (F9.5.1).
+  *
+diff --git a/tools/mcp-netvision/engineering/engineering-tools.js b/tools/mcp-netvision/engineering/engineering-tools.js
+index 35c0082..98fcda4 100644
+--- a/tools/mcp-netvision/engineering/engineering-tools.js
++++ b/tools/mcp-netvision/engineering/engineering-tools.js
+@@ -227,7 +227,7 @@ export function findVsi(vsis, vsi) {
+ const ALARM_FIELDS = [
+     "id", "type", "severity", "deviceId", "deviceName", "interfaceId", "interfaceName", "interfaceLabel", "ifIndex",
+     "linkId", "linkLabel", "startedAt", "endedAt", "acknowledgedAt", "acknowledgedBy", "message",
+-    "metricKey", "currentValue", "thresholdValue", "unit",
++    "metricKey", "currentValue", "thresholdValue", "unit", "ruleId", "metadata",
+ ];
+ export function compactAlarm(alarm) {
+     return pick(alarm, ALARM_FIELDS);
+@@ -238,6 +238,64 @@ export function filterAlarms(alarms, f) {
+         (!f.severity || a.severity === f.severity) &&
+         (!f.type || a.type === f.type));
+ }
++/**
++ * Idade do evento mais recente do conjunto. Nao afirma que a coleta esta boa:
++ * apenas diz de quando e o dado devolvido, para o agente nao tratar silencio
++ * como "rede saudavel".
++ */
++export const FRESHNESS_RECENT_MS = 60 * 60_000;
++export function freshnessOf(items, fields, nowMs = Date.now) {
++    let newest = null;
++    for (const item of items) {
++        for (const field of fields) {
++            const raw = item?.[field];
++            if (typeof raw !== "string")
++                continue;
++            const ms = Date.parse(raw);
++            if (!Number.isFinite(ms))
++                continue;
++            if (newest === null || ms > newest)
++                newest = ms;
++        }
++    }
++    if (newest === null)
++        return { newestEventAt: null, ageMinutes: null, verdict: "UNKNOWN" };
++    const ageMinutes = Math.max(0, Math.round((nowMs() - newest) / 60_000));
++    return { newestEventAt: new Date(newest).toISOString(), ageMinutes, verdict: ageMinutes <= FRESHNESS_RECENT_MS / 60_000 ? "RECENT" : "STALE" };
++}
++/**
++ * Por que a lista veio vazia — sem inventar: no alarms, coletor parado ou
++ * filtro que nao casou sao situacoes diferentes para quem diagnostica.
++ */
++export function emptyReasonFor({ returned, filtered, collection }) {
++    if (collection && collection.snmpPolling === false)
++        return "COLLECTION_UNAVAILABLE";
++    if (returned === 0)
++        return filtered ? "FILTERED_OUT" : "NO_EVENTS";
++    return null;
++}
++/** Lê /health uma vez por minuto: e o unico sinal de coleta que a API expoe. */
++export const COLLECTION_CACHE_MS = 60_000;
++export function collectionProbe(get, now = Date.now, cache = { at: 0, value: null }) {
++    return async () => {
++        const at = now();
++        if (cache.at && at - cache.at < COLLECTION_CACHE_MS)
++            return cache.value;
++        let value = null;
++        try {
++            const result = await get("/health", 10_000);
++            if (result.ok && result.body && typeof result.body === "object") {
++                value = { demoMode: result.body.demoMode === true, snmpPolling: result.body.snmpPolling !== false };
++            }
++        }
++        catch {
++            value = null;
++        }
++        cache.at = at;
++        cache.value = value;
++        return value;
++    };
++}
+ /* ------------------------------------------------------------------ */
+ /* Interfaces                                                          */
+ /* ------------------------------------------------------------------ */
+@@ -292,7 +350,8 @@ export const ENGINEERING_TOOL_NAMES = [
+     "list_maps", "get_map", "list_map_nodes", "list_map_links", "list_lldp_neighbors", "search_interfaces",
+     "get_bgp_summary",
+     "get_host_mpls", "list_host_vsis", "get_host_vsi", "list_host_pseudowires", "get_host_pseudowire", "list_host_mpls_events",
+-    "list_active_alarms", "get_alarm", "list_alarm_history", "list_interface_error_events",
++    "list_active_alarms", "get_alarm", "list_alarm_history", "list_alert_events", "get_alert_summary",
++    "list_alarm_rules", "list_interface_error_events",
+     "get_interface_counters", "get_interface_optical_history", "get_interface_metrics_range",
+ ];
+ /**
+@@ -301,7 +360,9 @@ export const ENGINEERING_TOOL_NAMES = [
+  */
+ const SHARED_MAP_CACHE = new Map();
+ const MAP_CACHE_MAX = 20;
+-export function registerEngineeringTools(server, get, now = Date.now, mapCache = SHARED_MAP_CACHE) {
++/** Cache de /health compartilhado: mesmo motivo do cache de mapas (servidor sem estado por requisicao). */
++const SHARED_COLLECTION_CACHE = { at: 0, value: null };
++export function registerEngineeringTools(server, get, now = Date.now, mapCache = SHARED_MAP_CACHE, collectionCache = SHARED_COLLECTION_CACHE) {
+     async function loadMap(mapId) {
+         const hit = mapCache.get(mapId);
+         if (hit && now() - hit.at < MAP_CACHE_MS)
+@@ -451,36 +512,197 @@ export function registerEngineeringTools(server, get, now = Date.now, mapCache =
+         return json(result.body);
+     });
+     /* Alarmes */
++    /**
++     * Tipos de alarme do contrato de producao. `JUNIPER_DDOS_MITIGATION` existe
++     * desde o release e0f19d19 (cliente em desvio no MX204) e NAO e metrico:
++     * nao depende de AlarmRule e nao entra em metricCoverage.
++     */
++    const ALARM_TYPE_VALUES = ["INTERFACE_DOWN", "INTERFACE_ERRORS", "INTERFACE_CRC", "INTERFACE_DISCARDS", "OPTICAL_RX_DEGRADATION", "JUNIPER_DDOS_MITIGATION"];
++    const ALARM_TYPE_ENUM = z.enum(ALARM_TYPE_VALUES);
+     const alarmFilterShape = {
+         deviceId: z.string().optional(),
+         interfaceId: z.string().optional(),
+-        severity: z.enum(["CRITICAL", "MAJOR", "WARNING", "INFO"]).optional(),
+-        type: z.string().optional(),
++        severity: z.union([z.enum(["CRITICAL", "MAJOR", "WARNING", "INFO"]), z.array(z.enum(["CRITICAL", "MAJOR", "WARNING", "INFO"]))]).optional(),
++        type: z.union([ALARM_TYPE_ENUM, z.array(ALARM_TYPE_ENUM)]).optional(),
++        from: z.string().optional(),
++        to: z.string().optional(),
+     };
+-    reg("list_active_alarms", "List Active Alarms", "List the currently open NetVision alarms (interface down, errors, CRC, discards, optical degradation...), newest first, with value, threshold and unit. Filters: deviceId, interfaceId, severity, type. Read-only.", z.object({ ...alarmFilterShape, limit: z.number().int().min(1).max(500).default(100) }), async ({ limit, ...filter }) => {
+-        const result = await get("/api/alarms");
++    /** Query string so com o que foi pedido: filtro ausente nao vira parametro. */
++    function alarmQuery(filter, extra) {
++        const params = new URLSearchParams();
++        for (const [key, value] of Object.entries(filter)) {
++            if (value === undefined || value === null)
++                continue;
++            for (const item of Array.isArray(value) ? value : [value])
++                params.append(key, String(item));
++        }
++        for (const [key, value] of Object.entries(extra ?? {}))
++            params.set(key, String(value));
++        return params.toString();
++    }
++    const readCollection = collectionProbe(get, now, collectionCache);
++    reg("list_active_alarms", "List Active Alarms", "List the currently open NetVision alarms (interface down, errors, CRC, discards, optical degradation), newest first. Server-side filters: deviceId, interfaceId, severity (single or list), type (single or list), from/to (ISO 8601, on startedAt). Each alarm carries ruleId and metadata (direction, optical detail, resolutionReason) so the detection source is explicit. The response also reports collection health and how old the newest event is: absence of alarms is NOT the same as a stopped collector. Read-only.", z.object({ ...alarmFilterShape, limit: z.number().int().min(1).max(500).default(100), offset: z.number().int().min(0).default(0) }), async ({ limit, offset, ...filter }) => {
++        const query = alarmQuery(filter);
++        const route = `/api/alarms${query ? `?${query}` : ""}`;
++        const result = await get(route);
+         if (!result.ok)
+-            return apiError("/api/alarms", result);
+-        const all = filterAlarms(asArray(result.body), filter);
+-        return json({ total: all.length, returned: Math.min(all.length, limit), alarms: all.slice(0, limit).map(compactAlarm) });
++            return apiError(route, result);
++        const all = asArray(result.body).map(compactAlarm);
++        const page = all.slice(offset, offset + limit);
++        const collection = await readCollection();
++        const filtered = Object.keys(filter).length > 0;
++        return json({
++            ok: true,
++            queriedAt: new Date().toISOString(),
++            filters: filter,
++            total: all.length,
++            returned: page.length,
++            hasMore: offset + page.length < all.length,
++            offset,
++            alarms: page,
++            collection,
++            freshness: freshnessOf(page, ["startedAt"], now),
++            emptyReason: emptyReasonFor({ returned: all.length, filtered, collection }),
++        });
+     });
+-    reg("get_alarm", "Get Alarm", "Return one alarm by id (searched among open alarms, then the latest 500 of the history). Read-only.", z.object({ alarmId: z.string().min(1) }), async ({ alarmId }) => {
+-        for (const route of ["/api/alarms", "/api/alarms/history?limit=500"]) {
+-            const result = await get(route);
++    reg("get_alarm", "Get Alarm", "Return one alarm by exact id, open or already resolved (GET /api/alarms/:id). Distinguishes a missing alarm (ALARM_NOT_FOUND) from an API that does not expose the by-id route, in which case it falls back to scanning open alarms and then the most recent 500 of the history and says which window it examined. Includes ruleId and metadata. Read-only.", z.object({ alarmId: z.string().min(1) }), async ({ alarmId }) => {
++        const route = `/api/alarms/${enc(alarmId)}`;
++        const direct = await get(route);
++        if (direct.ok) {
++            const alarm = (direct.body ?? {});
++            return json({ ok: true, source: "by-id", alarm: compactAlarm(alarm) });
++        }
++        const body = direct.body && typeof direct.body === "object" ? direct.body : {};
++        if (body.code === "ALARM_NOT_FOUND")
++            return json({ ok: false, source: "by-id", code: "ALARM_NOT_FOUND", message: `Alarm ${alarmId} does not exist in this installation` });
++        // API sem a rota de detalhe: varre a janela que ela oferece e declara o limite.
++        for (const scan of ["/api/alarms", "/api/alarms/history?limit=500"]) {
++            const result = await get(scan);
+             if (!result.ok)
+-                return apiError(route, result);
++                return apiError(scan, result);
+             const found = asArray(result.body).find((a) => a.id === alarmId);
+             if (found)
+-                return json({ ...compactAlarm(found), metadata: found.metadata ?? null, ruleId: found.ruleId ?? null });
++                return json({ ok: true, source: scan === "/api/alarms" ? "open-list" : "history-window", windowExamined: asArray(result.body).length, alarm: compactAlarm(found) });
++        }
++        return json({ ok: false, source: "scan", code: "ALARM_NOT_FOUND", message: `Alarm ${alarmId} was not found among open alarms nor in the most recent 500 history entries; it may exist further back` });
++    });
++    reg("list_alarm_history", "Alarm History", "List alarms newest first with server-side filters: resolvedOnly (closed only), deviceId, interfaceId, severity (single or list), type (single or list), from/to (ISO 8601, applied on startedAt = first occurrence; an alarm that started before the window and is still open does not match) and offset for paging. Filters run in the API, so nothing is silently lost outside a local window. Read-only.", z.object({ ...alarmFilterShape, resolvedOnly: z.boolean().default(false), limit: z.number().int().min(1).max(500).default(100), offset: z.number().int().min(0).default(0) }), async ({ resolvedOnly, limit, offset, ...filter }) => {
++        const query = alarmQuery(filter, { limit, resolved: resolvedOnly ? "true" : "false", offset });
++        const route = `/api/alarms/history?${query}`;
++        const result = await get(route);
++        if (!result.ok)
++            return apiError(route, result);
++        const rows = asArray(result.body).map(compactAlarm);
++        const collection = await readCollection();
++        return json({
++            ok: true,
++            queriedAt: new Date().toISOString(),
++            resolvedOnly,
++            filters: filter,
++            window: { from: filter.from ?? null, to: filter.to ?? null, appliedOn: "startedAt" },
++            returned: rows.length,
++            // A API nao devolve contador total no historico: hasMore e "veio a pagina inteira".
++            hasMore: rows.length === limit,
++            offset,
++            alarms: rows,
++            collection,
++            freshness: freshnessOf(rows, ["startedAt", "endedAt"], now),
++        });
++    });
++    /**
++     * Central de Alertas (F9.3): UMA consulta que funde alarmes e ocorrencias
++     * (episodios de CRC/dispcard derivados das amostras) com filtro de estado,
++     * categoria, tipo, severidade, periodo e busca por equipamento/interface.
++     * E a ferramenta para "o que aconteceu neste equipamento/interface".
++     */
++    reg("list_alert_events", "List Alert Center Events", "Unified operator view of ALARMS and OCCURRENCES (CRC/DISCARDS episodes derived from counter samples) in one page. Filters: state (ACTIVE|UNACKNOWLEDGED|ACKNOWLEDGED|RESOLVED|SUPPRESSED|ALL, default ACTIVE), category (ALARM|OCCURRENCE), type (list), severity (list, alarms only), period (1h|24h|7d|30d over the history), search (device/interface text, accent-insensitive), deviceId, interfaceId, limit (max 100) and offset. Resolved items are the only ones a period can hide: an active alarm never disappears because of the window. Use it to correlate an alarm with other events on the same device or interface. Read-only.", z.object({
++        state: z.enum(["ACTIVE", "UNACKNOWLEDGED", "ACKNOWLEDGED", "RESOLVED", "SUPPRESSED", "ALL"]).optional(),
++        category: z.enum(["ALARM", "OCCURRENCE"]).optional(),
++        // A Central aceita tipos de ALARME e de OCORRENCIA (entidades distintas).
++        types: z.array(z.enum([...ALARM_TYPE_VALUES, "CRC_FCS", "DISCARDS"])).optional(),
++        severities: z.array(z.enum(["CRITICAL", "MAJOR", "WARNING", "INFO"])).optional(),
++        period: z.enum(["1h", "24h", "7d", "30d"]).optional(),
++        search: z.string().optional(),
++        deviceId: z.string().optional(),
++        interfaceId: z.string().optional(),
++        limit: z.number().int().min(1).max(100).default(50),
++        offset: z.number().int().min(0).default(0),
++    }), async ({ types, severities, ...rest }) => {
++        const params = new URLSearchParams();
++        for (const [key, value] of Object.entries(rest)) {
++            if (value !== undefined && value !== null && value !== "")
++                params.set(key, String(value));
+         }
+-        return json({ ok: false, error: `Alarm ${alarmId} not found among open alarms and the latest 500 in history` });
++        for (const value of types ?? [])
++            params.append("type", value);
++        for (const value of severities ?? [])
++            params.append("severity", value);
++        const route = `/api/alert-center?${params.toString()}`;
++        const result = await get(route);
++        if (!result.ok)
++            return apiError(route, result);
++        const body = (result.body ?? {});
++        const items = asArray(body.items);
++        const collection = await readCollection();
++        return json({
++            ok: true,
++            queriedAt: new Date().toISOString(),
++            state: body.state ?? "ACTIVE",
++            filters: { ...rest, types: types ?? [], severities: severities ?? [] },
++            total: body.total ?? items.length,
++            returned: items.length,
++            hasMore: body.hasMore === true,
++            offset: body.offset ?? 0,
++            limit: body.limit ?? items.length,
++            summary: body.summary ?? null,
++            generatedAt: body.generatedAt ?? null,
++            items,
++            collection,
++            freshness: freshnessOf(items, ["lastSeenAt", "startedAt"], now),
++            emptyReason: emptyReasonFor({ returned: body.total ?? items.length, filtered: params.toString().length > 0, collection }),
++        });
+     });
+-    reg("list_alarm_history", "Alarm History", "List the most recent alarms (open and closed by default; resolvedOnly=true for closed only), newest first, up to 500. Filters applied on the returned window: deviceId, interfaceId, severity, type. Read-only.", z.object({ ...alarmFilterShape, resolvedOnly: z.boolean().default(false), limit: z.number().int().min(1).max(500).default(100) }), async ({ resolvedOnly, limit, ...filter }) => {
+-        const route = `/api/alarms/history?limit=${limit}&resolved=${resolvedOnly ? "true" : "false"}`;
++    /** Contadores operacionais sem carregar itens (badge/cards). */
++    reg("get_alert_summary", "Get Alert Summary", "Operational counters of the alert center without loading items: active alarms by severity (CRITICAL/MAJOR/WARNING/INFO), active acknowledged vs unacknowledged, and occurrence counters (UNACKNOWLEDGED vigente, ACKNOWLEDGED, QUIET_24H). Severity counts only exist for alarms; occurrences never get an invented severity. Read-only.", z.object({}), async () => {
++        const route = "/api/alert-center/summary";
+         const result = await get(route);
+         if (!result.ok)
+             return apiError(route, result);
+-        return json(filterAlarms(asArray(result.body), filter).map(compactAlarm));
++        const collection = await readCollection();
++        return json({ ok: true, queriedAt: new Date().toISOString(), summary: result.body?.summary ?? null, collection });
++    });
++    /**
++     * Regras de alarme: explica por que um alarme metrico NAO existe. Sem regra
++     * habilitada o motor nao gera CRC/errors/discards/optica, e isso nao e rede
++     * saudavel. INTERFACE_DOWN nao depende de regra.
++     */
++    reg("list_alarm_rules", "List Alarm Rules", "List the configured alarm rules (type, severity, enabled, scope, thresholds, managedKey). Use it to tell 'no metric alarm because no rule is enabled' from 'no problem detected': only INTERFACE_DOWN is generated without a rule, every other type (INTERFACE_ERRORS, INTERFACE_CRC, INTERFACE_DISCARDS, OPTICAL_RX_DEGRADATION) requires an enabled rule. Read-only.", z.object({ type: z.enum(["INTERFACE_ERRORS", "INTERFACE_CRC", "INTERFACE_DISCARDS", "OPTICAL_RX_DEGRADATION"]).optional(), enabledOnly: z.boolean().default(false) }), async ({ type, enabledOnly }) => {
++        const route = "/api/alarm-rules";
++        const result = await get(route);
++        if (!result.ok)
++            return apiError(route, result);
++        let rules = asArray(result.body).map((rule) => pick(rule, ["id", "name", "type", "severity", "enabled", "mapLinkedOnly", "mediaEnabled", "scope", "config", "managedKey", "updatedAt"]));
++        if (type)
++            rules = rules.filter((rule) => rule.type === type);
++        if (enabledOnly)
++            rules = rules.filter((rule) => rule.enabled === true);
++        const byType = {};
++        for (const rule of asArray(result.body)) {
++            const entry = byType[rule.type] ?? { total: 0, enabled: 0 };
++            entry.total += 1;
++            if (rule.enabled === true)
++                entry.enabled += 1;
++            byType[rule.type] = entry;
++        }
++        return json({
++            ok: true,
++            queriedAt: new Date().toISOString(),
++            returned: rules.length,
++            rules,
++            byType,
++            // Sem regra habilitada nao existe alarme metrico — nunca confundir com "sem problema".
++            metricCoverage: ["INTERFACE_ERRORS", "INTERFACE_CRC", "INTERFACE_DISCARDS", "OPTICAL_RX_DEGRADATION"].map((metricType) => ({ type: metricType, enabledRules: byType[metricType]?.enabled ?? 0 })),
++        });
+     });
+     reg("list_interface_error_events", "Interface CRC/FCS and Discard Events", "List stored CRC/FCS and discard occurrences (episodes) per interface: first/last seen, occurrence count, CRC delta total (EtherLike-MIB dot3StatsFCSErrors), RX/TX discard delta totals, current and peak rate per minute. This is the only stored CRC/FCS view. Read-only.", z.object({ type: z.enum(["CRC_FCS", "DISCARDS"]).optional(), deviceId: z.string().optional(), interfaceId: z.string().optional(), active: z.boolean().optional(), limit: z.number().int().min(1).max(200).default(50) }), async ({ type, deviceId, interfaceId, active, limit }) => {
+         const params = new URLSearchParams({ limit: String(limit) });

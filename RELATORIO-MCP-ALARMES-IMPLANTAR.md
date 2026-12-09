@@ -23,9 +23,70 @@ Antes de qualquer conclusão foi preciso descobrir qual código a API da IMPLANT
 | `e0f19d19` existe no repositório? | **Não** — release não foi espelhado no git |
 | Camada de alarme bate com `fc790ad`? | **Sim** — `alarm-routes.ts`, `alarm-engine.ts`, `prisma-alarm-repository.ts`, `alert-center*` e `operational-occurrence*` são **idênticos byte a byte**; o bundle em execução contém `ALERT_CENTER_MAX_LIMIT = 100`, `QUIET_24H` e `ACTIVE_UNACKNOWLEDGED` |
 
-> **Achado de auditoria:** existe código em produção (`e0f19d19`) que não está em nenhum branch do
-> repositório. Não afeta esta entrega (a camada de alarme confere), mas é um risco de rastreabilidade
+> **Achado de auditoria:** existe código em produção (`e0f19d19`) que não está em
+> nenhum branch do repositório. Não afeta esta entrega (a camada de alarme confere), mas é um risco de rastreabilidade
 > que deve ser corrigido à parte.
+
+### 0.1 Auditoria pré-publicação (2026-12-09)
+
+O release `e0f19d19` publica um **sourcemap com os 331 fontes originais**, o que permitiu
+comparação **byte a byte** — não por comportamento. Resultado contra `fc790ad`:
+
+| Situação | Quantidade |
+|---|---|
+| Fontes idênticos | 112 |
+| Divergentes | 74 |
+| Só em produção (não existem em `fc790ad`) | 145 |
+| **Total de fontes no release** | **331** |
+
+Ou seja: `fc790ad` cobre apenas **um terço** do que roda hoje. Confirmar por tamanho de arquivo
+teria sido insuficiente — a checagem foi byte a byte pelo conteúdo do sourcemap.
+
+Dos arquivos que esta entrega altera:
+
+| Arquivo | `fc790ad` × `e0f19d19` |
+|---|---|
+| `apps/api/src/alarm-routes.ts` | **idêntico** |
+| `apps/api/src/infrastructure/alarms/alarm-repository.ts` | **idêntico** |
+| `apps/api/src/infrastructure/alarms/prisma-alarm-repository.ts` | **idêntico** |
+| `apps/api/src/infrastructure/alarms/demo-alarm-repository.ts` | **idêntico** |
+| `packages/shared/src/types.ts` | **DIVERGE** |
+
+**Risco materializado e corrigido.** O `types.ts` de produção traz um `AlarmType` novo —
+`JUNIPER_DDOS_MITIGATION` (cliente em desvio no MX204) — mais `PppSource: SNMP_JUNIPER`,
+`HistoryPeriod` até `365d` e `JuniperDdosAlarmMetadata`. A primeira versão deste trabalho alterou
+o arquivo sobre a base antiga: **publicá-la teria regredido o monitor de DDoS Juniper**.
+
+Correção aplicada (commit `905fb08`):
+
+- `types.ts` passa a ser **o de produção + 19 linhas** (as constantes `ALARM_TYPES` e
+  `ALARM_SEVERITIES`), com diff medido em **+19/−0** contra produção;
+- o MCP usa um único `ALARM_TYPE_VALUES` com os 6 tipos, consumido por `list_active_alarms`,
+  `list_alarm_history` e `list_alert_events` (que ainda aceita `CRC_FCS`/`DISCARDS`, de ocorrência);
+- teste passou a cobrir `JUNIPER_DDOS_MITIGATION` nos dois filtros.
+
+**Nenhuma migration é necessária.** O banco de produção já tem o valor no enum
+(`20261201120000_juniper_ddos_mitigation_monitor` aplicada, zero pendentes ou com falha). O schema
+Prisma deste *checkout* não inclui essa migration — por isso o typecheck local acusa diferença.
+Comprovado atualizando o enum temporariamente: os erros nos arquivos de alarme **desaparecem**,
+restando apenas 4 em arquivos alheios (`HistoryPeriod`), que em produção já estão atualizados.
+
+### 0.2 Artefato de publicação
+
+[PATCH-ALARMES-IMPLANTAR.diff](tools/mcp-netvision/PATCH-ALARMES-IMPLANTAR.diff) — 6 arquivos,
+**+443/−47**, gerado contra a base real de produção:
+
+| Arquivo | + | − |
+|---|---|---|
+| `apps/api/src/alarm-routes.ts` | 98 | 16 |
+| `apps/api/src/infrastructure/alarms/alarm-repository.ts` | 33 | 3 |
+| `apps/api/src/infrastructure/alarms/prisma-alarm-repository.ts` | 29 | 3 |
+| `apps/api/src/infrastructure/alarms/demo-alarm-repository.ts` | 22 | 5 |
+| `packages/shared/src/types.ts` | 19 | **0** |
+| `tools/mcp-netvision/engineering/engineering-tools.js` | 241 | 19 |
+
+Validado: `git apply --check` OK e, após aplicar, os seis arquivos ficam **byte a byte idênticos**
+aos da branch (comparação normalizando CRLF).
 
 ---
 
@@ -243,25 +304,103 @@ estão em `ID_ARGS`; incluí-los é mudança de código no `mcp_gateway.py`, doc
 
 ---
 
-## 8. Plano de publicação (aguardando autorização)
+## 8. Plano de publicação — **GO condicional**
 
-Ordem, com ponto de parada em cada etapa:
+### Veredito
 
-1. **API da IMPLANTAR** — build do release, `systemctl restart netvision-api`, validar
-   `/api/alarms/:id` e `/api/alarms?deviceId=…`. Rollback: reativar o release `e0f19d19` (o atual).
-2. **MCP** — copiar `engineering-tools.js` para `/opt/netvision-mcp/releases/mcp-a8d9038/dist/`,
-   `systemctl restart netvision-mcp` (**não** o gateway). Validar `tools/list` = 23 ferramentas.
-   Rollback: restaurar o `.js` anterior (SHA-256 `32b038fc…`) e reiniciar.
-3. **Gateway** — `grant-alarm-tools.sh --apply` como root. Rollback: `--rollback <backup>`.
-4. **Homologação na IMPLANTAR** — comparar API × MCP:
-   - ativos: **30** (5 down, 1 discards, 24 óptica)
-   - histórico: **233**
-   - `list_alarm_rules` deve mostrar `INTERFACE_ERRORS` com `enabledRules: 0`
-   - `emptyReason: "NO_EVENTS"` só depois de confirmar `snmpPolling: true`
-5. **SPEEDYWAY** — só depois da IMPLANTAR homologada e com autorização própria.
+**GO**, com uma condição obrigatória: **aplicar o patch sobre a base `e0f19d19`**, nunca sobre
+`fc790ad`. Aplicado sobre a base errada, o `types.ts` regride o monitor de DDoS Juniper
+(ver §0.1). O patch já foi gerado contra a base correta e validado.
 
-Nada disso foi executado: produção segue no release `e0f19d19` com o MCP `mcp-a8d9038` e o perfil
-`diagnostico` de 30 ferramentas.
+Sem a condição, é **NO-GO**.
+
+### Pré-requisitos verificados (somente leitura)
+
+| Item | Estado |
+|---|---|
+| Banco: enum `AlarmType` com `JUNIPER_DDOS_MITIGATION` | ✅ presente |
+| Migrations pendentes ou com falha | ✅ nenhuma |
+| Release em execução | `e0f19d19` (API) e `mcp-a8d9038` (MCP) |
+| `ExecStart` efetivo do MCP | `mcp-a8d9038` — 4 drop-ins, o de 9 `z` vence |
+| `netvision-mcp` `disabled` | ✅ intencional: o gateway (`enabled`) tem `Wants=netvision-mcp` |
+| Artefato do MCP em produção | SHA-256 `32b038fc…ca195f` (inalterado) |
+| Gateway | perfil `diagnostico` com 30 ferramentas, SHA-256 `883745e4…` |
+| Disco / memória | 26 GB livres / 4 GB disponíveis |
+
+### Procedimento mínimo
+
+**Etapa 1 — API** (não reiniciar sem confirmar janela)
+
+```bash
+# 1.1 baseline e aplicação do patch no fonte de produção
+cd /opt/GMJ-NetVision-production-alarm-chart
+git status --porcelain                    # deve estar limpo
+git apply --check /root/PATCH-ALARMES-IMPLANTAR.diff   # tem de passar
+cp -a . /opt/GMJ-NetVision-backups/alarm-mcp-$(date +%Y%m%dT%H%M%S)
+git apply /root/PATCH-ALARMES-IMPLANTAR.diff
+
+# 1.2 build + verificação antes de tocar no serviço
+npm ci && npm run build --workspace @gmj/api
+node -e "require('/opt/.../dist/server.cjs')" || echo build invalido
+```
+
+**Etapa 2 — MCP** (a unit roda `mcp-a8d9038`)
+
+```bash
+R=/opt/netvision-mcp/releases/mcp-a8d9038/dist
+cp -a $R/engineering-tools.js /root/engineering-tools.js.$(date +%s).bak
+sha256sum $R/engineering-tools.js     # 32b038fc… antes
+cp /caminho/engineering-tools.js $R/
+sha256sum $R/engineering-tools.js     # hash novo
+systemctl restart netvision-mcp       # NUNCA o gateway
+```
+
+**Etapa 3 — Gateway** (recarrega sozinho, sem restart)
+
+```bash
+bash grant-alarm-tools.sh            # dry-run: 30 -> 33
+bash grant-alarm-tools.sh --apply    # backup em /root/mcp-gateway-backup/<stamp>
+```
+
+### Verificações de aceite
+
+```bash
+# API: 3 caminhos
+curl -s /api/alarms/ID_INEXISTENTE            -> 404 {"code":"ALARM_NOT_FOUND"}
+curl -s "/api/alarms?severity=CRITICAL&limit=1" -> 200, array
+curl -s /api/alarms/history?offset=1&limit=1  -> 200
+
+# MCP (pelo gateway, com o token do HERMES)
+tools/list  -> 33 ferramentas, incluindo list_alert_events/get_alert_summary/list_alarm_rules
+tools/call list_alert_events {"period":"24h","limit":5}   -> items + summary + hasMore
+tools/call list_alarm_rules                               -> INTERFACE_ERRORS com enabledRules=0
+tools/call get_alarm {"alarmId":"x"}                      -> ALARM_NOT_FOUND (e nao 500)
+```
+
+Contagens esperadas na IMPLANTAR (levantadas em 2026-12-09): **30 alarmes ativos**
+(5 `INTERFACE_DOWN`, 1 `INTERFACE_DISCARDS`, 24 `OPTICAL_RX_DEGRADATION`) e **233 no histórico**.
+
+### Rollback
+
+| Camada | Ação |
+|---|---|
+| API | Reativar o release `e0f19d19` (o atual) — o diretório não é tocado pelo patch |
+| MCP | Restaurar o `.bak` de `engineering-tools.js` (`32b038fc…`) e `systemctl restart netvision-mcp` |
+| Gateway | `grant-alarm-tools.sh --rollback /root/mcp-gateway-backup/<stamp>` |
+| Dados | **Nenhuma escrita.** Nada em `Alarm`, `AlarmRule`, `AlarmSuppression`, `OperationalOccurrence` |
+
+### Riscos residuais
+
+1. **`fc790ad` não é a base de produção.** Qualquer aplicação manual arquivo-a-arquivo a partir
+   desta branch precisa usar o patch, não o `git checkout` de arquivos.
+2. **`types.ts` é o de produção + 19 linhas.** Se o arquivo em produção mudar antes da aplicação,
+   revalidar com `git apply --check` (falha alto, não em silêncio).
+3. **`netvision-mcp` `disabled`.** A subida depende do gateway. Se alguém mascarar
+   `netvision-mcp-readonly`, o MCP não volta após reboot.
+4. **`offset`, `category` e `search` não entram no log do gateway** (`ID_ARGS`). É auditoria, não
+   permissão — pode ser tratado depois, alterando o Python do gateway.
+5. **Não publicar antes de homologar na IMPLANTAR.** SPEEDYWAY/VNT só depois, com autorização
+   própria.
 
 ---
 
@@ -276,7 +415,21 @@ Nada disso foi executado: produção segue no release `e0f19d19` com o MCP `mcp-
 
 ---
 
-## 10. O que não foi feito (e por quê)
+## 10. Matriz da auditoria pré-publicação
+
+| # | Item pedido | Resultado |
+|---|---|---|
+| 1 | Comparar arquivos alterados com `e0f19d19` | Feito byte a byte pelo sourcemap: 4 de 6 idênticos, `types.ts` divergia e foi rebasado |
+| 2 | Diferença que sobrescreveria funcionalidade | **Encontrada e corrigida**: sem o rebase, `JUNIPER_DDOS_MITIGATION`, `PppSource: SNMP_JUNIPER`, `HistoryPeriod` 30-365d e `JuniperDdosAlarmMetadata` seriam perdidos |
+| 3 | Compatibilidade dos endpoints e das 6 ferramentas | `git apply --check` OK; testes 184 (API) + 23 (MCP) + 12 (servidor); typecheck sem erro nos arquivos de alarme quando o esquema reflete produção |
+| 4 | Ordem de `/api/alarms/occurrences` × `/api/alarms/:id` | `occurrences` (L159) e `history` (L174) registradas **antes** de `:id` (L201); teste dedicado prova que a rota estática vence e que `occurrences` sem provider devolve `OCCURRENCES_UNAVAILABLE`, nunca `ALARM_NOT_FOUND` |
+| 5 | Gateway continua bloqueando administrativas | `BLOCKED` tem 29 ferramentas; nenhuma das 6 de alarme está lá; `validate()` **recusa a config inteira** e mantém a última válida se um perfil citar ferramenta bloqueada (linha 79 do `mcp_gateway.py`) |
+| 6 | Backup, rollback e persistência | Backup antes de cada escrita (`cp -a` + `mkstemp`/`os.replace` atômico no gateway); `netvision-api` e `netvision-mcp-readonly` `enabled`; `netvision-mcp` `disabled` **de propósito** (`WantedBy` do gateway); MCP roda `mcp-a8d9038` conforme `ExecStart` efetivo |
+| 7 | Integridade dos 57 arquivos da branch do usuário | `git fsck` sem corrupção; WIP preservado em stash; as 57 entradas do `status` expandem para 129 arquivos (o `status` colapsa diretórios) — nada perdido |
+
+---
+
+## 11. O que não foi feito (e por quê)
 
 - **Não** criei detector, regra de monitoramento ou tabela. `INTERFACE_ERRORS` continua sem regra —
   provavelmente desejável (evita alarme em toda interface), mas agora é **visível** ao agente.
