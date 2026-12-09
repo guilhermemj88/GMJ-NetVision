@@ -34,20 +34,20 @@ Inspeção somente leitura em 2026-12-09.
 
 | Dimensão | IMPLANTAR | SPEEDYWAY | VNT / VIANOVA |
 |---|---|---|---|
-| Acesso | `45.163.144.8:2222`, `guilherme` **com** sudo | `167.250.0.1:3322`, `guilherme` **sem sudo** | **pendente** — sem credencial nesta etapa |
-| Sistema | Ubuntu 26.04 LTS · kernel 7.0.0-29 · Node **v24.19.0** | Ubuntu 26.04 LTS · Node **v22.23.4** | — |
-| Deploy da API | `releases/<sha>` + drop-ins (**58**) | checkout `/opt/GMJ-NetVision`, `ExecStart=npm run start -w @gmj/api`, **0 drop-ins** | — |
-| Bundle em produção | `d4cacfff…` · 3.018.735 B · 09/12 | `c585c564…` · 1.798.952 B · **22/10** | — |
-| `GET /api/alarms/:id` | sim | **sim** (versão anterior do patch) | — |
-| `GET /api/alarms/occurrences` | sim | **sim** | — |
-| `GET /api/alarm-rules` | sim | **não** | — |
-| `JUNIPER_DDOS_MITIGATION` | **sim** | **não** | — |
-| `LONG_HISTORY_PERIODS` (30–365 d) | **sim** | **não** | — |
-| Correção do ciclo de vida | **sim** | **não** | — |
-| Módulo MCP | `d35044c0…` · 47.365 B · **23** ferramentas | `32b038fc…` · 33.567 B · **20** ferramentas | — |
-| Ferramentas de alarme no MCP | **6** | **3** (só `list_active_alarms`, `get_alarm`, `list_alarm_history`) | — |
-| Gateway | dentro de `netvision-mcp`; perfil `diagnostico` com 33 | unit própria `netvision-mcp-gateway`; config `/etc/netvision/mcp-gateway/gateway.json` ilegível sem root | — |
-| Publicador deste pacote | **aplicável como está** | **precisa de variante** | — |
+| Acesso | `45.163.144.8:2222`, `guilherme` **com** sudo · **inspecionada ao vivo** | `167.250.0.1:3322`, `guilherme` **sem sudo** · **inspecionada ao vivo** | `netvision` @ **`192.168.1.14`** — rede privada, `No route to host` · **NÃO inspecionada ao vivo** |
+| Sistema | Ubuntu 26.04 LTS · kernel 7.0.0-29 · Node **v24.19.0** | Ubuntu 26.04 LTS · Node **v22.23.4** | não verificado |
+| Deploy da API | `releases/<sha>` + drop-ins (**58**) | checkout `/opt/GMJ-NetVision`, `ExecStart=npm run start -w @gmj/api`, **0 drop-ins** | `/opt/GMJ-NetVision-releases/api-<sha>` + drop-in `ExecStart` — **mesmo modelo da IMPLANTAR** (relatório de 19/11) |
+| Bundle em produção | `d4cacfff…` · 3.018.735 B · 09/12 | `c585c564…` · 1.798.952 B · **22/10** | `api-e864d0c` · commit `e864d0c` (19/11); anterior `api-93b28b1` |
+| `GET /api/alarms/:id` | sim | **sim** (versão anterior do patch) | não verificado |
+| `GET /api/alarms/occurrences` | sim | **sim** | não verificado |
+| `GET /api/alarm-rules` | sim | **não** | não verificado |
+| `JUNIPER_DDOS_MITIGATION` | **sim** | **não** | não verificado |
+| `LONG_HISTORY_PERIODS` (30–365 d) | **sim** | **não** | não verificado |
+| Correção do ciclo de vida | **sim** | **não** — mas o `alarm-engine.ts` é a base exata e o patch **aplica limpo** (estudo feito) | não verificado |
+| Módulo MCP | `d35044c0…` · 47.365 B · **23** ferramentas | `32b038fc…` · 33.567 B · **20** ferramentas | não verificado |
+| Ferramentas de alarme no MCP | **6** | **3** (só `list_active_alarms`, `get_alarm`, `list_alarm_history`) | não verificado |
+| Gateway | dentro de `netvision-mcp`; perfil `diagnostico` com 33 | unit própria `netvision-mcp-gateway`; config `/etc/netvision/mcp-gateway/gateway.json` ilegível sem root | não verificado |
+| Publicador deste pacote | **aplicável como está** | **precisa de variante** | **provável aplicação direta** com `RS_BASE=/opt/GMJ-NetVision-releases` — a confirmar ao vivo |
 
 ### Conclusões da matriz
 
@@ -66,7 +66,12 @@ Inspeção somente leitura em 2026-12-09.
    específica) — hoje o publicador não roda lá como está.
 4. **Node 22 vs 24**: build testado na SPEEDYWAY com Node 22.23.4, exit 0 em
    254 ms. Compatível.
-5. **VNT não foi inspecionada** — a matriz fica incompleta até haver acesso.
+5. **VNT não foi inspecionada ao vivo** — o host é `192.168.1.14`, rede privada sem
+   rota a partir da IMPLANTAR (`No route to host`). Os dados dela na matriz vêm do
+   relatório de deploy NE8000 de 19/11, não de verificação direta. O modelo de
+   deploy dela (`/opt/GMJ-NetVision-releases/api-<sha>` + drop-in) é o **mesmo da
+   IMPLANTAR**, então o publicador tende a aplicar direto trocando `RS_BASE` — mas
+   isso precisa ser confirmado ao vivo.
 
 ## 4. Procedimento de publicação por instalação
 
@@ -92,7 +97,19 @@ sudo bash deploy/publish-api.sh apply \
 sudo bash deploy/90-verify.sh
 ```
 
-### 4.2 SPEEDYWAY / VNT (checkout)
+### 4.2 VNT (modelo de releases, prefixo diferente)
+
+A VNT já usa /opt/GMJ-NetVision-releases/api-<sha> com drop-in ExecStart, igual
+à IMPLANTAR. O publicador deve aplicar trocando apenas:
+
+`ash
+RS_BASE=/opt/GMJ-NetVision-releases \
+  bash deploy/publish-api.sh apply --release api-<sha> --bundle-sha <hash> --previous api-<sha-anterior> --execute
+`
+
+Confirmar ao vivo antes de usar — a VNT nunca foi inspecionada diretamente.
+
+### 4.3 SPEEDYWAY (checkout)
 
 O modelo `releases/` não existe. Duas opções, ambas a decidir:
 
@@ -105,7 +122,7 @@ O modelo `releases/` não existe. Duas opções, ambas a decidir:
 Em qualquer caso: **build próprio**, migrations avaliadas, DDoS Juniper decidido
 explicitamente, e o aceite `90-verify.sh` rodado com as credenciais da operadora.
 
-### 4.3 Rollback
+### 4.4 Rollback
 
 ```bash
 sudo bash deploy/publish-api.sh rollback --dropin <caminho-do-drop-in> --execute
@@ -134,7 +151,7 @@ ao baseline** — nenhuma regressão introduzida pelo pacote.
 
 | Risco | Impacto | Mitigação |
 |---|---|---|
-| VNT não inspecionada | matriz incompleta; deploy lá é desconhecido | obter acesso e repetir a inspeção da seção 3 |
+| VNT não inspecionada ao vivo | matriz incompleta; deploy lá é inferido de relatório | obter rota/VPN até `192.168.1.14` e repetir a inspeção da seção 3 |
 | SPEEDYWAY sem sudo | publicador não roda como está | definir caminho de privilégio antes de publicar |
 | DDoS Juniper ausente na SPEEDYWAY | bundle da IMPLANTAR não serve | build próprio, com decisão explícita |
 | Módulo MCP publicado com CRLF | hash do artefato ≠ hash do blob | `.gitattributes` corrige daqui pra frente; republicar o MCP normaliza |
