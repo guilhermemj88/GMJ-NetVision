@@ -1,0 +1,152 @@
+# Pacote de alarmes do GMJ-NetVision — distribuição multioperadora
+
+**Versão do pacote:** 1.0 · **Homologado em:** IMPLANTAR, 2026-12-09
+**Release de referência:** `alarm-lifecycle-d4cacfff67dc`
+**Manifesto de hashes:** [`ALARM-CENTER-MANIFEST.sha256`](../ALARM-CENTER-MANIFEST.sha256)
+
+---
+
+## 1. O que este pacote entrega
+
+| Componente | Onde | O que resolve |
+|---|---|---|
+| Motor de alarmes | `apps/api/src/application/alarm-engine.ts` | Alarmes abertos deixam de virar órfãos quando a interface sai do mapa, muda de velocidade ou sai do `scope` |
+| Contratos | `packages/shared/src/{types,alert-center,alarm-label,alarm-suppression,operational-occurrence}.ts` | `ALARM_TYPES`/`ALARM_SEVERITIES` canônicos, Central F9.3, DDoS Juniper preservado |
+| MCP de engenharia | `tools/mcp-netvision/engineering/engineering-tools.js` | 6 ferramentas de alarme: ativos, detalhe, histórico, eventos, resumo e regras |
+| Gateway | `tools/mcp-netvision/gateway/grant-alarm-tools.sh` | Concede as 6 ferramentas ao perfil, recusa as administrativas, preserva modo/dono |
+| Publicador | `deploy/publish-api.sh` + `deploy/lib/release-selector.sh` | Ativa release com prova: nunca por mtime, hash antes, `ExecStart` depois, rollback automático |
+| Testes | ver seção 5 | 1.843 casos no total |
+
+## 2. Regra que não se negocia
+
+> **A release nunca é inferida.** Nem por mtime, nem por "a mais nova", nem por
+> ordem alfabética. Quem publica diz qual release, e o script prova que é essa.
+
+Isso existe por causa de um incidente real: em 2026-12-09 o publicador escolheu
+`ls -1t | primeira diferente da atual`; o `tar` preserva o mtime do diretório de
+origem, a release nova ficou datada de outubro e o script ativou a release errada
+por 38 segundos. Os testes em `deploy/lib/tests/test-release-selector.sh`
+reproduzem esse cenário e falham se alguém reintroduzir seleção automática.
+
+## 3. Matriz de compatibilidade
+
+Inspeção somente leitura em 2026-12-09.
+
+| Dimensão | IMPLANTAR | SPEEDYWAY | VNT / VIANOVA |
+|---|---|---|---|
+| Acesso | `45.163.144.8:2222`, `guilherme` **com** sudo | `167.250.0.1:3322`, `guilherme` **sem sudo** | **pendente** — sem credencial nesta etapa |
+| Sistema | Ubuntu 26.04 LTS · kernel 7.0.0-29 · Node **v24.19.0** | Ubuntu 26.04 LTS · Node **v22.23.4** | — |
+| Deploy da API | `releases/<sha>` + drop-ins (**58**) | checkout `/opt/GMJ-NetVision`, `ExecStart=npm run start -w @gmj/api`, **0 drop-ins** | — |
+| Bundle em produção | `d4cacfff…` · 3.018.735 B · 09/12 | `c585c564…` · 1.798.952 B · **22/10** | — |
+| `GET /api/alarms/:id` | sim | **sim** (versão anterior do patch) | — |
+| `GET /api/alarms/occurrences` | sim | **sim** | — |
+| `GET /api/alarm-rules` | sim | **não** | — |
+| `JUNIPER_DDOS_MITIGATION` | **sim** | **não** | — |
+| `LONG_HISTORY_PERIODS` (30–365 d) | **sim** | **não** | — |
+| Correção do ciclo de vida | **sim** | **não** | — |
+| Módulo MCP | `d35044c0…` · 47.365 B · **23** ferramentas | `32b038fc…` · 33.567 B · **20** ferramentas | — |
+| Ferramentas de alarme no MCP | **6** | **3** (só `list_active_alarms`, `get_alarm`, `list_alarm_history`) | — |
+| Gateway | dentro de `netvision-mcp`; perfil `diagnostico` com 33 | unit própria `netvision-mcp-gateway`; config `/etc/netvision/mcp-gateway/gateway.json` ilegível sem root | — |
+| Publicador deste pacote | **aplicável como está** | **precisa de variante** | — |
+
+### Conclusões da matriz
+
+1. **Não copiar o bundle da IMPLANTAR para lugar nenhum.** O bundle da IMPLANTAR
+   tem DDoS Juniper, `history-range` e `LONG_HISTORY_PERIODS` que a SPEEDYWAY não
+   tem; carregá-lo exigiria migrations e mudaria funcionalidades fora do escopo.
+2. **SPEEDYWAY precisa de build próprio** a partir desta branch, com decisão
+   explícita sobre incluir ou não o DDoS Juniper e as migrations associadas.
+3. **SPEEDYWAY sem sudo** significa que `grant-alarm-tools.sh` e o drop-in de
+   ativação exigem outro caminho de privilégio (root direto ou política de sudo
+   específica) — hoje o publicador não roda lá como está.
+4. **Node 22 vs 24**: o bundle da API é CommonJS compilado para `node >= 20`
+   (`tsup`, `format: cjs`), mas isso precisa ser confirmado no build da SPEEDYWAY
+   com `node --check` antes de ativar.
+5. **VNT não foi inspecionada** — a matriz fica incompleta até haver acesso.
+
+## 4. Procedimento de publicação por instalação
+
+### 4.1 IMPLANTAR (modelo `releases/<sha>` + drop-ins)
+
+```bash
+# 1. gerar o pacote a partir da base produtiva (ver deploy/rebuild/04-pacote-ciclo-vida.sh)
+# 2. conferir o staging
+sudo bash deploy/31-api-lifecycle.sh check --stage <stage>
+
+# 3. ativar — release e hash SEMPRE explicitos
+sudo env ESPERA_BUNDLE=<sha256-do-bundle> \
+  bash deploy/31-api-lifecycle.sh activate --release <sha-da-release> --execute
+
+# ou pelo publicador generico (equivalente, recomendado)
+sudo bash deploy/publish-api.sh apply \
+  --release <sha-da-release> \
+  --bundle-sha <sha256-do-bundle> \
+  --previous <sha-da-release-anterior> \
+  --execute
+
+# 4. aceite
+sudo bash deploy/90-verify.sh
+```
+
+### 4.2 SPEEDYWAY / VNT (checkout)
+
+O modelo `releases/` não existe. Duas opções, ambas a decidir:
+
+- **A (recomendada):** introduzir o modelo de releases + drop-ins primeiro
+  (mesmo padrão da IMPLANTAR), depois usar o publicador como está.
+- **B:** build no próprio checkout e restart do `netvision-api`, com backup do
+  `dist` anterior e o mesmo gate de `ExecStart`/health. Exige adaptar
+  `publish-api.sh` — o modo `releases` não se aplica.
+
+Em qualquer caso: **build próprio**, migrations avaliadas, DDoS Juniper decidido
+explicitamente, e o aceite `90-verify.sh` rodado com as credenciais da operadora.
+
+### 4.3 Rollback
+
+```bash
+sudo bash deploy/publish-api.sh rollback --dropin <caminho-do-drop-in> --execute
+```
+
+Volta para a release registrada no próprio drop-in. Nenhum dado precisa ser
+desfeito: alarmes já resolvidos permanecem resolvidos — rollback de código não
+reabre alarme.
+
+## 5. Testes do pacote
+
+| Suíte | Comando | Resultado |
+|---|---|---|
+| Motor de alarmes | `npx vitest run apps/api/src/application/alarm-engine.test.ts` | **79/79** |
+| API completa | `npm test -w @gmj/api` | **1730 passando, 0 falhando** |
+| MCP de engenharia | `node --test tools/mcp-netvision/engineering/engineering-tools.test.js` | **23/23** |
+| Gateway | `bash tools/mcp-netvision/gateway/grant-alarm-tools.test.sh` | **11/11** |
+| Publicador — seleção | `bash deploy/lib/tests/test-release-selector.sh` | **19/19** |
+| Publicador — genérico | `bash deploy/lib/tests/test-publish-api.sh` | **6/6** |
+
+Os 59 arquivos de teste da API que não coletam no ambiente de laboratório são por
+dependências ausentes (`fastify`, `zod`, `ssh2`, `net-snmp`, `js-yaml`), **idêntico
+ao baseline** — nenhuma regressão introduzida pelo pacote.
+
+## 6. Riscos restantes
+
+| Risco | Impacto | Mitigação |
+|---|---|---|
+| VNT não inspecionada | matriz incompleta; deploy lá é desconhecido | obter acesso e repetir a inspeção da seção 3 |
+| SPEEDYWAY sem sudo | publicador não roda como está | definir caminho de privilégio antes de publicar |
+| DDoS Juniper ausente na SPEEDYWAY | bundle da IMPLANTAR não serve | build próprio, com decisão explícita |
+| Módulo MCP publicado com CRLF | hash do artefato ≠ hash do blob | `.gitattributes` corrige daqui pra frente; republicar o MCP normaliza |
+| Correção encerra alarmes reais | 11 alarmes resolvidos de uma vez | previsto e homologado; monitorar 30 min como na IMPLANTAR |
+| Seleção automática reintroduzida | incidente de 38 s pode repetir | testes 19/19 falham se alguém reintroduzir |
+
+## 7. Rastreabilidade
+
+| Item | Hash / identificador |
+|---|---|
+| Release homologada (IMPLANTAR) | `alarm-lifecycle-d4cacfff67dc` |
+| Bundle da release | `d4cacfff67dcd31af8f9cf4e2e206cf005d0ec49ec91dab2b374b768323a4d94` |
+| Tarball publicado | `d44f5ca2dc4fae4c4799dd7355ba507cfd16d649c37076b40f35debc9977af9f` |
+| Release anterior (rollback) | `alarm-mcp-53a7e646bfb9` · `53a7e646bfb911d4daee58a2499604c2afa744a08338d7c05a7a92e2a9f108b0` |
+| Engine corrigido | `dd03bd4e4a9cef553a09c8a0e23f1a31015f5a66a23e7fd61ad1479a2069116f` |
+| Módulo MCP (artefato) | `d35044c00611f4d262c9c80987f8cedadbe9f48fd805c2ed5665a100a1f22895` (CRLF) |
+| Módulo MCP (blob Git, LF) | `13c167e8696d5f2333f7d58084b1c5269b538969b97d3f34be879a53347dd407` |
+
+Evidências da publicação: `/opt/GMJ-NetVision-backups/corrections/2026-12-09-ciclo-vida-alarmes/`

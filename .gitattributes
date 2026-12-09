@@ -1,0 +1,23 @@
+# Normalizacao de EOL do pacote de alarmes.
+#
+# Motivacao: o modulo MCP publicado na IMPLANTAR (d35044c0…) foi enviado do
+# Windows com CRLF, enquanto o blob do Git tem LF (13c167e8…). O conteudo logico
+# e identico, mas o hash do artefato publicado nao corresponde ao versionado —
+# quebra a rastreabilidade "hash do release = hash do fonte".
+#
+# Nestes caminhos, o que esta no blob e o que deve ser publicado.
+
+deploy/**            text eol=lf
+tools/mcp-netvision/** text eol=lf
+
+# Binarios nunca sao normalizados.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.gz binary
+*.tar binary
+*.zip binary
