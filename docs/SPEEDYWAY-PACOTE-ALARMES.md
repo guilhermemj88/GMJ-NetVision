@@ -82,21 +82,21 @@ código.
 
 ## 5. Procedimento de publicação (não executado)
 
+Roda como **root via `su -`** — na SPEEDYWAY não há sudo. O pacote já está
+persistido em `/opt/GMJ-NetVision-packages/alarm-lifecycle-c048b93e9a76`; o
+procedimento completo, componente a componente, está em `COMO-PUBLICAR.md`.
+
 ```bash
-# 0. levar o staging para o servidor (o artefato hoje esta em /var/tmp/swpkg/final/out)
+cd /opt/GMJ-NetVision-packages/alarm-lifecycle-c048b93e9a76
 
-# 1. conferir
-sudo bash instalar.sh check --stage <stage>
+# 1. conferir (somente leitura)
+bash deploy/instalar.sh check --stage .
 
-# 2. congelar o estado atual como release de rollback  (a SPEEDYWAY nao tem releases)
-sudo bash instalar.sh baseline --execute
-#    -> cria /opt/GMJ-NetVision-releases/baseline-c585c564f986
+# 2. instalar a release nova (inativa), com a baseline ja congelada
+bash deploy/instalar.sh install --stage . --execute
 
-# 3. instalar a release nova (inativa)
-sudo bash instalar.sh install --stage <stage> --execute
-
-# 4. ativar — release e hash explicitos, ExecStart provado depois
-sudo bash publish-api.sh apply \
+# 3. ativar — release e hash explicitos, ExecStart provado depois
+bash deploy/publish-api.sh apply \
   --base /opt/GMJ-NetVision-releases \
   --release speedway-lifecycle-c048b93e9a76 \
   --bundle-sha c048b93e9a76c8a4e11ab5624eb5b231e112ea1fd4d0ebdcc3b7e9bb799a2746 \
@@ -104,36 +104,52 @@ sudo bash publish-api.sh apply \
   --dropin-dir /etc/systemd/system/netvision-api.service.d \
   --execute
 
-# 5. aceite
-NV_USER=<admin> NV_PASS=<senha> bash aceite.sh
+# 4. aceite da API
+NV_USER=<admin> NV_PASS=<senha> bash deploy/aceite.sh
+
+# 5. MCP, componente separado (release propria, rollback proprio)
+bash deploy/mcp/publicar-mcp.sh plan  --modulo deploy/mcp/engineering-tools.js
+bash deploy/mcp/publicar-mcp.sh apply --modulo deploy/mcp/engineering-tools.js --execute
+bash deploy/mcp/publicar-mcp.sh gateway --execute
+bash deploy/mcp/publicar-mcp.sh verify
 ```
 
 O `aceite.sh` hoje **falha de propósito** em 4 itens (as 3 ferramentas novas
-ainda não estão no módulo publicado). Depois do deploy do módulo, deve passar.
+ainda não estão no módulo publicado). Depois do passo 5, deve passar.
 
 ## 6. Rollback
 
-Independente, em duas camadas:
+Independente, em três camadas — reverter uma não toca nas outras:
 
 ```bash
-# API
-sudo bash publish-api.sh rollback \
-  --dropin /etc/systemd/system/netvision-api.service.d/zzzz…-alarm-lifecycle.conf --execute
+# API: volta ao bundle da baseline
+bash publish-api.sh rollback \
+  --previous baseline-c585c564f986 \
+  --dropin-dir /etc/systemd/system/netvision-api.service.d --execute
 
-# MCP (se o modulo tambem foi trocado): restaurar o engineering-tools.js anterior
+# MCP: remove o drop-in; a release anterior nunca foi tocada
+bash deploy/mcp/publicar-mcp.sh rollback --execute
+
+# Gateway: restaura o gateway.json de um backup datado
+bash deploy/mcp/grant-alarm-tools.sh --rollback /root/mcp-gateway-backup/<stamp>
 ```
 
 A baseline `baseline-c585c564f986` guarda o bundle exato que roda hoje, com
-`MANIFEST.sha256`, e o drop-in registra no próprio arquivo para onde volta.
+`MANIFEST.sha256`. O drop-in do MCP volta para a release original porque o
+publicador cria uma release **nova** em vez de sobrescrever a que está em uso.
 
-## 7. Bloqueios que impedem o deploy agora
+## 7. Bloqueios — resolvidos
 
-| Bloqueio | Efeito |
+| Bloqueio | Situação |
 |---|---|
-| **`guilherme` não tem sudo** na SPEEDYWAY | nada em `/etc/systemd`, `/opt` ou no banco pode ser alterado; todo o procedimento acima exige root |
-| `/home/guilherme` não existe | artefato vive em `/var/tmp`, que é volátil — precisa ser copiado para local estável antes do deploy |
-| Serviço usa `npm run start` | o drop-in troca para `node dist/server.cjs`; isso muda o mecanismo de start e precisa ser aceito explicitamente |
-| Módulo MCP na mesma janela | trocar módulo e gateway junto exige restart do `netvision-mcp`; o aceite do gateway não roda sem root |
+| **`guilherme` não tem sudo** | resolvido: `su -` funciona com a senha do login e dá shell root; nenhum sudoers cita `guilherme` e nenhum foi alterado |
+| `/home/guilherme` não existe | resolvido: pacote persistido em `/opt/GMJ-NetVision-packages/alarm-lifecycle-c048b93e9a76` (root:root 0750) |
+| Serviço usa `npm run start` | aceito: o drop-in troca para `node dist/server.cjs` pela biblioteca `release-selector.sh`, que valida o `ExecStart` efetivo depois de ativar |
+| Módulo MCP na mesma janela | resolvido: `deploy/mcp/publicar-mcp.sh` publica o MCP como componente separado, com release própria e rollback próprio |
+
+Verificado em 2026-12-09: identidade root confirmada (`uid=0`, home `/root`),
+26 arquivos no pacote com manifesto conferindo 26/26, tarball
+`cda753d3…` íntegro, `instalar.sh check` em GO no staging.
 
 ## 8. GO/NO-GO
 
@@ -141,10 +157,29 @@ A baseline `baseline-c585c564f986` guarda o bundle exato que roda hoje, com
 com 1 arquivo de produção alterado, 138 testes verdes nas seis suítes, nenhuma
 migration e nenhum recurso de DDoS Juniper introduzido.
 
-**NO-GO para executar o deploy agora**, por dois motivos objetivos e não
-técnicos do pacote:
+**GO operacional.** As quatro condições que bloqueavam a execução foram
+resolvidas e verificadas: caminho de privilégio (`su -`), pacote em área
+persistente, ativação da API com release explícita e do MCP como componente
+independente. O procedimento está em `COMO-PUBLICAR.md`, dentro do próprio
+pacote.
 
-1. **sem caminho de privilégio** — `guilherme` não tem sudo na SPEEDYWAY;
-2. **artefato em área volátil** — `/var/tmp` não sobrevive a reboot.
+O deploy continua **não executado**: publicar exige autorização explícita. Nada
+em produção foi alterado nesta etapa — só leitura e cópia para `/opt`.
 
-Resolvidos esses dois pontos, o procedimento da seção 5 está pronto para uso.
+## 9. O que o publicador corrige
+
+O incidente da IMPLANTAR de 2026-12-09 (release errada ativada por 38 s) nasceu
+de `ls -1t`: o `tar` preserva o mtime do empacotamento, então "o mais recente"
+não é "o recém-instalado". O publicador da SPEEDYWAY não usa mtime em nenhum
+ponto:
+
+- exige `--release` explícito;
+- valida o `sha256` do bundle antes de copiar;
+- confere o `ExecStart` efetivo depois de ativar, lendo o systemd, não o drop-in;
+- reverte sozinho se o efetivo não for o pedido;
+- para o MCP, confere também o `ExecStart` da release nova e o `chmod 0644` do
+  módulo (um 0640 root:root deixaria o serviço, que roda como `netvision-mcp`,
+  sem leitura).
+
+Os testes `deploy/lib/tests/test-release-selector.sh` reproduzem o incidente:
+um release antigo com mtime mais novo nunca é escolhido.

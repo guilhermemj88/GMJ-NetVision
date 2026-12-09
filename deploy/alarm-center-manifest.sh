@@ -37,8 +37,26 @@ ARQUIVOS=(
   deploy/CORRECAO-CICLO-VIDA-ALARMES.lf.diff
   deploy/CORRECAO-2026-12-09-CICLO-VIDA-README.md
   deploy/PUBLICACAO-2026-12-09-CICLO-VIDA.md
+  # Pacote SPEEDYWAY (build, instalacao, aceite, adaptacao do MCP)
+  deploy/speedyw/adapt-engineering-tools.sh
+  deploy/speedyw/adapt-engineering-tools-test.sh
+  deploy/speedyw/construir.sh
+  deploy/speedyw/instalar.sh
+  deploy/speedyw/aceite.sh
+  # Publicador do MCP (componente separado da API)
+  deploy/speedyw/mcp/publicar-mcp.sh
+  # Copia do grant para o pacote autossuficiente em /opt. Fonte canonica:
+  # tools/mcp-netvision/gateway/grant-alarm-tools.sh (mesmo sha256).
+  deploy/speedyw/mcp/grant-alarm-tools.sh
+  deploy/speedyw/mcp/grant-alarm-tools.test.sh
   docs/ALARM-CENTER-PACKAGE.md
+  docs/SPEEDYWAY-BUILD-STUDY.md
+  docs/SPEEDYWAY-PACOTE-ALARMES.md
+  docs/SPEEDYWAY-COMO-PUBLICAR.md
   .gitattributes
+  # Auto-referencia: o manifesto cobre o proprio gerador, entao qualquer edicao
+  # deste script exige regenerar o manifesto (sha256sum -c acusa se esquecer).
+  deploy/alarm-center-manifest.sh
 )
 
 faltando=0
