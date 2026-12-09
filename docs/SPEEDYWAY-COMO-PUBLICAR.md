@@ -138,21 +138,54 @@ Esperado: as 6 ferramentas de alarme respondendo, filtros de `deviceId` e
 `severity` reduzindo o conjunto, `/api/alarms/occurrences` não capturada pela rota
 `:id`, e nenhuma ferramenta administrativa exposta.
 
----
+### O que esperar de cada método (medido na SPEEDYWAY em 09/12)
 
-## 4. Ordem recomendada
+| Método | Resposta esperada |
+|---|---|
+| `list_active_alarms` | `[]` enquanto a instalação não tiver alarme aberto |
+| `get_alarm` | devolve o alarme; vem com `source: history-window` (não há `GET /api/alarms/:id` aqui) |
+| `list_alarm_history` | **`filteredOn: "client"`** — a API aceita só `limit` e `resolved`; o resto é recortado localmente e `windowExamined` diz sobre quantas linhas |
+| `list_alert_events` | filtros reais no servidor (`state`, `category`, `severity`, `deviceId`, `search`, `period`) |
+| `get_alert_summary` | contadores da TopBar |
+| `list_alarm_rules` | 3 regras habilitadas hoje |
 
-1. `check` + `plan` (somente leitura).
-2. API: instalar → ativar → aceite da API.
-3. MCP: aplicar → gateway → `verify` → aceite do MCP.
-4. Monitorar 30 min: PID estável, `restarts=0`, sem erro novo no journal.
+## 4. Observação de 30 minutos
+
+Amostra a cada 5 min (t0 … t+30). Se qualquer gatilho disparar, reverter **só a
+camada afetada** e preservar os logs.
+
+```
+systemctl is-active netvision-api netvision-mcp netvision-mcp-gateway
+systemctl show -p NRestarts netvision-api netvision-mcp
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3333/health
+journalctl -u netvision-api -u netvision-mcp --since '-5 min' | grep -iE 'error|fatal|unhandled'
+bash deploy/mcp/publicar-mcp.sh verify
+```
+
+| # | Critério de saúde |
+|---|---|
+| 1 | os três serviços `active` |
+| 2 | `NRestarts` = 0 na API e no MCP |
+| 3 | `/health` = 200 |
+| 4 | nenhum erro novo no journal |
+| 5 | contagem de alarmes ativos estável |
+| 6 | 32 ferramentas no perfil `diagnostico` |
+| 7 | `ExecStart` da API aponta para `speedway-lifecycle-c048b93e9a76` |
+
+**Reverter imediatamente se:** `NRestarts` > 0, health ≠ 200, erro novo no
+journal, ferramenta desaparecendo ou qualquer item do aceite falhando.
+
+## 5. Ordem recomendada
+
+1. `check` e `plan` (somente leitura).
+2. API: instalar → ativar → **aceite da API**.
+3. MCP: aplicar → `verify` → gateway → `verify`.
+4. Aceite final e 30 min de observação.
 
 Se qualquer etapa falhar, reverter **somente aquele componente** e parar. Não
 prosseguir com o MCP se a API não passou no aceite.
 
----
-
-## 5. Nada disto é feito aqui
+## 6. Nada disto é feito aqui
 
 - Não há migration: o pacote não altera schema. `prisma migrate status` deve
   continuar "up to date" (36 migrations).
@@ -160,3 +193,5 @@ prosseguir com o MCP se a API não passou no aceite.
   código instalado, e o hash `c048b93e…` depende do caminho de build
   (`/var/tmp/swpkg/final`) porque o sourcemap grava caminhos relativos.
 - Não se toca em `packages/shared/src/types.ts`.
+- O `packages/shared/src/types.ts` daqui não tem `JUNIPER_DDOS_MITIGATION`, e o
+  módulo MCP é gerado para essa realidade por `deploy/mcp/adapt-engineering-tools.sh`.
