@@ -18,6 +18,7 @@ mkdir -p "$SB/deploy/lib"
 cp "$RAIZ_DEPLOY/publish-api.sh" "$SB/deploy/publish-api.sh"
 cp "$RAIZ_DEPLOY/lib/release-selector.sh" "$SB/deploy/lib/release-selector.sh"
 cp "$AQUI/mock-systemctl" "$AQUI/mock-curl" "$SB/deploy/lib/"
+chmod +x "$SB/deploy/lib/mock-systemctl" "$SB/deploy/lib/mock-curl" 2>/dev/null || true
 
 export RS_SYSTEMCTL="$AQUI/mock-systemctl"
 export RS_CURL="$AQUI/mock-curl"

@@ -22,6 +22,10 @@ espera_ok()    { if "$@" >/dev/null 2>&1; then ok "$DESC"; else falha "$DESC (de
 SB=$(mktemp -d)
 trap 'rm -rf "$SB"' EXIT
 
+# O bit de execucao nao sobrevive a um checkout no Windows; garante aqui para o
+# teste rodar igual em qualquer clone.
+chmod +x "$AQUI/mock-systemctl" "$AQUI/mock-curl" 2>/dev/null || true
+
 export RS_SYSTEMCTL="$AQUI/mock-systemctl"
 export RS_CURL="$AQUI/mock-curl"
 export RS_MOCK_DIR="$SB/mock"
