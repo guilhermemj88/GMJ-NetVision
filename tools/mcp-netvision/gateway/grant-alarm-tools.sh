@@ -72,6 +72,11 @@ config_path, profile_name, *wanted = sys.argv[1:]
 with open(config_path, encoding="utf-8") as handle:
     cfg = json.load(handle)
 
+# O gateway roda como outro usuario e precisa LER o arquivo. O os.replace
+# troca o inode: sem repor modo/dono, um 0640 root:root deixa o gateway cego
+# e ele mantem a config ANTERIOR em silencio (log: INVALIDA_MANTIDA_ANTERIOR).
+st = os.stat(config_path)
+
 tools = cfg["profiles"][profile_name]
 for tool in wanted:
     if tool not in tools:
@@ -83,9 +88,14 @@ fd, tmp = tempfile.mkstemp(dir=directory, prefix=".gateway.", suffix=".json")
 with os.fdopen(fd, "w", encoding="utf-8") as handle:
     json.dump(cfg, handle, indent=2, ensure_ascii=False)
     handle.write("\n")
-os.chmod(tmp, 0o640)
+os.chmod(tmp, st.st_mode & 0o7777)
+try:
+    os.chown(tmp, st.st_uid, st.st_gid)
+except PermissionError:
+    pass
 os.replace(tmp, config_path)
 print(f"gravado: {config_path} ({len(cfg['profiles'][profile_name])} ferramentas no perfil {profile_name})")
+print(f"modo {oct(st.st_mode & 0o7777)} dono {st.st_uid}:{st.st_gid} preservados")
 PY
 }
 
