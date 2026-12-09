@@ -107,6 +107,17 @@ Impacto por categoria (alarmes ativos × presença no mapa):
 | `OPTICAL_RX_DEGRADATION` | 24 | 4 | 20 |
 | `INTERFACE_DOWN` | 3 | 1 | 2 (não afetado) |
 | `INTERFACE_DISCARDS` | 1 | 0 | 1 (afetado) |
+| `INTERFACE_CRC` | 0 | — | — |
+| `INTERFACE_ERRORS` | 0 (sem detector) | — | — |
+
+O único `INTERFACE_DISCARDS` ativo (BHE-VTA-S6750, `100GE1/0/2`, TX) está fora do
+mapa. Deltas reais das últimas 6 amostras: 4, 4, 4, 2, 10, 9 discards em
+intervalos de ~6,8 min ≈ **1,3–1,5/min**, contra `recoveryThresholdPerMinute: 5`
+e `recoverySamples: 3`. Condição normalizada — **seria resolvido pela correção**
+e hoje está órfão.
+
+Consolidado: **11 dos 25 alarmes governados por regra** (10 ópticos + 1 discard)
+seriam resolvidos com evidência suficiente; 14 permanecem por condição real.
 
 ## 5. Testes
 
