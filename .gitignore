@@ -11,3 +11,7 @@ apps/api/src/generated/
 .artifacts/
 
 .env.backup-*
+
+# scratch de auditoria/rebuild (nao versionar)
+.audit/
+.release-baseline/

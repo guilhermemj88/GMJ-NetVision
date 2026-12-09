@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { METRIC_ALARM_TYPES } from '@gmj/shared';
 import type { Alarm, NetworkInterface, OpticalRuleConfig } from '@gmj/shared';
 import {
   AlarmEngine,
@@ -733,6 +734,7 @@ function buildOpticalEngine(options: {
   rows?: InterfaceOpticalWindowRow[];
   thresholds?: InterfaceOpticalThresholdRecord[];
   open?: Alarm[];
+  linked?: Set<string>;
   notifier?: ReturnType<typeof notifierMock>;
 }) {
   const listEnabled = vi.fn().mockResolvedValue(options.rules ?? [opticalRuleOf()]);
@@ -745,7 +747,7 @@ function buildOpticalEngine(options: {
   );
   const resolveMetricAlarm = vi.fn().mockResolvedValue(true);
   const listOpenMetricAlarms = vi.fn().mockResolvedValue(options.open ?? []);
-  const findLinkedInterfaceIds = vi.fn().mockResolvedValue(new Set<string>());
+  const findLinkedInterfaceIds = vi.fn().mockResolvedValue(options.linked ?? new Set<string>());
   const getRecentInterfaceOpticalSamples = vi.fn().mockResolvedValue(options.rows ?? []);
   const getInterfaceOpticalThresholds = vi.fn().mockResolvedValue(options.thresholds ?? []);
   const notifier = options.notifier ?? notifierMock();
@@ -773,6 +775,7 @@ function buildOpticalEngine(options: {
     escalateMetricAlarm,
     resolveMetricAlarm,
     listOpenMetricAlarms,
+    findLinkedInterfaceIds,
     getRecentInterfaceOpticalSamples,
     getInterfaceOpticalThresholds,
     notifier,
@@ -1932,5 +1935,286 @@ describe('proximidade com janela WARNING (Fase WARNING optico)', () => {
       lowWarningDbm: -22.07,
       highWarningDbm: null,
     })).toBe('WARNING');
+  });
+});
+
+/**
+ * Causa raiz: `ruleMatchesInterface` (que inclui `mapLinkedOnly`, velocidade e
+ * `scope`) decidia se o alarme JA ABERTO seria reavaliado. Quando a interface
+ * saia do mapa — mudanca de topologia, link removido, velocidade fora do scope —
+ * o motor pulava a interface e o alarme ficava orfao para sempre, mesmo com a
+ * condicao normalizada. Elegibilidade de ABERTURA e de RECUPERACAO passam a ser
+ * avaliadas separadamente: fora do escopo so se resolve, nunca se abre.
+ */
+describe('ciclo de vida fora do mapa: abertura x recuperacao', () => {
+  const FORA_DO_MAPA = new Set<string>();
+  const DENTRO_DO_MAPA = new Set(['if-1']);
+  const processMetrico = (built: ReturnType<typeof buildEngine>, interfaces = [IFACE]) =>
+    built.engine.processDeviceMetrics({ deviceId: 'dev-1', deviceName: 'F1A', interfaces });
+  const regraNoMapa = () => ruleOf({ mapLinkedOnly: true });
+
+  function existingMetricAlarm(overrides: Partial<Alarm> = {}): Alarm {
+    return {
+      ...openedAlarm({
+        deviceId: 'dev-1',
+        interfaceId: 'if-1',
+        ifIndex: 1,
+        ruleId: 'rule-1',
+        type: 'INTERFACE_ERRORS',
+        severity: 'MAJOR',
+        metricKey: 'RX',
+        currentValue: 300,
+        thresholdValue: 50,
+        unit: 'per_min',
+        metadata: { direction: 'RX' },
+        message: 'Erros RX acima do limite',
+        startedAt: NOW,
+      }, 'alarm-open'),
+      ...overrides,
+    };
+  }
+
+  it('abertura continua exigindo elegibilidade: fora do mapa nao abre alarme novo', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: errorWindow('if-1', [300n, 300n, 300n]),
+      linked: FORA_DO_MAPA,
+    });
+    await processMetrico(built);
+    expect(built.openMetricAlarm).not.toHaveBeenCalled();
+    expect(built.resolveMetricAlarm).not.toHaveBeenCalled();
+  });
+
+  it('dentro do mapa abre normalmente (controle da correcao)', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: errorWindow('if-1', [300n, 300n, 300n]),
+      linked: DENTRO_DO_MAPA,
+    });
+    await processMetrico(built);
+    expect(built.openMetricAlarm).toHaveBeenCalledTimes(1);
+  });
+
+  it('alarme aberto que segue anormal fora do mapa nao resolve e nao duplica', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: errorWindow('if-1', [300n, 300n, 300n]),
+      open: [existingMetricAlarm()],
+      linked: FORA_DO_MAPA,
+    });
+    await processMetrico(built);
+    expect(built.resolveMetricAlarm).not.toHaveBeenCalled();
+    expect(built.openMetricAlarm).not.toHaveBeenCalled();
+    expect(built.notifier.notifyResolved).not.toHaveBeenCalled();
+  });
+
+  it('alarme aberto que normalizou fora do mapa resolve por recuperacao', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: errorWindow('if-1', [0n, 0n, 0n]),
+      open: [existingMetricAlarm()],
+      linked: FORA_DO_MAPA,
+    });
+    await processMetrico(built);
+    expect(built.resolveMetricAlarm).toHaveBeenCalledWith('if-1', 'INTERFACE_ERRORS', 'RX', NOW);
+    expect(built.notifier.notifyResolved).toHaveBeenCalledTimes(1);
+  });
+
+  it('histerese: uma amostra ruim na cauda segura o alarme mesmo normalizado antes', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: errorWindow('if-1', [0n, 300n, 0n]),
+      open: [existingMetricAlarm()],
+      linked: FORA_DO_MAPA,
+    });
+    await processMetrico(built);
+    expect(built.resolveMetricAlarm).not.toHaveBeenCalled();
+  });
+
+  it('coleta ausente na janela nao resolve: medicao e pre-requisito da recuperacao', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: [],
+      open: [existingMetricAlarm()],
+      linked: FORA_DO_MAPA,
+    });
+    await processMetrico(built);
+    expect(built.resolveMetricAlarm).not.toHaveBeenCalled();
+    expect(built.notifier.notifyResolved).not.toHaveBeenCalled();
+  });
+
+  it('coleta antiga fica fora da janela: o repositorio e consultado com since = now - 30 min', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: [],
+      open: [existingMetricAlarm()],
+      linked: FORA_DO_MAPA,
+    });
+    await processMetrico(built);
+    expect(built.getRecentInterfaceMetricSamples).toHaveBeenCalledWith(
+      'dev-1',
+      new Date(NOW.getTime() - 30 * 60_000),
+    );
+    expect(built.resolveMetricAlarm).not.toHaveBeenCalled();
+  });
+
+  it('interface removida do inventario preserva o alarme: nao ha evidencia de recuperacao', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: errorWindow('if-1', [0n, 0n, 0n]),
+      open: [existingMetricAlarm()],
+      linked: FORA_DO_MAPA,
+    });
+    await processMetrico(built, []);
+    expect(built.resolveMetricAlarm).not.toHaveBeenCalled();
+    expect(built.openMetricAlarm).not.toHaveBeenCalled();
+  });
+
+  it('mudanca de limiar de recuperacao na regra muda o desfecho (config manda)', async () => {
+    const rows = errorWindow('if-1', [5n, 5n, 5n]);
+    const comLimiar = (recoveryThresholdPerMinute: number) =>
+      ruleOf({
+        mapLinkedOnly: true,
+        config: {
+          ...ruleOf().config,
+          recoveryThresholdPerMinute,
+        } as AlarmRuleRecord['config'],
+      });
+
+    const tolerante = buildEngine({
+      rules: [comLimiar(10)],
+      rows,
+      open: [existingMetricAlarm()],
+      linked: FORA_DO_MAPA,
+    });
+    await processMetrico(tolerante);
+    expect(tolerante.resolveMetricAlarm).toHaveBeenCalledTimes(1);
+
+    const exigente = buildEngine({
+      rules: [comLimiar(1)],
+      rows,
+      open: [existingMetricAlarm()],
+      linked: FORA_DO_MAPA,
+    });
+    await processMetrico(exigente);
+    expect(exigente.resolveMetricAlarm).not.toHaveBeenCalled();
+  });
+
+  it('INTERFACE_DOWN nao passa pelo motor metrico (comportamento preservado)', async () => {
+    expect(METRIC_ALARM_TYPES as readonly string[]).not.toContain('INTERFACE_DOWN');
+    const built = buildEngine({ rules: [regraNoMapa()], linked: FORA_DO_MAPA });
+    await processMetrico(built);
+    expect(built.listEnabled).toHaveBeenCalledWith(METRIC_ALARM_TYPES);
+  });
+
+  it('resolucao nao duplica evento quando o alarme ja foi fechado por outra via', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: errorWindow('if-1', [0n, 0n, 0n]),
+      open: [existingMetricAlarm()],
+      linked: DENTRO_DO_MAPA,
+    });
+    built.resolveMetricAlarm.mockResolvedValueOnce(false);
+    await processMetrico(built);
+    expect(built.resolveMetricAlarm).toHaveBeenCalledTimes(1);
+    expect(built.notifier.notifyResolved).not.toHaveBeenCalled();
+  });
+
+  it('alarme resolvido sai do ativo com endedAt e sem resolutionReason (F9.3/MCP)', async () => {
+    const built = buildEngine({
+      rules: [regraNoMapa()],
+      rows: errorWindow('if-1', [0n, 0n, 0n]),
+      open: [existingMetricAlarm()],
+      linked: DENTRO_DO_MAPA,
+    });
+    await processMetrico(built);
+    const payload = built.notifier.notifyResolved.mock.calls[0]?.[0];
+    expect(payload?.endedAt).toBe(NOW.toISOString());
+    // Recuperacao tecnica NAO grava motivo de supressao: e isso que separa
+    // RESOLVED de SUPPRESSED na Central de Alertas.
+    expect(payload?.metadata).not.toHaveProperty('resolutionReason');
+  });
+
+  it('optico: aberto fora do mapa que normalizou resolve', async () => {
+    const built = buildOpticalEngine({
+      rules: [opticalRuleOf({ mapLinkedOnly: true })],
+      rows: [
+        opticalRow(10, atProximity(84)),
+        opticalRow(5, atProximity(84)),
+        opticalRow(0, atProximity(84)),
+      ],
+      thresholds: [OPTICAL_THRESHOLDS],
+      open: [existingOpticalAlarm({ severity: 'CRITICAL' })],
+      linked: FORA_DO_MAPA,
+    });
+    await built.engine.processOpticalReadings({
+      deviceId: 'dev-1',
+      deviceName: 'F1A',
+      interfaces: [opticalInterface({ rxPowerDbm: atProximity(84) })],
+    });
+    expect(built.resolveMetricAlarm).toHaveBeenCalledWith('if-1', 'OPTICAL_RX_DEGRADATION', 'RX', NOW);
+    expect(built.escalateMetricAlarm).not.toHaveBeenCalled();
+    expect(built.openMetricAlarm).not.toHaveBeenCalled();
+  });
+
+  it('optico: aberto fora do mapa que segue degradado nao resolve e nao escala', async () => {
+    const built = buildOpticalEngine({
+      rules: [opticalRuleOf({ mapLinkedOnly: true })],
+      rows: [opticalRow(10, -14.5), opticalRow(5, -14.5), opticalRow(0, -14.5)],
+      thresholds: [OPTICAL_THRESHOLDS],
+      open: [existingOpticalAlarm({ severity: 'WARNING' })],
+      linked: FORA_DO_MAPA,
+    });
+    await built.engine.processOpticalReadings({
+      deviceId: 'dev-1',
+      deviceName: 'F1A',
+      interfaces: [opticalInterface({ rxPowerDbm: -14.5 })],
+    });
+    expect(built.resolveMetricAlarm).not.toHaveBeenCalled();
+    expect(built.escalateMetricAlarm).not.toHaveBeenCalled();
+    expect(built.openMetricAlarm).not.toHaveBeenCalled();
+  });
+
+  it('optico: multiplas lanes — a normalizada resolve e a degradada permanece', async () => {
+    const built = buildOpticalEngine({
+      rules: [opticalRuleOf({ mapLinkedOnly: true })],
+      rows: [
+        laneRow(10, { 0: -4, 1: -13.5 }),
+        laneRow(5, { 0: -4, 1: -13.5 }),
+        laneRow(0, { 0: -4, 1: -13.5 }),
+      ],
+      thresholds: [
+        thresholdRecord(-14, -1, [
+          { lane: 0, low: -14, high: -1 },
+          { lane: 1, low: -14, high: -1 },
+        ]),
+      ],
+      open: [
+        existingOpticalAlarm({ metricKey: 'RX_LANE_0', metadata: { lane: 0 } }),
+        existingOpticalAlarm({ id: 'alarm-lane-1', metricKey: 'RX_LANE_1', metadata: { lane: 1 } }),
+      ],
+      linked: FORA_DO_MAPA,
+    });
+    await built.engine.processOpticalReadings({
+      deviceId: 'dev-1',
+      deviceName: 'F1A',
+      interfaces: [
+        opticalInterface({
+          rxPowerDbm: -4,
+          opticalLaneSource: 'SNMP',
+          opticalLanes: [
+            { lane: 0, rxPowerDbm: -4, txPowerDbm: null },
+            { lane: 1, rxPowerDbm: -13.5, txPowerDbm: null },
+          ],
+        }),
+      ],
+    });
+    expect(built.resolveMetricAlarm).toHaveBeenCalledTimes(1);
+    expect(built.resolveMetricAlarm).toHaveBeenCalledWith(
+      'if-1',
+      'OPTICAL_RX_DEGRADATION',
+      'RX_LANE_0',
+      NOW,
+    );
   });
 });
