@@ -62,7 +62,29 @@ grava o caminho relativo dos módulos do shared. Build em `/var/tmp/...` produz
 **mesmo código**. Por isso o manifesto é do **artefato**, e o aceite compara
 comportamento, não hash de produção.
 
-## 4. Testes executados (todos na base real da SPEEDYWAY)
+## 4. Adaptação do módulo MCP
+
+O módulo oficial assume que a API filtra no servidor. Duas premissas não valem
+nesta instalação, e as duas viraram adaptação em `adapt-engineering-tools.sh`
+(nunca edição manual do módulo):
+
+| Premissa do módulo oficial | Realidade na SPEEDYWAY | Adaptação |
+|---|---|---|
+| `AlarmType` tem `JUNIPER_DDOS_MITIGATION` | o enum daqui não tem | valor removido de `ALARM_TYPE_VALUES`; o teste passa a **rejeitar** o tipo |
+| `/api/alarms/history` filtra `deviceId`, `severity`, `type`, `from`, `to` | a rota aceita **só** `limit` e `resolved`; o resto é descartado pelo zod sem erro | filtragem local sobre a janela devolvida, com `filteredOn: "client"` e `windowExamined` na resposta |
+
+A segunda foi encontrada em 09/12 e é a que mais importa: sem ela, pedir
+`severity=WARNING` numa base só de `CRITICAL` devolveria os 7 alarmes
+`CRITICAL` junto com `filters: {severity: WARNING}` — o agente acreditaria no
+filtro. Com a adaptação, volta só o que casa, e a resposta declara que o recorte
+é local e sobre qual janela.
+
+O `/api/alert-center` (usado por `list_alert_events`) **filtra de verdade** —
+`state`, `category`, `severity`, `deviceId`, `search`, `period` — e não precisou
+de adaptação. O `get_alarm` também já tinha fallback (`history-window`) para a
+ausência de `GET /api/alarms/:id`.
+
+## 5. Testes executados (todos na base real da SPEEDYWAY)
 
 | Suíte | Resultado |
 |---|---|
@@ -80,7 +102,7 @@ código.
 
 **Migrations: zero.** O tarball não carrega nenhum `.sql` e o banco está em dia.
 
-## 5. Procedimento de publicação (não executado)
+## 6. Procedimento de publicação (não executado)
 
 Roda como **root via `su -`** — na SPEEDYWAY não há sudo. O pacote já está
 persistido em `/opt/GMJ-NetVision-packages/alarm-lifecycle-c048b93e9a76`; o
@@ -117,7 +139,7 @@ bash deploy/mcp/publicar-mcp.sh verify
 O `aceite.sh` hoje **falha de propósito** em 4 itens (as 3 ferramentas novas
 ainda não estão no módulo publicado). Depois do passo 5, deve passar.
 
-## 6. Rollback
+## 7. Rollback
 
 Independente, em três camadas — reverter uma não toca nas outras:
 
@@ -138,7 +160,7 @@ A baseline `baseline-c585c564f986` guarda o bundle exato que roda hoje, com
 `MANIFEST.sha256`. O drop-in do MCP volta para a release original porque o
 publicador cria uma release **nova** em vez de sobrescrever a que está em uso.
 
-## 7. Bloqueios — resolvidos
+## 8. Bloqueios — resolvidos
 
 | Bloqueio | Situação |
 |---|---|
@@ -151,7 +173,7 @@ Verificado em 2026-12-09: identidade root confirmada (`uid=0`, home `/root`),
 26 arquivos no pacote com manifesto conferindo 26/26, tarball
 `cda753d3…` íntegro, `instalar.sh check` em GO no staging.
 
-## 8. GO/NO-GO
+## 9. GO/NO-GO
 
 **GO técnico do pacote.** O artefato está construído a partir da base correta,
 com 1 arquivo de produção alterado, 138 testes verdes nas seis suítes, nenhuma
@@ -163,10 +185,25 @@ persistente, ativação da API com release explícita e do MCP como componente
 independente. O procedimento está em `COMO-PUBLICAR.md`, dentro do próprio
 pacote.
 
+**GO de compatibilidade, com uma ressalva registrada.** Os seis métodos foram
+exercitados contra a API real da SPEEDYWAY em 09/12:
+
+| Método | Rota | Resultado |
+|---|---|---|
+| `list_active_alarms` | `GET /api/alarms` | 200, `[]` — a instalação não tem alarme aberto |
+| `get_alarm` | `GET /api/alarms/:id` | rota ausente → fallback `history-window`, devolve o alarme |
+| `list_alarm_history` | `GET /api/alarms/history` | 200; `limit` e `resolved` valem, os demais filtros são locais |
+| `list_alert_events` | `GET /api/alert-center` | 200; `state`, `category`, `severity`, `deviceId` **filtram de verdade** |
+| `get_alert_summary` | `GET /api/alert-center/summary` | 200 |
+| `list_alarm_rules` | `GET /api/alarm-rules` | 200, 3 regras habilitadas |
+
+A ressalva do `list_alarm_history` está coberta pela adaptação da seção 4 — não
+sobra método devolvendo dado não filtrado.
+
 O deploy continua **não executado**: publicar exige autorização explícita. Nada
 em produção foi alterado nesta etapa — só leitura e cópia para `/opt`.
 
-## 9. O que o publicador corrige
+## 10. O que o publicador corrige
 
 O incidente da IMPLANTAR de 2026-12-09 (release errada ativada por 38 s) nasceu
 de `ls -1t`: o `tar` preserva o mtime do empacotamento, então "o mais recente"

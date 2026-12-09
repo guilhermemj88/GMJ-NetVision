@@ -42,6 +42,26 @@ trocas = [
         "    assert.equal(active.safeParse({ type: ['INTERFACE_CRC', 'JUNIPER_DDOS_MITIGATION'] }).success, true);",
         "    assert.equal(active.safeParse({ type: ['INTERFACE_CRC', 'JUNIPER_DDOS_MITIGATION'] }).success, false);",
     ),
+    # --- Filtragem local do historico ---------------------------------------
+    # O teste oficial prova que os filtros vao na query e que o servidor devolve
+    # a pagina. Aqui o servidor ignora os filtros, entao o teste prova o corte
+    # local: dois alarmes na janela, um casa com severity=WARNING e volta.
+    (
+        "  it('repassa resolved, offset e filtros para o servidor', async () => {\n"
+        "    const { call, calls } = build([['/health', HEALTH_OK], ['/api/alarms/history', { ok: true, status: 200, body: [alarm()] }]]);",
+        "  it('monta a query e filtra localmente o que esta API ignora', async () => {\n"
+        "    const { call, calls } = build([['/health', HEALTH_OK], ['/api/alarms/history', { ok: true, status: 200, body: [alarm(), alarm({ id: 'a2', severity: 'WARNING' })] }]]);",
+    ),
+    (
+        "    assert.equal(body.window.appliedOn, 'startedAt');\n"
+        "    assert.equal(body.returned, 1);",
+        "    assert.equal(body.window.appliedOn, 'startedAt');\n"
+        "    // A API daqui so aceita limit e resolved: o recorte de severity e local.\n"
+        "    assert.equal(body.filteredOn, 'client');\n"
+        "    assert.equal(body.windowExamined, 2);\n"
+        "    assert.equal(body.returned, 1);\n"
+        "    assert.equal(body.alarms[0].id, 'a2');",
+    ),
 ]
 
 for antigo, novo in trocas:
