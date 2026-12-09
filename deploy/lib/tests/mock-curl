@@ -1,0 +1,5 @@
+#!/bin/bash
+# Mock do curl para os testes: devolve o codigo em $RS_MOCK_HEALTH.
+set -u
+printf '%s' "${RS_MOCK_HEALTH:-200}"
+exit 0

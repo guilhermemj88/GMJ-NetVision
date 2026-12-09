@@ -1,0 +1,33 @@
+#!/bin/bash
+# Mock do systemctl para os testes do release-selector.
+# Estado em arquivos, para o teste controlar o que o "systemd" responde.
+#
+#   $RS_MOCK_DIR/execstart.txt         o que `show ... ExecStart` devolve
+#   $RS_MOCK_DIR/pending.txt           o que passa a valer no proximo restart
+#   $RS_MOCK_DIR/calls.log             registro das chamadas
+#   $RS_MOCK_FAIL_EXECSTART=1          restart NAO aplica o drop-in (simula release errada)
+
+set -u
+D=${RS_MOCK_DIR:?RS_MOCK_DIR nao definido}
+printf '%s\n' "$*" >> "$D/calls.log"
+
+case "${1:-}" in
+  show)
+    cat "$D/execstart.txt" 2>/dev/null || true
+    ;;
+  daemon-reload)
+    exit 0
+    ;;
+  restart)
+    if [ "${RS_MOCK_FAIL_EXECSTART:-0}" = "1" ]; then
+      # simula o incidente: o processo sobe apontando para outra release
+      cp "$D/wrong_execstart.txt" "$D/execstart.txt" 2>/dev/null || true
+    else
+      cp "$D/pending.txt" "$D/execstart.txt" 2>/dev/null || true
+    fi
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
