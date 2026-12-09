@@ -62,7 +62,22 @@ export const METRIC_ALARM_TYPES = [
   'INTERFACE_DISCARDS',
   'OPTICAL_RX_DEGRADATION',
 ] as const satisfies readonly MetricAlarmType[];
+/** Lista canonica dos tipos de alarme: filtros de API/MCP nao repetem o enum. */
+export const ALARM_TYPES = [
+  'INTERFACE_DOWN',
+  'INTERFACE_ERRORS',
+  'INTERFACE_CRC',
+  'INTERFACE_DISCARDS',
+  'OPTICAL_RX_DEGRADATION',
+] as const satisfies readonly AlarmType[];
 export type AlarmSeverity = 'CRITICAL' | 'MAJOR' | 'WARNING' | 'INFO';
+/** Lista canonica das severidades, na ordem de prioridade operacional. */
+export const ALARM_SEVERITIES = [
+  'CRITICAL',
+  'MAJOR',
+  'WARNING',
+  'INFO',
+] as const satisfies readonly AlarmSeverity[];
 
 /**
  * SIMULADOR do TESTAR ALARME (F9.5.1).

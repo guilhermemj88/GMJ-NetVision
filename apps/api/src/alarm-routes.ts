@@ -1,7 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { AlarmRuleDto, AuthUser, InterfaceOccurrence } from '@gmj/shared';
-import type { AlarmRepository } from './infrastructure/alarms/alarm-repository';
+import {
+  ALARM_SEVERITIES,
+  ALARM_TYPES,
+  type AlarmRuleDto,
+  type AuthUser,
+  type InterfaceOccurrence,
+} from '@gmj/shared';
+import type { AlarmReadFilter, AlarmRepository } from './infrastructure/alarms/alarm-repository';
 import type { AlarmRuleRecord, AlarmRuleRepository } from './infrastructure/alarms/alarm-rule-repository';
 import { createAlarmRuleSchema } from './infrastructure/alarms/alarm-rule-schema';
 import {
@@ -61,6 +67,47 @@ const suppressionBodySchema = z
   })
   .strict();
 
+/** Query repetida (`?severity=A&severity=B`) ou unica; vazio = sem corte. */
+function toList<T extends string>(value: T | T[] | undefined): T[] | undefined {
+  if (value === undefined) return undefined;
+  const list = (Array.isArray(value) ? value : [value]).filter((item) => item.length > 0);
+  return list.length ? [...new Set(list)] : undefined;
+}
+
+const listField = <T extends readonly [string, ...string[]]>(values: T) =>
+  z.union([z.enum(values), z.array(z.enum(values))]).optional();
+
+/**
+ * Filtros de leitura compartilhados pelas rotas de alarme. Todos opcionais:
+ * sem nenhum parametro o resultado e exatamente o de antes.
+ */
+const alarmReadQuerySchema = z
+  .object({
+    deviceId: z.string().min(1).max(160).optional(),
+    interfaceId: z.string().min(1).max(160).optional(),
+    severity: listField(ALARM_SEVERITIES),
+    type: listField(ALARM_TYPES),
+    /** ISO 8601; data invalida e 400, nunca filtro ignorado em silencio. */
+    from: z.coerce.date().optional(),
+    to: z.coerce.date().optional(),
+  })
+  .strict();
+
+type AlarmReadQuery = z.infer<typeof alarmReadQuerySchema>;
+
+function toReadFilter(query: AlarmReadQuery): AlarmReadFilter {
+  const severity = toList(query.severity);
+  const type = toList(query.type);
+  return {
+    ...(query.deviceId ? { deviceId: query.deviceId } : {}),
+    ...(query.interfaceId ? { interfaceId: query.interfaceId } : {}),
+    ...(severity ? { severity } : {}),
+    ...(type ? { type } : {}),
+    ...(query.from ? { from: query.from } : {}),
+    ...(query.to ? { to: query.to } : {}),
+  };
+}
+
 export function registerAlarmRoutes(
   app: FastifyInstance,
   dependencies: AlarmRouteDependencies,
@@ -95,32 +142,67 @@ export function registerAlarmRoutes(
 
   const idParams = z.object({ id: z.string().min(1).max(160) });
 
-  app.get('/api/alarms', async () => alarms.listActive());
+  app.get('/api/alarms', async (request) => {
+    const query = alarmReadQuerySchema.parse(request.query);
+    const filter = toReadFilter(query);
+    return alarms.listActive(Object.keys(filter).length ? filter : undefined);
+  });
 
   /**
    * Ocorrencias recentes de CRC/FCS e discards: leitura derivada das amostras
    * persistidas, sem criar alarme e sem duplicar contador.
+   *
+   * A rota e registrada SEMPRE (mesmo sem provider) para nao ser capturada por
+   * `/api/alarms/:id`: sem o read model a resposta e 404 explicito, nao um
+   * "alarme nao encontrado".
    */
-  if (occurrences) {
-    app.get('/api/alarms/occurrences', async (request) => {
-      const { minutes, limit } = z
-        .object({
-          minutes: z.coerce.number().int().min(1).max(120).default(15),
-          limit: z.coerce.number().int().min(1).max(50).default(12),
-        })
-        .parse(request.query);
-      return occurrences(minutes, limit);
-    });
-  }
+  app.get('/api/alarms/occurrences', async (request, reply) => {
+    if (!occurrences) {
+      return reply
+        .code(404)
+        .send({ message: 'Ocorrências recentes indisponíveis', code: 'OCCURRENCES_UNAVAILABLE' });
+    }
+    const { minutes, limit } = z
+      .object({
+        minutes: z.coerce.number().int().min(1).max(120).default(15),
+        limit: z.coerce.number().int().min(1).max(50).default(12),
+      })
+      .parse(request.query);
+    return occurrences(minutes, limit);
+  });
 
   app.get('/api/alarms/history', async (request) => {
-    const { limit, resolved } = z
+    const query = z
       .object({
         limit: z.coerce.number().int().min(1).max(500).default(100),
         resolved: z.enum(['true', 'false']).default('false'),
+        offset: z.coerce.number().int().min(0).default(0),
+        deviceId: z.string().min(1).max(160).optional(),
+        interfaceId: z.string().min(1).max(160).optional(),
+        severity: listField(ALARM_SEVERITIES),
+        type: listField(ALARM_TYPES),
+        /** ISO 8601; janela aplicada sobre `startedAt` (primeira ocorrencia). */
+        from: z.coerce.date().optional(),
+        to: z.coerce.date().optional(),
       })
+      .strict()
       .parse(request.query);
-    return alarms.listHistory(limit, { resolvedOnly: resolved === 'true' });
+    return alarms.listHistory(query.limit, {
+      resolvedOnly: query.resolved === 'true',
+      ...(query.offset ? { offset: query.offset } : {}),
+      ...toReadFilter(query),
+    });
+  });
+
+  /**
+   * Detalhe por id: distingue "nao existe" (404) de "nao esta na janela de um
+   * list. Le um alarme, aberto ou encerrado, sem exigir busca no historico.
+   */
+  app.get('/api/alarms/:id', async (request, reply) => {
+    const { id } = idParams.parse(request.params);
+    const alarm = await alarms.findById(id);
+    if (!alarm) return reply.code(404).send({ message: 'Alarme não encontrado', code: 'ALARM_NOT_FOUND' });
+    return alarm;
   });
 
   if (suppressions) {

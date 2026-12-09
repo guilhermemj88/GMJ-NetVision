@@ -70,10 +70,12 @@ describe('API de ocorrencias recentes', () => {
     await app.close();
   });
 
-  it('nao registra a rota quando o read model nao esta disponivel', async () => {
+  it('responde 404 explicito quando o read model nao esta disponivel', async () => {
     const app = await buildApp(undefined);
     const response = await app.inject({ method: 'GET', url: '/api/alarms/occurrences' });
     expect(response.statusCode).toBe(404);
+    // Nunca se confunde com "alarme nao encontrado" da rota /api/alarms/:id.
+    expect(response.json()).toMatchObject({ code: 'OCCURRENCES_UNAVAILABLE' });
     await app.close();
   });
 });

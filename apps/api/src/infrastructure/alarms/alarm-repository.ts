@@ -1,4 +1,11 @@
-import type { Alarm, AlarmMetadata, AlarmResolutionReason, AlarmSeverity, AlarmType, MetricAlarmType } from '@gmj/shared';
+import type {
+  Alarm,
+  AlarmMetadata,
+  AlarmResolutionReason,
+  AlarmSeverity,
+  AlarmType,
+  MetricAlarmType,
+} from '@gmj/shared';
 
 export interface AlarmOpenInput {
   deviceId: string;
@@ -41,18 +48,41 @@ export interface AlarmNotifiedPatch {
   notifiedAt: Date;
 }
 
-export interface AlarmHistoryOptions {
+export interface AlarmHistoryOptions extends AlarmReadFilter {
   /**
    * When true, return only resolved alarms (endedAt is not null), ordered by
    * resolution time, most recent first. Otherwise return every alarm ordered by
    * start time, most recent first.
    */
   resolvedOnly?: boolean;
+  /** Deslocamento na ordenacao, para paginacao sem carregar tudo. */
+  offset?: number | undefined;
+}
+
+/**
+ * Filtros de leitura de alarmes. Todos opcionais: ausente = sem corte, que e
+ * exatamente o comportamento anterior das rotas.
+ */
+export interface AlarmReadFilter {
+  deviceId?: string | undefined;
+  interfaceId?: string | undefined;
+  /** Severidades aceitas; vazio/ausente = todas. */
+  severity?: readonly AlarmSeverity[] | undefined;
+  /** Tipos aceitos; vazio/ausente = todos. */
+  type?: readonly AlarmType[] | undefined;
+  /**
+   * Inicio inclusivo da janela, aplicada sobre `startedAt` (primeira
+   * ocorrencia). Um alarme que comecou antes da janela e continua aberto nao
+   * casa — para "o que esta aberto agora" use listActive sem `from`.
+   */
+  from?: Date | undefined;
+  /** Fim inclusivo da janela, aplicada sobre `startedAt`. */
+  to?: Date | undefined;
 }
 
 export interface AlarmRepository {
   /** Alarms that are still open (endedAt is null). */
-  listActive(): Promise<Alarm[]>;
+  listActive(filter?: AlarmReadFilter): Promise<Alarm[]>;
   /** Alarms ordered by start time, most recent first (see options for resolved). */
   listHistory(limit: number, options?: AlarmHistoryOptions): Promise<Alarm[]>;
   /** Um alarme por id (ACK e supressao operacional). */
