@@ -54,14 +54,18 @@ Inspeção somente leitura em 2026-12-09.
 1. **Não copiar o bundle da IMPLANTAR para lugar nenhum.** O bundle da IMPLANTAR
    tem DDoS Juniper, `history-range` e `LONG_HISTORY_PERIODS` que a SPEEDYWAY não
    tem; carregá-lo exigiria migrations e mudaria funcionalidades fora do escopo.
-2. **SPEEDYWAY precisa de build próprio** a partir desta branch, com decisão
-   explícita sobre incluir ou não o DDoS Juniper e as migrations associadas.
+2. **SPEEDYWAY precisa de build próprio** — estudo completo em
+   [`SPEEDYWAY-BUILD-STUDY.md`](./SPEEDYWAY-BUILD-STUDY.md). Resumo: é repositório
+   Git em `main` @ `0b512519`, tem o código-fonte completo e ferramentas de build;
+   o `alarm-engine.ts` dela é **idêntico** à base da IMPLANTAR, então o patch da
+   correção **aplica limpo e produz o mesmo sha256**. O `types.ts` do pacote
+   **não** é portável direto: o enum `AlarmType` de lá não tem
+   `JUNIPER_DDOS_MITIGATION`.
 3. **SPEEDYWAY sem sudo** significa que `grant-alarm-tools.sh` e o drop-in de
    ativação exigem outro caminho de privilégio (root direto ou política de sudo
    específica) — hoje o publicador não roda lá como está.
-4. **Node 22 vs 24**: o bundle da API é CommonJS compilado para `node >= 20`
-   (`tsup`, `format: cjs`), mas isso precisa ser confirmado no build da SPEEDYWAY
-   com `node --check` antes de ativar.
+4. **Node 22 vs 24**: build testado na SPEEDYWAY com Node 22.23.4, exit 0 em
+   254 ms. Compatível.
 5. **VNT não foi inspecionada** — a matriz fica incompleta até haver acesso.
 
 ## 4. Procedimento de publicação por instalação
