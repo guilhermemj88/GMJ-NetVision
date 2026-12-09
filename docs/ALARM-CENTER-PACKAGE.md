@@ -137,28 +137,46 @@ ao baseline** — nenhuma regressão introduzida pelo pacote.
 | Correção encerra alarmes reais | 11 alarmes resolvidos de uma vez | previsto e homologado; monitorar 30 min como na IMPLANTAR |
 | Seleção automática reintroduzida | incidente de 38 s pode repetir | testes 19/19 falham se alguém reintroduzir |
 
-## 7. Push preparado
+## 7. Push — executado
 
-O pacote vive sobre `fc790ad`, que **já está publicado** no remoto (em
-`origin/entrega/implantar-api-r3`, `origin/integration/*`, entre outras). Por
-isso o push da branch leva **apenas os 18 commits do pacote** — nada de outra
-feature:
+**Data:** 2026-12-09 · **Autorizado pelo usuário.**
+
+Verificações feitas imediatamente antes:
+
+| # | Verificação | Resultado |
+|---|---|---|
+| 1 | HEAD = `8083940` | **OK** |
+| 2 | 19 commits, só do pacote | **OK** — áreas: deploy (32), MCP (9), API (8), raiz (2), shared (1), docs (1), relatórios/regras (5) |
+| 3 | Manifesto SHA-256 | **23/23 íntegros** |
+| 4 | Nenhum WIP de `feature/physical-ne40e-m2k-b` | **OK** — o único arquivo sobreposto (`RELATORIO-MCP-ENGENHARIA-SPEEDYWAY.md`) é **byte-idêntico** ao commitado (blob `cd5aa1b6…`), não havia edição em andamento |
+| 5 | Credenciais, tokens, chaves | **0 achados** — varredura por padrões genéricos e pelas senhas/chave reais das operadoras |
 
 ```bash
 git push -u origin release/alarm-center-v1
 ```
 
-Validado com `git push --dry-run` (nenhum objeto enviado):
+Resultado:
 
 ```
  * [new branch]      release/alarm-center-v1 -> release/alarm-center-v1
+branch 'release/alarm-center-v1' set up to track 'origin/release/alarm-center-v1'.
 ```
 
-Escopo dos 18 commits: `alarm-engine` + testes, contratos de alarme em
-`packages/shared`, módulo MCP + gateway, publicador, documentação e manifesto.
-Nenhum commit de outro projeto.
+Confirmação pós-push:
 
-**Não executado** — aguarda autorização.
+| Item | Valor |
+|---|---|
+| HEAD local | `808394080290aa0ac01550f15ddc5140666f5974` |
+| `origin/release/alarm-center-v1` | `808394080290aa0ac01550f15ddc5140666f5974` |
+| `git ls-remote` (servidor GitHub) | `808394080290aa0ac01550f15ddc5140666f5974` |
+| Commits no remoto | 19 |
+| `origin/main` | `79d6ec1` — **intocada** |
+| Tags criadas | nenhuma |
+
+URL da branch: <https://github.com/guilhermemj88/GMJ-NetVision/tree/release/alarm-center-v1>
+
+Nenhum merge, nenhuma tag, nenhuma alteração em produção.
+
 
 
 ## 8. Rastreabilidade
