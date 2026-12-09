@@ -137,7 +137,31 @@ ao baseline** — nenhuma regressão introduzida pelo pacote.
 | Correção encerra alarmes reais | 11 alarmes resolvidos de uma vez | previsto e homologado; monitorar 30 min como na IMPLANTAR |
 | Seleção automática reintroduzida | incidente de 38 s pode repetir | testes 19/19 falham se alguém reintroduzir |
 
-## 7. Rastreabilidade
+## 7. Push preparado
+
+O pacote vive sobre `fc790ad`, que **já está publicado** no remoto (em
+`origin/entrega/implantar-api-r3`, `origin/integration/*`, entre outras). Por
+isso o push da branch leva **apenas os 18 commits do pacote** — nada de outra
+feature:
+
+```bash
+git push -u origin release/alarm-center-v1
+```
+
+Validado com `git push --dry-run` (nenhum objeto enviado):
+
+```
+ * [new branch]      release/alarm-center-v1 -> release/alarm-center-v1
+```
+
+Escopo dos 18 commits: `alarm-engine` + testes, contratos de alarme em
+`packages/shared`, módulo MCP + gateway, publicador, documentação e manifesto.
+Nenhum commit de outro projeto.
+
+**Não executado** — aguarda autorização.
+
+
+## 8. Rastreabilidade
 
 | Item | Hash / identificador |
 |---|---|
