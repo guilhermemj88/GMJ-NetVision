@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Ferramentas de engenharia de redes do MCP: SOMENTE CONSULTA de dados ja gravados pelo NetVision.
  *
  * Regras deste modulo:
@@ -264,7 +264,7 @@ export function freshnessOf(items, fields, nowMs = Date.now) {
     return { newestEventAt: new Date(newest).toISOString(), ageMinutes, verdict: ageMinutes <= FRESHNESS_RECENT_MS / 60_000 ? "RECENT" : "STALE" };
 }
 /**
- * Por que a lista veio vazia â€” sem inventar: no alarms, coletor parado ou
+ * Por que a lista veio vazia — sem inventar: no alarms, coletor parado ou
  * filtro que nao casou sao situacoes diferentes para quem diagnostica.
  */
 export function emptyReasonFor({ returned, filtered, collection }) {
@@ -274,7 +274,7 @@ export function emptyReasonFor({ returned, filtered, collection }) {
         return filtered ? "FILTERED_OUT" : "NO_EVENTS";
     return null;
 }
-/** LÃª /health uma vez por minuto: e o unico sinal de coleta que a API expoe. */
+/** Lê /health uma vez por minuto: e o unico sinal de coleta que a API expoe. */
 export const COLLECTION_CACHE_MS = 60_000;
 export function collectionProbe(get, now = Date.now, cache = { at: 0, value: null }) {
     return async () => {
@@ -700,7 +700,7 @@ export function registerEngineeringTools(server, get, now = Date.now, mapCache =
             returned: rules.length,
             rules,
             byType,
-            // Sem regra habilitada nao existe alarme metrico â€” nunca confundir com "sem problema".
+            // Sem regra habilitada nao existe alarme metrico — nunca confundir com "sem problema".
             metricCoverage: ["INTERFACE_ERRORS", "INTERFACE_CRC", "INTERFACE_DISCARDS", "OPTICAL_RX_DEGRADATION"].map((metricType) => ({ type: metricType, enabledRules: byType[metricType]?.enabled ?? 0 })),
         });
     });
