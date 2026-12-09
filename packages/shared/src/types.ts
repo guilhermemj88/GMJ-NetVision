@@ -20,7 +20,13 @@ export type DiscoverySource = 'MANUAL' | 'LLDP_SNMP' | 'LLDP_SSH';
 export type MetricSource = 'DEMO' | 'ZABBIX';
 export type DiscoveryMethod = 'AUTO' | 'SNMP' | 'SSH' | 'MANUAL';
 export type MatchStatus = 'MATCHED' | 'UNMATCHED' | 'AMBIGUOUS';
-export type HistoryPeriod = '15m' | '1h' | '6h' | '24h' | '7d';
+export type HistoryPeriod = '15m' | '1h' | '6h' | '24h' | '7d' | '30d' | '90d' | '180d' | '365d';
+/** Períodos servidos pelos AGREGADOS HORÁRIOS (History + Trends); até '7d' usa as amostras originais. */
+export const LONG_HISTORY_PERIODS = ['30d', '90d', '180d', '365d'] as const;
+export type LongHistoryPeriod = (typeof LONG_HISTORY_PERIODS)[number];
+export function isLongHistoryPeriod(period: string): period is LongHistoryPeriod {
+  return (LONG_HISTORY_PERIODS as readonly string[]).includes(period);
+}
 export type NodeDisplayMode = 'ICON_2D' | 'ICON_3D' | 'CARD';
 export type LinkDisplayStyle = 'FLOW' | 'WEATHERMAP' | 'HYBRID' | 'MINIMAL';
 export type LinkMetricDisplay = 'THROUGHPUT' | 'UTILIZATION' | 'BOTH' | 'NONE';
@@ -38,7 +44,7 @@ export type LinkLayoutMode = 'AUTO' | 'MANUAL';
  */
 export type LinkHandleSide = 'AUTO' | 'TOP' | 'RIGHT' | 'BOTTOM' | 'LEFT';
 export type LinkMetricSourceSide = 'SOURCE' | 'TARGET';
-export type PppSource = 'SNMP_HUAWEI' | 'SNMP_MIKROTIK';
+export type PppSource = 'SNMP_HUAWEI' | 'SNMP_MIKROTIK' | 'SNMP_JUNIPER';
 export type PppDisplayMode = 'AUTO' | 'SHOW' | 'HIDE';
 export type PppLabelPosition = 'TOP' | 'BOTTOM' | 'LEFT' | 'RIGHT' | 'CENTER';
 export type MapWidgetType = 'PPP_TOTAL';
@@ -48,7 +54,12 @@ export type AlarmType =
   | 'INTERFACE_ERRORS'
   | 'INTERFACE_CRC'
   | 'INTERFACE_DISCARDS'
-  | 'OPTICAL_RX_DEGRADATION';
+  | 'OPTICAL_RX_DEGRADATION'
+  /**
+   * Juniper MX204: cliente em desvio segundo `op ddos_liberar.py` (somente leitura).
+   * Aberto/resolvido SÓ pelo monitor da seção DoS/DDoS; nunca por regra métrica.
+   */
+  | 'JUNIPER_DDOS_MITIGATION';
 /** Tipos metricos que podem ser governados por AlarmRule nesta fase. */
 export type MetricAlarmType =
   | 'INTERFACE_ERRORS'
@@ -62,16 +73,20 @@ export const METRIC_ALARM_TYPES = [
   'INTERFACE_DISCARDS',
   'OPTICAL_RX_DEGRADATION',
 ] as const satisfies readonly MetricAlarmType[];
-/** Lista canonica dos tipos de alarme: filtros de API/MCP nao repetem o enum. */
+export type AlarmSeverity = 'CRITICAL' | 'MAJOR' | 'WARNING' | 'INFO';
+
+/**
+ * Listas canonicas usadas pelos filtros de leitura da API e do MCP: o enum nao
+ * e repetido em cada schema (e nao fica desatualizado quando um tipo nasce).
+ */
 export const ALARM_TYPES = [
   'INTERFACE_DOWN',
   'INTERFACE_ERRORS',
   'INTERFACE_CRC',
   'INTERFACE_DISCARDS',
   'OPTICAL_RX_DEGRADATION',
+  'JUNIPER_DDOS_MITIGATION',
 ] as const satisfies readonly AlarmType[];
-export type AlarmSeverity = 'CRITICAL' | 'MAJOR' | 'WARNING' | 'INFO';
-/** Lista canonica das severidades, na ordem de prioridade operacional. */
 export const ALARM_SEVERITIES = [
   'CRITICAL',
   'MAJOR',
@@ -257,6 +272,39 @@ export interface AlarmMetadata {
   speedBps?: number | undefined;
   /** Motivo administrativo da resolucao (disable/delete da regra). */
   resolutionReason?: AlarmResolutionReason | undefined;
+  /** JUNIPER_DDOS_MITIGATION: contexto do evento (valores literais do script + SNMP). */
+  ddos?: JuniperDdosAlarmMetadata | undefined;
+}
+
+/** Contexto seguro de um alarme JUNIPER_DDOS_MITIGATION (nenhum segredo, nenhum comando). */
+export interface JuniperDdosAlarmMetadata {
+  source: 'JUNIPER_DDOS_LIBERAR';
+  cliente: string;
+  interfaces: string[];
+  modo: string;
+  /** Situação literal anterior e atual (ex.: `normal` → `DESVIADO (mitigacao)`). */
+  fromSituacao: string | null;
+  toSituacao: string;
+  /** Horário da coleta do script que detectou a entrada. */
+  observedAt: string;
+  /** true = cliente já estava desviado na primeira coleta (baseline, sem notificação). */
+  baseline: boolean;
+  snmpInterfaceName: string | null;
+  rxBps: number | null;
+  txBps: number | null;
+  sampleAt: string | null;
+  eventId: string;
+  /** Preenchido na recuperação. */
+  recovery?: {
+    observedAt: string;
+    /** NORMAL = listado como `normal`; NOT_LISTED = ausente numa saída completa do script. */
+    reason: 'NORMAL' | 'NOT_LISTED';
+    toSituacao: string | null;
+    rxBps: number | null;
+    txBps: number | null;
+    sampleAt: string | null;
+    eventId: string;
+  } | undefined;
 }
 
 /** Motivo administrativo seguro de uma resolucao sem recuperacao real. */
@@ -944,7 +992,12 @@ export interface MetricPoint {
   txBps: number;
   rxBpsMax?: number;
   txBpsMax?: number;
+  /** Mínimo do bucket (só nos períodos longos, vindos dos agregados horários). */
+  rxBpsMin?: number;
+  txBpsMin?: number;
   sampleCount?: number;
+  /** Horas com dado dentro do intervalo (só no histórico por intervalo, vindo dos agregados horários). */
+  hoursWithData?: number;
   rxErrors: number;
   txErrors: number;
   rxDiscards: number;
@@ -1074,7 +1127,15 @@ export interface MapPreferences {
   showOffline: boolean;
   showInterfaces: boolean;
   showTrafficAnimation: boolean;
+  /**
+   * MAP-VISUAL-V2 — modo visual do mapa. OPCIONAL e ADITIVO: mapas antigos não
+   * têm o campo e continuam na V1. Nada é escrito aqui pelo laboratório; o
+   * padrão do produto é sempre V1.
+   */
+  visualMode?: MapVisualMode;
 }
+
+export type MapVisualMode = 'V1' | 'V2';
 
 export type LldpConfidence = 'CONFIRMED' | 'PROBABLE' | 'AMBIGUOUS' | 'UNKNOWN_NEIGHBOR';
 export type LldpApplyAction = 'CREATE_LINK' | 'IGNORE';

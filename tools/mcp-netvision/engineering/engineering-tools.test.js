@@ -332,6 +332,18 @@ describe('list_alert_events', () => {
     assert.equal(schema.safeParse({ limit: 100 }).success, true);
     assert.equal(schema.safeParse({ state: 'INVENTADO' }).success, false);
   });
+
+  it('aceita o tipo JUNIPER_DDOS_MITIGATION e os tipos de ocorrencia', async () => {
+    const { server } = build([]);
+    const events = server.tools.get('list_alert_events').config.inputSchema;
+    // Tipo existente no release e0f19d19 e que NAO e metrico.
+    assert.equal(events.safeParse({ types: ['JUNIPER_DDOS_MITIGATION'] }).success, true);
+    assert.equal(events.safeParse({ types: ['CRC_FCS', 'DISCARDS'] }).success, true);
+
+    const active = server.tools.get('list_active_alarms').config.inputSchema;
+    assert.equal(active.safeParse({ type: 'JUNIPER_DDOS_MITIGATION' }).success, true);
+    assert.equal(active.safeParse({ type: ['INTERFACE_CRC', 'JUNIPER_DDOS_MITIGATION'] }).success, true);
+  });
 });
 
 describe('get_alert_summary', () => {

@@ -512,11 +512,18 @@ export function registerEngineeringTools(server, get, now = Date.now, mapCache =
         return json(result.body);
     });
     /* Alarmes */
+    /**
+     * Tipos de alarme do contrato de producao. `JUNIPER_DDOS_MITIGATION` existe
+     * desde o release e0f19d19 (cliente em desvio no MX204) e NAO e metrico:
+     * nao depende de AlarmRule e nao entra em metricCoverage.
+     */
+    const ALARM_TYPE_VALUES = ["INTERFACE_DOWN", "INTERFACE_ERRORS", "INTERFACE_CRC", "INTERFACE_DISCARDS", "OPTICAL_RX_DEGRADATION", "JUNIPER_DDOS_MITIGATION"];
+    const ALARM_TYPE_ENUM = z.enum(ALARM_TYPE_VALUES);
     const alarmFilterShape = {
         deviceId: z.string().optional(),
         interfaceId: z.string().optional(),
         severity: z.union([z.enum(["CRITICAL", "MAJOR", "WARNING", "INFO"]), z.array(z.enum(["CRITICAL", "MAJOR", "WARNING", "INFO"]))]).optional(),
-        type: z.union([z.enum(["INTERFACE_DOWN", "INTERFACE_ERRORS", "INTERFACE_CRC", "INTERFACE_DISCARDS", "OPTICAL_RX_DEGRADATION"]), z.array(z.enum(["INTERFACE_DOWN", "INTERFACE_ERRORS", "INTERFACE_CRC", "INTERFACE_DISCARDS", "OPTICAL_RX_DEGRADATION"]))]).optional(),
+        type: z.union([ALARM_TYPE_ENUM, z.array(ALARM_TYPE_ENUM)]).optional(),
         from: z.string().optional(),
         to: z.string().optional(),
     };
@@ -611,7 +618,8 @@ export function registerEngineeringTools(server, get, now = Date.now, mapCache =
     reg("list_alert_events", "List Alert Center Events", "Unified operator view of ALARMS and OCCURRENCES (CRC/DISCARDS episodes derived from counter samples) in one page. Filters: state (ACTIVE|UNACKNOWLEDGED|ACKNOWLEDGED|RESOLVED|SUPPRESSED|ALL, default ACTIVE), category (ALARM|OCCURRENCE), type (list), severity (list, alarms only), period (1h|24h|7d|30d over the history), search (device/interface text, accent-insensitive), deviceId, interfaceId, limit (max 100) and offset. Resolved items are the only ones a period can hide: an active alarm never disappears because of the window. Use it to correlate an alarm with other events on the same device or interface. Read-only.", z.object({
         state: z.enum(["ACTIVE", "UNACKNOWLEDGED", "ACKNOWLEDGED", "RESOLVED", "SUPPRESSED", "ALL"]).optional(),
         category: z.enum(["ALARM", "OCCURRENCE"]).optional(),
-        types: z.array(z.enum(["INTERFACE_DOWN", "INTERFACE_ERRORS", "INTERFACE_CRC", "INTERFACE_DISCARDS", "OPTICAL_RX_DEGRADATION", "CRC_FCS", "DISCARDS"])).optional(),
+        // A Central aceita tipos de ALARME e de OCORRENCIA (entidades distintas).
+        types: z.array(z.enum([...ALARM_TYPE_VALUES, "CRC_FCS", "DISCARDS"])).optional(),
         severities: z.array(z.enum(["CRITICAL", "MAJOR", "WARNING", "INFO"])).optional(),
         period: z.enum(["1h", "24h", "7d", "30d"]).optional(),
         search: z.string().optional(),
