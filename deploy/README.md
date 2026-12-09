@@ -13,7 +13,7 @@ plano por padrão e só age com `--execute`.
 |---|---|---|
 | **Gateway** | **GO** | Só configuração; recarrega por `mtime`, sem restart |
 | **MCP** | **GO** | Um arquivo JS; sem build |
-| **API** | **NO-GO** | O fonte do release `e0f19d19` **não existe no servidor**: releases trazem só o bundle. O `e0f19d19` não está em nenhum repositório git. Sem fonte, não há como gerar o release com o patch. |
+| **API** | **GO** | Release reconstruído bit-exact e pacote novo gerado — ver abaixo |
 
 A API é pré-requisito do MCP: as três ferramentas evoluídas enviam filtros que só existem
 depois do patch. Publicar o MCP antes faria a API **ignorar os filtros em silêncio** — o agente
@@ -33,6 +33,42 @@ FALHA GET /api/alarms/:id -> 404 ALARM_NOT_FOUND   [404 generico de rota]
 A rota antiga `/api/alarms` recebe qualquer query string e **descarta**: o schema dela só
 declara `limit` e `resolved`, e sem `.strict()` os parâmetros desconhecidos passam calados.
 É a razão de a ordem não ser negociável.
+
+---
+
+## O release foi reconstruído (bloqueador resolvido)
+
+O fonte de `e0f19d19` não existe em nenhum repositório, e os releases trazem só o bundle. A
+saída foi reconstruí-lo a partir do **sourcemap do próprio release** e provar equivalência:
+
+| Etapa | Resultado |
+|---|---|
+| Fontes extraídos do `server.cjs.map` | **331 de 331** (305 `apps/api` + 26 `packages/shared`) |
+| `packages/shared/src/index.ts` | ausente do sourcemap (o bundler elide reexports); ordem reconstruída pela sequência dos módulos no bundle |
+| Configuração de build | `tsup.config.ts`, `tsconfig`s e `package.json` do release/repo; `node_modules` por symlink; Prisma client copiado do release |
+| **Rebuild sem patch** | **`b6ae3d3aedf4628cc49cb3affc36ccf82edeebaea544992680e317bc13c80b90`** |
+| **Hash do manifesto** | **`b6ae3d3a…c80b90` — idêntico, 3.013.925 bytes, 0 bytes de diferença** |
+| Rebuild **com** o patch | `53a7e646bfb911d4…` — **+4.263 bytes** |
+| Contratos preservados | `JUNIPER_DDOS_MITIGATION` (7×), `LONG_HISTORY_PERIODS` (2×), `SNMP_JUNIPER`, `JuniperDdosAlarmMetadata` |
+
+O primeiro rebuild divergiu em 12.140 bytes porque a cópia do `generated/prisma` pegou 2 de 19
+arquivos; corrigida a cópia, o bundle passou a bater **bit a bit**. A segunda divergência (tamanho
+igual, hash diferente) era a **ordem dos reexports** do `shared`: recuperada da sequência de
+módulos no bundle de produção.
+
+Scripts em [`rebuild/`](rebuild/): `01-montar.sh`, `02-build.sh`, `03-pacote.sh`.
+
+### Pacote gerado
+
+```
+/home/guilherme/alarm-mcp-release/
+  netvision-single-pilot-api-alarm-mcp-53a7e646bfb9.tar.gz   96.401.205 bytes
+  SHA256SUMS.txt        3474e41e079deade929f5850d4cff004ab3bed2fb118ce436fa5d3638630f6d6
+  release.env.sh        SR_SHA=alarm-mcp-53a7e646bfb9, SR_PREV_SHA=e0f19d19…
+  SOURCE_SHA
+```
+
+`30-api.sh check` → **GO no staging** (tarball, sha256, bundle presente, espaço).
 
 ---
 
@@ -70,13 +106,12 @@ Guarda: os 6 arquivos afetados, o release MCP inteiro (`mcp-a8d9038/dist`), o
 `gateway.json`, a unit `netvision-mcp` e **os 4 drop-ins** que redefinem seu `ExecStart`, o
 drop-in vencedor da API, e `MANIFEST.sha256`.
 
-### Etapa 1 — API (bloqueada até o tarball chegar)
+### Etapa 1 — API
 
 ```bash
-bash 30-api.sh install  --stage /root/<novo-staging>            # plano
-bash 30-api.sh install  --stage /root/<novo-staging> --execute  # extrai ao lado da atual
-bash 30-api.sh activate                                         # plano: mostra o drop-in
-bash 30-api.sh activate --execute                               # drop-in 60 z's + restart
+bash 30-api.sh check  --stage /home/guilherme/alarm-mcp-release            # GO no staging
+bash 30-api.sh install  --stage /home/guilherme/alarm-mcp-release --execute
+bash 30-api.sh activate --execute                                          # drop-in 60 z's + restart
 bash 30-api.sh verify
 ```
 
