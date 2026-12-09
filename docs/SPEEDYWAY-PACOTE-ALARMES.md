@@ -1,0 +1,150 @@
+# SPEEDYWAY — pacote de alarmes v1 (preparação)
+
+**Data:** 2026-12-09 · **Modo:** preparação. **Nada foi ativado.**
+**Base:** código instalado em `/opt/GMJ-NetVision` — branch `main` @ `0b512519`
+**Artefato:** `netvision-speedway-api-speedway-lifecycle-c048b93e9a76.tar.gz`
+
+---
+
+## 1. O que a SPEEDYWAY já tinha (e o que eu havia errado antes)
+
+| Item | Estado real |
+|---|---|
+| Central F9.3 | **completa** — `/api/alert-center`, `/api/alert-center/summary`, `/api/alarms/occurrences` presentes no bundle |
+| Regras | `/api/alarm-rules` presente (5 ocorrências no bundle) |
+| Modelos no banco | `Alarm`, `AlarmRule`, `AlarmSuppression`, `OperationalOccurrence` — todos existem |
+| Migrations | **36 no disco, banco "up to date"** |
+| Módulo MCP | 20 ferramentas, **sem** as 3 da Central |
+| Enum `AlarmType` | **não tem** `JUNIPER_DDOS_MITIGATION` |
+| Motor de alarmes | md5 `252329953c…` — **idêntico à base da IMPLANTAR** |
+
+> Correção de um erro meu: no estudo anterior eu afirmei que `/api/alarm-rules` e
+> a Central não existiam na SPEEDYWAY. Estavam ausentes **do meu grep**, não do
+> código. A verificação correta (bundle + src + schema) mostra que a instalação
+> tem a Central F9.3 inteira. Isso simplifica o pacote: só o motor e o módulo MCP
+> mudam.
+
+## 2. O que o pacote muda
+
+**Um único arquivo de produção:**
+
+| Arquivo | Mudança |
+|---|---|
+| `apps/api/src/application/alarm-engine.ts` | correção do ciclo de vida: **+45/−3** |
+
+**Nada mais é tocado:**
+
+- `packages/shared/src/types.ts` — **não substituído** (a regra da V1 é explícita, e ele difere: a SPEEDYWAY não tem DDoS Juniper).
+- `alert-center.ts`, `alarm-label.ts`, `alarm-suppression.ts`, `operational-occurrence.ts` — já são **byte-idênticos** ao pacote (`c0784b9c…`, `7a464666…`, `ae3780c2…`, `de0a80f3…`).
+- Nenhuma migration. Nenhum campo novo. Nenhum contrato alterado.
+
+**Módulo MCP:** variante gerada por `adapt-engineering-tools.sh`, com
+`JUNIPER_DDOS_MITIGATION` removido da validação de entrada. O teste oficial
+também é adaptado (`adapt-engineering-tools-test.sh`): onde ele exigia que o
+schema **aceitasse** o tipo, a variante exige que **rejeite**.
+
+## 3. Hashes e rastreabilidade
+
+| Item | SHA-256 |
+|---|---|
+| Base — engine antes | md5 `252329953c0d47e42b0c7a1bf1a837e2` |
+| Engine após o patch | `dd03bd4e4a9cef553a09c8a0e23f1a31015f5a66a23e7fd61ad1479a2069116f` |
+| Bundle gerado | `c048b93e9a76c8a4e11ab5624eb5b231e112ea1fd4d0ebdcc3b7e9bb799a2746` (1.800.093 B) |
+| Bundle em produção (baseline) | `c585c564f9865f4a912acff291534714d3a1c…` (1.798.952 B) |
+| Tarball | `cda753d3a3cb10229f7b31bf11448b548ebaef6c32907d4bbdd5f93298ef331b` |
+
+Manifesto do artefato (`MANIFEST.sha256` dentro do tarball): 5 arquivos.
+`SOURCE_SHA` = `speedway-lifecycle-c048b93e9a76`.
+
+**O hash do bundle depende do caminho onde o build roda**, porque o sourcemap
+grava o caminho relativo dos módulos do shared. Build em `/var/tmp/...` produz
+`c048b93e…`; build in-place em `/opt/GMJ-NetVision` produziria outro hash com o
+**mesmo código**. Por isso o manifesto é do **artefato**, e o aceite compara
+comportamento, não hash de produção.
+
+## 4. Testes executados (todos na base real da SPEEDYWAY)
+
+| Suíte | Resultado |
+|---|---|
+| `tsc --noEmit` | **0 erros** |
+| Motor de alarmes (vitest) | **79/79** |
+| Módulo MCP adaptado (`node --test`) | **23/23** |
+| Gateway (`grant-alarm-tools.test.sh`) | **11/11** |
+| Publicador — seleção | **19/19** |
+| Publicador — genérico | **6/6** |
+| `instalar.sh check` | **GO no staging** |
+
+Comparação de bundle: normalizando o caminho do sourcemap, restam **7 blocos
+divergentes — todos da correção do ciclo de vida**. Nenhuma outra mudança de
+código.
+
+**Migrations: zero.** O tarball não carrega nenhum `.sql` e o banco está em dia.
+
+## 5. Procedimento de publicação (não executado)
+
+```bash
+# 0. levar o staging para o servidor (o artefato hoje esta em /var/tmp/swpkg/final/out)
+
+# 1. conferir
+sudo bash instalar.sh check --stage <stage>
+
+# 2. congelar o estado atual como release de rollback  (a SPEEDYWAY nao tem releases)
+sudo bash instalar.sh baseline --execute
+#    -> cria /opt/GMJ-NetVision-releases/baseline-c585c564f986
+
+# 3. instalar a release nova (inativa)
+sudo bash instalar.sh install --stage <stage> --execute
+
+# 4. ativar — release e hash explicitos, ExecStart provado depois
+sudo bash publish-api.sh apply \
+  --base /opt/GMJ-NetVision-releases \
+  --release speedway-lifecycle-c048b93e9a76 \
+  --bundle-sha c048b93e9a76c8a4e11ab5624eb5b231e112ea1fd4d0ebdcc3b7e9bb799a2746 \
+  --previous baseline-c585c564f986 \
+  --dropin-dir /etc/systemd/system/netvision-api.service.d \
+  --execute
+
+# 5. aceite
+NV_USER=<admin> NV_PASS=<senha> bash aceite.sh
+```
+
+O `aceite.sh` hoje **falha de propósito** em 4 itens (as 3 ferramentas novas
+ainda não estão no módulo publicado). Depois do deploy do módulo, deve passar.
+
+## 6. Rollback
+
+Independente, em duas camadas:
+
+```bash
+# API
+sudo bash publish-api.sh rollback \
+  --dropin /etc/systemd/system/netvision-api.service.d/zzzz…-alarm-lifecycle.conf --execute
+
+# MCP (se o modulo tambem foi trocado): restaurar o engineering-tools.js anterior
+```
+
+A baseline `baseline-c585c564f986` guarda o bundle exato que roda hoje, com
+`MANIFEST.sha256`, e o drop-in registra no próprio arquivo para onde volta.
+
+## 7. Bloqueios que impedem o deploy agora
+
+| Bloqueio | Efeito |
+|---|---|
+| **`guilherme` não tem sudo** na SPEEDYWAY | nada em `/etc/systemd`, `/opt` ou no banco pode ser alterado; todo o procedimento acima exige root |
+| `/home/guilherme` não existe | artefato vive em `/var/tmp`, que é volátil — precisa ser copiado para local estável antes do deploy |
+| Serviço usa `npm run start` | o drop-in troca para `node dist/server.cjs`; isso muda o mecanismo de start e precisa ser aceito explicitamente |
+| Módulo MCP na mesma janela | trocar módulo e gateway junto exige restart do `netvision-mcp`; o aceite do gateway não roda sem root |
+
+## 8. GO/NO-GO
+
+**GO técnico do pacote.** O artefato está construído a partir da base correta,
+com 1 arquivo de produção alterado, 138 testes verdes nas seis suítes, nenhuma
+migration e nenhum recurso de DDoS Juniper introduzido.
+
+**NO-GO para executar o deploy agora**, por dois motivos objetivos e não
+técnicos do pacote:
+
+1. **sem caminho de privilégio** — `guilherme` não tem sudo na SPEEDYWAY;
+2. **artefato em área volátil** — `/var/tmp` não sobrevive a reboot.
+
+Resolvidos esses dois pontos, o procedimento da seção 5 está pronto para uso.

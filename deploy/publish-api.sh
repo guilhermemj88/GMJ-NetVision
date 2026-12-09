@@ -68,7 +68,8 @@ rollback)
   ;;
 status)
   echo "base de releases : $BASE"
-  echo "release ativa    : $(systemctl show netvision-api -p ExecStart --no-pager | grep -oE "$BASE/[A-Za-z0-9._-]+" | head -1)"
+  # grep -m1 (nao `| head -1`): sob pipefail o head fecha o pipe e o grep leva SIGPIPE.
+  echo "release ativa    : $(systemctl show netvision-api -p ExecStart --no-pager | grep -m1 -oE "$BASE/[A-Za-z0-9._-]+" || true)"
   echo "drop-in vencedor : $(ls -1 "$DROPIN_DIR" 2>/dev/null | sort | grep -v '\.disabled$' | tail -1)"
   echo "drop-ins         : $(ls -1 "$DROPIN_DIR" 2>/dev/null | wc -l)"
   echo "health           : $(rs_http_code "$HEALTH")"

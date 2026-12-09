@@ -98,11 +98,13 @@ rs_write_dropin() {
 }
 
 # Prova que o processo REAL e a release pedida. Um drop-in existir nao prova nada.
+# `grep -m1` em vez de `| head -1`: sob pipefail, o head fecha o pipe e o grep
+# recebe SIGPIPE, o que reprovaria uma ativacao correta.
 rs_assert_execstart() {
   local esperado=$1 efetivo padrao
   padrao=$(printf '%s' "$esperado" | sed 's#[/.]#\\&#g')
   efetivo=$(rs_systemctl show netvision-api -p ExecStart --no-pager 2>/dev/null \
-            | grep -oE "$padrao" | head -1)
+            | grep -m1 -oE "$padrao" || true)
   [ "$efetivo" = "$esperado" ] || {
     rs_die "ExecStart efetivo nao confirma a release: esperado '$esperado'"
     return 1
