@@ -1,0 +1,43 @@
+{
+  "_comentario": [
+    "Fragmento de allowlist para o gateway do MCP (mcp_gateway.py).",
+    "Publicacao ETAPA 1: SOMENTE get_pppoe_summary. Nao incluir",
+    "get_pppoe_history nem search_pppoe_sessions nesta publicacao.",
+    "Aplicar no gateway.json da IMPLANTAR no perfil usado pelo AION (ex.: diagnostico).",
+    "O gateway recusa qualquer ferramenta da denylist BLOCKED, independente do perfil."
+  ],
+  "profiles": {
+    "diagnostico": [
+      "list_hosts",
+      "get_host",
+      "service_status",
+      "api_health",
+      "list_interfaces",
+      "get_interface",
+      "get_interface_metrics",
+      "get_interface_counters",
+      "get_interface_optical_history",
+      "search_interfaces",
+      "list_interface_error_events",
+      "list_bgp_peers",
+      "get_bgp_peer",
+      "get_bgp_peer_history",
+      "get_bgp_summary",
+      "get_host_mpls",
+      "list_host_vsis",
+      "get_host_vsi",
+      "list_host_pseudowires",
+      "get_host_pseudowire",
+      "list_host_mpls_events",
+      "list_maps",
+      "get_map",
+      "list_map_nodes",
+      "list_map_links",
+      "list_lldp_neighbors",
+      "list_active_alarms",
+      "get_alarm",
+      "list_alarm_history",
+      "get_pppoe_summary"
+    ]
+  }
+}

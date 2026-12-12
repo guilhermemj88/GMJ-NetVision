@@ -119,7 +119,13 @@ log "Gerando o Prisma Client"
 npm run db:generate
 
 log "Aplicando migrations existentes"
-npx prisma migrate deploy --schema apps/api/prisma/schema.prisma
+# O migrate deploy aplica TODAS as pendentes. Enquanto as migrations adiadas de
+# PPPoE (sessões e histórico) estiverem pendentes, a guarda recusa e explica o
+# caminho correto (tools/pppoe/migration-autorizada.sh).
+guard="$PROJECT_DIR/tools/pppoe/deploy-guard.sh"
+[[ -x "$guard" ]] ||
+  fail "tools/pppoe/deploy-guard.sh ausente: recusando 'prisma migrate deploy' sem a guarda de migrations adiadas"
+"$guard"
 
 log "Gerando builds de produção"
 npm run build

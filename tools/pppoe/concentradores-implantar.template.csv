@@ -1,0 +1,7 @@
+hostname,funcao,justificativa
+NE40-BRAS-01,CONCENTRATOR,termina PPPoE no POP POA
+MX-BNG-01,CONCENTRATOR,BNG da SPEEDYWAY (subscriber table validada)
+NE8000-CORE-01,OTHER,apenas core/transito - nao termina sessao
+MX-PE-01,OTHER,apenas PE - nao termina sessao
+S6730-MPLS-01,OTHER,switch de agregacao
+S6750-AGG-01,OTHER,switch de agregacao

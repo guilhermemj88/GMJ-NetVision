@@ -11,3 +11,4 @@ apps/api/src/generated/
 .artifacts/
 
 .env.backup-*
+dist-release/
