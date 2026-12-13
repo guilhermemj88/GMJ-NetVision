@@ -233,6 +233,7 @@ describe('harness de restart: snapshot explicito no motor', () => {
 
   function engineFor(target: MitigationAutoTargetState, traffic: unknown) {
     return new MitigationAutoEngine({
+    sampling: { maxAgeMs: 3_600_000, maxGapMs: null },
       globalMode: 'AUTO',
       execution: { executor: 'HUAWEI', liveWrite: true, allowedDeviceIds: [DEVICE] },
       targets: { list: async () => [target] },

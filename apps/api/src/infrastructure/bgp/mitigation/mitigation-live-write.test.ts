@@ -81,6 +81,27 @@ function preflightResult(overrides: Partial<MitigationPreflightResult> = {}): Mi
 }
 
 class FakeLiveExecutor implements MitigationLiveExecutorPort {
+  /**
+   * Fakes de leitura: `null` = nenhuma evidência física antes da escrita
+   * (mesmo contrato documentado para harnesses que não falam com equipamento).
+   */
+  async captureMitigationEvidence() {
+    return null;
+  }
+
+  /** Fakes de leitura: nunca afirmam efeito físico — devolvem INCONCLUSIVE. */
+  async verifyMitigationPhysical() {
+    return {
+      outcome: 'INCONCLUSIVE' as const,
+      summary: 'fake de leitura: verificacao fisica nao executada',
+      checks: [],
+      attempts: 0,
+      elapsedMs: 0,
+      mitigationPeer: null,
+      eligiblePrefixes: [],
+      customerPeers: [],
+    };
+  }
   readonly applied: string[][] = [];
   removals: string[][] = [];
   preflightValue: MitigationPreflightResult = preflightResult();
@@ -341,6 +362,27 @@ class CapturePublisher implements NotificationPublisher {
  * preflight de REMOVE aceita o par presente (bug corrigido nesta sessao).
  */
 class StatefulLiveExecutor implements MitigationLiveExecutorPort {
+  /**
+   * Fakes de leitura: `null` = nenhuma evidência física antes da escrita
+   * (mesmo contrato documentado para harnesses que não falam com equipamento).
+   */
+  async captureMitigationEvidence() {
+    return null;
+  }
+
+  /** Fakes de leitura: nunca afirmam efeito físico — devolvem INCONCLUSIVE. */
+  async verifyMitigationPhysical() {
+    return {
+      outcome: 'INCONCLUSIVE' as const,
+      summary: 'fake de leitura: verificacao fisica nao executada',
+      checks: [],
+      attempts: 0,
+      elapsedMs: 0,
+      mitigationPeer: null,
+      eligiblePrefixes: [],
+      customerPeers: [],
+    };
+  }
   applied: string[][] = [];
   removals: string[][] = [];
   modes: string[] = [];

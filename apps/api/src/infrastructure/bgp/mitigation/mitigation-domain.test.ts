@@ -16,7 +16,7 @@ import {
   peersByPolicy,
   prefixStatus,
   safetyBlocks,
-  selectTemporaryNode,
+  selectNodePair,
 } from './mitigation-planner';
 import { evaluateTraffic } from './mitigation-state-machine';
 import { SimulationCommandExecutor } from './simulation-command-executor';
@@ -182,28 +182,42 @@ describe('state machine (trigger + recovery hysteresis)', () => {
   });
 });
 
-describe('temporary node selection', () => {
-  it('sem nodes existentes usa 1', () => {
-    expect(selectTemporaryNode({ normalNodes: [], occupiedNodes: [] }).node).toBe(1);
+/**
+ * A API evoluiu de "um node temporário" para "par bogon+mitigação"
+ * (`selectNodePair`): o par exige 1 e 2 livres e abaixo do primeiro node normal.
+ * Os casos abaixo foram reescritos para esse contrato; a versão antiga
+ * (`selectTemporaryNode`) não existe mais na linhagem.
+ */
+describe('temporary node selection (par bogon+mitigação)', () => {
+  it('sem node normal não há par seguro', () => {
+    const selection = selectNodePair({ normalNodes: [], occupiedNodes: [] });
+    expect(selection.pair).toBeNull();
+    expect(selection.firstNormalNode).toBeNull();
+    expect(selection.blocked).toBe(true);
+    expect(selection.reason).toBe('NO_SAFE_TEMPORARY_NODE');
   });
 
-  it('com primeiro node normal 11 usa 1', () => {
-    const selection = selectTemporaryNode({ normalNodes: [11, 12], occupiedNodes: [11, 12] });
-    expect(selection.node).toBe(1);
+  it('com primeiro node normal 11 escolhe o par 1/2', () => {
+    const selection = selectNodePair({ normalNodes: [11, 12], occupiedNodes: [11, 12] });
+    expect(selection.pair).toEqual({ bogonNode: 1, mitigationNode: 2 });
     expect(selection.firstNormalNode).toBe(11);
     expect(selection.nodesBeforeFirstNormal).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(selection.blocked).toBe(false);
   });
 
-  it('node 1 ocupado usa 2', () => {
-    expect(selectTemporaryNode({ normalNodes: [11], occupiedNodes: [1, 11] }).node).toBe(2);
+  it('node 1 ocupado não forma par (o contrato exige 1 e 2 livres)', () => {
+    const selection = selectNodePair({ normalNodes: [11], occupiedNodes: [1, 11] });
+    expect(selection.pair).toBeNull();
+    expect(selection.blocked).toBe(true);
+    expect(selection.reason).toBe('NO_SAFE_TEMPORARY_NODE');
   });
 
   it('nodes 1..9 ocupados -> bloqueado, sem sobrescrever', () => {
-    const selection = selectTemporaryNode({
+    const selection = selectNodePair({
       normalNodes: [11],
       occupiedNodes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 11],
     });
-    expect(selection.node).toBeNull();
+    expect(selection.pair).toBeNull();
     expect(selection.blocked).toBe(true);
     expect(selection.reason).toBe('NO_SAFE_TEMPORARY_NODE');
   });

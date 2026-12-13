@@ -12,8 +12,12 @@ export interface DiscoveredBgpPeer {
   peerAddress: string;
   addressFamily: 'IPV4' | 'IPV6';
   remoteAs: bigint | null;
-  /** AS local DESTA sessão. `null` quando o vendor não expõe por peer (Huawei). */
-  localAs: bigint | null;
+  /**
+   * AS local DESTA sessão. `null` quando o vendor não expõe por peer (Huawei).
+   * Opcional porque o provider Huawei não preenche o campo; o consumo no
+   * repositório já usa `?? null`.
+   */
+  localAs?: bigint | null;
   stateCode: number | null;
   state: BgpPeerState | null;
   sessionUptimeSeconds: number | null;
@@ -68,7 +72,9 @@ export class BgpDiscoveryService {
         peer.peerAddress,
         lookup,
         device.interfaces,
-        { allowLogicalUnitFallback: discovery.logicalUnitFallback },
+        discovery.logicalUnitFallback === undefined
+        ? {}
+        : { allowLogicalUnitFallback: discovery.logicalUnitFallback },
       );
       const bgpPeerDescription = peer.bgpPeerDescription?.trim() || null;
       return {

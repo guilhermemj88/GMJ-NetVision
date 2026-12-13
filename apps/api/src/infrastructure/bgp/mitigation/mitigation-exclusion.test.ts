@@ -57,6 +57,27 @@ const READBACK_ACTIVE = [
 
 /** Executor "real" falso: conta toda interacao (nenhuma pode acontecer quando excluido). */
 class CountingLiveExecutor implements MitigationLiveExecutorPort {
+  /**
+   * Fakes de leitura: `null` = nenhuma evidência física antes da escrita
+   * (mesmo contrato documentado para harnesses que não falam com equipamento).
+   */
+  async captureMitigationEvidence() {
+    return null;
+  }
+
+  /** Fakes de leitura: nunca afirmam efeito físico — devolvem INCONCLUSIVE. */
+  async verifyMitigationPhysical() {
+    return {
+      outcome: 'INCONCLUSIVE' as const,
+      summary: 'fake de leitura: verificacao fisica nao executada',
+      checks: [],
+      attempts: 0,
+      elapsedMs: 0,
+      mitigationPeer: null,
+      eligiblePrefixes: [],
+      customerPeers: [],
+    };
+  }
   preflightCalls = 0;
   activateCalls = 0;
   removeCalls = 0;

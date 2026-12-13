@@ -142,6 +142,29 @@ export interface BgpMitigationProfileDto {
   mode: MitigationProfileMode;
   enabled: boolean;
   mitigationRt: string;
+  /**
+   * Campos abaixo reconstruídos do produtor único
+   * (`mitigation-service.discoveryRowToDto`) e do spread de
+   * `computeAutoStateView` (mitigation-auto-authorization): o DTO recuperado do
+   * bundle não os declarava, mas o objeto sempre os envia.
+   */
+  autoTrafficDirection: MitigationAutoTrafficDirection | null;
+  interfaceTrafficDirection: MitigationAutoTrafficDirection | null;
+  autoModeExempt: boolean;
+  autoPromotedBySweep: boolean;
+  /** Origem da banda efetiva (mesma união de `BandwidthSource` da API). */
+  bandwidthSource: 'DESCRIPTION' | 'MANUAL' | 'UNKNOWN' | null;
+  /**
+   * Amostras de trigger/recovery. Opcionais porque o produtor monta o DTO a
+   * partir de um registro que pode não existir (candidato sem policy).
+   */
+  triggerSamples?: number;
+  recoverySamples?: number;
+  autoDesired: boolean;
+  autoReady: boolean;
+  autoEffective: boolean;
+  autoState: MitigationAutoState;
+  autoStateReason: string | null;
   lastDiscoveryAt: string | null;
 }
 
@@ -252,6 +275,13 @@ export interface BgpMitigationPatchInput {
   bandwidthOverrideBps?: string | null;
   enabled?: boolean;
   mode?: MitigationProfileMode;
+  /**
+   * Direção do AUTO e exceção manual. Reconstruídos do PATCH em
+   * `mitigation-routes` (zod `autoTrafficDirection: 'RX'|'TX'|null`,
+   * `autoModeExempt?: boolean`) e do merge que monta o input.
+   */
+  autoTrafficDirection?: MitigationAutoTrafficDirection | null;
+  autoModeExempt?: boolean;
 }
 
 export interface BgpMitigationSimulateInput {
@@ -327,4 +357,211 @@ export interface BgpMitigationEventDto {
   verified: boolean;
   safeError: string | null;
   createdAt: string;
+}
+
+/* ------------------------------------------------------------------------- *
+ * Contratos recuperados do histórico do repositório.
+ *
+ * O bundle da release ativa não continha estes tipos (são apagados na
+ * transpilação), então eles não vieram no `sourcesContent`. Foram copiados
+ * verbatim de `packages/shared/src/mitigation.ts` no commit 2157a59
+ * ("AUTO-ALL com direcao por interface e elegibilidade IPv4 READY"), que é
+ * superconjunto estrito do arquivo recuperado: 36 exports contra 23, nenhum
+ * removido. Nenhum runtime foi alterado — só declarações de tipo.
+ * ------------------------------------------------------------------------- */
+export type MitigationAutoTrafficDirection = 'RX' | 'TX';
+
+export type MitigationAutoDirectionSource = 'PROFILE' | 'ENV' | 'INTERFACE';
+
+export type MitigationTelemetryReason =
+  | 'DIRECTION_NOT_CONFIGURED'
+  | 'INTERFACE_NOT_LINKED'
+  | 'INTERFACE_NOT_FOUND'
+  | 'SAMPLE_NOT_FOUND'
+  | 'SAMPLE_STALE'
+  | 'INVALID_SAMPLE'
+  | 'INTERFACE_ADMIN_DOWN'
+  | 'INTERFACE_NOT_UP'
+  | 'COLLECTION_UNAVAILABLE';
+
+export interface MitigationTelemetryEntryDto {
+  profileId: string;
+  interfaceId: string | null;
+  interfaceName: string | null;
+  ifIndex: number | null;
+  adminStatus: string;
+  operStatus: string;
+  source: 'FAST' | 'LEGACY';
+  sampleId: string | null;
+  sampleAt: string | null;
+  sampleAgeMs: number | null;
+  maxAgeMs: number;
+  rxBps: string | null;
+  txBps: string | null;
+  direction: MitigationAutoTrafficDirection | null;
+  directionSource: MitigationAutoDirectionSource | null;
+  telemetryAvailable: boolean;
+  reasons: MitigationTelemetryReason[];
+  blockedReason: MitigationTelemetryReason | null;
+  mode: MitigationProfileMode;
+  promotedBySweep: boolean;
+  executionAuthorized: boolean;
+  executionBlocks: string[];
+  sharedCounterProfileIds: string[];
+}
+
+export interface MitigationTelemetryReportDto {
+  generatedAt: string;
+  entries: MitigationTelemetryEntryDto[];
+}
+
+export interface MitigationDirectionChangeDto {
+  profileId: string;
+  direction: MitigationAutoTrafficDirection | null;
+}
+
+export interface MitigationInterfaceDirectionChangeDto {
+  interfaceId: string;
+  direction: MitigationAutoTrafficDirection | null;
+}
+
+export interface MitigationInterfaceDirectionPreviewRow {
+  interfaceId: string;
+  deviceId: string;
+  interfaceName: string | null;
+  before: MitigationAutoTrafficDirection | null;
+  after: MitigationAutoTrafficDirection | null;
+  /** Perfis nao-AUTO da interface que passam a herdar a direcao. */
+  affectedProfileIds: string[];
+  /** Perfis AUTO da interface (bloqueiam a mudanca: exigem autorizacao propria). */
+  autoProfileIds: string[];
+  impact: string;
+  rxBps: string | null;
+  txBps: string | null;
+}
+
+export interface MitigationDirectionPreviewDto {
+  previewId: string;
+  expiresAt: string;
+  changes: {
+    profileId: string;
+    customer: string | null;
+    addressFamily: MitigationAddressFamily;
+    interfaceName: string | null;
+    mode: MitigationProfileMode;
+    before: MitigationAutoTrafficDirection | null;
+    after: MitigationAutoTrafficDirection | null;
+    effectiveAfter: MitigationAutoTrafficDirection | null;
+    sourceAfter: MitigationAutoDirectionSource | null;
+    impact: string;
+    rxBps: string | null;
+    txBps: string | null;
+  }[];
+  /** Mudancas por interface (heranca) aprovadas no mesmo lote. */
+  interfaceChanges?: MitigationInterfaceDirectionPreviewRow[];
+}
+
+export type MitigationAutoState = 'DISABLED' | 'EXEMPT' | 'OFF' | 'BLOCKED' | 'READY' | 'EFFECTIVE';
+
+export interface MitigationFastBridgeStatusDto {
+  inFlightProfileIds?: string[];
+  generatedAt: string;
+  mode: 'OFF' | 'SHADOW' | 'ENFORCE';
+  fallback: string;
+  executionAvailable: boolean;
+  profileIds: string[];
+  enforceProfileIds: string[];
+  samples: {
+    profileId: string;
+    source: 'FAST';
+    available: boolean;
+    reason: string | null;
+    sampleId: string | null;
+    sampleAt: string | null;
+    generation: string | null;
+    rxBps: string | null;
+    txBps: string | null;
+    intervalMs: number | null;
+    readMs: number;
+  }[];
+  decisions: MitigationAutoDecisionDto[];
+  shadow: { state: string; lastTickAt: string | null; lastError: string | null };
+  engine: { state: string; lastTickAt: string | null; lastError: string | null } | null;
+  responseBudgetMs: number;
+}
+
+export interface MitigationAutoShadowEntryDto {
+  profileId: string;
+  customer: string | null;
+  policyName: string | null;
+  interfaceId: string | null;
+  interfaceName: string | null;
+  addressFamily: MitigationAddressFamily;
+  mode: MitigationProfileMode;
+  enabled: boolean;
+  /** Direcao EFETIVA (persistida no perfil ou fallback ENV). */
+  direction: MitigationAutoTrafficDirection | null;
+  directionSource: MitigationAutoDirectionSource | null;
+  effectiveBandwidthBps: string | null;
+  bandwidthSource: string | null;
+  thresholdBps: string | null;
+  recoveryThresholdBps: string | null;
+  trafficBps: string | null;
+  samplesOver: number;
+  requiredSamples: number;
+  samplesBelow: number;
+  requiredRecoverySamples: number;
+  /** True quando o target dispararia mitigacao se a escrita estivesse armada. */
+  wouldActivate: boolean;
+  /** AUTO-ALL: modo AUTO veio do sweep da DESCRIPTION (nao manual). */
+  promotedBySweep?: boolean;
+  outcome: string | null;
+  reason: string | null;
+  blockedReason: string | null;
+  readiness: MitigationReadiness;
+  snapshotAvailable: boolean;
+  runtimeState: string | null;
+  sharedPolicy: boolean;
+  sharedPolicyTargets: BgpMitigationSharedTargetDto[];
+  /** AUTOMACAO bloqueada por policy compartilhada (config; nao e estado de runtime). */
+  sharedPolicyAutomationBlocked: boolean;
+  /**
+   * DUAL: trafego por direcao na avaliacao mais recente (mesma amostra) e as
+   * direcoes que cruzaram o threshold. `RX` alerta sem escrita; `TX` aciona a
+   * mitigacao BGP existente.
+   */
+  trafficByDirection?: { rx: string | null; tx: string | null } | null;
+  triggeredDirections?: MitigationAutoTrafficDirection[];
+  /** `LOG_ONLY` = alerta apenas em log; `N8N_MEDIA` = entrega real a midia. */
+  notificationDelivery: 'LOG_ONLY' | 'N8N_MEDIA';
+  decisionAt: string | null;
+}
+
+export interface MitigationAutoShadowReportDto {
+  generatedAt: string;
+  engine: {
+    state: 'OFF' | 'RUNNING' | 'STOPPED';
+    evaluationIntervalMs: number;
+    lastTickAt: string | null;
+    lastError: string | null;
+  };
+  summary: {
+    total: number;
+    auto: number;
+    alertOnly: number;
+    disabled: number;
+    /** Perfis com direcao efetiva (persistida ou ENV). */
+    directionConfigured: number;
+    /** Perfis ALERT_ONLY sem direcao: prontos para sombra quando configurados. */
+    awaitingDirection: number;
+    /** ALERT_ONLY com direcao = avaliacao em sombra ativa (sem escrita). */
+    shadowActive: number;
+    /** AUTO-ALL: perfis com modo AUTO autorizado pelo sweep (promovidos). */
+    promotedBySweep: number;
+    blocked: number;
+    wouldActivate: number;
+    mitigated: number;
+    inProgress: number;
+  };
+  entries: MitigationAutoShadowEntryDto[];
 }

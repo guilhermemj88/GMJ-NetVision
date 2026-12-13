@@ -15,6 +15,15 @@
 export const MITIGATION_MODES = ['SIMULATION_ONLY', 'AUTO'] as const;
 export type MitigationMode = (typeof MITIGATION_MODES)[number];
 
+/**
+ * Direção configurada da telemetria. O contrato canônico vive em
+ * `@gmj/shared` (`MitigationAutoTrafficDirection`); aqui é só o reexport que
+ * esta camada importa. Evidência do domínio: `mitigation-telemetry` faz
+ * `legacy.toUpperCase() as MitigationAutoTrafficDirection` e compara com
+ * 'RX'/'TX'.
+ */
+export type { MitigationAutoTrafficDirection } from '@gmj/shared';
+
 /** Modo de um perfil/cliente — controla o que o operador permite por cliente. */
 export type MitigationProfileMode = 'DISABLED' | 'ALERT_ONLY' | 'AUTO';
 

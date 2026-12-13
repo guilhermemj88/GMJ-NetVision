@@ -1,3 +1,4 @@
+import type { MitigationAutoTrafficDirection } from '@gmj/shared';
 import type {
   BandwidthSource,
   MitigationExclusionReason,
@@ -27,6 +28,20 @@ export interface MitigationProfileRecord {
   recoverySamples: number;
   checkIntervalSeconds: number;
   mitigationRt: string;
+  /**
+   * Direção configurada pelo OPERADOR para a telemetria do AUTO. Reconstruído
+   * dos produtores/consumidores desta linhagem: `in-memory` grava null na
+   * criação e preserva o valor no update; `mitigation-service` copia para o DTO
+   * e aplica o fallback `?? null`; `mitigation-telemetry` resolve a direção
+   * efetiva a partir daqui.
+   */
+  autoTrafficDirection: MitigationAutoTrafficDirection | null;
+  /** Direção herdada da interface quando o perfil não define a sua. */
+  interfaceTrafficDirection: MitigationAutoTrafficDirection | null;
+  /** Exceção manual do AUTO: o sweep nunca promove um perfil marcado. */
+  autoModeExempt: boolean;
+  /** Proveniência: perfil promovido automaticamente pelo sweep. */
+  autoPromotedBySweep: boolean;
   /** Exclusao administrativa: "nunca mitigar este peer" (por target). */
   mitigationExcluded: boolean;
   mitigationExclusionReason: MitigationExclusionReason | null;
@@ -53,6 +68,11 @@ export interface MitigationProfileInput {
   recoverySamples?: number;
   checkIntervalSeconds?: number;
   mitigationRt?: string;
+  /** Campos aceitos na criação (ver `MitigationProfileRecord`). */
+  autoTrafficDirection?: MitigationAutoTrafficDirection | null;
+  interfaceTrafficDirection?: MitigationAutoTrafficDirection | null;
+  autoModeExempt?: boolean;
+  autoPromotedBySweep?: boolean;
   mitigationExcluded?: boolean;
   mitigationExclusionReason?: MitigationExclusionReason | null;
   mitigationExclusionNote?: string | null;
@@ -236,6 +256,28 @@ export interface MitigationRepository {
   setProfileMode(id: string, mode: MitigationProfileMode): Promise<void>;
   setProfileEnabled(id: string, enabled: boolean): Promise<void>;
   setProfileBandwidthOverride(id: string, bandwidthOverrideBps: bigint | null): Promise<void>;
+  /**
+   * Métodos reconstruídos a partir das duas implementações desta linhagem
+   * (`prisma-mitigation-repository`, `in-memory-mitigation-repository`) e do
+   * roteador que apenas delega (`mitigation-repository-router`).
+   */
+  setProfileAutoTrafficDirection(
+    id: string,
+    direction: MitigationAutoTrafficDirection | null,
+  ): Promise<void>;
+  setInterfaceAutoTrafficDirection(
+    interfaceId: string,
+    direction: MitigationAutoTrafficDirection | null,
+  ): Promise<void>;
+  setProfileAutoModeExempt(id: string, exempt: boolean): Promise<void>;
+  setProfileAutoPromotedBySweep(id: string, promoted: boolean): Promise<void>;
+  clearProfileDetectedBandwidth(id: string): Promise<void>;
+  /** Aplica patch de runtime só se o registro ainda for o esperado (CAS). */
+  reconcileDiscoveryRuntime(
+    profileId: string,
+    patch: MitigationRuntimePatch,
+    expected: MitigationRuntimeRecord | null,
+  ): Promise<void>;
   /**
    * Exclusao administrativa da mitigacao. Bloqueia NOVO ACTIVATE no caminho
    * canonico; REMOVE de mitigacao ativa continua permitido.

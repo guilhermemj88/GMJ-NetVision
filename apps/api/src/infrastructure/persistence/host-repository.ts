@@ -3,6 +3,7 @@ import type {
   CreateHostInput,
   HistoryPeriod,
   HostRecord,
+  InterfaceSearchPage,
   InterfaceSearchResult,
   MetricPoint,
   NetworkInterface,
@@ -138,8 +139,32 @@ export interface DeviceMetricSampleInput {
   cpuPercent?: number;
 }
 
+/**
+ * Plataforma detectada por SNMP (último `DeviceMetricSample` com `sysDescr`).
+ * Reconstruído a partir do único produtor desta linhagem
+ * (`PrismaHostRepository.listDetectedPlatforms`) e dos consumidores
+ * (`vsi-diagnostic-batch/inventory-source`, `vsi-mcp/profile-source`): o `select`
+ * traz apenas `sysName` e `sysDescr`, ambos anuláveis no schema.
+ */
+export interface DetectedPlatform {
+  sysName: string | null;
+  sysDescr: string | null;
+}
+
 export interface HostRepository {
   listHosts(): Promise<HostRecord[]>;
+  /** Plataforma detectada por host (ver `DetectedPlatform`). */
+  listDetectedPlatforms(hostIds: readonly string[]): Promise<Record<string, DetectedPlatform>>;
+  /**
+   * Busca paginada com total. Presente nas duas implementações
+   * (`PrismaHostRepository` e `DemoHostRepositoryAdapter`) e usada por
+   * `host-routes` quando `withTotal=1`.
+   */
+  searchInterfacesPage(
+    query: string,
+    limit: number,
+    offset: number,
+  ): Promise<InterfaceSearchPage>;
   searchInterfaces(query: string, limit: number): Promise<InterfaceSearchResult[]>;
   getHost(hostId: string): Promise<HostRecord | null>;
   createHost(input: CreateHostInput, interfaces?: NetworkInterface[]): Promise<HostRecord>;

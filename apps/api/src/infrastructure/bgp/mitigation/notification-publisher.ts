@@ -9,6 +9,9 @@
  * `telegram.send(...)` nem `webhook.send(...)`.
  */
 
+// `import type` apenas: o bloco de crescimento é definido no payload do webhook.
+import type { GrowthWebhookBlock } from './mitigation-webhook';
+
 export type MitigationNotificationEvent =
   | 'MITIGATION_TRIGGERED'
   | 'MITIGATION_STARTED'
@@ -21,6 +24,12 @@ export type MitigationNotificationEvent =
   | 'MITIGATION_SIMULATION_TRIGGERED'
   | 'MITIGATION_REMOVE_SIMULATED'
   | 'MITIGATION_REMOVED_VERIFIED'
+  /**
+   * Alerta de detecção bloqueada (AUTO fail-closed). Produzido por
+   * `mitigation-detection-alert` e consumido por `fast-growth-notifications` e
+   * pelo webhook; faltava na união recuperada do bundle.
+   */
+  | 'MITIGATION_DETECTION_BLOCKED'
   /** Evento sintético do botão TESTAR WEBHOOK: não cria mitigação. */
   | 'MITIGATION_TEST';
 
@@ -64,6 +73,32 @@ export interface MitigationNotification {
   mitigationNode?: number | null;
   rt: string | null;
   verified: boolean | null;
+  /**
+   * Campos abaixo reconstruídos dos produtores desta linhagem
+   * (`mitigation-detection-alert` e `fast-growth-notifications`) e do consumidor
+   * `mitigation-webhook.buildMitigationWebhookPayload`, que já os lia com
+   * fallback `?? null`/`?? []` — ou seja, sempre opcionais no payload.
+   */
+  /** Episódio de detecção que originou o evento (correlação de alertas). */
+  episodeId?: string | null;
+  /** Código do bloqueio do AUTO (nunca texto livre). */
+  blockedReason?: string | null;
+  failureKind?: string | null;
+  failureMessage?: string | null;
+  /** Direção efetiva da telemetria na avaliação ('rx'/'tx'). */
+  direction?: 'rx' | 'tx' | null;
+  /** Origem da direção efetiva (perfil, ambiente ou interface). */
+  directionSource?: 'PROFILE' | 'ENV' | 'INTERFACE' | null;
+  /** Campos que a coleta não conseguiu preencher neste evento. */
+  fieldsUnavailable?: string[];
+  /**
+   * Prefixos recebidos do peer quando o evento é de mitigação. É `string[]` no
+   * contrato do payload do webhook (`MitigationWebhookPayload.prefixes`) e é
+   * produzido por `mitigation-command-service`.
+   */
+  prefixes?: string[] | null;
+  /** Bloco de crescimento (só no caminho FAST), montado por fast-growth. */
+  growth?: GrowthWebhookBlock | null;
 }
 
 export interface NotificationPublishResult {

@@ -1,5 +1,21 @@
 import type { Alarm, AlarmMetadata, AlarmResolutionReason, AlarmSeverity, AlarmType, MetricAlarmType } from '@gmj/shared';
 
+/**
+ * Recorte de leitura de alarmes. Reconstruído a partir dos três consumidores
+ * desta linhagem (não vinha no `sourcesContent` por ser só tipo):
+ * - `alarm-routes.toReadFilter` monta exatamente estes campos;
+ * - `prisma-alarm-repository.readWhere` traduz para `Prisma.AlarmWhereInput`;
+ * - `demo-alarm-repository.matchesReadFilter` aplica o mesmo recorte em memória.
+ */
+export interface AlarmReadFilter {
+  deviceId?: string;
+  interfaceId?: string;
+  severity?: AlarmSeverity[];
+  type?: AlarmType[];
+  from?: Date;
+  to?: Date;
+}
+
 export interface AlarmOpenInput {
   deviceId: string;
   interfaceId: string;
@@ -41,18 +57,25 @@ export interface AlarmNotifiedPatch {
   notifiedAt: Date;
 }
 
-export interface AlarmHistoryOptions {
+export interface AlarmHistoryOptions extends AlarmReadFilter {
   /**
    * When true, return only resolved alarms (endedAt is not null), ordered by
    * resolution time, most recent first. Otherwise return every alarm ordered by
    * start time, most recent first.
    */
   resolvedOnly?: boolean;
+  /**
+   * Deslocamento da paginação. Reconstruído dos dois implementadores
+   * (`prisma-alarm-repository` e `demo-alarm-repository`), que fazem
+   * `all.slice(offset, offset + limit)` sobre o resultado filtrado.
+   */
+  offset?: number;
 }
 
 export interface AlarmRepository {
   /** Alarms that are still open (endedAt is null). */
-  listActive(): Promise<Alarm[]>;
+  /** Lista com recorte opcional; `alarm-routes` passa o filtro da query. */
+  listActive(filter?: AlarmReadFilter): Promise<Alarm[]>;
   /** Alarms ordered by start time, most recent first (see options for resolved). */
   listHistory(limit: number, options?: AlarmHistoryOptions): Promise<Alarm[]>;
   /** Um alarme por id (ACK e supressao operacional). */

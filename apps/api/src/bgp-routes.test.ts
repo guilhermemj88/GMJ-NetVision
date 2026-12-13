@@ -10,7 +10,7 @@ import type { HuaweiBgpCollection } from './infrastructure/bgp/huawei-bgp-snmp';
 
 function collection(
   collectedAt: string,
-  peers: Array<{ peerAddress: string; stateCode: number; receivedPrefixes: number | null }>,
+  peers: Array<{ peerAddress: string; stateCode: number; receivedPrefixes: number | null; addressFamily?: 'IPV4' | 'IPV6' }>,
 ): HuaweiBgpCollection {
   const states: Record<number, 'IDLE' | 'CONNECT' | 'ACTIVE' | 'OPENSENT' | 'OPENCONFIRM' | 'ESTABLISHED'> = {
     1: 'IDLE',
@@ -25,6 +25,7 @@ function collection(
     errors: [],
     peers: peers.map((peer) => ({
       peerAddress: peer.peerAddress,
+      addressFamily: peer.addressFamily ?? 'IPV4',
       stateCode: peer.stateCode,
       state: states[peer.stateCode] ?? 'UNKNOWN',
       established: peer.stateCode === 6,

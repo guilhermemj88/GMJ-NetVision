@@ -17,6 +17,13 @@ export interface BgpDiscoveryPeerInput {
   peerAddress: string;
   addressFamily: BgpAddressFamily;
   remoteAs: bigint | null;
+  /**
+   * AS local da sessão (coluna `BgpPeer.localAs`/`Device.bgpLocalAs` no schema).
+   * Reconstruído do consumidor `PrismaBgpRepository`, que grava e compara
+   * `input.localAs` no upsert por peer. Opcional porque nem toda plataforma
+   * informa o AS local no discovery (o provider Huawei não informa).
+   */
+  localAs?: bigint | null;
   stateCode: number | null;
   state: BgpPeerState | null;
   sessionUptimeSeconds: number | null;

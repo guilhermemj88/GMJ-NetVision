@@ -41,6 +41,27 @@ function host(): HostRecord {
 }
 
 class CountingLiveExecutor implements MitigationLiveExecutorPort {
+  /**
+   * Fakes de leitura: `null` = nenhuma evidência física antes da escrita
+   * (mesmo contrato documentado para harnesses que não falam com equipamento).
+   */
+  async captureMitigationEvidence() {
+    return null;
+  }
+
+  /** Fakes de leitura: nunca afirmam efeito físico — devolvem INCONCLUSIVE. */
+  async verifyMitigationPhysical() {
+    return {
+      outcome: 'INCONCLUSIVE' as const,
+      summary: 'fake de leitura: verificacao fisica nao executada',
+      checks: [],
+      attempts: 0,
+      elapsedMs: 0,
+      mitigationPeer: null,
+      eligiblePrefixes: [],
+      customerPeers: [],
+    };
+  }
   preflightCalls = 0;
   activateCalls = 0;
   removeCalls = 0;
@@ -125,6 +146,7 @@ async function scenario(mode: 'AUTO' | 'ALERT_ONLY') {
   });
   const traffic = new SequenceTrafficSource();
   const engine = new MitigationAutoEngine({
+    sampling: { maxAgeMs: 3_600_000, maxGapMs: null },
     globalMode: 'AUTO',
     execution: { executor: 'HUAWEI', liveWrite: false, allowedDeviceIds: [F1A] },
     targets: {

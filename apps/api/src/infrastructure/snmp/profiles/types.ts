@@ -1,6 +1,27 @@
+import type { PppSource } from '@gmj/shared';
 import type { HuaweiOpticalCapability } from '../../topology/huawei-optical';
 
 export type SnmpProfileMetricName = 'cpu' | 'memory' | 'temperature';
+
+/**
+ * Capability da subscriber table usada quando a família não expõe scalar de
+ * PPPoE online (Juniper). Reconstruída a partir do único produtor
+ * (`profiles/juniper.ts`, que declara exatamente estes seis campos) e do único
+ * consumidor (`juniper-ppp-subscriber-collector`, que faz `Pick` de
+ * `clientTypeOid`/`stateOid`/`clientTypePppoe`/`stateActive`, usa
+ * `intervalSeconds` na janela de 300 s e compara os valores da tabela com
+ * `clientTypePppoe`/`stateActive`).
+ */
+export interface PppSubscriberTableCapability {
+  source: PppSource;
+  clientTypeOid: string;
+  stateOid: string;
+  /** Valor numérico esperado da coluna de tipo de cliente (PPPoE). */
+  clientTypePppoe: number;
+  /** Valor numérico esperado da coluna de estado (ativo). */
+  stateActive: number;
+  intervalSeconds: number;
+}
 
 export interface SnmpProfileIdentity {
   vendor?: string;
@@ -79,6 +100,11 @@ export interface SnmpProfile {
    * supporting PPP polling — no value is ever invented.
    */
   pppOnlineOid?: string;
+  /**
+   * Estratégia por subscriber table (Juniper). Ausente = a família não coleta
+   * PPP por tabela; presente = o poller faz walk dos dois OIDs declarados.
+   */
+  pppSubscriberTable?: PppSubscriberTableCapability;
   /** Universal SNMPv2-MIB base OIDs (complemented by specific profiles). */
   systemOids?: Readonly<Record<string, string>>;
   /** Universal IF-MIB base OIDs (complemented by specific profiles). */

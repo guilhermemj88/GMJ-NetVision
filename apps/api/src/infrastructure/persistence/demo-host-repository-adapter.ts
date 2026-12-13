@@ -4,6 +4,7 @@ import type {
   HistoryRangePlan,
   InterfaceHistoryRange,
   HostRecord,
+  InterfaceSearchPage,
   InterfaceSearchResult,
   MetricPoint,
   NetworkInterface,
@@ -35,6 +36,17 @@ export class DemoHostRepositoryAdapter implements HostRepository {
 
   async listHosts(): Promise<HostRecord[]> {
     return this.repository.listHosts();
+  }
+
+  /**
+   * O inventário DEMO não coleta `DeviceMetricSample`, então não há plataforma
+   * detectada: mapa vazio. O contrato existe para o mesmo código de rota
+   * (`vsi-diagnostic-batch`/`vsi-mcp`) funcionar nos dois repositórios.
+   */
+  async listDetectedPlatforms(
+    _hostIds: readonly string[],
+  ): Promise<Record<string, { sysName: string | null; sysDescr: string | null }>> {
+    return {};
   }
 
   /** Busca completa, sem `slice`. `searchInterfaces` e `searchInterfacesPage` partem daqui. */

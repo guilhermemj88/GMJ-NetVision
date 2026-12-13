@@ -96,7 +96,11 @@ export interface BgpDashboardSummary {
   peers: number;
   established: number;
   down: number;
-  receivedPrefixes: number;
+  /**
+   * `null` = nenhum peer estabelecido informou prefixos (N/D), conforme o
+   * contrato de `summarizeBgpPeers`: zero só quando o equipamento devolveu zero.
+   */
+  receivedPrefixes: number | null;
   /** Small dual-stack breakdown of the peer count. */
   byFamily: Record<BgpAddressFamily, number>;
 }

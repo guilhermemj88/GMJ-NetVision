@@ -71,6 +71,18 @@ class FakeSsh implements MitigationSshPort {
     return this.readBack;
   }
 
+  /**
+   * Fake de leitura: devolve a lista de comandos sem saída. `MitigationSshPort`
+   * exige o método (o executor real recusa ser construído sem evidência física),
+   * e aqui ele só precisa provar que a chamada foi feita com os comandos certos.
+   */
+  async readMitigationDisplays(
+    _device: unknown,
+    commands: readonly string[],
+  ): Promise<Array<{ command: string; output: string | null }>> {
+    return commands.map((command) => ({ command, output: null }));
+  }
+
   async applyMitigationCommands(
     target: HostRecord,
     commands: readonly string[],

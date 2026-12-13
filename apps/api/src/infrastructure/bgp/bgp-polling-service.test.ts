@@ -29,6 +29,7 @@ function collection(): HuaweiBgpCollection {
     peers: [
       {
         peerAddress: '200.150.1.193',
+        addressFamily: 'IPV4',
         stateCode: 6,
         state: 'ESTABLISHED',
         established: true,
@@ -58,7 +59,7 @@ describe('BgpPollingService', () => {
     const collector = { collect: vi.fn().mockResolvedValue(result) };
     const persistence = repository();
     const service = new BgpPollingService(
-      collector as unknown as HuaweiBgpSnmpCollector,
+      () => collector as unknown as HuaweiBgpSnmpCollector,
       persistence,
     );
 
@@ -83,7 +84,7 @@ describe('BgpPollingService', () => {
     const collector = { collect: vi.fn().mockReturnValue(pending) };
     const persistence = repository();
     const service = new BgpPollingService(
-      collector as unknown as HuaweiBgpSnmpCollector,
+      () => collector as unknown as HuaweiBgpSnmpCollector,
       persistence,
     );
 
@@ -100,7 +101,7 @@ describe('BgpPollingService', () => {
     const collector = { collect: vi.fn().mockRejectedValue(new Error('BGP unavailable')) };
     const persistence = repository();
     const service = new BgpPollingService(
-      collector as unknown as HuaweiBgpSnmpCollector,
+      () => collector as unknown as HuaweiBgpSnmpCollector,
       persistence,
     );
 
