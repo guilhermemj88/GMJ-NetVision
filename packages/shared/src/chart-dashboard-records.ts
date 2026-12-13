@@ -7,6 +7,8 @@ import { validateChartDashboard, type ChartDashboardDefinition, type ChartDashbo
 export type ChartDashboardVisibility = 'PRIVATE' | 'SHARED';
 export const CHART_DASHBOARD_VISIBILITIES: readonly ChartDashboardVisibility[] = ['PRIVATE', 'SHARED'];
 
+export type ChartDashboardStorageLimits = { [K in 'maxPerOwner' | 'maxSharedPerOperator' | 'maxDefinitionBytes' | 'maxImportBytes']: number };
+
 export const CHART_DASHBOARD_STORAGE_LIMITS = {
   /** Dashboards por usuário (pessoais + partilhados que ele criou). */
   maxPerOwner: 100,
@@ -53,7 +55,7 @@ export interface ChartDashboardRecord extends ChartDashboardSummary {
 export interface ChartDashboardListResponse {
   operator: string;
   dashboards: ChartDashboardSummary[];
-  limits: typeof CHART_DASHBOARD_STORAGE_LIMITS;
+  limits: ChartDashboardStorageLimits;
   /** O que o usuário atual pode fazer de forma geral (a API continua decidindo caso a caso). */
   capabilities: { canCreate: boolean; canShare: boolean };
 }

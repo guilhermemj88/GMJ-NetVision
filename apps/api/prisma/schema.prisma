@@ -1601,6 +1601,7 @@ model User {
   enabled               Boolean                   @default(true)
   sessions              Session[]
   mitigationSimulations BgpMitigationSimulation[]
+  chartDashboards       ChartDashboard[]
   createdAt             DateTime                  @default(now())
   updatedAt             DateTime                  @updatedAt
 }
@@ -2098,4 +2099,30 @@ model JuniperDdosMonitorControl {
   mediaEnabled   Boolean  @default(false)
   updatedAt      DateTime
   updatedBy      String
+}
+
+// Modulo GRAFICOS (F3b): dashboards pessoais e partilhados. So a definicao declarativa (JSON validado
+// por @gmj/shared validateChartDashboard); nenhuma consulta SQL nem configuracao de rede e guardada aqui.
+enum ChartDashboardVisibility {
+  PRIVATE
+  SHARED
+}
+
+model ChartDashboard {
+  id          String                   @id @default(cuid())
+  operator    String
+  uid         String
+  title       String
+  description String?
+  visibility  ChartDashboardVisibility @default(PRIVATE)
+  ownerId     String?
+  owner       User?                    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  definition  Json
+  version     Int                      @default(1)
+  createdAt   DateTime                 @default(now())
+  updatedAt   DateTime                 @updatedAt
+
+  @@unique([operator, uid])
+  @@index([operator, visibility])
+  @@index([operator, ownerId])
 }

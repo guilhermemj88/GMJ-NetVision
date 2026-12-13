@@ -229,6 +229,10 @@ import { PrismaDirectionReviewStore } from './infrastructure/bgp/mitigation/pris
 import { registerN8nRoutes } from './n8n-routes';
 import { registerHistoryRangeRoute } from './history-range-route';
 import { registerChartsRoutes } from './charts-routes';
+import { registerChartDashboardsRoutes } from './chart-dashboards-routes';
+import { ChartDashboardService } from './infrastructure/chart-dashboards/chart-dashboard-service';
+import { InMemoryChartDashboardRepository } from './infrastructure/chart-dashboards/chart-dashboard-repository';
+import { PrismaChartDashboardRepository } from './infrastructure/chart-dashboards/prisma-chart-dashboard-repository';
 import { ChartQueryService } from './infrastructure/charts/chart-query-service';
 import { PrismaChartDb } from './infrastructure/charts/chart-db';
 import { PrismaChartSeriesSource } from './infrastructure/charts/prisma-chart-series-source';
@@ -3444,6 +3448,16 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       service: chartService,
       inventory: chartInventory,
       requireAuth: options.requireAuth ?? !config.DEMO_MODE,
+      currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
+    });
+    // F3b: dashboards guardados (pessoais e partilhados). Em DEMO_MODE ficam em memória.
+    const chartDashboards = new ChartDashboardService({
+      repository: config.DEMO_MODE ? new InMemoryChartDashboardRepository() : new PrismaChartDashboardRepository(prismaClient),
+      operator: config.NETVISION_OPERATOR,
+      audit: (event) => app.log.info({ chartDashboardAudit: event }, 'chart dashboard ' + event.action),
+    });
+    registerChartDashboardsRoutes(app, {
+      service: chartDashboards,
       currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
     });
   }
