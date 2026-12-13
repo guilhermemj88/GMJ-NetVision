@@ -155,19 +155,6 @@ export class RoutingMitigationRepository implements MitigationRepository {
     return (await this.target()).upsertRuntime(profileId, patch);
   }
 
-  /**
-   * Repasse do CAS de runtime para o alvo atual. O roteador já delegava todos
-   * os outros métodos; este faltava na implementação recuperada, embora o
-   * contrato do repositório (e as duas implementações reais) o exijam.
-   */
-  async reconcileDiscoveryRuntime(
-    profileId: string,
-    patch: MitigationRuntimePatch,
-    expected: MitigationRuntimeRecord | null,
-  ): Promise<void> {
-    return (await this.target()).reconcileDiscoveryRuntime(profileId, patch, expected);
-  }
-
   async getRuntime(profileId: string): Promise<MitigationRuntimeRecord | null> {
     return (await this.target()).getRuntime(profileId);
   }

@@ -272,8 +272,17 @@ export interface MitigationRepository {
   setProfileAutoModeExempt(id: string, exempt: boolean): Promise<void>;
   setProfileAutoPromotedBySweep(id: string, promoted: boolean): Promise<void>;
   clearProfileDetectedBandwidth(id: string): Promise<void>;
-  /** Aplica patch de runtime só se o registro ainda for o esperado (CAS). */
-  reconcileDiscoveryRuntime(
+  /**
+   * Aplica patch de runtime só se o registro ainda for o esperado (CAS).
+   *
+   * **Opcional de propósito.** A release ativa chama o método com optional
+   * chaining (`repository.reconcileDiscoveryRuntime?.(...)`) e o roteador
+   * `RoutingMitigationRepository` **não** o implementa — no caminho roteado a
+   * chamada é um no-op deliberado. Tornar o método obrigatório e delegá-lo
+   * transformaria esse no-op em escrita real de runtime: mudança de
+   * comportamento em produção.
+   */
+  reconcileDiscoveryRuntime?(
     profileId: string,
     patch: MitigationRuntimePatch,
     expected: MitigationRuntimeRecord | null,
