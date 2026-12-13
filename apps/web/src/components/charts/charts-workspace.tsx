@@ -1,92 +1,102 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, BarChart3, Lock, RefreshCw, Undo2 } from 'lucide-react';
+import { BarChart3, Copy, Download, FilePlus2, FileUp, Lock, Pencil, Share2, Trash2, Type, User } from 'lucide-react';
 import {
   CHART_DASHBOARD_TEMPLATES,
-  CHART_REFRESH_INTERVALS,
-  isRelativeChartTime,
+  createBlankChartDashboard,
   validateChartDashboard,
   type ChartDashboardDefinition,
-  type ChartDashboardTime,
-  type ChartRefreshInterval,
+  type ChartDashboardRecord,
+  type ChartDashboardSummary,
   type ChartVariableName,
   type ChartVariableValues,
 } from '@gmj/shared';
-import { describeChartsError, fetchChartCatalog } from '@/lib/charts-api';
-import { describeUnavailableReason } from '@/lib/charts-format';
-import { ChartPanel } from './chart-panel';
-import { ChartTimePicker } from './chart-time-picker';
-import { ChartVariableBar, dependentsOf, type ChartVariableLabels } from './chart-variable-bar';
+import { useAuth } from '@/app/providers';
+import { describeChartsError } from '@/lib/charts-api';
+import {
+  deleteChartDashboard,
+  downloadChartDashboard,
+  duplicateChartDashboard,
+  getChartDashboard,
+  listChartDashboards,
+  updateChartDashboard,
+} from '@/lib/charts-dashboards-api';
+import { ChartDashboardEditor, type ChartEditorSession } from './chart-dashboard-editor';
+import { ChartImportDialog } from './chart-import-dialog';
+import { dependentsOf, type ChartVariableLabels } from './chart-variable-bar';
+import { ChartsDialog } from './charts-dialog';
+import { DashboardViewer } from './dashboard-viewer';
 import './charts.css';
 
-const REFRESH_LABEL: Record<ChartRefreshInterval, string> = { '30s': '30 s', '1m': '1 min', '5m': '5 min', '15m': '15 min' };
-
 /** Só dashboards válidos chegam à tela: templates embutidos também passam pelo validador. */
-function validTemplates(): ChartDashboardDefinition[] {
-  return CHART_DASHBOARD_TEMPLATES.flatMap((template) => {
+function validTemplates(list: readonly ChartDashboardDefinition[]): ChartDashboardDefinition[] {
+  return list.flatMap((template) => {
     const result = validateChartDashboard(template);
     return result.ok ? [result.dashboard] : [];
   });
 }
 
+type Selection = { kind: 'template'; uid: string } | { kind: 'saved'; id: string };
+
 export interface ChartsWorkspaceProps {
-  /** Para testes: dashboards alternativos (também validados). */
+  /** Para testes: templates alternativos (também validados). */
   dashboards?: ChartDashboardDefinition[];
+  /** Rascunho declarativo a abrir no editor (importação programática; futura AION). Validado antes de abrir. */
+  initialDraft?: unknown;
 }
 
-export function ChartsWorkspace({ dashboards }: ChartsWorkspaceProps = {}) {
-  const available = useMemo(
-    () => (dashboards ? dashboards.flatMap((item) => { const result = validateChartDashboard(item); return result.ok ? [result.dashboard] : []; }) : validTemplates()),
-    [dashboards],
-  );
-  const [uid, setUid] = useState(available[0]?.uid ?? '');
-  const dashboard = available.find((item) => item.uid === uid) ?? available[0] ?? null;
-  const [time, setTime] = useState<ChartDashboardTime>(dashboard?.time ?? { from: 'now-24h', to: 'now' });
-  const [zoomStack, setZoomStack] = useState<ChartDashboardTime[]>([]);
-  const [refresh, setRefresh] = useState<ChartRefreshInterval | null>(dashboard?.refresh ?? null);
+const DASHBOARDS_KEY = ['charts', 'dashboards'] as const;
+
+function editableCopy(definition: ChartDashboardDefinition, title: string): ChartDashboardDefinition {
+  const { readOnly: _readOnly, ...rest } = definition;
+  return { ...rest, title: title.slice(0, 120), uid: 'rascunho' };
+}
+
+export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspaceProps = {}) {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const templates = useMemo(() => validTemplates(dashboards ?? CHART_DASHBOARD_TEMPLATES), [dashboards]);
+  const initialEditor = useMemo<ChartEditorSession | null>(() => {
+    if (initialDraft === undefined) return null;
+    const result = validateChartDashboard(initialDraft);
+    return result.ok ? { initial: editableCopy(result.dashboard, result.dashboard.title), id: null, version: null, visibility: 'PRIVATE', origin: 'import' } : null;
+  }, [initialDraft]);
+  const [selection, setSelection] = useState<Selection>(() => ({ kind: 'template', uid: templates[0]?.uid ?? '' }));
+  const [editor, setEditor] = useState<ChartEditorSession | null>(initialEditor);
+  const [importOpen, setImportOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState<ChartDashboardRecord | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState<ChartDashboardRecord | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [values, setValues] = useState<ChartVariableValues>({});
   const [labels, setLabels] = useState<ChartVariableLabels>({});
-  const queryClient = useQueryClient();
 
-  const catalog = useQuery({
-    queryKey: ['charts', 'catalog'],
-    queryFn: ({ signal }) => fetchChartCatalog(signal),
-    staleTime: 5 * 60_000,
+  const list = useQuery({ queryKey: DASHBOARDS_KEY, queryFn: ({ signal }) => listChartDashboards(signal), retry: false, staleTime: 30_000 });
+  const savedId = selection.kind === 'saved' ? selection.id : null;
+  const record = useQuery({
+    queryKey: ['charts', 'dashboard', savedId],
+    enabled: savedId !== null,
+    queryFn: ({ signal }) => getChartDashboard(savedId!, signal),
     retry: false,
   });
 
-  const selectDashboard = (next: ChartDashboardDefinition) => {
-    setUid(next.uid);
-    setTime(next.time);
-    setRefresh(next.refresh);
-    setZoomStack([]);
-    // As seleções compatíveis são mantidas: trocar de template não obriga a escolher de novo o equipamento.
-    setValues((current) => Object.fromEntries(Object.entries(current).filter(([name]) => next.variables.some((variable) => variable.name === name))));
-  };
+  const saved = list.data?.dashboards ?? [];
+  const mine = saved.filter((item) => item.owner?.id === user?.id);
+  const shared = saved.filter((item) => item.owner?.id !== user?.id);
+  const canShare = list.data?.capabilities.canShare ?? false;
+  const canCreate = list.isSuccess && list.data.capabilities.canCreate;
+  const listError = list.error ? describeChartsError(list.error) : null;
 
-  const changeTime = useCallback(
-    (next: ChartDashboardTime) => {
-      setZoomStack((stack) => [...stack.slice(-19), time]);
-      setTime(next);
-    },
-    [time],
-  );
+  const template = selection.kind === 'template' ? templates.find((item) => item.uid === selection.uid) ?? templates[0] ?? null : null;
+  const current: ChartDashboardDefinition | null = template ?? record.data?.definition ?? null;
+  const currentRecord = selection.kind === 'saved' ? record.data ?? null : null;
 
-  const onZoom = useCallback(
-    (fromMs: number, toMs: number) => {
-      if (toMs - fromMs < 15 * 60_000) return;
-      changeTime({ from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString() });
-    },
-    [changeTime],
-  );
-
-  const zoomOut = () => {
-    const previous = zoomStack[zoomStack.length - 1];
-    if (!previous) return;
-    setTime(previous);
-    setZoomStack(zoomStack.slice(0, -1));
+  const select = (next: Selection, definition?: ChartDashboardDefinition) => {
+    setSelection(next);
+    setActionError(null);
+    // As seleções compatíveis são mantidas: trocar de dashboard não obriga a escolher de novo o equipamento.
+    if (definition) setValues((current) => Object.fromEntries(Object.entries(current).filter(([name]) => definition.variables.some((variable) => variable.name === name))));
   };
 
   const changeVariable = (name: ChartVariableName, ids: string[], names: Record<string, string>) => {
@@ -98,11 +108,65 @@ export function ChartsWorkspace({ dashboards }: ChartsWorkspaceProps = {}) {
     setLabels((current) => ({ ...current, [name]: names }));
   };
 
-  const relative = isRelativeChartTime(time.to);
-  const refreshMs = relative && refresh ? CHART_REFRESH_INTERVALS[refresh] : null;
-  const catalogError = catalog.error ? describeChartsError(catalog.error) : null;
-  const blocking = catalogError && [401, 403, 409].includes(catalogError.status ?? 0) ? catalogError : null;
-  const unavailable = (catalog.data?.metrics ?? []).filter((metric) => !metric.available);
+  const afterSave = (stored: ChartDashboardRecord) => {
+    queryClient.setQueryData(['charts', 'dashboard', stored.id], stored);
+    void queryClient.invalidateQueries({ queryKey: DASHBOARDS_KEY });
+    setEditor(null);
+    select({ kind: 'saved', id: stored.id }, stored.definition);
+  };
+
+  const run = async (work: () => Promise<void>) => {
+    setActionError(null);
+    try {
+      await work();
+    } catch (error) {
+      const described = describeChartsError(error);
+      setActionError(`${described.title}: ${described.detail}`);
+    }
+  };
+
+  if (editor) {
+    return (
+      <div className="charts-workspace charts-workspace--editing">
+        <main className="charts-main">
+          <ChartDashboardEditor
+            key={`${editor.id ?? 'novo'}-${editor.version ?? 0}-${editor.origin}`}
+            session={editor}
+            canShare={canShare}
+            initialValues={values}
+            initialLabels={labels}
+            onSaved={afterSave}
+            onClose={() => setEditor(null)}
+            onReload={(id) => {
+              setEditor(null);
+              void queryClient.invalidateQueries({ queryKey: ['charts', 'dashboard', id] });
+              void queryClient.invalidateQueries({ queryKey: DASHBOARDS_KEY });
+              select({ kind: 'saved', id });
+            }}
+          />
+        </main>
+      </div>
+    );
+  }
+
+  const renderSaved = (items: ChartDashboardSummary[]) => (
+    <ul className="charts-dashboards">
+      {items.map((item) => (
+        <li key={item.id}>
+          <button type="button" className={savedId === item.id ? 'is-active' : ''} aria-current={savedId === item.id ? 'true' : undefined} onClick={() => select({ kind: 'saved', id: item.id })}>
+            <strong>{item.title}</strong>
+            {item.description && <span>{item.description}</span>}
+            <small>
+              {item.visibility === 'SHARED' ? <><Share2 size={10} /> partilhado</> : <><User size={10} /> pessoal</>}
+              {item.owner && item.owner.id !== user?.id ? ` · ${item.owner.name}` : ''}
+              {!item.owner ? ' · sem dono' : ''}
+              {!item.permissions.canEdit && <> · <Lock size={10} /> leitura</>} · {item.panelCount} painéis
+            </small>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
 
   return (
     <div className="charts-workspace">
@@ -110,107 +174,242 @@ export function ChartsWorkspace({ dashboards }: ChartsWorkspaceProps = {}) {
         <h2>
           <BarChart3 size={15} /> Gráficos
         </h2>
-        <p className="charts-sidebar__hint">Templates embutidos (somente leitura)</p>
+        <div className="charts-sidebar__actions">
+          <button
+            type="button"
+            className="charts-button"
+            disabled={!canCreate}
+            title={canCreate ? 'Novo dashboard' : 'Dashboards guardados indisponíveis'}
+            onClick={() => setEditor({ initial: createBlankChartDashboard('Novo dashboard', 'rascunho'), id: null, version: null, visibility: 'PRIVATE', origin: 'new' })}
+          >
+            <FilePlus2 size={14} /> Novo
+          </button>
+          <button type="button" className="charts-button" onClick={() => setImportOpen(true)}>
+            <FileUp size={14} /> Importar
+          </button>
+        </div>
         <label className="charts-sidebar__select">
           <span className="sr-only">Dashboard</span>
-          <select value={dashboard?.uid ?? ''} onChange={(event) => { const next = available.find((item) => item.uid === event.target.value); if (next) selectDashboard(next); }} aria-label="Dashboard">
-            {available.map((item) => (
-              <option key={item.uid} value={item.uid}>{item.title}</option>
-            ))}
+          <select
+            aria-label="Dashboard"
+            value={selection.kind === 'template' ? `t:${template?.uid ?? ''}` : `s:${selection.id}`}
+            onChange={(event) => {
+              const kind = event.target.value.slice(0, 1);
+              const value = event.target.value.slice(2);
+              if (kind === 't') {
+                const next = templates.find((item) => item.uid === value);
+                if (next) select({ kind: 'template', uid: next.uid }, next);
+              } else select({ kind: 'saved', id: value });
+            }}
+          >
+            {mine.length > 0 && <optgroup label="Meus dashboards">{mine.map((item) => <option key={item.id} value={`s:${item.id}`}>{item.title}</option>)}</optgroup>}
+            {shared.length > 0 && <optgroup label="Partilhados">{shared.map((item) => <option key={item.id} value={`s:${item.id}`}>{item.title}</option>)}</optgroup>}
+            <optgroup label="Templates">{templates.map((item) => <option key={item.uid} value={`t:${item.uid}`}>{item.title}</option>)}</optgroup>
           </select>
         </label>
-        <ul className="charts-dashboards">
-          {available.map((item) => (
-            <li key={item.uid}>
-              <button type="button" className={item.uid === dashboard?.uid ? 'is-active' : ''} aria-current={item.uid === dashboard?.uid ? 'true' : undefined} onClick={() => selectDashboard(item)}>
-                <strong>{item.title}</strong>
-                {item.description && <span>{item.description}</span>}
-                <small>
-                  {item.readOnly && <><Lock size={10} /> somente leitura · </>}
-                  {item.panels.length} painéis
-                </small>
-              </button>
-            </li>
-          ))}
-        </ul>
+
+        <section className="charts-sidebar__section" aria-label="Meus dashboards">
+          <h3>Meus dashboards</h3>
+          {list.isPending ? (
+            <p className="charts-sidebar__hint">Carregando…</p>
+          ) : listError ? (
+            <p className="charts-sidebar__hint" role="status">Dashboards guardados indisponíveis ({listError.title}). Os templates continuam disponíveis.</p>
+          ) : mine.length === 0 ? (
+            <p className="charts-sidebar__hint">Nenhum ainda. Crie um novo ou duplique um template.</p>
+          ) : (
+            renderSaved(mine)
+          )}
+        </section>
+        {shared.length > 0 && (
+          <section className="charts-sidebar__section" aria-label="Partilhados">
+            <h3>Partilhados</h3>
+            {renderSaved(shared)}
+          </section>
+        )}
+        <section className="charts-sidebar__section" aria-label="Templates">
+          <h3>Templates</h3>
+          <p className="charts-sidebar__hint">Templates embutidos (somente leitura)</p>
+          <ul className="charts-dashboards">
+            {templates.map((item) => (
+              <li key={item.uid}>
+                <button
+                  type="button"
+                  className={selection.kind === 'template' && item.uid === template?.uid ? 'is-active' : ''}
+                  aria-current={selection.kind === 'template' && item.uid === template?.uid ? 'true' : undefined}
+                  onClick={() => select({ kind: 'template', uid: item.uid }, item)}
+                >
+                  <strong>{item.title}</strong>
+                  {item.description && <span>{item.description}</span>}
+                  <small>
+                    {item.readOnly && <><Lock size={10} /> somente leitura · </>}
+                    {item.panels.length} painéis
+                  </small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
       </aside>
 
       <main className="charts-main">
-        {blocking ? (
-          <div className="charts-blocking" role="alert" data-status={blocking.status ?? ''}>
-            <AlertTriangle size={18} />
-            <strong>{blocking.title}</strong>
-            <span>{blocking.detail}</span>
+        {actionError && <p className="charts-notice charts-notice--warn" role="alert">{actionError}</p>}
+        {selection.kind === 'saved' && record.isPending ? (
+          <p className="charts-empty">Carregando dashboard…</p>
+        ) : selection.kind === 'saved' && record.error ? (
+          <div className="charts-blocking" role="alert">
+            <strong>{describeChartsError(record.error).title}</strong>
+            <span>{describeChartsError(record.error).detail}</span>
           </div>
-        ) : !dashboard ? (
+        ) : !current ? (
           <p className="charts-empty">Nenhum dashboard disponível.</p>
         ) : (
-          <>
-            <div className="charts-toolbar">
-              <h1 className="charts-toolbar__title">
-                {dashboard.title}
-                {dashboard.readOnly && <span className="charts-badge"><Lock size={10} /> somente leitura</span>}
-              </h1>
-              <div className="charts-toolbar__actions">
-                <ChartTimePicker time={time} onChange={(next) => changeTime(next)} />
-                <button type="button" className="charts-button" onClick={zoomOut} disabled={zoomStack.length === 0} title="Voltar ao período anterior">
-                  <Undo2 size={14} /> <span>Voltar</span>
-                </button>
-                <label className="charts-refresh">
-                  <span>Atualizar</span>
-                  <select
-                    aria-label="Atualização automática"
-                    value={refresh ?? ''}
-                    onChange={(event) => setRefresh((event.target.value || null) as ChartRefreshInterval | null)}
+          <DashboardViewer
+            key={selection.kind === 'template' ? `t:${current.uid}` : `s:${currentRecord?.id}:${currentRecord?.version}`}
+            dashboard={current}
+            values={values}
+            labels={labels}
+            onChangeVariable={changeVariable}
+            cacheKey={selection.kind === 'template' ? current.uid : `s-${currentRecord?.id}`}
+            badge={
+              template ? (
+                template.readOnly ? <span className="charts-badge"><Lock size={10} /> somente leitura</span> : null
+              ) : currentRecord ? (
+                <span className="charts-badge">
+                  {currentRecord.visibility === 'SHARED' ? <><Share2 size={10} /> partilhado</> : <><User size={10} /> pessoal</>}
+                  {!currentRecord.permissions.canEdit && <> · <Lock size={10} /> leitura</>}
+                </span>
+              ) : null
+            }
+            actions={
+              template ? (
+                <>
+                  <button
+                    type="button"
+                    className="charts-button"
+                    disabled={!canCreate}
+                    onClick={() => setEditor({ initial: editableCopy(template, `${template.title} (cópia)`), id: null, version: null, visibility: 'PRIVATE', origin: 'template' })}
                   >
-                    <option value="">Desligado</option>
-                    {(Object.keys(CHART_REFRESH_INTERVALS) as ChartRefreshInterval[]).map((key) => (
-                      <option key={key} value={key}>{REFRESH_LABEL[key]}</option>
-                    ))}
-                  </select>
-                </label>
-                <button type="button" className="charts-button" aria-label="Atualizar agora" onClick={() => void queryClient.invalidateQueries({ queryKey: ['charts', 'panel'] })}>
-                  <RefreshCw size={14} />
-                </button>
-              </div>
-            </div>
-            {refresh && !relative && <p className="charts-notice charts-notice--muted">Atualização automática pausada: o período é absoluto.</p>}
-
-            <ChartVariableBar variables={dashboard.variables} values={values} labels={labels} onChange={changeVariable} />
-
-            {catalogError && !blocking && (
-              <p className="charts-notice charts-notice--warn" role="status">Catálogo indisponível ({catalogError.title}). Os painéis tentam consultar mesmo assim.</p>
-            )}
-            {unavailable.length > 0 && (
-              <details className="charts-availability">
-                <summary>{unavailable.length} métricas indisponíveis nesta instalação</summary>
-                <ul>
-                  {unavailable.map((metric) => (
-                    <li key={metric.id}>{metric.label}{metric.reason ? ` — ${describeUnavailableReason(metric.reason)}` : ''}</li>
-                  ))}
-                </ul>
-              </details>
-            )}
-
-            <div className="charts-grid">
-              {dashboard.panels.map((panel) => (
-                <ChartPanel
-                  key={`${dashboard.uid}:${panel.id}`}
-                  dashboardUid={dashboard.uid}
-                  panel={panel}
-                  time={time}
-                  values={values}
-                  multi={dashboard.variables.some((variable) => variable.multi)}
-                  refreshMs={refreshMs}
-                  syncKey={`charts-${dashboard.uid}`}
-                  onZoom={onZoom}
-                />
-              ))}
-            </div>
-            <p className="charts-footnote">Arraste sobre um gráfico para ampliar o período. Trechos sombreados são lacunas reais de coleta: nunca são preenchidos.</p>
-          </>
+                    <Copy size={14} /> <span>Duplicar para editar</span>
+                  </button>
+                  <button type="button" className="charts-button" aria-label="Exportar JSON" title="Exportar JSON" onClick={() => downloadChartDashboard(editableCopy(template, template.title))}>
+                    <Download size={14} />
+                  </button>
+                </>
+              ) : currentRecord ? (
+                <>
+                  {currentRecord.permissions.canEdit && (
+                    <button
+                      type="button"
+                      className="charts-button charts-button--primary"
+                      onClick={() => setEditor({ initial: currentRecord.definition, id: currentRecord.id, version: currentRecord.version, visibility: currentRecord.visibility, origin: 'saved' })}
+                    >
+                      <Pencil size={14} /> <span>Editar</span>
+                    </button>
+                  )}
+                  {currentRecord.permissions.canEdit && (
+                    <button type="button" className="charts-button" aria-label="Renomear" title="Renomear" onClick={() => setRenameOpen(currentRecord)}>
+                      <Type size={14} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="charts-button"
+                    aria-label="Duplicar"
+                    title="Duplicar"
+                    onClick={() => void run(async () => afterSave(await duplicateChartDashboard(currentRecord.id, {})))}
+                  >
+                    <Copy size={14} />
+                  </button>
+                  <button type="button" className="charts-button" aria-label="Exportar JSON" title="Exportar JSON" onClick={() => downloadChartDashboard(currentRecord.definition)}>
+                    <Download size={14} />
+                  </button>
+                  {currentRecord.permissions.canDelete && (
+                    <button type="button" className="charts-button charts-button--danger" aria-label="Eliminar" title="Eliminar" onClick={() => setDeleteOpen(currentRecord)}>
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </>
+              ) : null
+            }
+          />
         )}
       </main>
+
+      {importOpen && (
+        <ChartImportDialog
+          onClose={() => setImportOpen(false)}
+          onOpen={(definition) => {
+            setImportOpen(false);
+            setEditor({ initial: editableCopy(definition, definition.title), id: null, version: null, visibility: 'PRIVATE', origin: 'import' });
+          }}
+        />
+      )}
+      {renameOpen && (
+        <RenameDialog
+          record={renameOpen}
+          onClose={() => setRenameOpen(null)}
+          onSubmit={(title) =>
+            void run(async () => {
+              const updated = await updateChartDashboard(renameOpen.id, { version: renameOpen.version, title });
+              setRenameOpen(null);
+              afterSave(updated);
+            })
+          }
+        />
+      )}
+      {deleteOpen && (
+        <ChartsDialog
+          title="Eliminar dashboard?"
+          onClose={() => setDeleteOpen(null)}
+          footer={
+            <>
+              <button type="button" className="charts-button" onClick={() => setDeleteOpen(null)}>Cancelar</button>
+              <button
+                type="button"
+                className="charts-button charts-button--danger"
+                onClick={() =>
+                  void run(async () => {
+                    await deleteChartDashboard(deleteOpen.id, deleteOpen.version);
+                    queryClient.removeQueries({ queryKey: ['charts', 'dashboard', deleteOpen.id] });
+                    setDeleteOpen(null);
+                    select({ kind: 'template', uid: templates[0]?.uid ?? '' });
+                    await queryClient.invalidateQueries({ queryKey: DASHBOARDS_KEY });
+                  })
+                }
+              >
+                Eliminar
+              </button>
+            </>
+          }
+        >
+          <p>
+            «{deleteOpen.title}» será eliminado{deleteOpen.visibility === 'SHARED' ? ' para toda a operadora' : ''}. Exporte o JSON antes, se quiser guardar uma cópia.
+          </p>
+          {actionError && <p className="charts-notice charts-notice--warn" role="alert">{actionError}</p>}
+        </ChartsDialog>
+      )}
     </div>
+  );
+}
+
+function RenameDialog({ record, onClose, onSubmit }: { record: ChartDashboardRecord; onClose: () => void; onSubmit: (title: string) => void }) {
+  const [title, setTitle] = useState(record.title);
+  const trimmed = title.trim();
+  return (
+    <ChartsDialog
+      title="Renomear dashboard"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="charts-button" onClick={onClose}>Cancelar</button>
+          <button type="button" className="charts-button charts-button--primary" disabled={!trimmed || trimmed === record.title} onClick={() => onSubmit(trimmed)}>Renomear</button>
+        </>
+      }
+    >
+      <label className="charts-field">
+        <span>Novo título</span>
+        <input aria-label="Novo título" value={title} maxLength={120} onChange={(event) => setTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && trimmed && trimmed !== record.title) onSubmit(trimmed); }} />
+      </label>
+    </ChartsDialog>
   );
 }
