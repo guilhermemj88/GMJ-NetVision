@@ -507,6 +507,10 @@ const periodSettings = {
   '6h': { count: 72, stepMs: 300_000 },
   '24h': { count: 96, stepMs: 900_000 },
   '7d': { count: 168, stepMs: 3_600_000 },
+  '30d': { count: 720, stepMs: 3_600_000 },
+  '90d': { count: 720, stepMs: 3 * 3_600_000 },
+  '180d': { count: 720, stepMs: 6 * 3_600_000 },
+  '365d': { count: 730, stepMs: 12 * 3_600_000 },
 } as const;
 
 export function createDemoHistory(

@@ -1,4 +1,4 @@
-import type { HistoryPeriod, MetricPoint } from './types';
+import { isLongHistoryPeriod, type HistoryPeriod, type MetricPoint } from './types';
 
 const HISTORY_BUCKET_MILLISECONDS: Record<HistoryPeriod, number | null> = {
   '15m': null,
@@ -6,6 +6,11 @@ const HISTORY_BUCKET_MILLISECONDS: Record<HistoryPeriod, number | null> = {
   '6h': 5 * 60_000,
   '24h': 15 * 60_000,
   '7d': 60 * 60_000,
+  // Períodos longos: pontos já vêm agregados por HORA (History + Trends); o bucket só reduz a quantidade de pontos (~720 por gráfico).
+  '30d': 60 * 60_000,
+  '90d': 3 * 60 * 60_000,
+  '180d': 6 * 60 * 60_000,
+  '365d': 12 * 60 * 60_000,
 };
 
 export function historyBucketMilliseconds(period: HistoryPeriod): number | null {
@@ -21,8 +26,15 @@ export function aggregateMetricHistory(
   points: MetricPoint[],
   period: HistoryPeriod,
 ): MetricPoint[] {
-  const bucketMilliseconds = historyBucketMilliseconds(period);
+  return aggregateMetricHistoryByBucket(points, historyBucketMilliseconds(period), isLongHistoryPeriod(period));
+}
 
+/** Mesma redução, com o tamanho do intervalo explícito (período personalizado). `null` = sem agrupamento. */
+export function aggregateMetricHistoryByBucket(
+  points: MetricPoint[],
+  bucketMilliseconds: number | null,
+  withMin: boolean,
+): MetricPoint[] {
   type Bucket = {
     timestamp: number;
     count: number;
@@ -30,6 +42,8 @@ export function aggregateMetricHistory(
     txBps: number;
     rxBpsMax: number;
     txBpsMax: number;
+    rxBpsMin: number;
+    txBpsMin: number;
     rxErrors: number;
     txErrors: number;
     rxDiscards: number;
@@ -54,6 +68,8 @@ export function aggregateMetricHistory(
       txBps: 0,
       rxBpsMax: 0,
       txBpsMax: 0,
+      rxBpsMin: Number.POSITIVE_INFINITY,
+      txBpsMin: Number.POSITIVE_INFINITY,
       rxErrors: 0,
       txErrors: 0,
       rxDiscards: 0,
@@ -65,6 +81,8 @@ export function aggregateMetricHistory(
     bucket.txBps += point.txBps * sampleCount;
     bucket.rxBpsMax = Math.max(bucket.rxBpsMax, point.rxBpsMax ?? point.rxBps);
     bucket.txBpsMax = Math.max(bucket.txBpsMax, point.txBpsMax ?? point.txBps);
+    bucket.rxBpsMin = Math.min(bucket.rxBpsMin, point.rxBpsMin ?? point.rxBps);
+    bucket.txBpsMin = Math.min(bucket.txBpsMin, point.txBpsMin ?? point.txBps);
     bucket.rxErrors += point.rxErrors;
     bucket.txErrors += point.txErrors;
     bucket.rxDiscards += point.rxDiscards;
@@ -78,6 +96,7 @@ export function aggregateMetricHistory(
     txBps: bucket.txBps / bucket.count,
     rxBpsMax: bucket.rxBpsMax,
     txBpsMax: bucket.txBpsMax,
+    ...(withMin ? { rxBpsMin: bucket.rxBpsMin, txBpsMin: bucket.txBpsMin } : {}),
     sampleCount: bucket.count,
     rxErrors: bucket.rxErrors,
     txErrors: bucket.txErrors,

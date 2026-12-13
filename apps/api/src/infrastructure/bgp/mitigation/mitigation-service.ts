@@ -21,6 +21,7 @@ import type {
 import type { BgpDashboardPeer } from '@gmj/shared';
 import { effectiveBandwidthBps } from './bandwidth-parser';
 import { persistedPeersToBgpOutcome } from './mitigation-persisted-peers';
+import type { MitigationInterfaceMetadataRefresher } from './mitigation-interface-refresher';
 import {
   DEFAULT_MITIGATION_RT,
   mitigationConfigFromEnv,
@@ -31,6 +32,7 @@ import {
 import type {
   BgpMitigationDiscoveryService,
   MitigationDiscoveryProfile,
+  DiscoveryPersistence,
 } from './mitigation-discovery-service';
 import { prefixStatus, safetyBlocks } from './mitigation-planner';
 import type {
@@ -44,6 +46,9 @@ import type { BgpMitigationSchemaProbe } from './mitigation-schema-probe';
 import { evaluateTraffic } from './mitigation-state-machine';
 import { SimulationCommandExecutor } from './simulation-command-executor';
 import { plannedPairOf } from './mitigation-command-service';
+import { computeAutoStateView } from './mitigation-auto-authorization';
+import { isHuaweiVrpDevice } from '../bgp-vendor';
+import { interfaceMitigationScope } from './mitigation-scope';
 import {
   DEFAULT_BOGON_PREFIX_LIST,
   DEFAULT_TARGET_PREFIX_LIST,
@@ -63,8 +68,13 @@ export interface BgpMitigationServiceDeps {
   repository: MitigationRepository;
   discovery: Pick<BgpMitigationDiscoveryService, 'discoverMitigationProfiles'> &
     Partial<Pick<BgpMitigationDiscoveryService, 'discoverFromBgpOutcome'>>;
-  /** Peers BGP ja persistidos (com interface correlacionada), quando houver. */
-  persistedPeers?: { listForDevice(deviceId: string): Promise<BgpDashboardPeer[]> };
+/** Peers BGP ja persistidos (com interface correlacionada), quando houver. */
+persistedPeers?: { listForDevice(deviceId: string): Promise<BgpDashboardPeer[]> };
+/**
+ * Refresh de metadata das interfaces (SNMP + `display interface description`)
+ * para o discovery MANUAL. Ausente = so o que ja esta persistido.
+ */
+interfaceMetadataRefresher?: MitigationInterfaceMetadataRefresher;
   hosts: { getHost(id: string): Promise<HostRecord | null> };
   schemaProbe: BgpMitigationSchemaProbe;
   repositoryKind: 'DATABASE' | 'MEMORY';
@@ -106,6 +116,29 @@ export interface BgpMitigationServiceDeps {
   now?: () => Date;
 }
 
+export type SnapshotUnresolvedReason =
+  /** Nenhum BgpPeer persistido liga este perfil a interface dele (mudou de interface). */
+  | 'NO_CORRELATED_PEER'
+  /** Alias/descricao da interface sem banda contratada: fora do escopo. */
+  | 'INTERFACE_WITHOUT_BANDWIDTH'
+  /** A configuracao lida nao traz mais o peer/policy deste perfil. */
+  | 'NOT_IN_DEVICE_CONFIG'
+  | 'PLATFORM_UNSUPPORTED';
+
+export interface SnapshotRecoveryResult {
+  /** BUSY/SUPERSEDED: outro discovery manda; READ_FAILED: falha temporaria. */
+  status: 'OK' | 'BUSY' | 'SUPERSEDED' | 'READ_FAILED' | 'HOST_UNAVAILABLE';
+  /** Houve leitura de configuracao no equipamento nesta chamada. */
+  deviceRead: boolean;
+  recovered: string[];
+  unresolved: Array<{ profileId: string; reason: SnapshotUnresolvedReason }>;
+  error?: string;
+}
+
+function safeMessage(error: unknown): string {
+  return error instanceof Error ? error.message.slice(0, 200) : 'erro desconhecido';
+}
+
 interface DiscoveryCacheEntry {
   row: MitigationDiscoveryProfile;
   deviceId: string;
@@ -129,6 +162,9 @@ export class BgpMitigationService {
   private readonly maxDevicesPerDiscovery: number;
   private lastDiscoveryAt: Date | null = null;
   private readonly discoveryCache = new Map<string, DiscoveryCacheEntry>();
+  /** Discoveries (que substituem o cache) em andamento e quantos ja comecaram, por device. */
+  private readonly discoveriesRunning = new Map<string, number>();
+  private readonly discoveryEpoch = new Map<string, number>();
   /**
    * Reidratação dos snapshots de discovery após startup/restart.
    * O cache é em memória; sem ele a UI perde cliente/interface/prefixos e o AUTO
@@ -195,7 +231,7 @@ export class BgpMitigationService {
   /**
    * Reidrata os snapshots de discovery dos devices que já têm profiles.
    *
-   * READ-ONLY no Huawei (reusa o discovery normal: peers persistidos + um dump de
+   * READ-ONLY no banco e no Huawei (reusa peers persistidos: peers persistidos + um dump de
    * configuração por device), preserva mode/exclusões/override/thresholds e NUNCA
    * executa ACTIVATE/REMOVE. Falha de um device não derruba a API: vira DEGRADED.
    */
@@ -227,7 +263,10 @@ export class BgpMitigationService {
         this.hydrationCompletedAt = this.now();
         return { devices: 0, succeeded: 0, failed: 0 };
       }
-      const response = await this.discover(deviceIds);
+      const response = await this.discover(deviceIds, {
+        refreshInterfaceMetadata: false,
+        persistence: 'SNAPSHOT_ONLY',
+      });
       const succeeded = response.results.filter((result) => result.scannedPeers > 0).length;
       const failed = Math.max(0, deviceIds.length - succeeded);
       this.hydrationDevicesSucceeded = succeeded;
@@ -249,10 +288,10 @@ export class BgpMitigationService {
   }
 
   async health(): Promise<BgpMitigationHealthDto> {
-    const probe = await this.read(
-      () => this.deps.schemaProbe.probe(),
-      { migrationReady: false, databaseReady: false },
-    );
+    const probe = await this.read(() => this.deps.schemaProbe.probe(), {
+      migrationReady: false,
+      databaseReady: false,
+    });
     const lastDiscoveryAt = this.lastDiscoveryAt ?? (await this.derivedLastDiscoveryAt(probe));
     const profiles = await this.read(() => this.deps.repository.listProfiles(), []);
     const auto = this.deps.autoStatus?.() ?? null;
@@ -279,9 +318,7 @@ export class BgpMitigationService {
     };
   }
 
-  private async derivedLastDiscoveryAt(probe: {
-    migrationReady: boolean;
-  }): Promise<Date | null> {
+  private async derivedLastDiscoveryAt(probe: { migrationReady: boolean }): Promise<Date | null> {
     if (!probe.migrationReady) return null;
     const profiles = await this.read(() => this.deps.repository.listProfiles(), []);
     if (!profiles.length) return null;
@@ -291,15 +328,19 @@ export class BgpMitigationService {
     return newest.updatedAt;
   }
 
-  async listProfiles(): Promise<BgpMitigationProfileDto[]> {
-    const records = await this.read(() => this.deps.repository.listProfiles(), []);
+  async listProfiles(profileIds?: readonly string[]): Promise<BgpMitigationProfileDto[]> {
+    const records = (await this.read(() => this.deps.repository.listProfiles(), [])).filter(
+      (record) => !profileIds || profileIds.includes(record.id),
+    );
     const rows: BgpMitigationProfileDto[] = [];
     const deviceNames = new Map<string, string>();
     for (const record of records) {
       const peers = await this.read(() => this.deps.repository.listProfilePeers(record.id), []);
       const runtime = await this.read(() => this.deps.repository.getRuntime(record.id), null);
       const deviceName = await this.deviceName(record.deviceId, deviceNames);
-      rows.push(this.toProfileDto(record, runtime, peers, deviceName, this.discoveryCache.get(record.id)));
+      rows.push(
+        this.toProfileDto(record, runtime, peers, deviceName, this.discoveryCache.get(record.id)),
+      );
     }
     return rows;
   }
@@ -320,27 +361,215 @@ export class BgpMitigationService {
     const peers = await this.read(() => this.deps.repository.listProfilePeers(record.id), []);
     const runtime = await this.read(() => this.deps.repository.getRuntime(record.id), null);
     const deviceName = await this.deviceName(record.deviceId, new Map());
-    return this.toProfileDto(record, runtime, peers, deviceName, this.discoveryCache.get(record.id));
+    return this.toProfileDto(
+      record,
+      runtime,
+      peers,
+      deviceName,
+      this.discoveryCache.get(record.id),
+    );
   }
 
-  async discover(deviceIds: string[]): Promise<BgpMitigationDiscoveryResponseDto> {
+  /**
+   * `refreshInterfaceMetadata` (padrao false) e usado SOMENTE pelo clique
+   * manual: renova IF-MIB + `display interface description` antes de
+   * classificar (a banda vem da description). Reidratacao e AUTO nunca
+   * pagam esse refresh.
+   */
+  async discover(
+    deviceIds: string[],
+    options: { refreshInterfaceMetadata?: boolean; persistence?: DiscoveryPersistence } = {},
+  ): Promise<BgpMitigationDiscoveryResponseDto> {
     const targets = [...new Set(deviceIds)].slice(0, this.maxDevicesPerDiscovery);
+    // Marca os devices antes de qualquer leitura: uma recuperacao de snapshot concorrente
+    // descarta o proprio resultado em vez de gravar evidencia mais antiga que esta.
+    for (const id of targets) {
+      this.discoveryEpoch.set(id, (this.discoveryEpoch.get(id) ?? 0) + 1);
+      this.discoveriesRunning.set(id, (this.discoveriesRunning.get(id) ?? 0) + 1);
+    }
+    try {
+      return await this.runDiscovery(targets, options);
+    } finally {
+      for (const id of targets)
+        this.discoveriesRunning.set(id, Math.max(0, (this.discoveriesRunning.get(id) ?? 1) - 1));
+    }
+  }
+
+  /** Snapshot utilizavel = existe e nao veio de uma leitura incompleta do equipamento. */
+  hasUsableSnapshot(profileId: string): boolean {
+    const cached = this.discoveryCache.get(profileId);
+    return cached !== undefined && cached.row.blockedReason !== 'READBACK_FAILED';
+  }
+
+  /**
+   * Reconstrucao INCREMENTAL: acrescenta o snapshot apenas dos perfis pedidos que
+   * ainda nao tem um utilizavel. READ-ONLY (SNAPSHOT_ONLY, no maximo uma leitura de
+   * configuracao do device) e, ao contrario de `discover`, NUNCA apaga ou troca um
+   * snapshot valido: leitura falha, incompleta ou ultrapassada nao muda nada.
+   */
+  async recoverSnapshots(
+    deviceId: string,
+    profileIds: readonly string[],
+  ): Promise<SnapshotRecoveryResult> {
+    const done = (
+      status: SnapshotRecoveryResult['status'],
+      extra: Partial<SnapshotRecoveryResult> = {},
+    ): SnapshotRecoveryResult => ({
+      status,
+      deviceRead: false,
+      recovered: [],
+      unresolved: [],
+      ...extra,
+    });
+    const busy = () =>
+      this.hydrationState === 'RUNNING' || (this.discoveriesRunning.get(deviceId) ?? 0) > 0;
+    if (busy()) return done('BUSY');
+    const epoch = this.discoveryEpoch.get(deviceId) ?? 0;
+    let records: MitigationProfileRecord[];
+    let host: HostRecord | null;
+    try {
+      records = (await this.deps.repository.listProfiles()).filter(
+        (record) =>
+          record.deviceId === deviceId &&
+          profileIds.includes(record.id) &&
+          !this.hasUsableSnapshot(record.id),
+      );
+      if (records.length === 0) return done('OK');
+      host = await this.deps.hosts.getHost(deviceId);
+    } catch (error) {
+      return done('READ_FAILED', { error: safeMessage(error) });
+    }
+    if (!host || !host.sshEnabled) return done('HOST_UNAVAILABLE');
+    const unresolved: SnapshotRecoveryResult['unresolved'] = [];
+    const give = (profileId: string, reason: SnapshotUnresolvedReason) =>
+      unresolved.push({ profileId, reason });
+    // O comando lido e Huawei VRP: nenhum outro fabricante recebe esta consulta.
+    if (!isHuaweiVrpDevice(host)) {
+      for (const record of records) give(record.id, 'PLATFORM_UNSUPPORTED');
+      return done('OK', { unresolved });
+    }
+    // Pre-checagem SO NO BANCO, com os mesmos criterios do discovery: nao abre SSH
+    // quando o resultado ja e conhecido.
+    let viable = records;
+    if (this.deps.persistedPeers) {
+      let peers: BgpDashboardPeer[];
+      try {
+        peers = await this.deps.persistedPeers.listForDevice(deviceId);
+      } catch (error) {
+        return done('READ_FAILED', { error: safeMessage(error) });
+      }
+      viable = records.filter((record) => {
+        const correlated = peers.filter(
+          (peer) =>
+            peer.interface?.id === record.interfaceId &&
+            peer.addressFamily === record.addressFamily,
+        );
+        if (correlated.length === 0) {
+          give(record.id, 'NO_CORRELATED_PEER');
+          return false;
+        }
+        const inScope = correlated.some(
+          (peer) =>
+            interfaceMitigationScope({
+              alias: peer.interface?.alias ?? '',
+              description: peer.interface?.description ?? '',
+            }).inScope,
+        );
+        if (!inScope) give(record.id, 'INTERFACE_WITHOUT_BANDWIDTH');
+        return inScope;
+      });
+    }
+    if (viable.length === 0) return done('OK', { unresolved });
+
+    let outcome: Awaited<ReturnType<BgpMitigationDiscoveryService['discoverMitigationProfiles']>>;
+    try {
+      outcome = await this.discoverForDevice(deviceId, host, 'SNAPSHOT_ONLY');
+    } catch (error) {
+      return done('READ_FAILED', { deviceRead: true, error: safeMessage(error), unresolved });
+    }
+    if (outcome.configReadComplete === false)
+      return done('READ_FAILED', { deviceRead: true, error: 'CONFIG_READ_INCOMPLETE', unresolved });
+    // Daqui ate o fim nao ha `await`: a conferencia de concorrencia vale para a gravacao.
+    if (busy() || (this.discoveryEpoch.get(deviceId) ?? 0) !== epoch)
+      return done('SUPERSEDED', { deviceRead: true, unresolved });
+    const recovered: string[] = [];
+    const deviceName = this.hostLabel(host);
+    for (const record of viable) {
+      const row = outcome.profiles.find(
+        (item) => item.profileId === record.id && item.blockedReason !== 'READBACK_FAILED',
+      );
+      if (!row) {
+        give(record.id, 'NOT_IN_DEVICE_CONFIG');
+        continue;
+      }
+      if (this.hasUsableSnapshot(record.id)) continue;
+      this.discoveryCache.set(record.id, { row, deviceId, deviceName });
+      recovered.push(record.id);
+    }
+    return done('OK', { deviceRead: true, recovered, unresolved });
+  }
+
+  private async runDiscovery(
+    targets: string[],
+    options: { refreshInterfaceMetadata?: boolean; persistence?: DiscoveryPersistence },
+  ): Promise<BgpMitigationDiscoveryResponseDto> {
     const results: BgpMitigationDiscoveryDeviceDto[] = [];
     const profiles: BgpMitigationProfileDto[] = [];
     const warnings: string[] = [];
 
     for (const deviceId of targets) {
-      const host = await this.deps.hosts.getHost(deviceId);
-      if (!host) {
+      // A failed/missing replacement snapshot invalidates old evidence for this device.
+      for (const [id, entry] of this.discoveryCache)
+        if (entry.deviceId === deviceId) this.discoveryCache.delete(id);
+      const hostBefore = await this.deps.hosts.getHost(deviceId);
+      if (!hostBefore) {
         warnings.push(`dispositivo ${deviceId}: host nao encontrado`);
         continue;
       }
-      if (!host.sshEnabled) {
-        warnings.push(`${this.hostLabel(host)}: SSH nao esta habilitado`);
+      if (!hostBefore.sshEnabled) {
+        warnings.push(`${this.hostLabel(hostBefore)}: SSH nao esta habilitado`);
         continue;
       }
+      let host = hostBefore;
+      if (options.refreshInterfaceMetadata && options.persistence !== 'SNAPSHOT_ONLY') {
+        const refresher = this.deps.interfaceMetadataRefresher;
+        if (!refresher) {
+          warnings.push(
+            `${this.hostLabel(hostBefore)}: refresh de interfaces indisponivel; ` +
+              'discovery de mitigacao nao executado com metadata possivelmente desatualizado',
+          );
+          continue;
+        }
+        try {
+          const refreshed = await refresher.refresh(hostBefore);
+          warnings.push(
+            `Interfaces atualizadas via SNMP/SSH antes do discovery (${refreshed.interfaces} interfaces).`,
+          );
+        } catch (error) {
+          // FAIL-VISIBLE: sem metadata fresca este device nao e classificado
+          // (nunca out-of-scope/DISABLED por leitura falha) e profiles ficam intactos.
+          warnings.push(
+            `${this.hostLabel(hostBefore)}: falha ao atualizar interfaces do equipamento ` +
+              `(${error instanceof Error ? error.message : 'erro desconhecido'}); ` +
+              'discovery de mitigacao nao executado com metadata possivelmente desatualizado',
+          );
+          continue;
+        }
+        const reloaded = await this.deps.hosts.getHost(deviceId);
+        if (!reloaded) {
+          warnings.push(
+            `${this.hostLabel(hostBefore)}: host nao encontrado apos o refresh de interfaces`,
+          );
+          continue;
+        }
+        host = reloaded;
+      }
       try {
-        const outcome = await this.discoverForDevice(deviceId, host);
+        const outcome = await this.discoverForDevice(
+          deviceId,
+          host,
+          options.persistence ?? 'REGISTER_NEW',
+        );
         const deviceName = this.hostLabel(host);
         results.push({
           deviceId,
@@ -396,7 +625,8 @@ export class BgpMitigationService {
       createdProfiles: single?.createdProfiles ?? totals.createdProfiles,
       updatedProfiles: single?.updatedProfiles ?? totals.updatedProfiles,
       blockedProfiles: single?.blockedProfiles ?? totals.blockedProfiles,
-      outOfScopeProfiles: single?.outOfScopeProfiles ?? results.flatMap((item) => item.outOfScopeProfiles),
+      outOfScopeProfiles:
+        single?.outOfScopeProfiles ?? results.flatMap((item) => item.outOfScopeProfiles),
       ambiguousPeers: single?.ambiguousPeers ?? results.flatMap((item) => item.ambiguousPeers),
     };
   }
@@ -408,7 +638,8 @@ export class BgpMitigationService {
     const record = await this.deps.repository.getProfile(id);
     if (!record) return null;
     if (input.bandwidthOverrideBps !== undefined) {
-      const override = input.bandwidthOverrideBps === null ? null : BigInt(input.bandwidthOverrideBps);
+      const override =
+        input.bandwidthOverrideBps === null ? null : BigInt(input.bandwidthOverrideBps);
       await this.deps.repository.setProfileBandwidthOverride(id, override);
     }
     if (input.enabled !== undefined) {
@@ -416,6 +647,15 @@ export class BgpMitigationService {
     }
     if (input.mode !== undefined) {
       await this.deps.repository.setProfileMode(id, input.mode);
+    }
+    if (input.autoTrafficDirection !== undefined) {
+      await this.deps.repository.setProfileAutoTrafficDirection(
+        id,
+        input.autoTrafficDirection ?? null,
+      );
+    }
+    if (input.autoModeExempt !== undefined) {
+      await this.deps.repository.setProfileAutoModeExempt(id, input.autoModeExempt === true);
     }
     return this.getProfile(id);
   }
@@ -484,9 +724,7 @@ export class BgpMitigationService {
     };
   }
 
-  async getPeerMitigationExclusion(
-    peerId: string,
-  ): Promise<BgpPeerMitigationExclusionDto | null> {
+  async getPeerMitigationExclusion(peerId: string): Promise<BgpPeerMitigationExclusionDto | null> {
     const record = await this.read(() => this.deps.repository.getPeerExclusion(peerId), null);
     if (!record) return null;
     return this.toPeerExclusionDto(record);
@@ -542,7 +780,8 @@ export class BgpMitigationService {
       prefixLimit: record.prefixLimit,
       mitigationRt: record.mitigationRt,
     };
-    const thresholdBps = effectiveBps === null ? null : mitigationThresholdBps(config, effectiveBps);
+    const thresholdBps =
+      effectiveBps === null ? null : mitigationThresholdBps(config, effectiveBps);
     const recoveryBps = effectiveBps === null ? null : recoveryThresholdBps(config, effectiveBps);
     const status = prefixStatus(prefixCount, record.prefixLimit);
     const plannedNode = runtime?.plannedNode ?? null;
@@ -606,15 +845,22 @@ export class BgpMitigationService {
     let commandPreview: string[] = [];
     if (!blockedReason && plannedPair !== null) {
       if (result === 'WOULD_MITIGATE') {
-        commandPreview = this.executor.buildMitigation(
-          record.policyName,
-          plannedPair,
-          record.mitigationRt,
-          {
-            bogonPrefixList: config.bogonPrefixList,
-            targetPrefixList: config.targetPrefixList,
-          },
-        ).commands;
+        try {
+          commandPreview = this.executor.buildMitigation(
+            record.policyName,
+            plannedPair,
+            record.mitigationRt,
+            {
+              bogonPrefixList: config.bogonPrefixList,
+              targetPrefixList: config.targetPrefixList,
+            },
+          ).commands;
+        } catch {
+          // Sem baseline fisico derivado (esta simulacao nao le o equipamento)
+          // o builder recusa gerar comandos: a previsao fica vazia em vez de
+          // mostrar um node de mitigacao sem os atributos do cliente.
+          commandPreview = [];
+        }
       } else if (result === 'WOULD_RECOVER') {
         commandPreview = this.executor.buildRecovery(record.policyName, plannedPair).commands;
       }
@@ -781,19 +1027,15 @@ export class BgpMitigationService {
   private async discoverForDevice(
     deviceId: string,
     host: HostRecord,
-  ): Promise<Awaited<ReturnType<BgpMitigationDiscoveryService[
-    'discoverMitigationProfiles'
-  ]>>> {
+    persistence: DiscoveryPersistence,
+  ): Promise<Awaited<ReturnType<BgpMitigationDiscoveryService['discoverMitigationProfiles']>>> {
     const fromPersisted = this.deps.discovery.discoverFromBgpOutcome;
     if (this.deps.persistedPeers && fromPersisted) {
-      const peers = await this.read(
-        () => this.deps.persistedPeers!.listForDevice(deviceId),
-        [],
-      );
+      const peers = await this.read(() => this.deps.persistedPeers!.listForDevice(deviceId), []);
       const outcome = persistedPeersToBgpOutcome(peers);
-      if (outcome) return fromPersisted.call(this.deps.discovery, host, outcome);
+      if (outcome) return fromPersisted.call(this.deps.discovery, host, outcome, persistence);
     }
-    return this.deps.discovery.discoverMitigationProfiles(host);
+    return this.deps.discovery.discoverMitigationProfiles(host, persistence);
   }
 
   private hostLabel(host: HostRecord): string {
@@ -831,7 +1073,10 @@ export class BgpMitigationService {
       targetPrefixList: row?.targetPrefixList ?? DEFAULT_TARGET_PREFIX_LIST,
       plannedBogonNode: row?.plannedBogonNode ?? runtime?.plannedBogonNode ?? null,
       plannedMitigationNode:
-        row?.plannedMitigationNode ?? runtime?.plannedMitigationNode ?? runtime?.plannedNode ?? null,
+        row?.plannedMitigationNode ??
+        runtime?.plannedMitigationNode ??
+        runtime?.plannedNode ??
+        null,
       interfaceDescription: row?.interfaceDescriptionRaw ?? null,
       detectedBandwidthBps: bigintToString(record.detectedBandwidthBps),
       bandwidthOverrideBps: bigintToString(record.bandwidthOverrideBps),
@@ -842,7 +1087,8 @@ export class BgpMitigationService {
       sharedPolicyTargets: row?.sharedPolicyTargets ?? [],
       autoBlockedReason: asBlockReason(row?.autoBlockedReason ?? null),
       peerAddresses,
-      primaryPeerAddress: peers.find((peer) => peer.primary)?.peerAddress ?? peerAddresses[0] ?? null,
+      primaryPeerAddress:
+        peers.find((peer) => peer.primary)?.peerAddress ?? peerAddresses[0] ?? null,
       prefixCount: row?.prefixCount ?? null,
       prefixLimit: record.prefixLimit,
       prefixStatus: (row?.prefixStatus ?? 'UNKNOWN') as MitigationPrefixStatus,
@@ -861,6 +1107,29 @@ export class BgpMitigationService {
       mode: record.mode as MitigationProfileMode,
       enabled: record.enabled,
       mitigationRt: record.mitigationRt,
+      autoTrafficDirection: record.autoTrafficDirection,
+      interfaceTrafficDirection: record.interfaceTrafficDirection,
+      autoModeExempt: record.autoModeExempt,
+      autoPromotedBySweep: record.autoPromotedBySweep,
+      bandwidthSource: record.bandwidthSource,
+      triggerSamples: record.triggerSamples,
+      recoverySamples: record.recoverySamples,
+      ...computeAutoStateView({
+        mode: record.mode as MitigationProfileMode,
+        enabled: record.enabled,
+        autoModeExempt: record.autoModeExempt,
+        mitigationExcluded: record.mitigationExcluded,
+        bandwidthSource: record.bandwidthSource,
+        effectiveBandwidthBps: effectiveBandwidthBps(record),
+        snapshotAvailable: row !== undefined,
+        readiness: row?.readiness ?? 'NOT_READY',
+        plannedBogonNode: row?.plannedBogonNode ?? runtime?.plannedBogonNode ?? null,
+        plannedMitigationNode:
+          row?.plannedMitigationNode ??
+          runtime?.plannedMitigationNode ??
+          runtime?.plannedNode ??
+          null,
+      }),
       lastDiscoveryAt: this.lastDiscoveryAt?.toISOString() ?? null,
     };
   }
@@ -875,6 +1144,12 @@ export class BgpMitigationService {
       `candidate:${deviceId}:${row.interfaceId ?? row.interfaceName ?? row.peerAddresses[0] ?? 'unknown'}`;
     const record = row.profileId
       ? await this.read(() => this.deps.repository.getProfile(row.profileId as string), null)
+      : null;
+    // O runtime (MITIGATED, RECOVERING, ...) vive FORA do discovery: sem esta
+    // leitura a resposta do DESCOBRIR CLIENTES perderia o estado de quem ja
+    // esta mitigado ate a proxima listagem.
+    const runtime = record
+      ? await this.read(() => this.deps.repository.getRuntime(record.id), null)
       : null;
     return {
       id,
@@ -909,10 +1184,29 @@ export class BgpMitigationService {
       mitigationExcluded: record?.mitigationExcluded ?? false,
       mitigationExclusionReason: record?.mitigationExclusionReason ?? null,
       mitigationExclusionNote: record?.mitigationExclusionNote ?? null,
-      runtimeState: null,
+      runtimeState: asRuntimeState(runtime?.state ?? null),
       mode: (record?.mode as MitigationProfileMode | undefined) ?? 'ALERT_ONLY',
       enabled: record?.enabled ?? true,
       mitigationRt: record?.mitigationRt ?? DEFAULT_MITIGATION_RT,
+      autoTrafficDirection: record?.autoTrafficDirection ?? null,
+      interfaceTrafficDirection: record?.interfaceTrafficDirection ?? null,
+      autoModeExempt: record?.autoModeExempt ?? false,
+      autoPromotedBySweep: record?.autoPromotedBySweep ?? false,
+      bandwidthSource: record?.bandwidthSource ?? null,
+      ...(record?.triggerSamples === undefined ? {} : { triggerSamples: record.triggerSamples }),
+      ...(record?.recoverySamples === undefined ? {} : { recoverySamples: record.recoverySamples }),
+      ...computeAutoStateView({
+        mode: (record?.mode as MitigationProfileMode | undefined) ?? 'ALERT_ONLY',
+        enabled: record?.enabled ?? true,
+        autoModeExempt: record?.autoModeExempt ?? false,
+        mitigationExcluded: record?.mitigationExcluded ?? false,
+        bandwidthSource: record?.bandwidthSource ?? 'UNKNOWN',
+        effectiveBandwidthBps: record ? effectiveBandwidthBps(record) : row.effectiveBandwidthBps,
+        snapshotAvailable: true,
+        readiness: row.readiness,
+        plannedBogonNode: row.plannedBogonNode,
+        plannedMitigationNode: row.plannedMitigationNode,
+      }),
       lastDiscoveryAt: this.now().toISOString(),
     };
   }

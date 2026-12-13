@@ -142,11 +142,16 @@ export function registerHostRoutes(
   });
 
   app.get('/api/interfaces/search', async (request) => {
-    const { q, limit } = z.object({
+    const { q, limit, offset, withTotal } = z.object({
       q: z.string().trim().min(2).max(160),
       limit: z.coerce.number().int().min(1).max(50).default(40),
+      offset: z.coerce.number().int().min(0).default(0),
+      withTotal: z.enum(['0', '1']).optional(),
     }).parse(request.query);
-    return hosts.searchInterfaces(q, limit);
+    if (withTotal === '1') return hosts.searchInterfacesPage(q, limit, offset);
+    // Sem parametros novos o caminho e exatamente o historico (uma query, array).
+    if (offset === 0) return hosts.searchInterfaces(q, limit);
+    return (await hosts.searchInterfacesPage(q, limit, offset)).items;
   });
 
   app.post('/api/hosts/import/zabbix/preview', async (_request, reply) => {

@@ -1,3 +1,6 @@
+import { buildMitigationActivateCommands } from './mitigation-write-guard';
+import type { MitigationNode2Contract } from './mitigation-node2-contract';
+
 /**
  * Executor de SIMULACAO: apenas monta os comandos que SERIAM enviados.
  *
@@ -32,18 +35,11 @@ export class SimulationCommandExecutor {
     pair: MitigationPairInput,
     rt: string,
     labels: MitigationPairLabels,
+    contract?: MitigationNode2Contract | null,
   ): CommandPreview {
     return {
       safe: true,
-      commands: [
-        'system-view',
-        `route-policy ${policyName} deny node ${pair.bogonNode}`,
-        ` if-match ip-prefix ${labels.bogonPrefixList}`,
-        `route-policy ${policyName} permit node ${pair.mitigationNode}`,
-        ` if-match ip-prefix ${labels.targetPrefixList}`,
-        ` apply extcommunity rt ${rt} additive`,
-        'commit',
-      ],
+      commands: buildMitigationActivateCommands({ policyName, ...pair, rt, ...labels }, contract),
     };
   }
 

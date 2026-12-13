@@ -10,11 +10,25 @@ import type {
   AlarmHistoryOptions,
   AlarmNotifiedPatch,
   AlarmOpenInput,
+  AlarmReadFilter,
   AlarmRepository,
   MetricAlarmEscalationInput,
   MetricAlarmOpenInput,
 } from './alarm-repository';
 import { isMetricAlarmType } from './alarm-rule-schema';
+
+/** Mesmo recorte do filtro SQL, aplicado em memoria no modo DEMO. */
+function matchesReadFilter(alarm: Alarm, filter: AlarmReadFilter | undefined): boolean {
+  if (!filter) return true;
+  if (filter.deviceId && alarm.deviceId !== filter.deviceId) return false;
+  if (filter.interfaceId && alarm.interfaceId !== filter.interfaceId) return false;
+  if (filter.severity?.length && !filter.severity.includes(alarm.severity)) return false;
+  if (filter.type?.length && !filter.type.includes(alarm.type)) return false;
+  const startedAt = new Date(alarm.startedAt).getTime();
+  if (filter.from && startedAt < filter.from.getTime()) return false;
+  if (filter.to && startedAt > filter.to.getTime()) return false;
+  return true;
+}
 
 /**
  * In-memory fallback used in DEMO_MODE. Alarm detection does not run there
@@ -23,21 +37,24 @@ import { isMetricAlarmType } from './alarm-rule-schema';
 export class DemoAlarmRepository implements AlarmRepository {
   private alarms: Alarm[] = [];
 
-  async listActive(): Promise<Alarm[]> {
-    return this.alarms.filter((alarm) => !alarm.endedAt);
+  async listActive(filter?: AlarmReadFilter): Promise<Alarm[]> {
+    return this.alarms.filter((alarm) => !alarm.endedAt && matchesReadFilter(alarm, filter));
   }
 
   async listHistory(limit: number, options?: AlarmHistoryOptions): Promise<Alarm[]> {
+    const offset = options?.offset && options.offset > 0 ? options.offset : 0;
     if (options?.resolvedOnly) {
       return this.alarms
-        .filter((alarm) => alarm.endedAt)
+        .filter((alarm) => alarm.endedAt && matchesReadFilter(alarm, options))
         .sort(
           (a, b) =>
             new Date(b.endedAt as string).getTime() - new Date(a.endedAt as string).getTime(),
         )
-        .slice(0, limit);
+        .slice(offset, offset + limit);
     }
-    return this.alarms.slice(0, limit);
+    return this.alarms
+      .filter((alarm) => matchesReadFilter(alarm, options))
+      .slice(offset, offset + limit);
   }
 
   async findLinkedInterfaceIds(interfaceIds: string[]): Promise<Set<string>> {

@@ -111,6 +111,11 @@ const periodSeconds: Record<HistoryPeriod, number> = {
   '6h': 21_600,
   '24h': 86_400,
   '7d': 604_800,
+  // Históricos longos NÃO são servidos pelo Zabbix (a rota recusa antes): valores só para fechar o tipo.
+  '30d': 2_592_000,
+  '90d': 7_776_000,
+  '180d': 15_552_000,
+  '365d': 31_536_000,
 };
 
 function safeNumber(value: string | undefined): number {

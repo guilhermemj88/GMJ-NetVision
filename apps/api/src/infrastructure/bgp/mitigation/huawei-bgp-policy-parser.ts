@@ -65,8 +65,23 @@ const FAMILY_HEADER = /^[ \t]*(ipv4|ipv6)-family[ \t]+(\S+)/i;
 /** `route-policy PL-IN permit node 11` */
 const ROUTE_POLICY_NODE =
   /^[ \t]*route-policy[ \t]+(\S+)[ \t]+(permit|deny)[ \t]+node[ \t]+(\d+)[ \t]*$/i;
-/** ` apply extcommunity rt 268568:660 additive` (dentro de um node) */
-const APPLY_EXTCOMMUNITY_RT = /^[ \t]*apply[ \t]+extcommunity[ \t]+rt[ \t]+(\S+)/i;
+/**
+ * ` apply extcommunity rt 268568:140 rt 268568:660 additive` (dentro de um node).
+ *
+ * Evidencia fisica (BHE-VTA-F1A, VRP 8.220): o equipamento NAO usa duas linhas
+ * `apply extcommunity` no mesmo node — zero ocorrencias — e usa a forma
+ * multi-RT em uma unica instrucao (`rt A rt B additive`, 1 ocorrencia real).
+ * Por isso a extracao varre TODAS as RTs da linha, nao apenas a primeira.
+ */
+const APPLY_EXTCOMMUNITY_RT = /^[ \t]*apply[ \t]+extcommunity[ \t]+rt[ \t]+(.+)$/i;
+const ROUTE_TARGET_VALUE = /\b(\d{1,10}:\d{1,10})\b/g;
+
+/** Todas as RTs de uma linha `apply extcommunity rt ...` (ordem preservada). */
+export function appliedRouteTargets(line: string): string[] {
+  const matched = APPLY_EXTCOMMUNITY_RT.exec(line);
+  if (!matched) return [];
+  return [...matched[1]!.matchAll(ROUTE_TARGET_VALUE)].map((entry) => entry[1]!);
+}
 /** ` if-match ip-prefix PREFIX8to24` (dentro de um node) */
 const IF_MATCH_IP_PREFIX = /^[ \t]*if-match[ \t]+ip-prefix[ \t]+(\S+)/i;
 
@@ -178,7 +193,11 @@ export function parseHuaweiRoutePolicyNodes(
       const name = nodeMatch[1];
       const action = nodeMatch[2]?.toLowerCase();
       const node = Number(nodeMatch[3]);
-      if (!name || (action !== 'permit' && action !== 'deny') || !Number.isInteger(node) || node <= 0) {
+      // Node 0 e VALIDO no VRP e tem precedencia sobre o par reservado 1/2.
+      // Descartar node <= 0 escondia um conflito real do preflight, do read-back
+      // e do reconhecimento fisico - quem decide o que fazer com ele e a camada
+      // de mitigacao, nunca o parser.
+      if (!name || (action !== 'permit' && action !== 'deny') || !Number.isInteger(node) || node < 0) {
         current = null;
         continue;
       }
@@ -194,9 +213,8 @@ export function parseHuaweiRoutePolicyNodes(
       if (prefixList && !current.ifMatchIpPrefix.includes(prefixList)) {
         current.ifMatchIpPrefix.push(prefixList);
       }
-      const routeTarget = APPLY_EXTCOMMUNITY_RT.exec(line)?.[1];
-      if (routeTarget && !current.routeTargets.includes(routeTarget)) {
-        current.routeTargets.push(routeTarget);
+      for (const routeTarget of appliedRouteTargets(line)) {
+        if (!current.routeTargets.includes(routeTarget)) current.routeTargets.push(routeTarget);
       }
     }
 
@@ -328,7 +346,9 @@ export function parseHuaweiRoutePolicyDisplay(
     if (nodeMatch && currentPolicy) {
       const action = nodeMatch[1]?.toLowerCase();
       const node = Number(nodeMatch[2]);
-      if ((action === 'permit' || action === 'deny') && Number.isInteger(node) && node > 0) {
+      // Node 0 e valido no VRP e precede o par reservado: o parser de display
+      // precisa ve-lo, ou o read-back nunca detecta o conflito de precedencia.
+      if ((action === 'permit' || action === 'deny') && Number.isInteger(node) && node >= 0) {
         current = { node, action, ifMatchIpPrefix: [], routeTargets: [] };
         policies.get(currentPolicy)!.push(current);
       } else {
@@ -342,9 +362,8 @@ export function parseHuaweiRoutePolicyDisplay(
     if (prefixList && !current.ifMatchIpPrefix.includes(prefixList)) {
       current.ifMatchIpPrefix.push(prefixList);
     }
-    const routeTarget = APPLY_EXTCOMMUNITY_RT.exec(line)?.[1];
-    if (routeTarget && !current.routeTargets.includes(routeTarget)) {
-      current.routeTargets.push(routeTarget);
+    for (const routeTarget of appliedRouteTargets(line)) {
+      if (!current.routeTargets.includes(routeTarget)) current.routeTargets.push(routeTarget);
     }
   }
 

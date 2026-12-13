@@ -8,6 +8,19 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+/// Durable AUTO ownership, episodes, command journal and notification outbox.
+/// Separate additive table: legacy code never adopts an existing mitigation.
+model MitigationAutomationRecord {
+  id        String   @id
+  kind      String
+  status    String
+  payload   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([kind, status, updatedAt])
+}
+
 enum MapMode {
   MANUAL
   AUTO
@@ -99,6 +112,8 @@ enum AlarmType {
   INTERFACE_CRC
   INTERFACE_DISCARDS
   OPTICAL_RX_DEGRADATION
+  /// Juniper MX204: cliente entrou em desvio segundo `op ddos_liberar.py` (somente leitura).
+  JUNIPER_DDOS_MITIGATION
 }
 
 enum AlarmSeverity {
@@ -184,6 +199,21 @@ enum PublicViewType {
 
 enum MplsSource {
   SNMP
+  /// Leitura complementar por CLI (read-only): VSI/VPLS, LDP e L2VC/VPWS.
+  SSH
+}
+
+/// Resultado da descoberta MPLS. "MIB vazia" nunca vira ausencia de servico.
+enum MplsDiscoveryState {
+  UNKNOWN
+  FOUND_UP
+  FOUND_DOWN
+  FOUND_MIXED
+  FOUND_L2VC
+  NOT_FOUND
+  INCOMPLETE
+  UNSUPPORTED
+  CONFLICT
 }
 
 enum MplsStatus {
@@ -300,6 +330,15 @@ enum BgpMitigationBandwidthSource {
   DESCRIPTION
   MANUAL
   UNKNOWN
+}
+
+/**
+ * Direcao de telemetria do motor AUTO, POR PERFIL. Sem valor = nao configurada
+ * e o motor fica fail-closed (TELEMETRY_UNAVAILABLE) para esse target.
+ */
+enum BgpMitigationTrafficDirection {
+  RX
+  TX
 }
 
 enum BgpMitigationExclusionReason {
@@ -516,6 +555,9 @@ model Device {
   remoteMplsPws        MplsPw[]               @relation("MplsPwRemoteHost")
   mplsStateEvents      MplsStateEvent[]
   bgpPeers             BgpPeer[]
+  pppoeSessions        PppoeSession[]
+  pppoeOnlineSamples   PppoeOnlineSample[]
+  pppoeRoleAssignment  PppoeDeviceRoleAssignment?
   mitigationProfiles   BgpMitigationProfile[]
   alarms               Alarm[]
   alarmSuppressions    AlarmSuppression[]
@@ -541,6 +583,12 @@ model Interface {
   mac                   String?
   mtu                   Int?
   speedBps              BigInt?
+  /**
+   * Direcao de telemetria do AUTO herdada por TODOS os perfis desta interface.
+   * Precedencia de resolucao: perfil (override) > ENV legado > interface.
+   * `null` = nao configurada (motor fail-closed quando nada resolve).
+   */
+  mitigationTrafficDirection BgpMitigationTrafficDirection?
   adminStatus           String
   operStatus            InterfaceStatus          @default(UNKNOWN)
   rxPowerDbm            Float?
@@ -565,6 +613,7 @@ model Interface {
   dataSources           Json?
   device                Device                   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   metricSamples         InterfaceMetricSample[]
+  metricHourly          InterfaceMetricHourly[]
   opticalSamples        InterfaceOpticalSample[]
   sourceLinks           Link[]                   @relation("LinkSourceInterface")
   targetLinks           Link[]                   @relation("LinkTargetInterface")
@@ -591,6 +640,12 @@ model BgpPeer {
   addressFamily          BgpAddressFamily           @default(IPV4)
   peerDescription        String?
   remoteAs               BigInt?
+  /**
+   * AS local DESTA sessao. Obrigatorio para Juniper (um MX usa local-as
+   * diferente por grupo/peer); Huawei mantem `Device.bgpLocalAs` e usa este
+   * campo como opcional. NULL = desconhecido, nunca 0.
+   */
+  localAs                BigInt?
   interfaceId            String?
   monitoringEnabled      Boolean                    @default(true)
   role                   BgpPeerRole                @default(OTHER)
@@ -679,6 +734,40 @@ model BgpPeerStateEvent {
  * `ALERT_ONLY` (nenhum cliente novo entra em AUTO sozinho).
  * Nunca armazenamos credencial, token ou output SSH cru.
  */
+model MitigationFastShadowState {
+  profileId String @id
+  state String @default("NORMAL")
+  triggerCounter Int @default(0)
+  recoveryCounter Int @default(0)
+  currentTrafficBps BigInt?
+  lastSampleAt DateTime?
+  updatedAt DateTime @updatedAt
+}
+
+model MitigationFastDecision {
+  id String @id @default(cuid())
+  profileId String
+  mode String
+  sampleId String
+  sampleAt DateTime
+  outcome String
+  reason String?
+  decision Json
+  createdAt DateTime @default(now())
+
+  @@unique([profileId, mode, sampleId])
+  @@index([profileId, createdAt])
+}
+
+model MitigationDirectionAudit {
+  id String @id
+  actorId String
+  changes Json
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
 model BgpMitigationProfile {
   id                   String                       @id @default(cuid())
   deviceId             String
@@ -694,6 +783,24 @@ model BgpMitigationProfile {
   prefixLimit          Int                          @default(100)
   mode                 BgpMitigationProfileMode     @default(ALERT_ONLY)
   enabled              Boolean                      @default(true)
+  /**
+   * Direcao de telemetria do AUTO para ESTE perfil (RX/TX). `null` = nao
+   * configurada: o motor trata a leitura como indisponivel (fail-closed).
+   * O ENV `MITIGATION_AUTO_TRAFFIC_DIRECTIONS` continua valendo como fallback.
+   */
+  autoTrafficDirection BgpMitigationTrafficDirection?
+  /**
+   * Excecao manual do AUTO por DESCRIPTION: o operador fixou ALERT_ONLY para o
+   * perfil (diagnostico/teste/seguranca). O sweep nunca promove um exempt.
+   */
+  autoModeExempt       Boolean                      @default(false)
+  /**
+   * PROVENIENCIA do AUTO: `true` = o modo AUTO foi autorizado pelo sweep da
+   * DESCRIPTION (nao por intervencao manual). Permite ao motor pausar NOVAS
+   * ativacoes automaticas (`MITIGATION_AUTO_EXECUTION_ENABLED=0`) sem demover
+   * nada e sem afetar o AUTO configurado manualmente (ex.: BHNET-3043).
+   */
+  autoPromotedBySweep  Boolean                      @default(false)
   triggerPercent       Float                        @default(90)
   recoveryPercent      Float                        @default(70)
   triggerSamples       Int                          @default(3)
@@ -834,13 +941,59 @@ model MplsDeviceState {
   acSupported   Boolean    @default(false)
   pwSupported   Boolean    @default(false)
   source        MplsSource @default(SNMP)
+  /// Resultado da ultima descoberta (nunca infere ausencia por MIB vazia).
+  discoveryState MplsDiscoveryState @default(UNKNOWN)
+  /// Fontes que responderam na ultima coleta (SNMP, SSH).
+  sources       String[]   @default([])
+  /// Sessoes LDP observadas (transporte MPLS), com a leitura integral.
+  ldpPeers      Json?
+  /// Circuitos L2VC/VPWS observados na CLI (servico ponto a ponto).
+  l2vcCircuits  Json?
+  /// Divergencias SNMP x SSH preservadas como evidencia.
+  conflicts     Json?
   lastPollingAt DateTime?
   lastSuccessAt DateTime?
   lastFailureAt DateTime?
   lastErrorSafe String?
+  /// A1: fallback CLI (SSH) habilitado EXPLICITAMENTE para este equipamento.
+  /// Desligado por padrao: `sshEnabled` no host nao basta para receber CLI.
+  sshFallbackEnabled Boolean @default(false)
   host          Device     @relation(fields: [hostId], references: [id], onDelete: Cascade)
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
+}
+
+/// P6 (2a auditoria): orcamento de sessoes SSH do MPLS compartilhado entre
+/// processos. Fica no banco para sobreviver a restart e a troca de release;
+/// linhas sem `finishedAt` expiram pela janela (`staleAfterMs`) em caso de
+/// processo morto no meio de uma leitura.
+model MplsSshSessionLog {
+  id         String    @id @default(cuid())
+  hostId     String
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([startedAt])
+  @@index([hostId, startedAt])
+}
+
+/// A1-e (3a auditoria): trilha AUDITAVEL do opt-in do fallback CLI MPLS.
+/// Sem FK para `Device` de proposito — a trilha sobrevive a remocao do
+/// cadastro e continua respondendo "quem mudou o que, quando e por que".
+model MplsSshFallbackAudit {
+  id            String   @id @default(cuid())
+  hostId        String
+  actorId       String?
+  actorUsername String?
+  previousValue Boolean
+  newValue      Boolean
+  /// ALLOWED | DENIED_NOT_ADMIN | DENIED_PLATFORM | DENIED_AUTO_ALL | DENIED_UNSUPPORTED
+  result        String
+  reason        String   @default("")
+  createdAt     DateTime @default(now())
+
+  @@index([hostId, createdAt])
+  @@index([createdAt])
 }
 
 model MplsVsi {
@@ -857,6 +1010,8 @@ model MplsVsi {
   vcType            String                   @default("UNKNOWN")
   tunnelPolicy      String?
   description       String?
+  /// Descoberta de membros observada na CLI (STATIC/DYNAMIC).
+  memberDiscovery   String?
   vlanId            Int?
   localInterfaceId  String?
   source            MplsSource               @default(SNMP)
@@ -965,6 +1120,8 @@ model DeviceMetricSample {
   @@index([deviceId, timestamp])
 }
 
+/// ATENCAO (retencao SNMP): apos o cutover operacional esta tabela passa a ser PARTICIONADA por dia (PK fisica (id, timestamp)) — o Prisma a usa
+/// normalmente (findMany/createMany). O DDL da particao NAO esta nas migrations de proposito (move dados): ver tools/snmp-retention e docs.
 model InterfaceMetricSample {
   id               BigInt          @id @default(autoincrement())
   interfaceId      String
@@ -991,6 +1148,70 @@ model InterfaceMetricSample {
   @@index([interfaceId, timestamp])
 }
 
+/// History + Trends: agregado por interface e hora (UTC). Estatistica de RX/TX so de amostras UTILIZAVEIS; hora sem amostra utilizavel
+/// fica com estatistica NULL (ausencia nunca vira valor). `rawCount` = todas as linhas brutas da hora (base da verificacao do descarte).
+model InterfaceMetricHourly {
+  interfaceId   String
+  bucketStart   DateTime
+  rawCount      Int
+  sampleCount   Int
+  rxBpsAvg      Float?
+  rxBpsMin      Float?
+  rxBpsMax      Float?
+  txBpsAvg      Float?
+  txBpsMin      Float?
+  txBpsMax      Float?
+  rxErrors      BigInt    @default(0)
+  txErrors      BigInt    @default(0)
+  rxDiscards    BigInt    @default(0)
+  txDiscards    BigInt    @default(0)
+  firstSampleAt DateTime?
+  lastSampleAt  DateTime?
+  aggregatedAt  DateTime  @default(now())
+  interface     Interface @relation(fields: [interfaceId], references: [id], onDelete: Cascade)
+
+  @@id([interfaceId, bucketStart])
+  @@index([bucketStart])
+}
+
+/// Livro-razao da retencao SNMP: por dia UTC, quantas linhas brutas foram agregadas e se a verificacao (bruto == soma dos agregados) passou.
+model InterfaceMetricRetentionDay {
+  dayStart     DateTime  @id
+  source       String
+  rawRows      BigInt
+  trendRows    Int
+  aggregatedAt DateTime  @default(now())
+  verifiedAt   DateTime?
+}
+
+/// Isolated stream for priority mitigation polling. No conventional-poller baseline reuse.
+model MitigationTrafficObservation {
+  id                  String   @id
+  generation          String
+  deviceId            String
+  interfaceId         String
+  ifIndex             Int
+  interfaceName       String
+  requestStartedAt    DateTime
+  collectedAt         DateTime
+  previousCollectedAt DateTime?
+  intervalMs          Float?
+  inOctets            Decimal @db.Decimal(20, 0)
+  outOctets           Decimal @db.Decimal(20, 0)
+  uptimeTicks         BigInt
+  discontinuityTicks  BigInt
+  lastChangeTicks     BigInt
+  adminStatus         Int
+  operStatus          Int
+  speedBps            BigInt?
+  rxBps               Float?
+  txBps               Float?
+  quality             String
+
+  @@unique([interfaceId, collectedAt])
+  @@index([collectedAt])
+}
+
 model InterfaceOpticalSample {
   id           BigInt    @id @default(autoincrement())
   interfaceId  String
@@ -1001,6 +1222,103 @@ model InterfaceOpticalSample {
   interface    Interface @relation(fields: [interfaceId], references: [id], onDelete: Cascade)
 
   @@index([interfaceId, timestamp])
+}
+
+/**
+ * Inventário de sessões PPPoE individuais. É a base de leitura de
+ * `search_pppoe_sessions`; nenhuma ferramenta escreve nesta tabela.
+ *
+ * O coletor que a popula (HUAWEI-BRAS-PPPoX-MIB, JUNIPER-SUBSCRIBER-MIB ou
+ * RADIUS Accounting) ainda não existe: enquanto ele não for validado em campo a
+ * API responde `available: false` e nem consulta esta tabela. `subscriberId`,
+ * `ipAddress` e `macAddress` são sensíveis e só saem mascarados na API/MCP.
+ */
+model PppoeSession {
+  id            String    @id @default(cuid())
+  deviceId      String
+  /** Identificador estável da sessão no equipamento (handle / índice). */
+  sessionHandle String
+  clientType    String?
+  state         String?
+  subscriberId  String?
+  ipAddress     String?
+  macAddress    String?
+  upSince       DateTime?
+  firstSeenAt   DateTime  @default(now())
+  lastSeenAt    DateTime
+  collectedAt   DateTime
+  device        Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, sessionHandle])
+  @@index([deviceId, lastSeenAt])
+  @@index([state])
+  @@index([ipAddress])
+  @@index([subscriberId])
+}
+
+/**
+ * Série temporal das contagens PPPoE online por BNG, em baldes de 5 min.
+ *
+ * `onlineMin`/`onlineMax` preservam quedas e picos dentro do balde (um `last`
+ * sozinho esconderia uma queda de 12k para 0 e volta). `failedSamples` marca
+ * buraco de coleta — nunca é preenchido com valor antigo.
+ *
+ * Só o coletor SNMP escreve aqui; API/MCP apenas leem.
+ */
+model PppoeOnlineSample {
+  id            BigInt   @id @default(autoincrement())
+  deviceId      String
+  bucketStart   DateTime
+  onlineLast    Int?
+  onlineMin     Int?
+  onlineMax     Int?
+  validSamples  Int      @default(0)
+  failedSamples Int      @default(0)
+  source        String?
+  updatedAt     DateTime @updatedAt
+  device        Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, bucketStart])
+  @@index([bucketStart])
+}
+
+/**
+ * Confirmação explícita da função PPPoE de um equipamento.
+ *
+ * É a ÚNICA fonte da verdade da classificação: sem linha aqui o equipamento é
+ * UNKNOWN. `deviceType`, hostname, modelo e `pppSupported` são apenas evidência
+ * auxiliar — router/edge/core pode ser PE ou core sem PPPoE, e MX pode ser PE.
+ * A ausência da tabela (migration pendente) degrada o resumo para todos UNKNOWN.
+ */
+model PppoeDeviceRoleAssignment {
+  id          String   @id @default(cuid())
+  deviceId    String   @unique
+  role        String
+  /** Justificativa declarada por quem confirmou (auditoria). */
+  evidence    String?
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  device      Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([role])
+}
+
+/** Histórico append-only das alterações de função PPPoE. */
+model PppoeDeviceRoleEvent {
+  id           BigInt   @id @default(autoincrement())
+  deviceId     String
+  /** CONFIRM | CLEAR */
+  action       String
+  /** Papel gravado pela operação (null em CLEAR). */
+  role         String?
+  /** Papel que existia antes da operação (null quando era UNKNOWN). */
+  previousRole String?
+  evidence     String?
+  actor        String
+  at           DateTime @default(now())
+
+  @@index([deviceId, at])
 }
 
 model MapWidget {
@@ -1787,4 +2105,97 @@ model MediaDeliveryLog {
   @@index([mediaIntegrationId, createdAt])
   @@index([direction, createdAt])
   @@index([profileId, createdAt])
+}
+
+/// Juniper MX204 (`op ddos_liberar.py`, somente leitura): ULTIMA observacao VALIDA por cliente.
+/// Base para detectar transicoes sem falso alerta apos restart. Sem FK de proposito:
+/// nao altera Alarm/Device; `alarmId` aponta o alarme aberto (fingerprint JUNIPER_DDOS_MITIGATION).
+model JuniperDdosMitigationState {
+  /// Nome literal do cliente impresso pelo script (chave: a situacao do script e por cliente).
+  cliente       String   @id
+  interfaces    String[]
+  modo          String
+  /// Literal impresso pelo script (ex.: `normal`, `DESVIADO (mitigacao)`).
+  situacao      String
+  /// NORMAL | DIVERTED (UNKNOWN nunca e gravado: mantem a ultima observacao valida).
+  state         String
+  /// false = deixou de ser listado numa saida completa.
+  present       Boolean  @default(true)
+  firstSeenAt   DateTime
+  lastSeenAt    DateTime
+  lastChangedAt DateTime
+  /// true = a entrada em desvio foi OBSERVADA pelo monitor; false = ja estava desviado na 1a coleta (inicio desconhecido).
+  startKnown    Boolean  @default(false)
+  alarmId       String?
+  updatedAt     DateTime @updatedAt
+}
+
+/// Transicoes detectadas (entrada/recuperacao) e o baseline de clientes ja desviados.
+model JuniperDdosMitigationEvent {
+  id                 String    @id @default(cuid())
+  /// BASELINE (marco da 1a coleta valida) | ENTRY | RECOVERY | BASELINE_DIVERTED | COLLECTION_UNAVAILABLE |
+  /// COLLECTION_RESTORED | MONITOR_ON | MONITOR_OFF | MEDIA_ON | MEDIA_OFF
+  kind               String
+  cliente            String
+  interfaces         String[]
+  modo               String?
+  fromSituacao       String?
+  toSituacao         String?
+  /// RECOVERY: NORMAL (listado como normal) | NOT_LISTED (ausente numa saida completa).
+  reason             String?
+  observedAt         DateTime
+  previousObservedAt DateTime?
+  snmpInterfaceId    String?
+  snmpInterfaceName  String?
+  rxBps              Float?
+  txBps              Float?
+  sampleAt           DateTime?
+  alarmId            String?
+  /// ALARM_OPENED | ALARM_RESOLVED | ALARM_ALREADY_OPEN | NO_ALARM_ANCHOR | NO_OPEN_ALARM | NONE
+  alertStatus        String
+  /// Codigo da falha de coleta (nunca saida bruta).
+  detail             String?
+  /// Usuario que ligou/desligou o monitor ou a midia.
+  actor              String?
+  createdAt          DateTime  @default(now())
+
+  @@index([observedAt])
+  @@index([cliente, observedAt])
+}
+
+/// Fila de saida das notificacoes Juniper (gravada na MESMA transacao do evento): no maximo uma por evento.
+/// O envio usa o transporte existente dos alarmes de rede (NETWORK_ALARMS -> n8n); aqui ficam dedupe, retentativa e resultado.
+model JuniperDdosNotification {
+  id            String    @id
+  eventId       String    @unique
+  /// ENTRY | RECOVERY
+  kind          String
+  cliente       String
+  /// PENDING | SENDING | SENT | FAILED | UNCERTAIN | NO_CHANNEL | MEDIA_OFF | EXPIRED
+  status        String
+  /// Alarme de exibicao enviado ao n8n (sem segredo e sem comando).
+  alarm         Json
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime
+  expiresAt     DateTime
+  lastAttemptAt DateTime?
+  sentAt        DateTime?
+  httpStatus    Int?
+  /// Texto seguro (sem URL, token ou corpo de resposta).
+  error         String?
+  resentBy      String?
+  createdAt     DateTime
+  updatedAt     DateTime  @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([cliente, createdAt])
+}
+
+/// Chaves operacionais do monitor (linha unica `default`). Ausente = tudo desligado. O ENV continua sendo o teto.
+model JuniperDdosMonitorControl {
+  id             String   @id
+  monitorEnabled Boolean  @default(false)
+  mediaEnabled   Boolean  @default(false)
+  updatedAt      DateTime
+  updatedBy      String
 }

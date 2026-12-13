@@ -1,5 +1,6 @@
 import {
   aggregateMetricHistory,
+  aggregateMetricHistoryByBucket,
   aggregateOpticalHistory,
   createLocalId,
   normalizeSshContextCommand,
@@ -7,6 +8,8 @@ import {
   type ConnectionTestResult,
   type CreateHostInput,
   type HistoryPeriod,
+  type HistoryRangePlan,
+  type InterfaceHistoryRange,
   type HostRecord,
   type InterfaceSearchResult,
   type InterfaceStatus,
@@ -25,6 +28,8 @@ import {
   pickLatestUsableTrafficSample,
 } from '../snmp/traffic-rate';
 import { USABLE_TRAFFIC_SAMPLE_SQL } from './traffic-sample-sql';
+import { PrismaRetentionDb } from '../metrics-retention/retention-db';
+import { readHourlyRange } from '../metrics-retention/history-reader';
 import { CredentialEncryptionUnavailableError } from './demo-map-repository';
 import type {
   DeviceMetricSampleInput,
@@ -40,6 +45,7 @@ import type {
   InterfaceStatusUpdate,
   SnmpCredentialSecret,
   SshCredentialSecret,
+  DetectedPlatform,
 } from './host-repository';
 import { normalizeLegacySnmpText } from '../snmp/snmp-text';
 import { isOpticalThresholdSource, parseOpticalThresholdsV1 } from '../topology/optical-thresholds';
@@ -99,6 +105,35 @@ function persistedHealthState(state: ConnectionTestResult['state']): 'DISABLED' 
   return 'FAILED';
 }
 
+/**
+ * Guard READ-SIDE: amostra inválida (sentinela de rebase ou taxa acima da
+ * capacidade + tolerância) vira AUSÊNCIA no histórico — não zero falso e
+ * nunca o valor impossível. O filtro é aplicado ANTES de agregar, para um
+ * spike já persistido não envenenar a média/`Max` do bucket.
+ */
+function usableMetricPoints(
+  rows: Array<{
+    timestamp: Date;
+    rxBps: number;
+    txBps: number;
+    inErrorsDelta: bigint;
+    outErrorsDelta: bigint;
+    inDiscardsDelta: bigint;
+    outDiscardsDelta: bigint;
+  }>,
+  speedBps: bigint | null,
+): MetricPoint[] {
+  return filterUsableTrafficSamples(rows, speedBps).map((row) => ({
+    timestamp: row.timestamp.toISOString(),
+    rxBps: row.rxBps,
+    txBps: row.txBps,
+    rxErrors: safeNumber(row.inErrorsDelta),
+    txErrors: safeNumber(row.outErrorsDelta),
+    rxDiscards: safeNumber(row.inDiscardsDelta),
+    txDiscards: safeNumber(row.outDiscardsDelta),
+  }));
+}
+
 function historyStart(period: HistoryPeriod): Date {
   const milliseconds: Record<HistoryPeriod, number> = {
     '15m': 15 * 60_000,
@@ -106,6 +141,10 @@ function historyStart(period: HistoryPeriod): Date {
     '6h': 6 * 60 * 60_000,
     '24h': 24 * 60 * 60_000,
     '7d': 7 * 24 * 60 * 60_000,
+    '30d': 30 * 24 * 60 * 60_000,
+    '90d': 90 * 24 * 60 * 60_000,
+    '180d': 180 * 24 * 60 * 60_000,
+    '365d': 365 * 24 * 60 * 60_000,
   };
   return new Date(Date.now() - milliseconds[period]);
 }
@@ -159,53 +198,78 @@ export class PrismaHostRepository implements HostRepository {
     }));
   }
 
-  async searchInterfaces(query: string, limit: number): Promise<InterfaceSearchResult[]> {
+  async listDetectedPlatforms(hostIds: readonly string[]): Promise<Record<string, DetectedPlatform>> {
+    const since = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+    const out: Record<string, DetectedPlatform> = {};
+    for (const deviceId of hostIds) {
+      const sample = await this.prisma.deviceMetricSample.findFirst({
+        where: { deviceId, timestamp: { gte: since }, sysDescr: { not: null } },
+        orderBy: { timestamp: 'desc' },
+        select: { sysName: true, sysDescr: true },
+      });
+      if (sample) out[deviceId] = { sysName: sample.sysName, sysDescr: sample.sysDescr };
+    }
+    return out;
+  }
+
+  /**
+   * Filtro da busca global. Extraido para que a contagem (`count`) e a pagina
+   * (`findMany`) usem exatamente a mesma clausula — se divergirem, `hasMore`
+   * mente.
+   */
+  private interfaceSearchWhere(query: string): Prisma.InterfaceWhereInput {
     const normalized = query.trim();
     const numericIfIndex = /^\d+$/.test(normalized) ? Number(normalized) : null;
-    const rows = await this.prisma.interface.findMany({
-      where: {
-        OR: [
-          { name: { contains: normalized, mode: 'insensitive' } },
-          { alias: { contains: normalized, mode: 'insensitive' } },
-          { description: { contains: normalized, mode: 'insensitive' } },
-          ...(numericIfIndex === null ? [] : [{ ifIndex: numericIfIndex }]),
-          {
-            device: {
-              is: {
-                OR: [
-                  { hostname: { contains: normalized, mode: 'insensitive' } },
-                  { displayName: { contains: normalized, mode: 'insensitive' } },
-                  { name: { contains: normalized, mode: 'insensitive' } },
-                  { managementIp: { contains: normalized, mode: 'insensitive' } },
-                ],
-              },
+    return {
+      OR: [
+        { name: { contains: normalized, mode: 'insensitive' } },
+        { alias: { contains: normalized, mode: 'insensitive' } },
+        { description: { contains: normalized, mode: 'insensitive' } },
+        ...(numericIfIndex === null ? [] : [{ ifIndex: numericIfIndex }]),
+        {
+          device: {
+            is: {
+              OR: [
+                { hostname: { contains: normalized, mode: 'insensitive' } },
+                { displayName: { contains: normalized, mode: 'insensitive' } },
+                { name: { contains: normalized, mode: 'insensitive' } },
+                { managementIp: { contains: normalized, mode: 'insensitive' } },
+              ],
             },
           },
-        ],
-      },
-      select: {
-        id: true,
-        name: true,
-        alias: true,
-        description: true,
-        ifIndex: true,
-        operStatus: true,
-        device: {
-          select: {
-            id: true,
-            hostname: true,
-            name: true,
-            displayName: true,
-            managementIp: true,
-            mapNodes: { select: { map: { select: { id: true, name: true } } } },
-          },
+        },
+      ],
+    };
+  }
+
+  private interfaceSearchSelect() {
+    return {
+      id: true,
+      name: true,
+      alias: true,
+      description: true,
+      ifIndex: true,
+      operStatus: true,
+      adminStatus: true,
+      speedBps: true,
+      updatedAt: true,
+      device: {
+        select: {
+          id: true,
+          hostname: true,
+          name: true,
+          displayName: true,
+          managementIp: true,
+          mapNodes: { select: { map: { select: { id: true, name: true } } } },
         },
       },
-      orderBy: [{ device: { hostname: 'asc' } }, { ifIndex: 'asc' }],
-      take: limit,
-    });
+    } as const;
+  }
 
-    return rows.map((row) => ({
+  private toInterfaceSearchResult(
+    row: Prisma.InterfaceGetPayload<{ select: ReturnType<PrismaHostRepository['interfaceSearchSelect']> }>,
+  ): InterfaceSearchResult {
+    return {
       interfaceId: row.id,
       deviceId: row.device.id,
       hostname: row.device.hostname,
@@ -218,7 +282,47 @@ export class PrismaHostRepository implements HostRepository {
       ip: row.device.managementIp || null,
       vlan: null,
       maps: row.device.mapNodes.map(({ map }) => map),
-    }));
+      adminStatus: row.adminStatus ?? null,
+      // BigInt nao serializa em JSON; uma interface nao passa de 800G, cabe em number.
+      speedBps: row.speedBps === null ? null : Number(row.speedBps),
+      updatedAt: row.updatedAt.toISOString(),
+      managementIp: row.device.managementIp || null,
+    };
+  }
+
+  async searchInterfaces(query: string, limit: number): Promise<InterfaceSearchResult[]> {
+    const rows = await this.prisma.interface.findMany({
+      where: this.interfaceSearchWhere(query),
+      select: this.interfaceSearchSelect(),
+      orderBy: [{ device: { hostname: 'asc' } }, { ifIndex: 'asc' }],
+      take: limit,
+    });
+    return rows.map((row) => this.toInterfaceSearchResult(row));
+  }
+
+  /**
+   * Pagina deterministica com contagem exata. A ordenacao termina em `ifIndex`,
+   * unico por equipamento, entao duas paginas nunca repetem nem pulam linha.
+   * `total` sai do mesmo filtro da pagina.
+   */
+  async searchInterfacesPage(
+    query: string,
+    limit: number,
+    offset: number,
+  ): Promise<InterfaceSearchPage> {
+    const where = this.interfaceSearchWhere(query);
+    const [rows, total] = await Promise.all([
+      this.prisma.interface.findMany({
+        where,
+        select: this.interfaceSearchSelect(),
+        orderBy: [{ device: { hostname: 'asc' } }, { ifIndex: 'asc' }],
+        take: limit,
+        skip: offset,
+      }),
+      this.prisma.interface.count({ where }),
+    ]);
+    const items = rows.map((row) => this.toInterfaceSearchResult(row));
+    return { items, total, limit, offset, hasMore: offset + items.length < total };
   }
 
   async getHost(hostId: string): Promise<HostRecord | null> {
@@ -870,22 +974,55 @@ export class PrismaHostRepository implements HostRepository {
         select: { speedBps: true },
       }),
     ]);
-    /**
-     * Guard READ-SIDE: amostra inválida (sentinela de rebase ou taxa acima da
-     * capacidade + tolerância) vira AUSÊNCIA no histórico — não zero falso e
-     * nunca o valor impossível. O filtro é aplicado ANTES de agregar, para um
-     * spike já persistido não envenenar a média/`Max` do bucket.
-     */
-    const usable = filterUsableTrafficSamples(rows, iface?.speedBps ?? null);
-    return aggregateMetricHistory(usable.map((row) => ({
-      timestamp: row.timestamp.toISOString(),
-      rxBps: row.rxBps,
-      txBps: row.txBps,
-      rxErrors: safeNumber(row.inErrorsDelta),
-      txErrors: safeNumber(row.outErrorsDelta),
-      rxDiscards: safeNumber(row.inDiscardsDelta),
-      txDiscards: safeNumber(row.outDiscardsDelta),
-    })), period);
+    return aggregateMetricHistory(usableMetricPoints(rows, iface?.speedBps ?? null), period);
+  }
+
+  async getInterfaceHistoryRange(interfaceId: string, plan: HistoryRangePlan): Promise<InterfaceHistoryRange | null> {
+    const iface = await this.prisma.interface.findUnique({
+      where: { id: interfaceId },
+      select: { speedBps: true },
+    });
+    if (!iface) return null;
+    const response = (
+      availableFrom: Date | null,
+      points: MetricPoint[],
+      skipped: Array<{ from: Date; to: Date }> = [],
+    ): InterfaceHistoryRange => ({
+      source: plan.source,
+      bucketSeconds: plan.bucketMs === null ? null : plan.bucketMs / 1000,
+      from: new Date(plan.fromMs).toISOString(),
+      to: new Date(plan.toMs).toISOString(),
+      requestedFrom: new Date(plan.requestedFromMs).toISOString(),
+      requestedTo: new Date(plan.requestedToMs).toISOString(),
+      availableFrom: availableFrom?.toISOString() ?? null,
+      skipped: skipped.map((range) => ({ from: range.from.toISOString(), to: range.to.toISOString() })),
+      points,
+    });
+    if (plan.source === 'HOURLY') {
+      const result = await readHourlyRange(new PrismaRetentionDb(this.prisma as never), {
+        interfaceId,
+        fromMs: plan.fromMs,
+        toMs: plan.toMs,
+        bucketMs: plan.bucketMs ?? 3_600_000,
+        originMs: plan.originMs,
+      });
+      return response(result.availableFrom, result.points, result.skipped);
+    }
+    const [rows, first] = await Promise.all([
+      this.prisma.interfaceMetricSample.findMany({
+        where: { interfaceId, timestamp: { gte: new Date(plan.fromMs), lte: new Date(plan.toMs) } },
+        orderBy: { timestamp: 'asc' },
+      }),
+      this.prisma.interfaceMetricSample.findFirst({
+        where: { interfaceId },
+        orderBy: { timestamp: 'asc' },
+        select: { timestamp: true },
+      }),
+    ]);
+    return response(
+      first?.timestamp ?? null,
+      aggregateMetricHistoryByBucket(usableMetricPoints(rows, iface.speedBps), plan.bucketMs, true),
+    );
   }
 
   async getInterfaceOpticalHistory(
@@ -1117,7 +1254,9 @@ export class PrismaHostRepository implements HostRepository {
       pppSupported: device.pppSupported,
       pppOnline: device.pppOnline,
       pppUpdatedAt: device.pppUpdatedAt?.toISOString() ?? null,
-      pppSource: device.pppSource === 'SNMP_HUAWEI' || device.pppSource === 'SNMP_MIKROTIK'
+      pppSource: device.pppSource === 'SNMP_HUAWEI'
+        || device.pppSource === 'SNMP_MIKROTIK'
+        || device.pppSource === 'SNMP_JUNIPER'
         ? device.pppSource
         : null,
       bgpMonitoringEnabled: device.bgpMonitoringEnabled,

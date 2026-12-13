@@ -16,9 +16,12 @@ import type {
   MitigationSimulationInput,
   MitigationSimulationRecord,
 } from './mitigation-repository';
+import type { MitigationAutoTrafficDirection } from './mitigation-types';
 
 interface InMemoryStore {
   profiles: Map<string, MitigationProfileRecord>;
+  /** Direcao herdada por interface (nao e dado de perfil). */
+  interfaces: Map<string, MitigationAutoTrafficDirection | null>;
   peers: Map<string, MitigationProfilePeerRecord>;
   /** Exclusao PREVENTIVA por peer BGP, chaveada pelo id do peer. */
   peerExclusions: Map<string, MitigationPeerExclusionRecord>;
@@ -34,6 +37,7 @@ interface InMemoryStore {
 function createStore(): InMemoryStore {
   return {
     profiles: new Map(),
+    interfaces: new Map(),
     peers: new Map(),
     peerExclusions: new Map(),
     runtime: new Map(),
@@ -97,6 +101,14 @@ export class InMemoryMitigationRepository implements MitigationRepository {
         recoverySamples: input.recoverySamples ?? existing.recoverySamples,
         checkIntervalSeconds: input.checkIntervalSeconds ?? existing.checkIntervalSeconds,
         mitigationRt: input.mitigationRt ?? existing.mitigationRt,
+        // A direcao do AUTO e decisao do OPERADOR: o discovery nunca mexe.
+        autoTrafficDirection: existing.autoTrafficDirection,
+        interfaceTrafficDirection:
+          this.store.interfaces.get(input.interfaceId ?? existing.interfaceId ?? '') ?? null,
+        // A excecao manual do AUTO tambem e do OPERADOR: nunca sobrescrita.
+        autoModeExempt: existing.autoModeExempt,
+        // A proveniencia do AUTO e escrita APENAS pelo sweep/servico dedicado.
+        autoPromotedBySweep: existing.autoPromotedBySweep,
         // A exclusao administrativa NUNCA e sobrescrita pelo discovery.
         mitigationExcluded: input.mitigationExcluded ?? existing.mitigationExcluded,
         mitigationExclusionReason:
@@ -131,6 +143,10 @@ export class InMemoryMitigationRepository implements MitigationRepository {
       recoverySamples: input.recoverySamples ?? 12,
       checkIntervalSeconds: input.checkIntervalSeconds ?? 5,
       mitigationRt: input.mitigationRt ?? '268568:660',
+      autoTrafficDirection: null,
+      interfaceTrafficDirection: this.store.interfaces.get(input.interfaceId ?? '') ?? null,
+      autoModeExempt: input.autoModeExempt ?? false,
+      autoPromotedBySweep: input.autoPromotedBySweep ?? false,
       mitigationExcluded: input.mitigationExcluded ?? false,
       mitigationExclusionReason: input.mitigationExclusionReason ?? null,
       mitigationExclusionNote: input.mitigationExclusionNote ?? null,
@@ -204,8 +220,7 @@ export class InMemoryMitigationRepository implements MitigationRepository {
   async listPeerExclusions(
     filter: MitigationPeerExclusionFilter = {},
   ): Promise<MitigationPeerExclusionRecord[]> {
-    const addresses =
-      filter.peerAddresses === undefined ? null : new Set(filter.peerAddresses);
+    const addresses = filter.peerAddresses === undefined ? null : new Set(filter.peerAddresses);
     return [...this.store.peerExclusions.values()].filter((row) => {
       if (filter.deviceId !== undefined && row.deviceId !== filter.deviceId) return false;
       if (addresses !== null && !addresses.has(row.peerAddress)) return false;
@@ -219,6 +234,50 @@ export class InMemoryMitigationRepository implements MitigationRepository {
   ): Promise<void> {
     const profile = this.store.profiles.get(id);
     if (profile) profile.bandwidthOverrideBps = bandwidthOverrideBps;
+  }
+
+  async setProfileAutoTrafficDirection(
+    id: string,
+    direction: MitigationProfileRecord['autoTrafficDirection'],
+  ): Promise<void> {
+    const profile = this.store.profiles.get(id);
+    if (!profile) return;
+    profile.autoTrafficDirection = direction;
+    profile.updatedAt = new Date();
+  }
+
+  async setInterfaceAutoTrafficDirection(
+    interfaceId: string,
+    direction: MitigationAutoTrafficDirection | null,
+  ): Promise<void> {
+    this.store.interfaces.set(interfaceId, direction);
+    for (const profile of this.store.profiles.values())
+      if (profile.interfaceId === interfaceId) {
+        profile.interfaceTrafficDirection = direction;
+        profile.updatedAt = new Date();
+      }
+  }
+
+  async setProfileAutoModeExempt(id: string, exempt: boolean): Promise<void> {
+    const profile = this.store.profiles.get(id);
+    if (!profile) return;
+    profile.autoModeExempt = exempt;
+    profile.updatedAt = new Date();
+  }
+
+  async setProfileAutoPromotedBySweep(id: string, promoted: boolean): Promise<void> {
+    const profile = this.store.profiles.get(id);
+    if (!profile) return;
+    profile.autoPromotedBySweep = promoted;
+    profile.updatedAt = new Date();
+  }
+
+  async clearProfileDetectedBandwidth(id: string): Promise<void> {
+    const profile = this.store.profiles.get(id);
+    if (!profile) return;
+    profile.detectedBandwidthBps = null;
+    profile.bandwidthSource = 'UNKNOWN';
+    profile.updatedAt = new Date();
   }
 
   async replaceProfilePeers(
@@ -242,6 +301,25 @@ export class InMemoryMitigationRepository implements MitigationRepository {
 
   async listProfilePeers(profileId: string): Promise<MitigationProfilePeerRecord[]> {
     return [...this.store.peers.values()].filter((peer) => peer.profileId === profileId);
+  }
+
+  async reconcileDiscoveryRuntime(
+    profileId: string,
+    patch: MitigationRuntimePatch,
+    expected: MitigationRuntimeRecord | null,
+  ): Promise<void> {
+    const current = this.store.runtime.get(profileId);
+    if (!expected && current) return;
+    if (
+      expected &&
+      (!current ||
+        current.state !== expected.state ||
+        current.updatedAt.getTime() !== expected.updatedAt.getTime() ||
+        current.plannedBogonNode !== expected.plannedBogonNode ||
+        current.plannedMitigationNode !== expected.plannedMitigationNode)
+    )
+      return;
+    await this.upsertRuntime(profileId, patch);
   }
 
   async upsertRuntime(
@@ -279,9 +357,7 @@ export class InMemoryMitigationRepository implements MitigationRepository {
         lastReconciledAt: hasPatch(patch, 'lastReconciledAt')
           ? (patch.lastReconciledAt ?? null)
           : existing.lastReconciledAt,
-        safeError: hasPatch(patch, 'safeError')
-          ? (patch.safeError ?? null)
-          : existing.safeError,
+        safeError: hasPatch(patch, 'safeError') ? (patch.safeError ?? null) : existing.safeError,
         updatedAt: new Date(),
       };
       this.store.runtime.set(profileId, updated);
@@ -311,7 +387,9 @@ export class InMemoryMitigationRepository implements MitigationRepository {
     return this.store.runtime.get(profileId) ?? null;
   }
 
-  async listRuntimeByState(states: MitigationRuntimeRecord['state'][]): Promise<MitigationRuntimeRecord[]> {
+  async listRuntimeByState(
+    states: MitigationRuntimeRecord['state'][],
+  ): Promise<MitigationRuntimeRecord[]> {
     return [...this.store.runtime.values()].filter((runtime) => states.includes(runtime.state));
   }
 

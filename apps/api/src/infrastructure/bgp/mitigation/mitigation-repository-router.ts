@@ -16,7 +16,11 @@ import type {
   MitigationSimulationInput,
   MitigationSimulationRecord,
 } from './mitigation-repository';
-import type { MitigationProfileMode, MitigationState } from './mitigation-types';
+import type {
+  MitigationAutoTrafficDirection,
+  MitigationProfileMode,
+  MitigationState,
+} from './mitigation-types';
 
 // A migration da mitigacao ainda NAO esta aplicada em producao.
 //
@@ -105,6 +109,32 @@ export class RoutingMitigationRepository implements MitigationRepository {
     bandwidthOverrideBps: bigint | null,
   ): Promise<void> {
     return (await this.target()).setProfileBandwidthOverride(id, bandwidthOverrideBps);
+  }
+
+  async setProfileAutoTrafficDirection(
+    id: string,
+    direction: MitigationAutoTrafficDirection | null,
+  ): Promise<void> {
+    return (await this.target()).setProfileAutoTrafficDirection(id, direction);
+  }
+
+  async setInterfaceAutoTrafficDirection(
+    interfaceId: string,
+    direction: MitigationAutoTrafficDirection | null,
+  ): Promise<void> {
+    return (await this.target()).setInterfaceAutoTrafficDirection(interfaceId, direction);
+  }
+
+  async setProfileAutoModeExempt(id: string, exempt: boolean): Promise<void> {
+    return (await this.target()).setProfileAutoModeExempt(id, exempt);
+  }
+
+  async setProfileAutoPromotedBySweep(id: string, promoted: boolean): Promise<void> {
+    return (await this.target()).setProfileAutoPromotedBySweep(id, promoted);
+  }
+
+  async clearProfileDetectedBandwidth(id: string): Promise<void> {
+    return (await this.target()).clearProfileDetectedBandwidth(id);
   }
 
   async replaceProfilePeers(

@@ -15,6 +15,7 @@ import type {
   AlarmHistoryOptions,
   AlarmNotifiedPatch,
   AlarmOpenInput,
+  AlarmReadFilter,
   AlarmRepository,
   MetricAlarmEscalationInput,
   MetricAlarmOpenInput,
@@ -83,6 +84,26 @@ function alarmMessage(
   return `${deviceName}: ${interfaceLabel} (${interfaceName}) DOWN desde ${formatAlarmDownSince(startedAt.toISOString())}`;
 }
 
+/**
+ * Traduz o filtro de leitura para o `where` do Prisma. Ausente = sem
+ * restricao, preservando o resultado das rotas antes dos filtros existirem.
+ */
+function readWhere(filter: AlarmReadFilter | undefined): Prisma.AlarmWhereInput {
+  if (!filter) return {};
+  const where: Prisma.AlarmWhereInput = {};
+  if (filter.deviceId) where.deviceId = filter.deviceId;
+  if (filter.interfaceId) where.interfaceId = filter.interfaceId;
+  if (filter.severity?.length) where.severity = { in: [...filter.severity] as never[] };
+  if (filter.type?.length) where.type = { in: [...filter.type] as never[] };
+  if (filter.from || filter.to) {
+    const startedAt: Prisma.DateTimeFilter = {};
+    if (filter.from) startedAt.gte = filter.from;
+    if (filter.to) startedAt.lte = filter.to;
+    where.startedAt = startedAt;
+  }
+  return where;
+}
+
 export class PrismaAlarmRepository implements AlarmRepository {
   constructor(private readonly prisma: PrismaClient = prismaClient) {}
 
@@ -90,9 +111,9 @@ export class PrismaAlarmRepository implements AlarmRepository {
     await this.prisma.$disconnect();
   }
 
-  async listActive(): Promise<Alarm[]> {
+  async listActive(filter?: AlarmReadFilter): Promise<Alarm[]> {
     const rows = await this.prisma.alarm.findMany({
-      where: { endedAt: null },
+      where: { endedAt: null, ...readWhere(filter) },
       include: alarmInclude,
       orderBy: { startedAt: 'desc' },
     });
@@ -100,20 +121,25 @@ export class PrismaAlarmRepository implements AlarmRepository {
   }
 
   async listHistory(limit: number, options?: AlarmHistoryOptions): Promise<Alarm[]> {
+    const filter = readWhere(options);
+    const skip = options?.offset && options.offset > 0 ? options.offset : undefined;
     if (options?.resolvedOnly) {
       const rows = await this.prisma.alarm.findMany({
-        where: { endedAt: { not: null } },
+        where: { endedAt: { not: null }, ...filter },
         include: alarmInclude,
         orderBy: { endedAt: 'desc' },
         take: limit,
+        ...(skip ? { skip } : {}),
       });
       return rows.map(toAlarm);
     }
 
     const rows = await this.prisma.alarm.findMany({
+      where: filter,
       include: alarmInclude,
       orderBy: { startedAt: 'desc' },
       take: limit,
+      ...(skip ? { skip } : {}),
     });
     return rows.map(toAlarm);
   }

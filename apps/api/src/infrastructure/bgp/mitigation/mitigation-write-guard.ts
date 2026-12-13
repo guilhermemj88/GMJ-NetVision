@@ -1,3 +1,11 @@
+import { assertIpv4MitigationContract } from './mitigation-contract';
+import {
+  isMitigationNode2Contract,
+  MITIGATION_CONTRACT_UNSUPPORTED,
+  mitigationNode2Clauses,
+  type MitigationNode2Contract,
+} from './mitigation-node2-contract';
+
 /**
  * Guarda estrutural da ESCrita de mitigacao.
  *
@@ -62,23 +70,41 @@ function normalizePlan(plan: MitigationWritePlan): MitigationWritePlan {
     mitigationNode: assertSafeNode(plan.mitigationNode, 'mitigationNode'),
     rt: assertSafeRouteTarget(plan.rt),
     bogonPrefixList: assertSafePrefixListName(plan.bogonPrefixList, 'bogonPrefixList'),
-    targetPrefixList: assertSafePrefixListName(plan.targetPrefixList, 'targetPrefixList'),
+    targetPrefixList: plan.targetPrefixList,
   };
 }
 
 /**
- * Comandos canonicos do ACTIVATE (na mesma ordem do preview). O par BOGONS
- * entra primeiro (deny) e o node de mitigacao depois (permit + PREFIX8to24 + RT).
+ * Plano IPv4 exato. O node 2 NAO e mais um permit irrestrito: e o clone estreito
+ * do node permanente do cliente (if-match + local-preference + RT 660 sem
+ * additive), vindo do contrato derivado e validado pelo preflight. Sem contrato
+ * valido nenhuma lista de comandos existe (fail-closed, nem em simulacao).
  */
-export function buildMitigationActivateCommands(plan: MitigationWritePlan): string[] {
+export function buildMitigationActivateCommands(
+  plan: MitigationWritePlan,
+  contract?: MitigationNode2Contract | null,
+): string[] {
   const safe = normalizePlan(plan);
+  assertIpv4MitigationContract(safe);
+  if (
+    !isMitigationNode2Contract(contract) ||
+    contract.policyName !== safe.policyName ||
+    contract.rt !== safe.rt
+  ) {
+    throw new Error(
+      `${MITIGATION_CONTRACT_UNSUPPORTED}: contrato do node 2 ausente, invalido ou de outra policy`,
+    );
+  }
+  assertSafePrefixListName(contract.prefixList, 'prefix-list do cliente');
+  const [ifMatch, localPreference, routeTarget] = mitigationNode2Clauses(contract);
   return [
     'system-view',
-    `route-policy ${safe.policyName} deny node ${safe.bogonNode}`,
-    ` if-match ip-prefix ${safe.bogonPrefixList}`,
-    `route-policy ${safe.policyName} permit node ${safe.mitigationNode}`,
-    ` if-match ip-prefix ${safe.targetPrefixList}`,
-    ` apply extcommunity rt ${safe.rt} additive`,
+    `route-policy ${safe.policyName} deny node 1`,
+    ' if-match ip-prefix BOGONS',
+    `route-policy ${safe.policyName} permit node 2`,
+    ` ${ifMatch}`,
+    ` ${localPreference}`,
+    ` ${routeTarget}`,
     'commit',
   ];
 }
@@ -87,6 +113,7 @@ export function buildMitigationActivateCommands(plan: MitigationWritePlan): stri
 export function buildMitigationRemovalCommands(
   plan: Pick<MitigationWritePlan, 'policyName' | 'bogonNode' | 'mitigationNode'>,
 ): string[] {
+  assertIpv4MitigationContract(plan);
   const policyName = assertSafePolicyName(plan.policyName, 'policy');
   const bogonNode = assertSafeNode(plan.bogonNode, 'bogonNode');
   const mitigationNode = assertSafeNode(plan.mitigationNode, 'mitigationNode');
@@ -113,9 +140,7 @@ export function assertCanonicalMitigationCommands(
   }
   for (let index = 0; index < expected.length; index += 1) {
     if (commands[index] !== expected[index]) {
-      throw new Error(
-        `MITIGATION_WRITE_REJECTED: comando ${index + 1} fora do padrao canonico`,
-      );
+      throw new Error(`MITIGATION_WRITE_REJECTED: comando ${index + 1} fora do padrao canonico`);
     }
   }
 }

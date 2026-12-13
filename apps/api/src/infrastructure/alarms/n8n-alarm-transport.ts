@@ -456,6 +456,7 @@ export class N8nAlarmTransport implements AlarmNotificationTransport, MediaAlarm
         latencyMs: delivery.latencyMs,
         safeError: delivery.safeError,
         event,
+        ...(delivery.requestNotSent ? { requestNotSent: true } : {}),
       };
     }
   }

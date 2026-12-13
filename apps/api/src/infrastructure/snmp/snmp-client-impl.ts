@@ -10,10 +10,7 @@ export class SnmpClientImpl implements SnmpClient {
   private readonly timeout: number;
   private readonly retries: number;
 
-  constructor(
-    timeout: number = 5000,
-    retries: number = 2,
-  ) {
+  constructor(timeout: number = 5000, retries: number = 2) {
     this.timeout = timeout;
     this.retries = retries;
   }
@@ -38,7 +35,21 @@ export class SnmpClientImpl implements SnmpClient {
         version: snmp.Version2c,
       });
 
+      let settled = false;
+      const deadline = setTimeout(
+        () => {
+          if (settled) return;
+          settled = true;
+          session.close();
+          reject(new Error('SNMP request deadline exceeded'));
+        },
+        this.timeout * (this.retries + 1) + 100,
+      );
+      deadline.unref?.();
       session.get(oids, (error: Error | null, varbinds: snmp.VarBind[]) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
         session.close();
         if (error) {
           reject(this.normalizeError(error, host, port));
@@ -58,7 +69,16 @@ export class SnmpClientImpl implements SnmpClient {
   async walk(
     host: string,
     oid: string,
-    options?: { community?: string; version?: 'v2c' | 'v3'; port?: number },
+    options?: {
+      community?: string;
+      version?: 'v2c' | 'v3';
+      port?: number;
+      /**
+       * Limite de varbinds por walk. Default 4096 (comportamento historico);
+       * tabelas grandes (JUNIPER-SUBSCRIBER-MIB) declaram um limite maior.
+       */
+      maxVarbinds?: number;
+    },
   ): Promise<SnmpVarBind[]> {
     return new Promise((resolve, reject) => {
       if (options?.version === 'v3') {
@@ -78,7 +98,7 @@ export class SnmpClientImpl implements SnmpClient {
       const result: SnmpVarBind[] = [];
       const seenOids = new Set<string>();
       const subtreePrefix = `${oid}.`;
-      const maxVarbinds = 4096;
+      const maxVarbinds = options?.maxVarbinds ?? 4096;
       let finished = false;
 
       const doneCb = (error?: Error) => {
@@ -162,7 +182,9 @@ export class SnmpClientImpl implements SnmpClient {
       return new Error(`Host ${host} is unreachable`);
     }
     if (message.includes('authentication') || message.includes('badversion')) {
-      return new Error('SNMP authentication failed - check community/credentials and version compatibility');
+      return new Error(
+        'SNMP authentication failed - check community/credentials and version compatibility',
+      );
     }
     if (message.includes('nosuchobject') || message.includes('nosuchinstance')) {
       return new Error('SNMP object not found on target');

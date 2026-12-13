@@ -1,6 +1,8 @@
 import type {
   CreateHostInput,
   HistoryPeriod,
+  HistoryRangePlan,
+  InterfaceHistoryRange,
   HostRecord,
   InterfaceSearchResult,
   MetricPoint,
@@ -35,7 +37,8 @@ export class DemoHostRepositoryAdapter implements HostRepository {
     return this.repository.listHosts();
   }
 
-  async searchInterfaces(query: string, limit: number): Promise<InterfaceSearchResult[]> {
+  /** Busca completa, sem `slice`. `searchInterfaces` e `searchInterfacesPage` partem daqui. */
+  private searchInterfacesAll(query: string): InterfaceSearchResult[] {
     const normalized = query.trim().toLocaleLowerCase('pt-BR');
     const numeric = /^\d+$/.test(normalized) ? Number(normalized) : null;
     const maps = this.repository.listMaps();
@@ -66,13 +69,31 @@ export class DemoHostRepositoryAdapter implements HostRepository {
           ip: host.managementIp || null,
           vlan: null,
           maps: host.mapIds.map((mapId) => ({ id: mapId, name: mapNames.get(mapId) ?? mapId })),
+          adminStatus: networkInterface.adminStatus ?? null,
+          speedBps: networkInterface.speedBps ?? null,
+          updatedAt: null,
+          managementIp: host.managementIp || null,
         } satisfies InterfaceSearchResult];
       }),
     ).sort((left, right) =>
       left.hostname.localeCompare(right.hostname, 'pt-BR', { numeric: true, sensitivity: 'base' })
       || left.interfaceName.localeCompare(right.interfaceName, 'pt-BR', { numeric: true, sensitivity: 'base' })
       || left.ifIndex - right.ifIndex
-    ).slice(0, limit);
+    );
+  }
+
+  async searchInterfaces(query: string, limit: number): Promise<InterfaceSearchResult[]> {
+    return this.searchInterfacesAll(query).slice(0, limit);
+  }
+
+  async searchInterfacesPage(
+    query: string,
+    limit: number,
+    offset: number,
+  ): Promise<InterfaceSearchPage> {
+    const all = this.searchInterfacesAll(query);
+    const items = all.slice(offset, offset + limit);
+    return { items, total: all.length, limit, offset, hasMore: offset + items.length < all.length };
   }
 
   async getHost(hostId: string): Promise<HostRecord | null> {
@@ -173,6 +194,10 @@ export class DemoHostRepositoryAdapter implements HostRepository {
 
   async getInterfaceHistory(_interfaceId: string, _period: HistoryPeriod): Promise<MetricPoint[]> {
     return [];
+  }
+
+  async getInterfaceHistoryRange(_interfaceId: string, _plan: HistoryRangePlan): Promise<InterfaceHistoryRange | null> {
+    return null;
   }
 
   async getInterfaceOpticalHistory(

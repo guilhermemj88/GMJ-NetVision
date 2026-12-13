@@ -20,6 +20,7 @@ import type {
   MitigationSimulationRecord,
 } from './mitigation-repository';
 import type {
+  MitigationAutoTrafficDirection,
   MitigationExclusionReason,
   MitigationProfileMode,
   MitigationState,
@@ -27,6 +28,9 @@ import type {
 } from './mitigation-types';
 
 type ProfileRow = Prisma.BgpMitigationProfileGetPayload<Record<string, never>>;
+type ProfileRowWithInterface = ProfileRow & {
+  interface?: { mitigationTrafficDirection: 'RX' | 'TX' | null } | null;
+};
 type PeerRow = Prisma.BgpMitigationProfilePeerGetPayload<Record<string, never>>;
 type RuntimeRow = Prisma.BgpMitigationRuntimeGetPayload<Record<string, never>>;
 type SimulationRow = Prisma.BgpMitigationSimulationGetPayload<Record<string, never>>;
@@ -34,7 +38,7 @@ type EventRow = Prisma.BgpMitigationEventGetPayload<Record<string, never>>;
 
 type PeerExclusionRow = Prisma.BgpMitigationPeerExclusionGetPayload<Record<string, never>>;
 
-function mapProfile(row: ProfileRow): MitigationProfileRecord {
+export function mapProfile(row: ProfileRowWithInterface): MitigationProfileRecord {
   return {
     id: row.id,
     deviceId: row.deviceId,
@@ -53,6 +57,11 @@ function mapProfile(row: ProfileRow): MitigationProfileRecord {
     recoverySamples: row.recoverySamples,
     checkIntervalSeconds: row.checkIntervalSeconds,
     mitigationRt: row.mitigationRt,
+    autoTrafficDirection: row.autoTrafficDirection as MitigationAutoTrafficDirection | null,
+    interfaceTrafficDirection:
+      (row.interface?.mitigationTrafficDirection as MitigationAutoTrafficDirection | null) ?? null,
+    autoModeExempt: row.autoModeExempt,
+    autoPromotedBySweep: row.autoPromotedBySweep,
     mitigationExcluded: row.mitigationExcluded,
     mitigationExclusionReason:
       row.mitigationExclusionReason as MitigationProfileRecord['mitigationExclusionReason'],
@@ -214,7 +223,10 @@ export class PrismaMitigationRepository implements MitigationRepository {
   }
 
   async getProfile(id: string): Promise<MitigationProfileRecord | null> {
-    const row = await this.prisma.bgpMitigationProfile.findUnique({ where: { id } });
+    const row = await this.prisma.bgpMitigationProfile.findUnique({
+      where: { id },
+      include: { interface: { select: { mitigationTrafficDirection: true } } },
+    });
     return row ? mapProfile(row) : null;
   }
 
@@ -224,6 +236,7 @@ export class PrismaMitigationRepository implements MitigationRepository {
         ...(filter.deviceId === undefined ? {} : { deviceId: filter.deviceId }),
         ...(filter.enabled === undefined ? {} : { enabled: filter.enabled }),
       },
+      include: { interface: { select: { mitigationTrafficDirection: true } } },
       orderBy: { policyName: 'asc' },
     });
     return rows.map(mapProfile);
@@ -256,6 +269,47 @@ export class PrismaMitigationRepository implements MitigationRepository {
     await this.prisma.bgpMitigationProfile.update({
       where: { id },
       data: { bandwidthOverrideBps },
+    });
+  }
+
+  async setProfileAutoTrafficDirection(
+    id: string,
+    direction: MitigationAutoTrafficDirection | null,
+  ): Promise<void> {
+    await this.prisma.bgpMitigationProfile.update({
+      where: { id },
+      data: { autoTrafficDirection: direction },
+    });
+  }
+
+  async setInterfaceAutoTrafficDirection(
+    interfaceId: string,
+    direction: MitigationAutoTrafficDirection | null,
+  ): Promise<void> {
+    await this.prisma.interface.update({
+      where: { id: interfaceId },
+      data: { mitigationTrafficDirection: direction },
+    });
+  }
+
+  async setProfileAutoModeExempt(id: string, exempt: boolean): Promise<void> {
+    await this.prisma.bgpMitigationProfile.update({
+      where: { id },
+      data: { autoModeExempt: exempt },
+    });
+  }
+
+  async setProfileAutoPromotedBySweep(id: string, promoted: boolean): Promise<void> {
+    await this.prisma.bgpMitigationProfile.update({
+      where: { id },
+      data: { autoPromotedBySweep: promoted },
+    });
+  }
+
+  async clearProfileDetectedBandwidth(id: string): Promise<void> {
+    await this.prisma.bgpMitigationProfile.update({
+      where: { id },
+      data: { detectedBandwidthBps: null, bandwidthSource: 'UNKNOWN' },
     });
   }
 
@@ -333,6 +387,31 @@ export class PrismaMitigationRepository implements MitigationRepository {
     return rows.map(mapPeer);
   }
 
+  async reconcileDiscoveryRuntime(
+    profileId: string,
+    patch: MitigationRuntimePatch,
+    expected: MitigationRuntimeRecord | null,
+  ): Promise<void> {
+    if (expected === null) {
+      await this.prisma.bgpMitigationRuntime.upsert({
+        where: { profileId },
+        create: { profileId, ...patch },
+        update: {},
+      });
+      return;
+    }
+    await this.prisma.bgpMitigationRuntime.updateMany({
+      where: {
+        profileId,
+        state: expected.state,
+        updatedAt: expected.updatedAt,
+        plannedBogonNode: expected.plannedBogonNode,
+        plannedMitigationNode: expected.plannedMitigationNode,
+      },
+      data: patch,
+    });
+  }
+
   async upsertRuntime(
     profileId: string,
     patch: MitigationRuntimePatch,
@@ -363,7 +442,9 @@ export class PrismaMitigationRepository implements MitigationRepository {
         ...(patch.triggerCounter === undefined ? {} : { triggerCounter: patch.triggerCounter }),
         ...(patch.recoveryCounter === undefined ? {} : { recoveryCounter: patch.recoveryCounter }),
         ...(patch.plannedNode === undefined ? {} : { plannedNode: patch.plannedNode }),
-        ...(patch.plannedBogonNode === undefined ? {} : { plannedBogonNode: patch.plannedBogonNode }),
+        ...(patch.plannedBogonNode === undefined
+          ? {}
+          : { plannedBogonNode: patch.plannedBogonNode }),
         ...(patch.plannedMitigationNode === undefined
           ? {}
           : { plannedMitigationNode: patch.plannedMitigationNode }),

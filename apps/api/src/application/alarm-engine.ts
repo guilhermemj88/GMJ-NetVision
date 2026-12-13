@@ -333,6 +333,27 @@ export function ruleMatchesInterface(
   return true;
 }
 
+/**
+ * Alarme JA ABERTO desta regra nesta interface, em qualquer `metricKey`/lane.
+ *
+ * Existe porque elegibilidade de ABERTURA e de RECUPERACAO sao coisas
+ * diferentes: quando a interface sai do mapa (ou muda de velocidade), ela
+ * deixa de ser elegivel para abrir — mas o alarme que ja existe precisa
+ * continuar sendo avaliado, senao vira orfao e nunca resolve, mesmo com a
+ * condicao normalizada. Resolver exige medicao recente; mudar de topologia
+ * nao e evidencia de recuperacao.
+ */
+function hasOpenForRule(
+  openAlarms: Iterable<Alarm>,
+  interfaceId: string,
+  ruleId: string,
+): boolean {
+  for (const alarm of openAlarms) {
+    if (alarm.interfaceId === interfaceId && alarm.ruleId === ruleId) return true;
+  }
+  return false;
+}
+
 export function metricAlarmMessage(input: {
   deviceName: string;
   interfaceLabel: string;
@@ -836,9 +857,12 @@ export class AlarmEngine {
       const interfaceRows = rowsByInterface.get(networkInterface.id);
       if (!interfaceRows?.length) continue;
       for (const rule of applicable) {
-        if (!ruleMatchesInterface(rule, input.deviceId, networkInterface, linked)) continue;
+        const eligible = ruleMatchesInterface(rule, input.deviceId, networkInterface, linked);
+        // Fora do escopo da regra: ainda avalia se ha alarme aberto, para que a
+        // saida da topologia nao deixe o alarme orfao. Abertura continua exigindo
+        // elegibilidade total — ver o `if (!open)` mais abaixo.
+        if (!eligible && !hasOpenForRule(openAlarms, networkInterface.id, rule.id)) continue;
         for (const toggle of metricTogglesForRule(rule)) {
-          const evaluations = evaluateWindow(interfaceRows, toggle);
           const fingerprint = fingerprintOf(
             rule.id,
             networkInterface.id,
@@ -846,6 +870,11 @@ export class AlarmEngine {
             toggle.metricKey,
           );
           const open = openFingerprints.get(fingerprint);
+          // Fora do escopo da regra so se RESOLVE, nunca se abre: sem esta
+          // guarda, um fingerprint irmao (outra direcao) poderia abrir alarme
+          // justamente na interface que acabou de sair do mapa.
+          if (!eligible && !open) continue;
+          const evaluations = evaluateWindow(interfaceRows, toggle);
           const config = thresholdConfigFor(rule);
           const suppression = suppressions.get(fingerprint) ?? null;
           const recovered = consecutiveMatch(
@@ -993,7 +1022,12 @@ export class AlarmEngine {
 
     for (const networkInterface of input.interfaces) {
       for (const rule of applicable) {
-        if (!ruleMatchesInterface(rule, input.deviceId, networkInterface, linked)) continue;
+        const eligible = ruleMatchesInterface(rule, input.deviceId, networkInterface, linked);
+        // Mesma separacao do motor metrico: fora do mapa a interface nao abre
+        // alarme novo, mas o alarme que ja existe precisa continuar avaliado.
+        if (!eligible && !hasOpenForRule(openByFingerprint.values(), networkInterface.id, rule.id)) {
+          continue;
+        }
         const config = rule.config as OpticalRuleConfig;
         const seriesList = opticalSeriesFor(
           networkInterface,
@@ -1015,6 +1049,7 @@ export class AlarmEngine {
             series,
             openByFingerprint,
             suppressions,
+            recoveryOnly: !eligible,
           });
         }
       }
@@ -1030,6 +1065,8 @@ export class AlarmEngine {
     series: OpticalSeries;
     openByFingerprint: Map<string, Alarm>;
     suppressions: Map<string, AlarmSuppressionRecord>;
+    /** Interface fora do escopo: so a resolucao e permitida (nunca abrir/escalar). */
+    recoveryOnly?: boolean;
   }): Promise<void> {
     const { series, config, rule, networkInterface } = input;
     const trendWindowMs = config.trendWindowMinutes * 60_000;
@@ -1067,6 +1104,11 @@ export class AlarmEngine {
         return;
       }
     }
+
+    // Interface que saiu do escopo da regra: ja teve a chance de resolver
+    // acima. Nao abre alarme novo nem escala um existente — a elegibilidade de
+    // abertura continua sendo a mesma de antes desta correcao.
+    if (input.recoveryOnly) return;
 
     const suppression = input.suppressions.get(fingerprint) ?? null;
     if (!open && suppression) {

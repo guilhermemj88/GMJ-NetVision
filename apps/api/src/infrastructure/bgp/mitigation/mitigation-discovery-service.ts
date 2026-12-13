@@ -1,4 +1,6 @@
 import type { HostRecord } from '@gmj/shared';
+import { bgpPlanLabels } from './aglink-bgp-plan';
+import { exactMitigationNodesFromParsed, precedenceConflictNodes } from './mitigation-contract';
 import type { BgpDiscoveryOutcome, DiscoveredBgpPeer } from '../bgp-discovery-service';
 import { effectiveBandwidthBps } from './bandwidth-parser';
 import { DEFAULT_MITIGATION_RT } from './mitigation-config';
@@ -19,10 +21,7 @@ import {
   prefixStatus,
   selectNodePair,
 } from './mitigation-planner';
-import type {
-  MitigationAddressFamily,
-  MitigationRepository,
-} from './mitigation-repository';
+import type { MitigationAddressFamily, MitigationRepository } from './mitigation-repository';
 import type { BandwidthSource, MitigationBlockReason, PrefixStatus } from './mitigation-types';
 
 // Discovery DDoS (Fase 4) - READ-ONLY e SIMULATION_ONLY.
@@ -33,11 +32,10 @@ import type { BandwidthSource, MitigationBlockReason, PrefixStatus } from './mit
 // (nunca Prisma direto).
 //
 // Decisoes documentadas:
-//  - identidade do profile e (deviceId, policyName): a acao pertence a POLICY/CLIENTE,
-//    entao varios peers que compartilham a policy viram UM profile com N peers;
-//  - interface considerada e a do peer de menor endereco (deterministico); se os peers
-//    da policy apontam para interfaces diferentes, o profile fica NOT_READY com
-//    INTERFACE_AMBIGUOUS (nunca inferimos);
+//  - identidade do profile: deviceId + interfaceId + addressFamily + policyName;
+//    outra interface/familia e outro target, mesmo com policy compartilhada;
+//  - SNAPSHOT_ONLY nunca persiste. RECONCILE_EXISTING nao cria targets.
+//    REGISTER_NEW e reservado ao discovery explicitamente solicitado.
 //  - currentPrefixCount e o MAIOR contador entre os peers da policy (a route-policy e
 //    avaliada por sessao); qualquer peer com contagem desconhecida torna UNKNOWN;
 //  - "node de mitigacao" e o node de PERMIT que aplica a route-target do motor
@@ -47,9 +45,29 @@ import type { BandwidthSource, MitigationBlockReason, PrefixStatus } from './mit
 //    que continua preservado em interfaceDescriptionRaw;
 //  - interface que perdeu a banda sai do escopo: o profile NAO e apagado, mas o runtime
 //    e marcado DISABLED para nunca seguir ativo em silencio;
-//  - profile NOT_READY NUNCA e persistido como NORMAL. Como MitigationState nao tem um
-//    estado proprio de "nao pronto", usamos RECONCILIATION_REQUIRED: o worker nao pode
-//    tratar esse profile como pronto e a condicao precisa ser revalidada/reconciliada.
+//  - o DISCOVERY NAO E DONO do estado de mitigacao: ele atualiza readiness, planejamento
+//    e timestamps, mas NUNCA sobrescreve o `state` de um runtime existente. Estados
+//    confirmados ou inconclusivos (MITIGATED, MITIGATING, RECOVERING, RECOVERY_PENDING,
+//    FAILED, RECONCILIATION_REQUIRED) so mudam por um caminho que PROVA o estado fisico
+//    (comando verificado ou reconciliacao autorizada). Runtime NOVO nasce NORMAL - ou
+//    RECONCILIATION_REQUIRED quando o profile ja nasce bloqueado/desconhecido.
+
+/**
+ * F1: estados que NAO pertencem ao discovery (fisicos, operacionais ou do
+ * AUTO). Sair de escopo NUNCA pode apaga-los - so o proprio dono (comando
+ * verificado, reconciliacao autorizada ou AUTO) muda estes valores. O
+ * discovery so marca DISABLED a partir de NORMAL/DISABLED.
+ */
+const PRESERVED_OUT_OF_SCOPE_STATES: readonly string[] = [
+  'ALERT_ONLY',
+  'TRIGGER_PENDING',
+  'MITIGATING',
+  'MITIGATED',
+  'RECOVERY_PENDING',
+  'RECOVERING',
+  'FAILED',
+  'RECONCILIATION_REQUIRED',
+];
 
 /** Outro target (interface+familia) que usa a MESMA policy IN. */
 export interface MitigationSharedTarget {
@@ -64,7 +82,11 @@ export interface MitigationSharedTarget {
 
 export type MitigationReadiness = 'READY' | 'NOT_READY';
 
+export type DiscoveryPersistence = 'SNAPSHOT_ONLY' | 'RECONCILE_EXISTING' | 'REGISTER_NEW';
+
 export interface MitigationDiscoveryProfile {
+  /** Candidates without a persisted identity require explicit discovery/review. */
+  registrationStatus?: 'EXISTING' | 'CREATED_REVIEW_REQUIRED' | 'PENDING_REVIEW';
   /** Id do profile persistido; `null` para candidato sem policy. */
   profileId: string | null;
   /** `null` quando a policy IN nao pode ser resolvida (profile nao persistido). */
@@ -120,6 +142,8 @@ export interface MitigationDiscoveryResult {
   ambiguousPeers: string[];
   profiles: MitigationDiscoveryProfile[];
   warnings: string[];
+  /** `false` = a leitura de configuracao do equipamento veio incompleta (SSH falhou). */
+  configReadComplete?: boolean;
 }
 
 export interface BgpMitigationDiscoveryDeps {
@@ -189,15 +213,21 @@ export class BgpMitigationDiscoveryService {
   }
 
   /** Entrada principal: roda o discovery BGP existente e depois o de mitigacao. */
-  async discoverMitigationProfiles(device: HostRecord): Promise<MitigationDiscoveryResult> {
+  async discoverMitigationProfiles(
+    device: HostRecord,
+    persistence: DiscoveryPersistence = 'REGISTER_NEW',
+  ): Promise<MitigationDiscoveryResult> {
+    if (persistence !== 'REGISTER_NEW')
+      throw new Error('READ_ONLY_DISCOVERY_REQUIRES_PERSISTED_PEERS');
     const outcome = await this.deps.bgpDiscovery.discover(device);
-    return this.discoverFromBgpOutcome(device, outcome);
+    return this.discoverFromBgpOutcome(device, outcome, persistence);
   }
 
   /** Mesma logica, consumindo um resultado BGP ja obtido (testavel isolado). */
   async discoverFromBgpOutcome(
     device: HostRecord,
     outcome: BgpDiscoveryOutcome,
+    persistence: DiscoveryPersistence = 'REGISTER_NEW',
   ): Promise<MitigationDiscoveryResult> {
     const now = this.now();
     const warnings: string[] = [...outcome.warnings];
@@ -213,14 +243,20 @@ export class BgpMitigationDiscoveryService {
       ? parseHuaweiRoutePolicyNodes(snapshot.routePolicyConfiguration)
       : null;
 
-    const existingPolicyNames = new Set(
-      (await this.deps.repository.listProfiles({ deviceId: device.id })).map(
-        (profile) => profile.policyName,
-      ),
+    const existingProfiles = await this.deps.repository.listProfiles({ deviceId: device.id });
+    const identity = (interfaceId: string | null, family: string, policy: string) =>
+      JSON.stringify([interfaceId, family, policy]);
+    const existingByIdentity = new Map(
+      existingProfiles.map((profile) => [
+        identity(profile.interfaceId, profile.addressFamily, profile.policyName),
+        profile,
+      ]),
     );
 
     const candidates: Candidate[] = [];
     const ambiguousPeers: string[] = [];
+    /** Interfaces LIDAS com sucesso que perderam banda valida na DESCRIPTION. */
+    const noBandwidthInterfaceIds = new Set<string>();
     let ignoredNoBandwidth = 0;
 
     for (const peer of outcome.peers) {
@@ -234,6 +270,7 @@ export class BgpMitigationDiscoveryService {
       });
       if (!scope.inScope) {
         ignoredNoBandwidth += 1;
+        noBandwidthInterfaceIds.add(peer.interfaceId);
         continue;
       }
       candidates.push({ peer, scope });
@@ -277,10 +314,11 @@ export class BgpMitigationDiscoveryService {
     let createdProfiles = 0;
     let updatedProfiles = 0;
 
-    const orderedTargets = [...targets.values()].sort((left, right) =>
-      left.policyName.localeCompare(right.policyName) ||
-      left.interfaceId.localeCompare(right.interfaceId) ||
-      left.addressFamily.localeCompare(right.addressFamily),
+    const orderedTargets = [...targets.values()].sort(
+      (left, right) =>
+        left.policyName.localeCompare(right.policyName) ||
+        left.interfaceId.localeCompare(right.interfaceId) ||
+        left.addressFamily.localeCompare(right.addressFamily),
     );
 
     for (const target of orderedTargets) {
@@ -318,14 +356,25 @@ export class BgpMitigationDiscoveryService {
 
       const policyNodes = nodeMap?.get(policyName) ?? null;
       const existingNodes = policyNodes ? allNodesOf(policyNodes) : [];
-      // Mitigacao = PERMIT + PREFIX8to24 + RT. RT sem a prefix-list nao vale.
+      const targetPrefixList = bgpPlanLabels(policyName, {
+        targetPrefixList: DEFAULT_TARGET_PREFIX_LIST,
+      }).targetPrefixList;
+      // Mitigacao = node 2 CANONICO (permit + somente a RT, sem if-match) ou a
+      // forma legada (permit + lista alvo + RT), que precisa aparecer no DTO
+      // para o operador reconciliar. Nodes 1/2 continuam reservados no plano.
+      const contract = policyNodes
+        ? exactMitigationNodesFromParsed(policyNodes, this.mitigationRt)
+        : null;
       const mitigationNodes = policyNodes
-        ? mitigationPermitNodes(policyNodes, this.mitigationRt, DEFAULT_TARGET_PREFIX_LIST)
+        ? [
+            ...(contract?.mitigationOk ? [2] : []),
+            ...mitigationPermitNodes(policyNodes, this.mitigationRt, targetPrefixList).filter(
+              (node) => !(node === 2 && contract?.mitigationOk),
+            ),
+          ]
         : [];
       // BOGONS = DENY + if-match da prefix-list. Um deny qualquer NAO entra.
-      const bogonNodes = policyNodes
-        ? bogonDenyNodes(policyNodes, DEFAULT_BOGON_PREFIX_LIST)
-        : [];
+      const bogonNodes = policyNodes ? bogonDenyNodes(policyNodes, DEFAULT_BOGON_PREFIX_LIST) : [];
       const normalNodes = policyNodes
         ? permitNodesOf(policyNodes).filter((node) => !mitigationNodes.includes(node))
         : [];
@@ -336,9 +385,17 @@ export class BgpMitigationDiscoveryService {
       const prefixCount = aggregatePrefixCount(sorted.map((item) => item.peer.cliReceivedPrefixes));
       const status = prefixStatus(prefixCount, this.prefixLimit);
 
+      // Node 0 precederia o par reservado 1/2: a policy nao esta no estado
+      // esperado pelo contrato (a mitigacao ficaria inerte). Bloqueia a sugestao.
+      const precedenceNodes = policyNodes ? precedenceConflictNodes(policyNodes) : [];
+      if (precedenceNodes.length > 0)
+        warnings.push(
+          `policy ${policyName}: node ${precedenceNodes.join(', ')} precede o par reservado 1/2`,
+        );
       const blockedReason = pickBlockReason([
         nodeMap === null ? 'READBACK_FAILED' : null,
         nodeMap !== null && policyNodes === null ? 'POLICY_NOT_FOUND' : null,
+        precedenceNodes.length > 0 ? 'POLICY_CHANGED' : null,
         status === 'EXCEEDED' ? 'PREFIX_LIMIT_EXCEEDED' : null,
         nodeDecision?.blocked ? 'NO_SAFE_TEMPORARY_NODE' : null,
       ]);
@@ -351,48 +408,90 @@ export class BgpMitigationDiscoveryService {
       // Persistencia "best effort": sem a migration aplicada (ou com o banco
       // indisponivel) a ANALISE continua e a linha vai para o resultado com
       // profileId null + aviso explicito - nunca perdemos a descoberta.
-      let persistedProfileId: string | null = null;
-      let persistedOverrideBps: bigint | null = null;
-      try {
-        const profile = await this.deps.repository.upsertProfile({
-          deviceId: device.id,
-          policyName,
-          interfaceId,
-          addressFamily,
-          detectedBandwidthBps: primary.scope.detectedBandwidthBps,
-          bandwidthSource: primary.scope.bandwidthSource,
-          prefixLimit: this.prefixLimit,
-        });
-        persistedProfileId = profile.id;
-        persistedOverrideBps = profile.bandwidthOverrideBps;
-        touchedProfileIds.add(profile.id);
-        if (existingPolicyNames.has(policyName)) updatedProfiles += 1;
-        else createdProfiles += 1;
-
-        await this.deps.repository.replaceProfilePeers(
-          profile.id,
-          sorted.map((item) => ({
-            peerAddress: item.peer.peerAddress,
-            addressFamily: item.peer.addressFamily,
-            primary: item.peer.peerAddress === primary.peer.peerAddress,
-          })),
+      const existingProfile = existingByIdentity.get(
+        identity(interfaceId, addressFamily, policyName),
+      );
+      const configurationChanged =
+        persistence === 'SNAPSHOT_ONLY' &&
+        existingProfile !== undefined &&
+        (existingProfile.detectedBandwidthBps !== primary.scope.detectedBandwidthBps ||
+          existingProfile.bandwidthSource !== primary.scope.bandwidthSource);
+      if (configurationChanged)
+        warnings.push(
+          `policy ${policyName}: snapshot diverge da banda persistida; revisao necessaria, AUTO nao pronto`,
         );
+      let persistedProfileId: string | null = existingProfile?.id ?? null;
+      let persistedOverrideBps: bigint | null = existingProfile?.bandwidthOverrideBps ?? null;
+      try {
+        if (
+          persistence !== 'SNAPSHOT_ONLY' &&
+          (existingProfile || persistence === 'REGISTER_NEW')
+        ) {
+          const observationChanged =
+            !existingProfile ||
+            existingProfile.detectedBandwidthBps !== primary.scope.detectedBandwidthBps ||
+            existingProfile.bandwidthSource !== primary.scope.bandwidthSource;
+          const profile = observationChanged
+            ? await this.deps.repository.upsertProfile({
+                deviceId: device.id,
+                policyName,
+                interfaceId,
+                addressFamily,
+                detectedBandwidthBps: primary.scope.detectedBandwidthBps,
+                bandwidthSource: primary.scope.bandwidthSource,
+                ...(existingProfile ? {} : { prefixLimit: this.prefixLimit }),
+              })
+            : existingProfile!;
+          persistedProfileId = profile.id;
+          persistedOverrideBps = profile.bandwidthOverrideBps;
+          touchedProfileIds.add(profile.id);
+          if (existingProfile) updatedProfiles += 1;
+          else {
+            createdProfiles += 1;
+            warnings.push(
+              `profile ${profile.id}: cadastro ALERT_ONLY pendente de revisao; nenhuma autorizacao AUTO adicionada`,
+            );
+          }
 
-        const runtime = await this.deps.repository.getRuntime(profile.id);
-        await this.deps.repository.upsertRuntime(profile.id, {
-          lastValidatedAt: now,
-          lastReconciledAt: now,
-          plannedNode,
-          plannedBogonNode,
-          plannedMitigationNode: plannedNode,
-          ...(blockedReason !== null
-            ? { state: 'RECONCILIATION_REQUIRED' as const }
-            : runtime === null ||
-                runtime.state === 'DISABLED' ||
-                runtime.state === 'RECONCILIATION_REQUIRED'
-              ? { state: 'NORMAL' as const }
-              : {}),
-        });
+          await this.deps.repository.replaceProfilePeers(
+            profile.id,
+            sorted.map((item) => ({
+              peerAddress: item.peer.peerAddress,
+              addressFamily: item.peer.addressFamily,
+              primary: item.peer.peerAddress === primary.peer.peerAddress,
+            })),
+          );
+
+          const runtime = await this.deps.repository.getRuntime(profile.id);
+          await this.deps.repository.reconcileDiscoveryRuntime?.(
+            profile.id,
+            {
+              lastValidatedAt: now,
+              lastReconciledAt: now,
+              ...(runtime && PRESERVED_OUT_OF_SCOPE_STATES.includes(runtime.state)
+                ? {}
+                : {
+                    plannedNode,
+                    plannedBogonNode,
+                    plannedMitigationNode: plannedNode,
+                  }),
+              // F1: `state` pertence aos caminhos que PROVAM o estado fisico. O
+              // discovery apenas INICIALIZA a linha (runtime novo) e preserva o
+              // marcador administrativo DISABLED; qualquer outro
+              // estado existente e PRESERVADO - o estado nunca vira NORMAL apenas
+              // porque `blockedReason === null`.
+              ...(runtime === null
+                ? {
+                    state:
+                      blockedReason !== null
+                        ? ('RECONCILIATION_REQUIRED' as const)
+                        : ('NORMAL' as const),
+                  }
+                : {}),
+            },
+            runtime,
+          );
+        }
       } catch {
         persistedProfileId = null;
         warnings.push(
@@ -402,6 +501,11 @@ export class BgpMitigationDiscoveryService {
       }
 
       profiles.push({
+        registrationStatus: existingProfile
+          ? 'EXISTING'
+          : persistedProfileId
+            ? 'CREATED_REVIEW_REQUIRED'
+            : 'PENDING_REVIEW',
         profileId: persistedProfileId,
         policyName,
         addressFamily,
@@ -427,12 +531,12 @@ export class BgpMitigationDiscoveryService {
         mitigationNodes,
         bogonNodes,
         bogonPrefixList: DEFAULT_BOGON_PREFIX_LIST,
-        targetPrefixList: DEFAULT_TARGET_PREFIX_LIST,
+        targetPrefixList,
         firstNormalNode: nodeDecision?.firstNormalNode ?? null,
         plannedNode,
         plannedBogonNode,
         plannedMitigationNode: plannedNode,
-        readiness: blockedReason === null ? 'READY' : 'NOT_READY',
+        readiness: blockedReason === null && !configurationChanged ? 'READY' : 'NOT_READY',
         blockedReason,
       });
     }
@@ -477,12 +581,16 @@ export class BgpMitigationDiscoveryService {
       });
     }
 
-    const outOfScopeProfiles = await this.reconcileOutOfScope(
-      device,
-      touchedProfileIds,
-      now,
-      warnings,
-    );
+    const outOfScopeProfiles =
+      persistence === 'SNAPSHOT_ONLY'
+        ? []
+        : await this.reconcileOutOfScope(
+            device,
+            touchedProfileIds,
+            noBandwidthInterfaceIds,
+            now,
+            warnings,
+          );
 
     return {
       deviceId: device.id,
@@ -496,6 +604,8 @@ export class BgpMitigationDiscoveryService {
       ambiguousPeers,
       profiles,
       warnings,
+      configReadComplete:
+        snapshot.bgpConfiguration !== null && snapshot.routePolicyConfiguration !== null,
     };
   }
 
@@ -505,24 +615,54 @@ export class BgpMitigationDiscoveryService {
   private async reconcileOutOfScope(
     device: HostRecord,
     touchedProfileIds: ReadonlySet<string>,
+    noBandwidthInterfaceIds: ReadonlySet<string>,
     now: Date,
     warnings: string[],
   ): Promise<string[]> {
     const outOfScope: string[] = [];
     for (const profile of await this.deps.repository.listProfiles({ deviceId: device.id })) {
       if (touchedProfileIds.has(profile.id)) continue;
+      // AUTO-ALL: a interface foi LIDA com sucesso pelo device, mas a
+      // DESCRIPTION deixou de entregar banda contratada valida => a autorizacao
+      // AUTO por DESCRIPTION acabou. Limpar a banda detectada NAO derruba
+      // mitigacao (REMOVE segue manual e o runtime nao e tocado); falha
+      // TEMPORARIA de leitura nunca chega aqui (nao ha interface "sem banda").
+      if (
+        profile.interfaceId !== null &&
+        noBandwidthInterfaceIds.has(profile.interfaceId) &&
+        (profile.detectedBandwidthBps !== null || profile.bandwidthSource !== 'UNKNOWN')
+      ) {
+        await this.deps.repository.clearProfileDetectedBandwidth(profile.id);
+        warnings.push(
+          `policy ${profile.policyName}: DESCRIPTION sem banda contratada valida; ` +
+            'autorizacao AUTO suspensa (mitigacao existente preservada)',
+        );
+      }
       const runtime = await this.deps.repository.getRuntime(profile.id);
       if (runtime?.state === 'DISABLED' && runtime.plannedNode === null) continue;
       const peers = await this.deps.repository.listProfilePeers(profile.id);
       if (peers.length === 0) continue;
-      await this.deps.repository.upsertRuntime(profile.id, {
-        state: 'DISABLED',
-        plannedNode: null,
-        lastReconciledAt: now,
-      });
+      // F1: estado fisico/operacional NUNCA e apagado por sair de escopo - o
+      // equipamento pode seguir mitigado e o par precisa continuar visivel
+      // para o reconciler/REMOVE. Somente estados SEM mitigacao provada viram
+      // DISABLED, como antes.
+      const preserved = runtime !== null && PRESERVED_OUT_OF_SCOPE_STATES.includes(runtime.state);
+      if (!preserved) {
+        await this.deps.repository.reconcileDiscoveryRuntime?.(
+          profile.id,
+          {
+            state: 'DISABLED',
+            plannedNode: null,
+            lastReconciledAt: now,
+          },
+          runtime,
+        );
+      }
       outOfScope.push(profile.policyName);
       warnings.push(
-        `policy ${profile.policyName}: fora do escopo automatico; runtime marcado como DISABLED (historico preservado)`,
+        preserved
+          ? `policy ${profile.policyName}: fora do escopo automatico; runtime ${runtime!.state} PRESERVADO (o discovery nao apaga estado fisico)`
+          : `policy ${profile.policyName}: fora do escopo automatico; runtime marcado como DISABLED (historico preservado)`,
       );
     }
     return outOfScope;

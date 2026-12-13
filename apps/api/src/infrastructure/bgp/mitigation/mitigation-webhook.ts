@@ -1,3 +1,4 @@
+import { mitigationRefOf } from './mitigation-ref';
 import type {
   MitigationNotification,
   NotificationPublisher,
@@ -26,6 +27,12 @@ export interface MitigationWebhookPayload {
   bandwidthGbps: number | null;
   trafficGbps: number | null;
   thresholdGbps: number | null;
+  /**
+   * R5-8: mesma medida em Mbps. Abaixo de 1 Gbps o campo Gbps arredonda para
+   * 0; o transporte deve exibir Mbps nesse caso (nunca "0 Gbps").
+   */
+  trafficMbps: number | null;
+  thresholdMbps: number | null;
   policy: string | null;
   /** Compatibilidade com consumidores antigos (= mitigationNode). */
   node: number | null;
@@ -35,6 +42,11 @@ export interface MitigationWebhookPayload {
   verified: boolean | null;
   /** Campos novos (Fase 7) - os antigos continuam identicos. */
   eventId: string | null;
+  /**
+   * Somente em MITIGATION_VERIFIED: referencia da ativacao, devolvida pelo botao de retirada
+   * (`mitigationRef` no inbound) para que um botao antigo nao retire uma mitigacao nova.
+   */
+  mitigationRef?: string;
   profileId: string | null;
   addressFamily: string | null;
   sharedPolicy: boolean;
@@ -45,6 +57,87 @@ export interface MitigationWebhookPayload {
     addressFamily: string | null;
   }[];
   occurredAt: string | null;
+  /** S5 (deteccao bloqueada): episodio, motivo, direcao e campos ausentes. */
+  episodeId: string | null;
+  blockedReason: string | null;
+  /** Subtipo de MITIGATION_FAILED (ex.: UNVERIFIED_PHYSICAL). Aditivo. */
+  failureKind: string | null;
+  failureMessage: string | null;
+  direction: 'rx' | 'tx' | null;
+  directionSource: string | null;
+  fieldsUnavailable: string[];
+  /**
+   * ESCOPO VERIFICADO: prefixos reais recebidos do cliente. `null` = sem
+   * evidencia completa (`fieldsUnavailable` contem `'prefixes'`). Aditivo: os
+   * consumidores antigos ignoram o campo.
+   */
+  prefixes: string[] | null;
+  /**
+   * INFORMATIVO (n8n): analise de crescimento do trafego antes do limiar.
+   * Nunca participa de decisao, gate, lease ou estado ENFORCE. Ausente em
+   * eventos antigos — consumidores antigos ignoram o campo.
+   */
+  growth?: GrowthWebhookBlock | null;
+}
+
+export type GrowthClassificationDto = 'BRUSCO' | 'MODERADO' | 'GRADUAL_OU_ESTAVEL' | 'INDETERMINADO';
+
+export interface GrowthWebhookBlock {
+  baselineAverage5mPct: number | null;
+  currentUtilizationPct: number | null;
+  deltaPercentagePoints: number | null;
+  delta30sPercentagePoints: number | null;
+  growthClassification: GrowthClassificationDto;
+  samples5m: number;
+  samples30s: number;
+  /** Limiar REAL do perfil; nunca fixo no codigo. */
+  thresholdPct: number | null;
+  thresholdReachedAt: string | null;
+  trafficDirection: 'rx' | 'tx' | null;
+  /**
+   * Nunca inferido de utilizacao alta: so existe estado real por tras.
+   * `SIMULACAO` cobre observacao sem escrita BGP.
+   */
+  mitigationStatus: 'APLICADA' | 'NAO_APLICADA' | 'SIMULACAO' | 'DESCONHECIDA';
+  mitigationReason: string | null;
+  /** Mensagem humana pronta para o canal. */
+  message: string;
+}
+
+/** Mensagem humana do alerta — sem afirmar mitigacao que nao ocorreu. */
+export function buildGrowthMessage(input: {
+  customer: string | null;
+  currentUtilizationPct: number | null;
+  baselineAverage5mPct: number | null;
+  deltaPercentagePoints: number | null;
+  growthClassification: GrowthClassificationDto;
+  mitigationStatus: GrowthWebhookBlock['mitigationStatus'];
+}): string {
+  const who = input.customer ?? 'Cliente';
+  const now = input.currentUtilizationPct === null ? '—' : `${input.currentUtilizationPct}%`;
+  const before =
+    input.baselineAverage5mPct === null ? '—' : `${input.baselineAverage5mPct}%`;
+  const delta =
+    input.deltaPercentagePoints === null
+      ? '—'
+      : `${input.deltaPercentagePoints >= 0 ? '+' : ''}${input.deltaPercentagePoints}`;
+  const classification =
+    input.growthClassification === 'GRADUAL_OU_ESTAVEL'
+      ? 'GRADUAL'
+      : input.growthClassification;
+  const status =
+    input.mitigationStatus === 'APLICADA'
+      ? 'Mitigação aplicada.'
+      : input.mitigationStatus === 'SIMULACAO'
+        ? 'Alerta confirmado — mitigação não executada (simulação).'
+        : 'Alerta confirmado — mitigação não executada.';
+  return (
+    `${who} atingiu ${now} da banda contratada. ` +
+    `Média anterior de 5 minutos: ${before}. ` +
+    `Variação: ${delta} pontos percentuais. ` +
+    `Crescimento: ${classification}. ` +
+    `Motivo: limiar de utilização atingido. ${status}`
+  );
 }
 
 /** O sender recebe os headers prontos: o token vai em HEADER, nunca na URL. */
@@ -53,6 +146,11 @@ export type WebhookSender = (
   payload: MitigationWebhookPayload,
   headers: Record<string, string>,
 ) => Promise<void>;
+
+function toMbps(bps: bigint | null): number | null {
+  if (bps === null) return null;
+  return Math.round((Number(bps) / 1_000_000) * 100) / 100;
+}
 
 function toGbps(bps: bigint | null): number | null {
   if (bps === null) return null;
@@ -74,6 +172,8 @@ export function buildMitigationWebhookPayload(
     bandwidthGbps: toGbps(notification.effectiveBandwidthBps),
     trafficGbps: toGbps(notification.trafficBps),
     thresholdGbps: toGbps(notification.thresholdBps),
+    trafficMbps: toMbps(notification.trafficBps),
+    thresholdMbps: toMbps(notification.thresholdBps),
     policy: notification.policy,
     node: notification.mitigationNode ?? notification.node,
     bogonNode: notification.bogonNode ?? null,
@@ -81,11 +181,23 @@ export function buildMitigationWebhookPayload(
     rt: notification.rt,
     verified: notification.verified,
     eventId: notification.eventId ?? null,
+    ...(notification.event === 'MITIGATION_VERIFIED' && notification.eventId
+      ? { mitigationRef: mitigationRefOf(notification.eventId) }
+      : {}),
     profileId: notification.profileId ?? null,
     addressFamily: notification.addressFamily ?? null,
     sharedPolicy: notification.sharedPolicy ?? false,
     sharedPolicyTargets: notification.sharedPolicyTargets ?? [],
     occurredAt: notification.occurredAt ?? null,
+    episodeId: notification.episodeId ?? null,
+    blockedReason: notification.blockedReason ?? null,
+    failureKind: notification.failureKind ?? null,
+    failureMessage: notification.failureMessage ?? null,
+    direction: notification.direction ?? null,
+    directionSource: notification.directionSource ?? null,
+    fieldsUnavailable: notification.fieldsUnavailable ?? [],
+    prefixes: notification.prefixes ?? null,
+    growth: (notification.growth as GrowthWebhookBlock | null | undefined) ?? null,
   };
 }
 
