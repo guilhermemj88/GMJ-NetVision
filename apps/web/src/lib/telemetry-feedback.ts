@@ -114,6 +114,10 @@ const PERIOD_LABELS: Record<HistoryPeriod, string> = {
   '6h': '6 h',
   '24h': '24 h',
   '7d': '7 dias',
+  '30d': '30 dias',
+  '90d': '90 dias',
+  '180d': '180 dias',
+  '365d': '365 dias',
 };
 
 /** "Sem amostras nas últimas 6 h" — o período selecionado está vazio. */

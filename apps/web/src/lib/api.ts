@@ -1,4 +1,5 @@
 import {
+  type VsiMacAuthorization,
   ALERT_CENTER_DEFAULT_LIMIT,
   type AddDeviceResult,
   type Alarm,
@@ -38,6 +39,8 @@ import {
   type DeviceType,
   type DiscoveryReview,
   type HistoryPeriod,
+  type HistoryRangePeriod,
+  type InterfaceHistoryRange,
   type HostRecord,
   type InterfaceSearchResult,
   type LldpApplyResult,
@@ -93,6 +96,7 @@ import {
   type ZabbixImportPreview,
   type ZabbixImportResult,
 } from '@gmj/shared';
+import { normalizeMplsOverview } from './mpls-overview';
 
 function apiUrl(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
@@ -640,6 +644,16 @@ export function pollHost(hostId: string): Promise<HostPollResult> {
   });
 }
 
+export interface VsiDiagnosticStatus {
+  diagnosticEnabled: boolean;
+  diagnosticTrust: 'AVAILABLE' | 'UNAVAILABLE';
+}
+export function getVsiDiagnosticStatus(): Promise<VsiDiagnosticStatus> {
+  return request<VsiDiagnosticStatus>('/api/diagnostics/status');
+}
+export function getVsiMacAuthorization(hostId: string): Promise<VsiMacAuthorization> {
+  return request<VsiMacAuthorization>(`/api/hosts/${encodeURIComponent(hostId)}/mpls/mac-authorization`);
+}
 export function getHostMpls(
   hostId: string,
   publicToken?: string | null,
@@ -648,7 +662,7 @@ export function getHostMpls(
   const path = publicToken
     ? `/api/public/view/${encodeURIComponent(publicToken)}/hosts/${encodedHost}/mpls`
     : `/api/hosts/${encodedHost}/mpls`;
-  return request<MplsHostOverview>(path);
+  return request<unknown>(path).then(normalizeMplsOverview);
 }
 
 export function getHostMplsVsis(hostId: string): Promise<MplsVsi[]> {
@@ -755,6 +769,16 @@ export function applyAssistedDiscovery(
 
 export function getHistory(interfaceId: string, period: HistoryPeriod): Promise<MetricPoint[]> {
   return request<MetricPoint[]>(`/api/interfaces/${interfaceId}/history?period=${period}`);
+}
+
+/** Períodos longos e personalizado; o fuso do navegador alinha os agrupamentos de um dia. */
+export function getHistoryRange(
+  interfaceId: string,
+  query: { period: HistoryRangePeriod } | { from: string; to: string },
+): Promise<InterfaceHistoryRange> {
+  const params = new URLSearchParams(query);
+  params.set('tzOffset', String(-new Date().getTimezoneOffset()));
+  return request<InterfaceHistoryRange>(`/api/interfaces/${interfaceId}/history-range?${params.toString()}`);
 }
 
 export function getOpticalHistory(

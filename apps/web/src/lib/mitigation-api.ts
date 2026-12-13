@@ -5,6 +5,7 @@
 
 import type {
   BgpMitigationDiscoveryResponseDto,
+  MitigationAutoShadowReportDto,
   MitigationExclusionReason,
   BgpMitigationEventDto,
   BgpMitigationHealthDto,
@@ -17,6 +18,31 @@ import type {
   BgpPeerMitigationExclusionReason,
 } from '@gmj/shared';
 import { request } from './api';
+import type { MitigationFastBridgeStatusDto } from '@gmj/shared';
+export const getMitigationFastBridge = () =>
+  request<MitigationFastBridgeStatusDto>('/api/bgp/mitigation/fast-bridge');
+import type {
+  MitigationTelemetryReportDto,
+  MitigationDirectionChangeDto,
+  MitigationDirectionPreviewDto,
+  MitigationInterfaceDirectionChangeDto,
+} from '@gmj/shared';
+
+export const getMitigationTelemetry = () =>
+  request<MitigationTelemetryReportDto>('/api/bgp/mitigation/telemetry');
+export const previewMitigationDirections = (input: {
+  changes?: MitigationDirectionChangeDto[];
+  interfaceChanges?: MitigationInterfaceDirectionChangeDto[];
+}) =>
+  request<MitigationDirectionPreviewDto>('/api/bgp/mitigation/directions/preview', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+export const applyMitigationDirections = (previewId: string) =>
+  request<{ applied: number }>('/api/bgp/mitigation/directions/apply', {
+    method: 'POST',
+    body: JSON.stringify({ previewId, confirmed: true }),
+  });
 
 export function getMitigationHealth(): Promise<BgpMitigationHealthDto> {
   return request<BgpMitigationHealthDto>('/api/bgp/mitigation/health');
@@ -26,10 +52,17 @@ export function getMitigationProfiles(): Promise<BgpMitigationProfileDto[]> {
   return request<BgpMitigationProfileDto[]>('/api/bgp/mitigation/profiles');
 }
 
+/**
+ * AUTO-ALL-PREP-1: relatorio de SOMBRA do motor AUTO (somente leitura).
+ * Traz, por perfil: direcao efetiva, trafego/threshold, amostras, ultima
+ * decisao e se a entrega de alerta e apenas LOG (nunca n8n hoje).
+ */
+export function getAutoShadowReport(): Promise<MitigationAutoShadowReportDto> {
+  return request<MitigationAutoShadowReportDto>('/api/bgp/mitigation/auto/shadow');
+}
+
 export function getMitigationProfile(id: string): Promise<BgpMitigationProfileDto> {
-  return request<BgpMitigationProfileDto>(
-    `/api/bgp/mitigation/profiles/${encodeURIComponent(id)}`,
-  );
+  return request<BgpMitigationProfileDto>(`/api/bgp/mitigation/profiles/${encodeURIComponent(id)}`);
 }
 
 export function discoverMitigationProfiles(input: {
@@ -92,7 +125,8 @@ export function setBgpPeerMitigationExclusion(
   );
 }
 
-export function getMitigationSimulations(): Promise<BgpMitigationSimulationRowDto[]> {  return request<BgpMitigationSimulationRowDto[]>('/api/bgp/mitigation/simulations');
+export function getMitigationSimulations(): Promise<BgpMitigationSimulationRowDto[]> {
+  return request<BgpMitigationSimulationRowDto[]>('/api/bgp/mitigation/simulations');
 }
 
 export function getMitigationEvents(): Promise<BgpMitigationEventDto[]> {
@@ -102,17 +136,28 @@ export function getMitigationEvents(): Promise<BgpMitigationEventDto[]> {
 // ---- Fase 8: comandos da UI (mesma camada de servico do n8n) -------------
 
 export type MitigationCommandAction =
-  | 'STATUS'
-  | 'SIMULATE_ACTIVATE'
-  | 'ACTIVATE'
-  | 'SIMULATE_REMOVE'
-  | 'REMOVE';
+  'STATUS' | 'SIMULATE_ACTIVATE' | 'ACTIVATE' | 'SIMULATE_REMOVE' | 'REMOVE';
 
 export interface MitigationCommandSharedTarget {
   interfaceId: string | null;
   interfaceName: string | null;
   customer: string | null;
   peerAddress: string | null;
+}
+
+/** Escopo afetado por um REMOVE manual em policy compartilhada. */
+export interface MitigationRemovalScope {
+  deviceId: string;
+  policy: string;
+  affected: {
+    profileId: string;
+    interfaceId: string | null;
+    interfaceName: string | null;
+    customer: string | null;
+    peerAddress: string | null;
+    addressFamily: string | null;
+    runtimeState: string;
+  }[];
 }
 
 export interface MitigationCommandResult {
@@ -137,6 +182,12 @@ export interface MitigationCommandResult {
   sharedPolicy: boolean;
   sharedPolicyTargets: MitigationCommandSharedTarget[];
   affectedPeers: string[];
+  /**
+   * REMOVE em policy compartilhada: OUTROS vinculos do MESMO escopo
+   * (`device + policy`) que ainda dependem da mitigacao. Presente apenas quando
+   * existe vinculo ativo no escopo.
+   */
+  removalScope?: MitigationRemovalScope | null;
   verified: boolean;
   executedAt: string;
   idempotent: boolean;
@@ -153,7 +204,12 @@ export interface MitigationCommandResult {
  */
 export function runMitigationCommand(
   profileId: string,
-  input: { requestId: string; action: MitigationCommandAction },
+  input: {
+    requestId: string;
+    action: MitigationCommandAction;
+    /** REMOVE em policy compartilhada: confirma que o escopo INTEIRO sera retirado. */
+    acknowledgeScopeRemoval?: boolean;
+  },
 ): Promise<MitigationCommandResult> {
   return request<MitigationCommandResult>(
     `/api/bgp/mitigation/profiles/${encodeURIComponent(profileId)}/command`,

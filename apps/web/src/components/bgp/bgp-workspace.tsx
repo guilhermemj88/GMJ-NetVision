@@ -27,7 +27,7 @@ import { BgpManageDevices } from './bgp-manage-devices';
 import { BgpPeerDetail } from './bgp-peer-detail';
 import { BgpPeerTable } from './bgp-peer-table';
 import { BgpMitigationWorkspace } from './bgp-mitigation-workspace';
-import { isDdosMitigationUiEnabled } from '@/lib/feature-flags';
+import { useDdosMitigationUiEnabled } from '@/lib/use-ddos-mitigation-ui';
 import { BgpSummary } from './bgp-summary';
 import { useMapStore } from '@/store/map-store';
 
@@ -226,6 +226,14 @@ function BgpSessionsPanel() {
       : 'Nenhum peer BGP descoberto.';
 
   const lastUpdatedAt = dashboard.dataUpdatedAt;
+  /**
+   * Capacidades vêm do equipamento dono do peer. Sem capabilities na resposta
+   * (contrato antigo) a UI mantém o comportamento anterior; `adminActions:
+   * false` é a única situação que esconde ações administrativas de sessão.
+   */
+  const selectedCapabilities = selectedPeer
+    ? devices.find((device) => device.id === selectedPeer.deviceId)?.capabilities
+    : undefined;
 
   return (
     <main className="hosts-shell bgp-shell">
@@ -407,6 +415,7 @@ function BgpSessionsPanel() {
         <BgpPeerDetail
           peer={selectedPeer}
           period={period}
+          {...(selectedCapabilities ? { capabilities: selectedCapabilities } : {})}
           onClose={() => setSelectedPeer(null)}
           onRefreshed={refreshPeerAfterAction}
         />
@@ -428,9 +437,13 @@ type BgpTab = 'SESSOES' | 'MITIGACAO';
  * que continua no repositório e pode ser religado por flag.
  */
 export function BgpWorkspace() {
-  const mitigationEnabled = isDdosMitigationUiEnabled();
+  /**
+   * Identidade da instalação (build + confirmação em `GET /installation`):
+   * na IMPLANTAR a aba existe sempre; nas demais, só com opt-in explícito.
+   */
+  const mitigationEnabled = useDdosMitigationUiEnabled();
   const [tab, setTab] = useState<BgpTab>('SESSOES');
-  /** Sem a flag, o workspace nunca sai de SESSÕES, mesmo que o estado mude. */
+  /** Sem o módulo disponível, o workspace nunca sai de SESSÕES. */
   const activeTab: BgpTab = mitigationEnabled ? tab : 'SESSOES';
   return (
     <div className="bgp-workspace">

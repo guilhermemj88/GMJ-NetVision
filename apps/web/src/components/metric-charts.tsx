@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import type { HistoryPeriod, MetricPoint, NetworkInterface } from '@gmj/shared';
-import { formatBitsPerSecond } from '@gmj/shared';
+import { formatBitsPerSecond, isLongHistoryPeriod } from '@gmj/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
   Area,
@@ -17,11 +17,15 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { getHistory } from '@/lib/api';
+import { getHistory, getHistoryRange } from '@/lib/api';
 import { withTemporalGapMarkers } from '@/lib/chart-history';
+import { rangeNotices } from '@/lib/history-range';
 import { emptyHistoryNotice } from '@/lib/telemetry-feedback';
+import { HistoryPeriodPicker, type HistorySelection } from './history-period-picker';
+import { HistoryNotices, HistoryRangeView } from './history-range-view';
 
-const periods: HistoryPeriod[] = ['15m', '1h', '6h', '24h', '7d'];
+/** Períodos em que o eixo mostra a DATA (a partir de 7 dias). */
+const DATE_AXIS_PERIODS: ReadonlySet<HistoryPeriod> = new Set<HistoryPeriod>(['7d', '30d', '90d', '180d', '365d']);
 export const TRAFFIC_CURVE_TYPE = 'stepAfter' as const;
 export const TRAFFIC_PEAK_RENDERING = 'SCATTER' as const;
 export const TRAFFIC_PEAK_HAS_LINE = false;
@@ -45,7 +49,7 @@ type TrafficChartDatum = TrafficChartPoint & {
 
 function timeLabel(value: string, period: HistoryPeriod): string {
   const date = new Date(value);
-  if (period === '7d')
+  if (DATE_AXIS_PERIODS.has(period))
     return date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
   return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 }
@@ -118,13 +122,38 @@ export function nearestChartLabel(
 }
 
 export function MetricCharts({ networkInterface }: { networkInterface: NetworkInterface }) {
-  const [period, setPeriod] = useState<HistoryPeriod>('1h');
+  const [selection, setSelection] = useState<HistorySelection>({ kind: 'preset', period: '1h' });
+  // Até 7 dias: mesma rota e mesma fonte de sempre. Períodos longos e personalizado: rota por intervalo.
+  const rangeQuery =
+    selection.kind === 'custom'
+      ? { from: selection.from, to: selection.to }
+      : isLongHistoryPeriod(selection.period)
+        ? { period: selection.period }
+        : null;
+  const shortPeriod: HistoryPeriod = selection.kind === 'preset' && !rangeQuery ? selection.period : '1h';
   const history = useQuery({
-    queryKey: ['history', networkInterface.id, period],
-    queryFn: () => getHistory(networkInterface.id, period),
+    queryKey: ['history', networkInterface.id, shortPeriod],
+    queryFn: () => getHistory(networkInterface.id, shortPeriod),
+    enabled: !rangeQuery,
   });
-  const data = metricChartData(history.data ?? [], period);
-  const lastHistorical = history.data?.at(-1);
+  const range = useQuery({
+    queryKey: ['history-range', networkInterface.id, rangeQuery],
+    queryFn: () => getHistoryRange(networkInterface.id, rangeQuery!),
+    enabled: Boolean(rangeQuery),
+    // agregados mudam devagar: não repetir a mesma consulta a cada reabertura, nem insistir quando falha
+    staleTime: 60_000,
+    retry: false,
+  });
+  const rawRange = rangeQuery && range.data?.source === 'RAW' ? range.data : null;
+  // Eixo do personalizado curto: hora até 24 h, data acima disso (como nos botões).
+  const period: HistoryPeriod = rawRange
+    ? Date.parse(rawRange.to) - Date.parse(rawRange.from) > 86_400_000
+      ? '7d'
+      : '1h'
+    : shortPeriod;
+  const points = rangeQuery ? (rawRange?.points ?? []) : (history.data ?? []);
+  const data = metricChartData(points, period);
+  const lastHistorical = points.at(-1);
 
   return (
     <section className="charts-section">
@@ -133,133 +162,144 @@ export function MetricCharts({ networkInterface }: { networkInterface: NetworkIn
           <span>HISTÓRICO</span>
           <strong>Telemetria da interface</strong>
         </div>
-        <div className="period-picker">
-          {periods.map((item) => (
-            <button
-              key={item}
-              type="button"
-              className={period === item ? 'is-active' : ''}
-              onClick={() => setPeriod(item)}
-            >
-              {item}
+        <HistoryPeriodPicker selection={selection} onChange={setSelection} />
+      </div>
+
+      {rangeQuery && !rawRange ? (
+        range.data ? (
+          <HistoryRangeView range={range.data} current={networkInterface} />
+        ) : range.isError ? (
+          <div className="history-status" role="alert">
+            <span>{range.error.message}</span>
+            <button type="button" onClick={() => void range.refetch()}>
+              Tentar novamente
             </button>
-          ))}
-        </div>
-      </div>
+          </div>
+        ) : (
+          <div className="history-status" role="status">
+            Carregando histórico…
+          </div>
+        )
+      ) : (
+        <>
+          {rawRange && <HistoryNotices notices={rangeNotices(rawRange)} />}
+          <div className="chart-block">
+            <div className="chart-block__legend">
+              <strong>ATUAL</strong>
+              <span className="rx">RX {formatBitsPerSecond(networkInterface.rxBps)}</span>
+              <span className="tx">TX {formatBitsPerSecond(networkInterface.txBps)}</span>
+            </div>
+            <div className="chart-block__legend chart-block__legend--history">
+              <strong>HISTÓRICO · última amostra</strong>
+              {lastHistorical ? (
+                <>
+                  <span className="rx">RX {formatBitsPerSecond(lastHistorical.rxBps)}</span>
+                  <span className="tx">TX {formatBitsPerSecond(lastHistorical.txBps)}</span>
+                </>
+              ) : (
+                /**
+                 * F9.6: período vazio precisa dizer QUANDO foi a última coleta — sem
+                 * isso um preview sem polling parece um bug de gráfico.
+                 */
+                <span className="chart-empty-inline">
+                  {rawRange
+                    ? 'Sem amostras no período selecionado'
+                    : emptyHistoryNotice(period, networkInterface.telemetryUpdatedAt)}
+                </span>
+              )}
+            </div>
+            <div className="chart-series-key">
+              <span className="chart-series-key__average">MÉDIA · área em degraus</span>
+              <span className="chart-series-key__peak">PICO · marcador isolado</span>
+            </div>
+            <ResponsiveContainer width="100%" height={185}>
+              <ComposedChart data={data} margin={{ top: 8, right: 4, left: -22, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="rxFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#43d6b5" stopOpacity={0.3} />
+                    <stop offset="100%" stopColor="#43d6b5" stopOpacity={0} />
+                  </linearGradient>
+                  <linearGradient id="txFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#44a8e8" stopOpacity={0.28} />
+                    <stop offset="100%" stopColor="#44a8e8" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="#23303a" vertical={false} strokeDasharray="2 4" />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fill: '#6f8392', fontSize: 9 }}
+                  tickLine={false}
+                  axisLine={false}
+                  minTickGap={28}
+                />
+                <YAxis
+                  tick={{ fill: '#6f8392', fontSize: 9 }}
+                  tickLine={false}
+                  axisLine={false}
+                  unit="G"
+                />
+                <Tooltip content={(props) => (
+                  <TrafficHistoryTooltip
+                    active={props.active}
+                    payload={props.payload as unknown as ReadonlyArray<{ payload?: TrafficChartPoint }> | undefined}
+                  />
+                )} />
+                <Area
+                  type={TRAFFIC_CURVE_TYPE}
+                  dataKey="rxGbps"
+                  name="RX Gbps"
+                  stroke="#43d6b5"
+                  fill="url(#rxFill)"
+                  strokeWidth={1.7}
+                  dot={false}
+                  connectNulls={false}
+                />
+                <Area
+                  type={TRAFFIC_CURVE_TYPE}
+                  dataKey="txGbps"
+                  name="TX Gbps"
+                  stroke="#44a8e8"
+                  fill="url(#txFill)"
+                  strokeWidth={1.7}
+                  dot={false}
+                  connectNulls={false}
+                />
+                <Scatter
+                  dataKey="rxMaxGbps"
+                  name="Pico RX Gbps"
+                  fill="#73e6c9"
+                  line={TRAFFIC_PEAK_HAS_LINE}
+                />
+                <Scatter
+                  dataKey="txMaxGbps"
+                  name="Pico TX Gbps"
+                  fill="#75c7f3"
+                  line={TRAFFIC_PEAK_HAS_LINE}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
 
-      <div className="chart-block">
-        <div className="chart-block__legend">
-          <strong>ATUAL</strong>
-          <span className="rx">RX {formatBitsPerSecond(networkInterface.rxBps)}</span>
-          <span className="tx">TX {formatBitsPerSecond(networkInterface.txBps)}</span>
-        </div>
-        <div className="chart-block__legend chart-block__legend--history">
-          <strong>HISTÓRICO · última amostra</strong>
-          {lastHistorical ? (
-            <>
-              <span className="rx">RX {formatBitsPerSecond(lastHistorical.rxBps)}</span>
-              <span className="tx">TX {formatBitsPerSecond(lastHistorical.txBps)}</span>
-            </>
-          ) : (
-            /**
-             * F9.6: período vazio precisa dizer QUANDO foi a última coleta — sem
-             * isso um preview sem polling parece um bug de gráfico.
-             */
-            <span className="chart-empty-inline">
-              {emptyHistoryNotice(period, networkInterface.telemetryUpdatedAt)}
-            </span>
-          )}
-        </div>
-        <div className="chart-series-key">
-          <span className="chart-series-key__average">MÉDIA · área em degraus</span>
-          <span className="chart-series-key__peak">PICO · marcador isolado</span>
-        </div>
-        <ResponsiveContainer width="100%" height={185}>
-          <ComposedChart data={data} margin={{ top: 8, right: 4, left: -22, bottom: 0 }}>
-            <defs>
-              <linearGradient id="rxFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#43d6b5" stopOpacity={0.3} />
-                <stop offset="100%" stopColor="#43d6b5" stopOpacity={0} />
-              </linearGradient>
-              <linearGradient id="txFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#44a8e8" stopOpacity={0.28} />
-                <stop offset="100%" stopColor="#44a8e8" stopOpacity={0} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid stroke="#23303a" vertical={false} strokeDasharray="2 4" />
-            <XAxis
-              dataKey="label"
-              tick={{ fill: '#6f8392', fontSize: 9 }}
-              tickLine={false}
-              axisLine={false}
-              minTickGap={28}
+          <div className="chart-pair">
+            <MetricCounterChart
+              data={data}
+              title="Erros"
+              series={[
+                { key: 'rxErrors', label: 'Erros RX', color: COUNTER_RX_COLOR },
+                { key: 'txErrors', label: 'Erros TX', color: COUNTER_TX_COLOR },
+              ]}
             />
-            <YAxis
-              tick={{ fill: '#6f8392', fontSize: 9 }}
-              tickLine={false}
-              axisLine={false}
-              unit="G"
+            <MetricCounterChart
+              data={data}
+              title="Discards"
+              series={[
+                { key: 'rxDiscards', label: 'Discards RX', color: COUNTER_RX_COLOR },
+                { key: 'txDiscards', label: 'Discards TX', color: COUNTER_TX_COLOR },
+              ]}
             />
-            <Tooltip content={(props) => (
-              <TrafficHistoryTooltip
-                active={props.active}
-                payload={props.payload as unknown as ReadonlyArray<{ payload?: TrafficChartPoint }> | undefined}
-              />
-            )} />
-            <Area
-              type={TRAFFIC_CURVE_TYPE}
-              dataKey="rxGbps"
-              name="RX Gbps"
-              stroke="#43d6b5"
-              fill="url(#rxFill)"
-              strokeWidth={1.7}
-              dot={false}
-              connectNulls={false}
-            />
-            <Area
-              type={TRAFFIC_CURVE_TYPE}
-              dataKey="txGbps"
-              name="TX Gbps"
-              stroke="#44a8e8"
-              fill="url(#txFill)"
-              strokeWidth={1.7}
-              dot={false}
-              connectNulls={false}
-            />
-            <Scatter
-              dataKey="rxMaxGbps"
-              name="Pico RX Gbps"
-              fill="#73e6c9"
-              line={TRAFFIC_PEAK_HAS_LINE}
-            />
-            <Scatter
-              dataKey="txMaxGbps"
-              name="Pico TX Gbps"
-              fill="#75c7f3"
-              line={TRAFFIC_PEAK_HAS_LINE}
-            />
-          </ComposedChart>
-        </ResponsiveContainer>
-      </div>
-
-      <div className="chart-pair">
-        <MetricCounterChart
-          data={data}
-          title="Erros"
-          series={[
-            { key: 'rxErrors', label: 'Erros RX', color: COUNTER_RX_COLOR },
-            { key: 'txErrors', label: 'Erros TX', color: COUNTER_TX_COLOR },
-          ]}
-        />
-        <MetricCounterChart
-          data={data}
-          title="Discards"
-          series={[
-            { key: 'rxDiscards', label: 'Discards RX', color: COUNTER_RX_COLOR },
-            { key: 'txDiscards', label: 'Discards TX', color: COUNTER_TX_COLOR },
-          ]}
-        />
-      </div>
+          </div>
+        </>
+      )}
     </section>
   );
 }
