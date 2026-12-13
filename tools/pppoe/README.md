@@ -80,14 +80,20 @@ curl -s -b cookies.txt "http://127.0.0.1:3333/api/pppoe/summary" | jq '{
 atual. `UNKNOWN` aparece em `classification.pending` com o motivo
 (`NOT_CONFIRMED` ou `ROLE_SCHEMA_PENDING`) e as evidências.
 
-## 5. Empacotar a release (sem publicar)
+## 5. Empacotar o overlay (sem publicar)
 
 ```bash
 tools/pppoe/empacotar-release.sh                     # bundle da API + ferramenta do MCP
 tools/pppoe/empacotar-release.sh --with-migrations   # inclui migrations, sem as 2 adiadas
+tools/pppoe/empacotar-release.sh \
+  --base-server /caminho/server.cjs --base-tools /caminho/engineering-tools.js
 ```
 
 O artefato sai em `dist-release/<nome>/` com `MANIFEST.sha256`. Por padrão não leva a
 pasta de migrations: a linhagem do branch não cobre as migrations já aplicadas na
 IMPLANTAR, e a aplicação é exclusiva por `migration-autorizada.sh`. O script não
 publica, não reinicia e não migra nada.
+
+Com `--base-server`/`--base-tools`, roda [verificar-paridade.mjs](./verificar-paridade.mjs)
+contra a release ativa e grava `PARIDADE.txt`. Se o candidato perder qualquer rota ou
+ferramenta, sai com **4** — publicar nesse estado remove módulos de produção.

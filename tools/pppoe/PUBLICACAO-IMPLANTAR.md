@@ -62,6 +62,9 @@ Evidência: `NE40-BRAS-01` traz `BRAS` no hostname (candidato forte, **não** co
 |---|---|---|
 | `/opt/netvision-auto-activate/releases/<release>` | é o que roda (`ExecStart`/`WorkingDirectory` do `netvision-api`) | publicar = novo diretório de release + troca do `ExecStart` |
 | `deploy/update.sh:122` e `deploy/install.sh:130` (mais 14 cópias em `/opt/GMJ-NetVision-*`) | `npx prisma migrate deploy --schema apps/api/prisma/schema.prisma` | **contorna** o guard; hoje `update.sh` aborta antes por árvore suja, mas a linha existe |
+| `/root/nv-rc7-src/deploy/{update,install}.sh` | outra cópia, também com `migrate deploy` direto | mesma pendência `PPPOE-DEPLOY-GUARD-02` |
+| `/root/migrate-rc6.sh` | one-off que roda `migrate deploy` de `/opt/netvision-fast-bridge/releases/rc6-2b39dcb` | fora do fluxo atual; não tem as migrations de PPPoE |
+| `/root/nv-p03/publicar-p0-3.sh` | publicação por artefato | declara explicitamente que não mexe em banco/migrations |
 | cron / systemd timers | nada agenda `update.sh`; só `netvision-snmp-retention.timer` | sem disparo automático |
 | `/usr/local/bin` | nenhum wrapper NetVision | sem desvio |
 
@@ -81,6 +84,31 @@ sempre **sem** `20261211120000_pppoe_session_inventory` e
 O que impede o deploy acidental é a guarda: `update.sh`/`install.sh` chamam
 [deploy-guard.sh](./deploy-guard.sh) antes de qualquer `migrate deploy`, e ele recusa
 (exit 3) enquanto as duas adiadas estiverem pendentes.
+
+### 0.6 Gate de paridade — **resultado atual: FAIL**
+
+[empacotar-release.sh](./empacotar-release.sh) gera um **overlay** (não uma release
+completa) e, com `--base-server/--base-tools` da release ativa, roda
+[verificar-paridade.mjs](./verificar-paridade.mjs). Comparação feita em 12/12/2026
+contra `/opt/netvision-auto-activate/releases/busca-global-c77c049dc5c5`:
+
+| Superfície | Release ativa | Candidato | Faltando |
+|---|---:|---:|---:|
+| Rotas da API | 170 | 116 | **63** |
+| Ferramentas do MCP | 23 | 23 | **3** |
+
+O candidato atual **remove** alarm center/alert center (`/api/alarm-rules`,
+`/api/alarm-suppressions`, `/api/alert-center/*`), BGP mitigation
+(`auto-all`, `auto/lifecycle`, `juniper-liberar/*`, `policies/reconcile/*`), diagnostics
+batch, VSI MCP, operational occurrences, `public/snapshot`, entre outras — e, no MCP,
+`get_alert_summary`, `list_alarm_rules`, `list_alert_events`.
+
+Causa: a release em execução foi construída de uma linhagem
+(`SOURCE_SHA=alarm-lifecycle-d4cacfff67dc`) que **não existe** neste repositório nem nas
+árvores `/opt/GMJ-NetVision*` do servidor. Publicar este overlay **é regressão**.
+
+Condição nova e bloqueante: portar a funcionalidade PPPoE para a linhagem da release
+ativa e só publicar quando `verificar-paridade.mjs` sair com `PARIDADE: OK`.
 
 ---
 
@@ -207,6 +235,20 @@ As duas proibidas continuarão aparecendo como pendentes em `migrate status` —
 **correto** e será resolvido em janela própria.
 
 ---
+
+### 2.5 Validação do guard (12/12/2026, PostgreSQL 16 isolado)
+
+| Cenário | Resultado |
+|---|---|
+| Sem adiadas pendentes, com **drift** (migration aplicada fora da pasta) | exit 0, `migrate deploy` executado; o Prisma aplicou a pendente e ignorou a ausente — **não bloqueia migrations legítimas** |
+| Adiada pendente | exit 3, `prisma` **não** é chamado |
+| Adiada pendente + `ALLOW_DEFERRED_PPPOE=1` | exit 0, `migrate deploy` executado |
+| `DATABASE_URL` só no `ENV_FILE`, com `?schema=public` | guard lê o arquivo, remove `?schema=` e o `psql` conecta; `--check` lista `PENDENTE`/`DRIFT`/`APLICAVEL`/`BLOQUEADA` corretamente |
+
+Estado real: o banco tem 50 aplicadas; a **release** tem 50 pastas (pendentes 0, drift 0)
+e o **repositório fonte** (`/opt/GMJ-NetVision`) tem 29 pastas (drift 21, pendentes 0).
+Ou seja: um `migrate deploy` disparado a partir do repositório não aplicaria nada hoje —
+o risco existe quando a árvore que contém as duas adiadas for atualizada.
 
 ## 3. Pré-checagens e backup
 
@@ -385,8 +427,9 @@ inalterados.
 
 ## 9. Sequência resumida
 
-0. `tools/pppoe/empacotar-release.sh` — artefato com o bundle da API e a ferramenta do
-   MCP, **sem** a pasta de migrations (§0.5)
+0. `tools/pppoe/empacotar-release.sh --base-server … --base-tools …` — overlay com o
+   bundle da API e a ferramenta do MCP, **sem** a pasta de migrations (§0.5) e com
+   `PARIDADE: OK` (§0.6). **Hoje sai FAIL (63 rotas e 3 tools): não publicar**
 1. Inventário real + classificação aprovada (bloqueante)
 2. `migration-autorizada.sh --check` + backup (§3)
 3. `CONFIRM=... migration-autorizada.sh --apply` (só a autorizada) + `to_regclass`
