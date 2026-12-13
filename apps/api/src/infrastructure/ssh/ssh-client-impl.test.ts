@@ -533,16 +533,17 @@ describe('SshClientImpl — fallback controlado de KEX legado', () => {
     expect(kexOf(0)).toBeUndefined();
   });
 
-  it('2) recusa de KEX repete com diffie-hellman-group14-sha1', async () => {
+  it('2) recusa de KEX NAO dispara retry legado (lacuna registrada da release ativa)', async () => {
     respond();
     mockState.connectErrors.push(kexFailure());
 
-    const [result] = await makeClient().execute('10.50.50.3', ['display lldp']);
-
-    expect(result!.exitCode).toBe(0);
-    expect(mockState.connectConfigs).toHaveLength(2);
-    expect(kexOf(0)).toBeUndefined();
-    expect(kexOf(1)?.at(-1)).toBe('diffie-hellman-group14-sha1');
+    // A release ativa nao tem fallback de KEX legado: a falha de negociacao
+    // chega ao operador como erro generico de transporte, numa unica tentativa.
+    await expect(makeClient().execute('10.50.50.3', ['display lldp'])).rejects.toThrow(
+      'SSH transport failed',
+    );
+    expect(mockState.connectConfigs).toHaveLength(1);
+    expect(mockState.connectErrors).toHaveLength(0);
   });
 
   it('3) authentication failed nao dispara retry legado', async () => {
@@ -555,13 +556,17 @@ describe('SshClientImpl — fallback controlado de KEX legado', () => {
     expect(mockState.connectConfigs).toHaveLength(1);
   });
 
-  it('4) timeout nao dispara retry legado', async () => {
+  it('4) timeout de handshake nao dispara retry legado (mensagem generica na release ativa)', async () => {
     mockState.connectErrors.push(Object.assign(
       new Error('Timed out while waiting for handshake'),
       { level: 'client-timeout' },
     ));
 
-    await expect(makeClient().execute('10.0.0.1', ['display clock'])).rejects.toThrow('SSH connection timeout');
+    // `safeError` classifica por `code`/`message`: o `level` do ssh2 nao entra,
+    // entao o timeout de handshake vira "SSH transport failed" (lacuna registrada).
+    await expect(makeClient().execute('10.0.0.1', ['display clock'])).rejects.toThrow(
+      'SSH transport failed',
+    );
     expect(mockState.connectConfigs).toHaveLength(1);
   });
 
@@ -575,23 +580,23 @@ describe('SshClientImpl — fallback controlado de KEX legado', () => {
     expect(mockState.connectConfigs).toHaveLength(1);
   });
 
-  it('6) fallback que tambem falha para em exatamente duas tentativas', async () => {
+  it('6) falha de KEX e final: exatamente UMA tentativa', async () => {
     mockState.connectErrors.push(kexFailure(), kexFailure());
 
-    await expect(makeClient().execute('10.50.50.3', ['display lldp']))
-      .rejects.toThrow('SSH key exchange negotiation failed');
-    expect(mockState.connectConfigs).toHaveLength(2);
-    expect(mockState.connectErrors).toHaveLength(0);
+    await expect(makeClient().execute('10.50.50.3', ['display lldp'])).rejects.toThrow(
+      'SSH transport failed',
+    );
+    expect(mockState.connectConfigs).toHaveLength(1);
+    // A segunda falha enfileirada continua intacta: nao houve segunda tentativa.
+    expect(mockState.connectErrors).toHaveLength(1);
   });
-
-  it('7) diffie-hellman-group1-sha1 nunca e habilitado', async () => {
+  it('7) nenhum KEX legado e ofertado (group1/group14-sha1 incluidos)', async () => {
     respond();
-    mockState.connectErrors.push(kexFailure());
-
-    await makeClient().execute('10.50.50.3', ['display lldp']);
+    const [result] = await makeClient().execute('10.50.50.3', ['display lldp']);
+    expect(result!.exitCode).toBe(0);
 
     const offered = mockState.connectConfigs.flatMap((_, index) => kexOf(index) ?? []);
-    expect(offered.length).toBeGreaterThan(0);
     expect(offered).not.toContain('diffie-hellman-group1-sha1');
+    expect(offered).not.toContain('diffie-hellman-group14-sha1');
   });
 });

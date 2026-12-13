@@ -17,6 +17,7 @@ import type {
 import type { MitigationNotification } from '../../infrastructure/bgp/mitigation/notification-publisher';
 import { mitigationConfigFromEnv } from '../../infrastructure/bgp/mitigation/mitigation-config';
 import { MitigationAutoEngine, type MitigationAutoTargetState } from './mitigation-auto-engine';
+import { clientContract, clientPolicyText, fakePhysicalVerification } from '../../infrastructure/bgp/mitigation/mitigation-fixtures.test-helpers';
 import { SequenceTrafficSource } from './mitigation-traffic-source';
 
 // Testes do MOTOR AUTO real do GMJ NetVision.
@@ -40,13 +41,21 @@ function host(): HostRecord {
   } as unknown as HostRecord;
 }
 
+/**
+ * Estado ATIVO no formato do contrato publicado: o node 2 é o clone estreito do
+ * node permanente (if-match da lista do cliente + LP + RT 660 SEM additive).
+ */
 const READBACK_ACTIVE = [
   `route-policy ${POLICY} deny node 1`,
   ' if-match ip-prefix BOGONS',
   `route-policy ${POLICY} permit node 2`,
-  ' if-match ip-prefix PREFIX8to24',
-  ' apply extcommunity rt 268568:660 additive',
+  ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+  ' apply local-preference 500',
+  ' apply extcommunity rt 268568:660',
   `route-policy ${POLICY} permit node 10`,
+  ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+  ' apply local-preference 500',
+  ' apply extcommunity rt 268568:140 additive',
 ].join('\n');
 
 class CountingLiveExecutor implements MitigationLiveExecutorPort {
@@ -58,18 +67,21 @@ class CountingLiveExecutor implements MitigationLiveExecutorPort {
     return null;
   }
 
-  /** Fakes de leitura: nunca afirmam efeito físico — devolvem INCONCLUSIVE. */
-  async verifyMitigationPhysical() {
-    return {
-      outcome: 'INCONCLUSIVE' as const,
-      summary: 'fake de leitura: verificacao fisica nao executada',
-      checks: [],
-      attempts: 0,
-      elapsedMs: 0,
-      mitigationPeer: null,
-      eligiblePrefixes: [],
-      customerPeers: [],
-    };
+  /**
+   * Estado FÍSICO simulado: só existe depois de uma escrita bem-sucedida.
+   */
+  private physicalApplied = false;
+  verifyCalls = 0;
+
+  async verifyMitigationPhysical(
+    _device: HostRecord,
+    input: { customerPeers: readonly string[] },
+  ) {
+    this.verifyCalls += 1;
+    return fakePhysicalVerification(this.physicalApplied, {
+      customerPeers: input.customerPeers,
+      mitigationPeer: PEER,
+    });
   }
   preflightCalls = 0;
   activateCalls = 0;
@@ -120,6 +132,9 @@ class CountingLiveExecutor implements MitigationLiveExecutorPort {
       readBackExcerpt: '',
       checks: [],
       blockedReasons: [],
+      // Produção devolve o contrato derivado do baseline físico: sem ele o
+      // preview de comandos é fail-closed (MITIGATION_CONTRACT_UNSUPPORTED).
+      mitigationContract: clientContract(input.policyName, clientPolicyText(input.policyName)),
     };
   }
 
@@ -129,12 +144,19 @@ class CountingLiveExecutor implements MitigationLiveExecutorPort {
       this.failNextActivate = false;
       throw new Error('ssh timeout');
     }
+    this.physicalApplied = true;
     return { output: 'ok' };
+  }
+
+  /** SIMULA a perda do efeito físico depois de uma escrita (verificação INCONCLUSIVE). */
+  markPhysicalLost(): void {
+    this.physicalApplied = false;
   }
 
   async remove(_device: HostRecord, _input: MitigationRemovalInput): Promise<{ output: string }> {
     this.removeCalls += 1;
     this.devicePair = null;
+    this.physicalApplied = false;
     return { output: 'ok' };
   }
 
@@ -178,6 +200,12 @@ interface HarnessOptions {
   liveWrite?: boolean;
   allowlist?: string[];
   target?: Partial<MitigationAutoTargetState>;
+  /**
+   * KILL SWITCH GLOBAL (`MITIGATION_AUTO_EXECUTION_ENABLED`). Padrão LIGADO
+   * neste harness para os testes exercitarem os gates seguintes; o teste do
+   * próprio switch passa `false`.
+   */
+  autoExecutionEnabled?: boolean;
 }
 
 async function harness(options: HarnessOptions = {}) {
@@ -208,6 +236,8 @@ async function harness(options: HarnessOptions = {}) {
     hosts: { getHost: async () => host() },
     executor: new MockMitigationExecutor(),
     live,
+    // Mesmo kill switch do motor: em producao ambos leem a MESMA flag.
+    autoExecutionEnabled: () => options.autoExecutionEnabled ?? true,
     notifications: {
       publish: async (notification: MitigationNotification) => {
         notified.push(notification.event);
@@ -220,6 +250,7 @@ async function harness(options: HarnessOptions = {}) {
   const traffic = new SequenceTrafficSource();
   const engine = new MitigationAutoEngine({
     sampling: { maxAgeMs: 3_600_000, maxGapMs: null },
+    executionControl: { enabled: options.autoExecutionEnabled ?? true },
     globalMode: options.globalMode ?? 'AUTO',
     execution: {
       executor: options.executor ?? 'HUAWEI',
@@ -435,7 +466,10 @@ describe('motor AUTO real (GMJ NetVision)', () => {
   it('10) >90% com 3 samples e gates verdes => ACTIVATED', async () => {
     const h = await harness();
     const decision = await h.run(3, h.over);
-    expect(decision[0]!.outcome).toBe('ACTIVATED');
+    expect(
+      decision[0]!.outcome,
+      JSON.stringify({ reason: decision[0]!.reason, detail: decision[0]!.detail, status: decision[0]!.commandStatus }),
+    ).toBe('ACTIVATED');
     expect(decision[0]!.commandStatus).toBe('ACTIVATED_VERIFIED');
     expect(decision[0]!.verified).toBe(true);
   });
@@ -511,11 +545,45 @@ describe('motor AUTO real (GMJ NetVision)', () => {
     expect(first[0]!.outcome).toBe('FAILED');
     expect(h.live.activateCalls).toBe(1);
     expect(h.engine.isBusy(h.profileId)).toBe(false);
+    // Escrita iniciada e estado físico desconhecido: o runtime NÃO fica em NORMAL.
+    expect((await h.repository.getRuntime(h.profileId))?.state).toBe('RECONCILIATION_REQUIRED');
 
-    const second = await h.run(3, h.over);
-    expect(second[0]!.outcome).toBe('ACTIVATED');
+    // Segundo ciclo: dirigido tick a tick para observar a PRIMEIRA decisão — a
+    // escrita só pode sair depois de um novo preflight READ-ONLY no equipamento.
+    const ticks: Array<{ outcome: string; reason: string | null }> = [];
+    for (let i = 0; i < 3; i += 1) {
+      h.traffic.push(h.profileId, h.over);
+      const decision = await h.engine.tick();
+      ticks.push({ outcome: decision[0]!.outcome, reason: decision[0]!.reason });
+    }
+    expect(ticks[0]!.outcome).toBe('ACTIVATED');
     expect(h.live.preflightCalls).toBe(2); // read-back do caminho canonico antes da 2a escrita
     expect(h.live.activateCalls).toBe(2);
+    // Depois de verificada, os ticks seguintes não reescrevem.
+    expect(ticks[1]!.reason).toBe('ALREADY_MITIGATED');
+    expect(ticks[2]!.reason).toBe('ALREADY_MITIGATED');
+    expect((await h.repository.getRuntime(h.profileId))?.state).toBe('MITIGATED');
+  });
+
+  it('18b) verificação física INCONCLUSIVE => ACTIVATED_UNVERIFIED_PHYSICAL, MITIGATION_FAILED e nenhuma retirada automática', async () => {
+    const h = await harness();
+    // Escrita aplicada mas o efeito no BGP não é comprovável: o fake só devolve
+    // PASS quando o estado físico foi aplicado, então "desaplicamos" o efeito.
+    const applied = h.live.activate.bind(h.live);
+    h.live.activate = async (device, input) => {
+      const result = await applied(device, input);
+      h.live.markPhysicalLost();
+      return result;
+    };
+    const decision = await h.run(3, h.over);
+    expect(decision[0]!.outcome).toBe('FAILED');
+    expect(decision[0]!.reason).toBe('ACTIVATE_FAILED');
+    expect(decision[0]!.commandStatus).toBe('ACTIVATED_UNVERIFIED_PHYSICAL');
+    expect(decision[0]!.verified).toBe(false);
+    expect(h.notified).toContain('MITIGATION_FAILED');
+    expect(h.notified).not.toContain('MITIGATION_VERIFIED');
+    expect(h.live.removeCalls).toBe(0); // nunca rollback automático
+    expect((await h.repository.getRuntime(h.profileId))?.state).toBe('RECONCILIATION_REQUIRED');
   });
 
   it('19) MITIGATED nao ativa novamente', async () => {

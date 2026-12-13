@@ -17,6 +17,11 @@ import type { MitigationActivationInput, MitigationRemovalInput } from './mitiga
 import type { MitigationDiscoveryResult } from './mitigation-discovery-service';
 import { registerMitigationRoutes } from '../../../mitigation-routes';
 import { registerN8nRoutes } from '../../../n8n-routes';
+import {
+  clientContract,
+  fakePhysicalVerification,
+  huaweiDevice,
+} from './mitigation-fixtures.test-helpers';
 
 // Exclusao PREVENTIVA por PEER BGP ("nunca mitigar este peer").
 //
@@ -30,13 +35,8 @@ const POLICY = 'PL-BHNET_IPv4-IN';
 const FIXED_NOW = new Date('2026-09-30T20:00:00.000Z');
 
 function host(label = 'BHE-VTA-F1A-BGP-01'): HostRecord {
-  return {
-    id: 'device-1',
-    hostname: label,
-    displayName: label,
-    name: label,
-    sshEnabled: true,
-  } as unknown as HostRecord;
+  // Gate de plataforma da release ativa: sem vendor/model não há escrita real.
+  return huaweiDevice({ id: 'device-1', hostname: label, displayName: label, name: label });
 }
 
 /** Peer persistido: identidade estavel (device + endereco + familia + interface). */
@@ -75,9 +75,13 @@ const READBACK_ACTIVE = [
   `route-policy ${POLICY} deny node 1`,
   ' if-match ip-prefix BOGONS',
   `route-policy ${POLICY} permit node 2`,
-  ' if-match ip-prefix PREFIX8to24',
-  ' apply extcommunity rt 268568:660 additive',
+  ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+  ' apply local-preference 500',
+  ' apply extcommunity rt 268568:660',
   `route-policy ${POLICY} permit node 10`,
+  ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+  ' apply local-preference 500',
+  ' apply extcommunity rt 268568:140 additive',
 ].join('\n');
 
 /** Executor "real" falso: conta TODA interacao (tem de ficar zerado quando bloqueado). */
@@ -90,18 +94,17 @@ class CountingLiveExecutor implements MitigationLiveExecutorPort {
     return null;
   }
 
-  /** Fakes de leitura: nunca afirmam efeito físico — devolvem INCONCLUSIVE. */
-  async verifyMitigationPhysical() {
-    return {
-      outcome: 'INCONCLUSIVE' as const,
-      summary: 'fake de leitura: verificacao fisica nao executada',
-      checks: [],
-      attempts: 0,
-      elapsedMs: 0,
-      mitigationPeer: null,
-      eligiblePrefixes: [],
-      customerPeers: [],
-    };
+  /** Estado FÍSICO simulado: só existe depois de uma escrita aplicada. */
+  private physicalApplied = false;
+
+  async verifyMitigationPhysical(
+    _device: HostRecord,
+    input: { customerPeers: readonly string[] },
+  ) {
+    return fakePhysicalVerification(this.physicalApplied, {
+      customerPeers: input.customerPeers,
+      mitigationPeer: '10.200.200.222',
+    });
   }
   preflightCalls = 0;
   activateCalls = 0;
@@ -151,6 +154,7 @@ class CountingLiveExecutor implements MitigationLiveExecutorPort {
       readBackExcerpt: '',
       checks: [],
       blockedReasons: [],
+      mitigationContract: clientContract(input.policyName),
     };
   }
 
@@ -159,12 +163,14 @@ class CountingLiveExecutor implements MitigationLiveExecutorPort {
     _input: MitigationActivationInput,
   ): Promise<{ output: string }> {
     this.activateCalls += 1;
+    this.physicalApplied = true;
     return { output: 'ok' };
   }
 
   async remove(_device: HostRecord, _input: MitigationRemovalInput): Promise<{ output: string }> {
     this.removeCalls += 1;
     this.devicePair = null;
+    this.physicalApplied = false;
     return { output: 'ok' };
   }
 
@@ -616,7 +622,7 @@ describe('exclusao preventiva por peer BGP (Caminho 3)', () => {
     });
 
     expect(result.status).toBe('WOULD_ACTIVATE');
-    expect(result.commandPreview).toHaveLength(7);
+    expect(result.commandPreview).toHaveLength(8);
     expect(live.activateCalls).toBe(0);
   });
 });

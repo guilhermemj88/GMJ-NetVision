@@ -16,6 +16,12 @@ import type {
   MitigationPreflightResult,
 } from './huawei-mitigation-executor';
 import type { MitigationActivationInput, MitigationRemovalInput } from './mitigation-executor';
+import {
+  clientContract,
+  clientPolicyText,
+  fakePhysicalVerification,
+  huaweiDevice,
+} from './mitigation-fixtures.test-helpers';
 import type {
   MitigationNotification,
   NotificationPublisher,
@@ -28,26 +34,22 @@ const RT = '268568:660';
 const FIXED_NOW = new Date('2026-09-29T22:00:00.000Z');
 
 function device(): HostRecord {
-  return {
-    id: DEVICE_ID,
-    hostname: 'BHE-VTA-F1A-BGP-01',
-    displayName: 'BHE-VTA-F1A-BGP-01',
-    name: 'BHE-VTA-F1A-BGP-01',
-    sshEnabled: true,
-    ssh: { host: '10.200.1.1', port: 22, username: 'netvision' },
-  } as unknown as HostRecord;
+  // Gate de plataforma da release ativa: sem vendor/model não há escrita real.
+  return huaweiDevice();
 }
 
+/** Estado ATIVO: node 2 é o clone estreito derivado da policy do cliente. */
 const GOOD_READBACK = [
   `route-policy ${POLICY} deny node 1`,
   ' if-match ip-prefix BOGONS',
   `route-policy ${POLICY} permit node 2`,
-  ' if-match ip-prefix PREFIX8to24',
-  ` apply extcommunity rt ${RT} additive`,
-  `route-policy ${POLICY} permit node 11`,
+  ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+  ' apply local-preference 500',
+  ` apply extcommunity rt ${RT}`,
+  clientPolicyText(POLICY),
 ].join('\n');
 
-const NORMAL_READBACK = [`route-policy ${POLICY} permit node 11`].join('\n');
+const NORMAL_READBACK = clientPolicyText(POLICY);
 
 function preflightResult(overrides: Partial<MitigationPreflightResult> = {}): MitigationPreflightResult {
   return {
@@ -76,6 +78,9 @@ function preflightResult(overrides: Partial<MitigationPreflightResult> = {}): Mi
     readBackExcerpt: 'route-policy PL-HORIZONTES_IPv4-IN permit node 11',
     checks: [],
     blockedReasons: [],
+    // A release ativa só monta a lista de comandos com o contrato derivado do
+    // baseline físico; sem ele o preview é fail-closed (MITIGATION_CONTRACT_UNSUPPORTED).
+    mitigationContract: clientContract(POLICY),
     ...overrides,
   };
 }
@@ -89,18 +94,17 @@ class FakeLiveExecutor implements MitigationLiveExecutorPort {
     return null;
   }
 
-  /** Fakes de leitura: nunca afirmam efeito físico — devolvem INCONCLUSIVE. */
-  async verifyMitigationPhysical() {
-    return {
-      outcome: 'INCONCLUSIVE' as const,
-      summary: 'fake de leitura: verificacao fisica nao executada',
-      checks: [],
-      attempts: 0,
-      elapsedMs: 0,
-      mitigationPeer: null,
-      eligiblePrefixes: [],
-      customerPeers: [],
-    };
+  /** Estado FÍSICO simulado: só existe depois de uma escrita aplicada. */
+  private physicalApplied = false;
+
+  async verifyMitigationPhysical(
+    _device: HostRecord,
+    input: { customerPeers: readonly string[] },
+  ) {
+    return fakePhysicalVerification(this.physicalApplied, {
+      customerPeers: input.customerPeers,
+      mitigationPeer: '10.200.200.106',
+    });
   }
   readonly applied: string[][] = [];
   removals: string[][] = [];
@@ -127,13 +131,15 @@ class FakeLiveExecutor implements MitigationLiveExecutorPort {
 
   async activate(_device: HostRecord, input: MitigationActivationInput): Promise<{ output: string }> {
     if (this.activateError) throw this.activateError;
-    this.applied.push(buildMitigationActivateCommands(input));
+    this.applied.push(buildMitigationActivateCommands(input, input.mitigationContract));
+    this.physicalApplied = true;
     return { output: 'ok' };
   }
 
   async remove(_device: HostRecord, input: MitigationRemovalInput): Promise<{ output: string }> {
     if (this.activateError) throw this.activateError;
     this.removals.push(buildMitigationRemovalCommands(input));
+    this.physicalApplied = false;
     return { output: 'ok' };
   }
 
@@ -249,7 +255,7 @@ describe('escrita real de mitigacao - fail-closed', () => {
     expect(body.safeError).toContain('MITIGATION_WRITE_DISABLED');
   });
 
-  it('ACTIVATE real aplica os 7 comandos e confirma por read-back', async () => {
+  it('ACTIVATE real aplica os 8 comandos do contrato e confirma por read-back', async () => {
     const live = new FakeLiveExecutor();
     const h = await harness({ live });
     const body = await h.commands.execute({
@@ -262,13 +268,16 @@ describe('escrita real de mitigacao - fail-closed', () => {
     expect(body.bogonNode).toBe(1);
     expect(body.mitigationNode).toBe(2);
     expect(body.preflight?.ok).toBe(true);
+    // O node 2 é o CLONE ESTREITO do node permanente do cliente (lista + LP + RT
+    // de mitigação SEM additive): nunca um permit amplo.
     expect(live.applied[0]).toEqual([
       'system-view',
       `route-policy ${POLICY} deny node 1`,
       ' if-match ip-prefix BOGONS',
       `route-policy ${POLICY} permit node 2`,
-      ' if-match ip-prefix PREFIX8to24',
-      ` apply extcommunity rt ${RT} additive`,
+      ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+      ' apply local-preference 500',
+      ` apply extcommunity rt ${RT}`,
       'commit',
     ]);
   });
@@ -308,7 +317,8 @@ describe('escrita real de mitigacao - fail-closed', () => {
     });
     expect(body.verified).toBe(false);
     expect(body.status).toBe('REVALIDATION_FAILED');
-    expect(body.safeError).toContain('PREFIX8to24');
+    // O motivo publicado nomeia a divergência do node 2 (contrato derivado).
+    expect(body.safeError).toContain('node 2 divergente');
   });
 
   it('sem snapshot de discovery o preflight bloqueia a escrita', async () => {
@@ -370,18 +380,15 @@ class StatefulLiveExecutor implements MitigationLiveExecutorPort {
     return null;
   }
 
-  /** Fakes de leitura: nunca afirmam efeito físico — devolvem INCONCLUSIVE. */
-  async verifyMitigationPhysical() {
-    return {
-      outcome: 'INCONCLUSIVE' as const,
-      summary: 'fake de leitura: verificacao fisica nao executada',
-      checks: [],
-      attempts: 0,
-      elapsedMs: 0,
-      mitigationPeer: null,
-      eligiblePrefixes: [],
-      customerPeers: [],
-    };
+  /** Estado FÍSICO simulado: acompanha o par aplicado neste fake. */
+  async verifyMitigationPhysical(
+    _device: HostRecord,
+    input: { customerPeers: readonly string[] },
+  ) {
+    return fakePhysicalVerification(this.mitigated, {
+      customerPeers: input.customerPeers,
+      mitigationPeer: '10.200.200.106',
+    });
   }
   applied: string[][] = [];
   removals: string[][] = [];
@@ -428,7 +435,7 @@ class StatefulLiveExecutor implements MitigationLiveExecutorPort {
   }
 
   async activate(_device: HostRecord, input: MitigationActivationInput): Promise<{ output: string }> {
-    this.applied.push(buildMitigationActivateCommands(input));
+    this.applied.push(buildMitigationActivateCommands(input, input.mitigationContract));
     this.mitigated = true;
     return { output: 'ok' };
   }

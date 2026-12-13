@@ -50,33 +50,55 @@ describe('HuaweiBgpSnmpCollector', () => {
     );
     expect(collection.errors).toEqual([]);
     expect(collection.peers).toEqual([
+      // A release ativa publica família e proveniência por peer (AS e uptime
+      // ficam nulos quando o walk opcional da Huawei não os traz).
       {
         peerAddress: '200.150.1.193',
         stateCode: 6,
         state: 'ESTABLISHED',
         established: true,
+        addressFamily: 'IPV4',
+        remoteAs: null,
+        localAs: null,
+        sessionUptimeSeconds: null,
         receivedPrefixes: 1099912,
+        provenance: { state: 'SNMP', receivedPrefixes: 'SNMP' },
       },
       {
         peerAddress: '187.16.216.253',
         stateCode: 3,
         state: 'ACTIVE',
         established: false,
+        addressFamily: 'IPV4',
+        remoteAs: null,
+        localAs: null,
+        sessionUptimeSeconds: null,
         receivedPrefixes: null,
+        provenance: { state: 'SNMP', receivedPrefixes: 'SNMP' },
       },
       {
         peerAddress: '45.164.184.97',
         stateCode: 6,
         state: 'ESTABLISHED',
         established: true,
+        addressFamily: 'IPV4',
+        remoteAs: null,
+        localAs: null,
+        sessionUptimeSeconds: null,
         receivedPrefixes: 0,
+        provenance: { state: 'SNMP', receivedPrefixes: 'SNMP' },
       },
       {
         peerAddress: '172.16.0.6',
         stateCode: 2,
         state: 'CONNECT',
         established: false,
+        addressFamily: 'IPV4',
+        remoteAs: null,
+        localAs: null,
+        sessionUptimeSeconds: null,
         receivedPrefixes: null,
+        provenance: { state: 'SNMP', receivedPrefixes: 'SNMP' },
       },
     ]);
   });
@@ -98,7 +120,14 @@ describe('HuaweiBgpSnmpCollector', () => {
         stateCode: 6,
         state: 'ESTABLISHED',
         established: true,
+        addressFamily: 'IPV4',
+        remoteAs: null,
+        localAs: null,
+        sessionUptimeSeconds: null,
         receivedPrefixes: null,
+        // Estado vem do BGP4-MIB; os prefixos desta rodada vieram do walk que
+        // falhou depois, então a proveniência segue SNMP e o valor é nulo.
+        provenance: { state: 'SNMP', receivedPrefixes: 'SNMP' },
       },
     ]);
     expect(collection.errors).toEqual([

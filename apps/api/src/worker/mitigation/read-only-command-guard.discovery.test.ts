@@ -50,6 +50,9 @@ describe('leitura de configuracao do HuaweiBgpSshService', () => {
     const service = new HuaweiBgpSshService(repository, () => client);
     const device = {
       id: 'device-1',
+      // Gate de plataforma da release ativa: só Huawei VRP envia comando.
+      vendor: 'Huawei',
+      model: 'NE40E-X8A',
       sshEnabled: true,
       ssh: { host: '10.0.0.1', port: 22, username: 'netvision', contextCommand: null },
     } as unknown as HostRecord;

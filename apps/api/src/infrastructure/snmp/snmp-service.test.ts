@@ -4,6 +4,22 @@ import type { HostRepository } from '../persistence/host-repository';
 import type { DeviceMetricSampleInput } from '../persistence/host-repository';
 import { SnmpClientImpl } from './snmp-client-impl';
 import { MANUAL_OPTICAL_MIN_INTERVAL_SECONDS, SnmpService } from './snmp-service';
+/**
+ * Neutraliza as dependências internas que falariam SNMP/SSH de verdade:
+ * sonda de métricas de vendor, refresh de interfaces e leitura óptica. Elas são
+ * opcionais e nenhum deste testes depende do valor devolvido por elas.
+ */
+function stubInternalNetwork(service: SnmpService): void {
+  const internals = service as unknown as Record<string, unknown> & {
+    profileMetrics?: { collect?: (...args: unknown[]) => Promise<unknown> };
+  };
+  if (typeof internals.profileMetrics?.collect === 'function') {
+    internals.profileMetrics.collect = async () => ({});
+  }
+  internals.refreshOpticalPower = async () => null;
+  internals.discoverAndPersistInterfaces = async () => undefined;
+}
+
 import { BASELINE_ONLY_RATE_BPS } from './traffic-rate';
 import { ETHERLIKE_FCS_OIDS } from './etherlike-oids';
 
@@ -414,6 +430,7 @@ describe('SnmpService', () => {
       collectSystem: () => Promise<DeviceMetricSampleInput>;
     };
     vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: now });
+    stubInternalNetwork(service);
     const polledHost = host({
       interfaces: [networkInterface],
       lastDiscoveryAt: now.toISOString(),
@@ -523,6 +540,7 @@ describe('SnmpService', () => {
       collectSystem: () => Promise<DeviceMetricSampleInput>;
     };
     vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: now });
+    stubInternalNetwork(service);
     const polledHost = host({
       interfaces: [networkInterface],
       lastDiscoveryAt: new Date().toISOString(),
@@ -605,6 +623,7 @@ describe('SnmpService', () => {
       collectSystem: () => Promise<DeviceMetricSampleInput>;
     };
     vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: now });
+    stubInternalNetwork(service);
 
     const result = await service.pollHost(snmpHost([trunk]));
 
@@ -1166,6 +1185,7 @@ describe('SnmpService', () => {
       collectSystem: () => Promise<DeviceMetricSampleInput>;
     };
     vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: now });
+    stubInternalNetwork(service);
 
     await service.pollHost(snmpHost([target], { lastDiscoveryAt: now.toISOString() }));
 
@@ -1233,6 +1253,7 @@ describe('SnmpService', () => {
       collectSystem: () => Promise<DeviceMetricSampleInput>;
     };
     vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: now });
+    stubInternalNetwork(service);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     const result = await service.pollHost(snmpHost([target], { lastDiscoveryAt: now.toISOString() }));
@@ -1737,6 +1758,7 @@ describe('SnmpService alarm transition wiring', () => {
       collectSystem: () => Promise<DeviceMetricSampleInput>;
     };
     vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: now });
+    stubInternalNetwork(service);
 
     await service.pollHost(snmpHost([networkInterface('GE0/0/1', 1, 'UP')]));
 
@@ -1781,6 +1803,7 @@ describe('SnmpService alarm transition wiring', () => {
       collectSystem: () => Promise<DeviceMetricSampleInput>;
     };
     vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: now });
+    stubInternalNetwork(service);
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     await service.pollHost(snmpHost([networkInterface('GE0/0/1', 1, 'UP')]));
@@ -1955,6 +1978,7 @@ describe('SnmpService Ã¢â‚¬â€ motor de alarmes metricos', () => {
       collectSystem: () => Promise<DeviceMetricSampleInput>;
     };
     vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: now });
+    stubInternalNetwork(service);
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     await service.pollHost(snmpHost([networkInterface('GE0/0/1', 1, 'UP')]));

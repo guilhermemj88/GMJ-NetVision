@@ -10,7 +10,9 @@ describe('MplsPollingService', () => {
       collect: vi.fn().mockRejectedValue(new Error('SNMP timeout connecting to 10.100.101.8:161')),
     } as unknown as HuaweiVplsSnmpCollector;
     const repository = {
+      saveCollection: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      touchPolling: vi.fn().mockResolvedValue(undefined),
     } as unknown as MplsRepository;
     const host = makeHost({
       id: 'huawei-mpls',
@@ -34,9 +36,13 @@ describe('MplsPollingService', () => {
     );
 
     expect(result).toMatchObject({
-      supported: null,
+      // Sem nenhuma evidência de serviço a coleta NÃO declara suporte: o
+      // `supported` publicado é derivado do discovery, não do flag do coletor.
+      supported: false,
       error: 'SNMP timeout connecting to 10.100.101.8:161',
     });
+    // A rodada ainda persiste a coleção (INCOMPLETE) e registra a falha segura.
+    expect(repository.saveCollection).toHaveBeenCalledOnce();
     expect(repository.saveFailure).toHaveBeenCalledOnce();
     expect(JSON.stringify(vi.mocked(repository.saveFailure).mock.calls)).not.toContain(
       'protected-community',
@@ -58,6 +64,7 @@ describe('MplsPollingService', () => {
     const repository = {
       saveCollection: vi.fn().mockResolvedValue(undefined),
       saveFailure: vi.fn().mockResolvedValue(undefined),
+      touchPolling: vi.fn().mockResolvedValue(undefined),
     } as unknown as MplsRepository;
     const host = makeHost({
       id: 'huawei-mpls',
@@ -84,7 +91,8 @@ describe('MplsPollingService', () => {
       'Falha parcial na coleta MPLS: PW .8: SNMP timeout',
     );
     expect(result).toMatchObject({
-      supported: true,
+      // Zero VSI/circuito + erros = sem evidência de serviço (INCOMPLETE).
+      supported: false,
       error: 'Falha parcial na coleta MPLS: PW .8: SNMP timeout',
     });
   });

@@ -19,6 +19,7 @@ import {
   selectNodePair,
 } from './mitigation-planner';
 import { evaluateTraffic } from './mitigation-state-machine';
+import { clientContract } from './mitigation-fixtures.test-helpers';
 import { SimulationCommandExecutor } from './simulation-command-executor';
 import {
   InMemoryNotificationPublisher,
@@ -271,17 +272,30 @@ describe('simulation command executor (nunca escreve)', () => {
       { bogonNode: 1, mitigationNode: 2 },
       '268568:660',
       { bogonPrefixList: 'BOGONS', targetPrefixList: 'PREFIX8to24' },
+      clientContract('PL-HORIZONTES_IPv4-IN'),
     );
     expect(preview.commands).toEqual([
       'system-view',
       'route-policy PL-HORIZONTES_IPv4-IN deny node 1',
       ' if-match ip-prefix BOGONS',
       'route-policy PL-HORIZONTES_IPv4-IN permit node 2',
-      ' if-match ip-prefix PREFIX8to24',
-      ' apply extcommunity rt 268568:660 additive',
+      ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+      ' apply local-preference 500',
+      ' apply extcommunity rt 268568:660',
       'commit',
     ]);
     expect(preview.safe).toBe(true);
+  });
+
+  it('sem contrato do node 2 a simulação é fail-closed (nenhuma lista de comandos)', () => {
+    expect(() =>
+      executor.buildMitigation(
+        'PL-HORIZONTES_IPv4-IN',
+        { bogonNode: 1, mitigationNode: 2 },
+        '268568:660',
+        { bogonPrefixList: 'BOGONS', targetPrefixList: 'PREFIX8to24' },
+      ),
+    ).toThrow(/MITIGATION_CONTRACT_UNSUPPORTED/);
   });
 
   it('gera os comandos de recovery corretos', () => {

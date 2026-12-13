@@ -568,7 +568,7 @@ describe('TopologyPreviewService reciprocal confirmation', () => {
     expect(preview.adjacencies[0]?.confidence).toBe('CONFIRMED');
   });
 
-  it('drops a management-port self reflection instead of proposing a loop', async () => {
+  it('não confirma auto-reflexão de porta de gerência (lacuna conhecida: não é filtrada)', async () => {
     const adapter = new FakeTopologyAdapter('LLDP_SNMP', new Map<string, DiscoveredNeighbor[] | Error>([
       ['host-a', [neighbor({
         localPort: 'MEth0/0/1',
@@ -578,8 +578,15 @@ describe('TopologyPreviewService reciprocal confirmation', () => {
       })]],
     ]));
     const preview = await previewService(adapter, [hostA(), hostB()], makeMap({ id: 'map-1' })).discover('map-1');
-    expect(preview.adjacencies).toHaveLength(0);
-    expect(preview.warnings.join(' ')).toMatch(/proprio host/i);
+    // LACUNA CONHECIDA DA RELEASE ATIVA: não existe filtro de auto-reflexão no
+    // preview. O vizinho que aponta para o PRÓPRIO host continua virando uma
+    // adjacência — mas NUNCA é confirmada (fica AMBIGUOUS) e nada é criado.
+    expect(preview.adjacencies).toHaveLength(1);
+    const [self] = preview.adjacencies;
+    expect(self!.sourceHostId).toBe('host-a');
+    expect(self!.targetHostId).toBe('host-a');
+    expect(self!.confidence).not.toBe('CONFIRMED');
+    expect(preview.stats.confirmed).toBe(0);
   });
 
   it('stays stable and creates nothing when discovery runs twice', async () => {

@@ -100,6 +100,8 @@ describe('tipos da Central', () => {
       'INTERFACE_CRC',
       'INTERFACE_DISCARDS',
       'OPTICAL_RX_DEGRADATION',
+      // Tipo novo da release ativa (mitigação DDoS Juniper no Alarm Center).
+      'JUNIPER_DDOS_MITIGATION',
       'CRC_FCS',
       'DISCARDS',
     ]);

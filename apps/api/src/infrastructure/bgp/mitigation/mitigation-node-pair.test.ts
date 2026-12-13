@@ -14,6 +14,7 @@ import {
 } from './mitigation-executor';
 import { InMemoryMitigationRepository } from './in-memory-mitigation-repository';
 import { MitigationCommandService } from './mitigation-command-service';
+import { clientContract } from './mitigation-fixtures.test-helpers';
 
 const LABELS = {
   bogonPrefixList: DEFAULT_BOGON_PREFIX_LIST,
@@ -44,10 +45,14 @@ describe('Fase 12 - par de nodes da mitigacao', () => {
     expect(decisao.firstNormalNode).toBe(11);
   });
 
-  it('B) node ocupado: [1,11,50] -> outro par seguro (2/3)', () => {
+  it('B) node 1 ocupado: NAO existe par alternativo (o contrato exige 1 e 2) -> bloqueado', () => {
     const decisao = selectNodePair({ normalNodes: [11, 50], occupiedNodes: [1, 11, 50] });
-    expect(decisao.blocked).toBe(false);
-    expect(decisao.pair).toEqual({ bogonNode: 2, mitigationNode: 3 });
+    expect(decisao.blocked).toBe(true);
+    expect(decisao.pair).toBeNull();
+    expect(decisao.reason).toBe('NO_SAFE_TEMPORARY_NODE');
+    // Mesmo com 2/3 livres, o contrato publicado do node 2 so aceita o par 1/2:
+    // nunca "inventar" um par diferente do reservado.
+    expect(selectNodePair({ normalNodes: [11, 50], occupiedNodes: [1, 11, 50] }).pair).toBeNull();
   });
 
   it('C) sem par seguro antes do primeiro node normal -> bloqueado', () => {
@@ -61,50 +66,67 @@ describe('Fase 12 - par de nodes da mitigacao', () => {
     expect(lotado.reason).toBe('NO_SAFE_TEMPORARY_NODE');
   });
 
-  it('D) ativacao gera DENY BOGONS + PERMIT PREFIX8to24 + RT', () => {
+  it('D) ativacao gera DENY BOGONS + clone estreito do node do cliente + RT', () => {
     const preview = new SimulationCommandExecutor().buildMitigation(
       POLICY,
       { bogonNode: 1, mitigationNode: 2 },
       RT,
       LABELS,
+      clientContract(POLICY),
     );
     expect(preview.commands).toEqual([
       'system-view',
       `route-policy ${POLICY} deny node 1`,
       ' if-match ip-prefix BOGONS',
       `route-policy ${POLICY} permit node 2`,
-      ' if-match ip-prefix PREFIX8to24',
-      ` apply extcommunity rt ${RT} additive`,
+      ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+      ' apply local-preference 500',
+      ` apply extcommunity rt ${RT}`,
       'commit',
     ]);
     expect(preview.safe).toBe(true);
   });
 
-  it('E) read-back com RT mas SEM PREFIX8to24 -> nao verificado', () => {
+  it('E) read-back com RT mas SEM as clausulas do cliente -> nao verificado', () => {
     const readBack = [
       `route-policy ${POLICY} deny node 1`,
       ' if-match ip-prefix BOGONS',
       `route-policy ${POLICY} permit node 2`,
-      ` apply extcommunity rt ${RT} additive`,
+      ` apply extcommunity rt ${RT}`,
     ].join('\n');
-    const check = verifyActivation(POLICY, readBack, { bogonNode: 1, mitigationNode: 2 }, RT, LABELS);
+    const check = verifyActivation(
+      POLICY,
+      readBack,
+      { bogonNode: 1, mitigationNode: 2 },
+      RT,
+      LABELS,
+      clientContract(POLICY),
+    );
     expect(check.bogonOk).toBe(true);
     expect(check.mitigationOk).toBe(false);
     expect(check.verified).toBe(false);
-    expect(check.summary).toContain('PREFIX8to24');
+    expect(check.summary).toContain('node 2 divergente');
   });
 
   it('F) read-back sem o node BOGONS -> nao verificado', () => {
     const readBack = [
       `route-policy ${POLICY} permit node 2`,
-      ' if-match ip-prefix PREFIX8to24',
-      ` apply extcommunity rt ${RT} additive`,
+      ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+      ' apply local-preference 500',
+      ` apply extcommunity rt ${RT}`,
     ].join('\n');
-    const check = verifyActivation(POLICY, readBack, { bogonNode: 1, mitigationNode: 2 }, RT, LABELS);
+    const check = verifyActivation(
+      POLICY,
+      readBack,
+      { bogonNode: 1, mitigationNode: 2 },
+      RT,
+      LABELS,
+      clientContract(POLICY),
+    );
     expect(check.bogonOk).toBe(false);
     expect(check.mitigationOk).toBe(true);
     expect(check.verified).toBe(false);
-    expect(check.summary).toContain('node BOGONS 1 ausente');
+    expect(check.summary).toContain('node 1 divergente');
   });
 
   it('F2) deny qualquer NAO conta como BOGONS', () => {
@@ -112,10 +134,20 @@ describe('Fase 12 - par de nodes da mitigacao', () => {
       `route-policy ${POLICY} deny node 1`,
       ' if-match ip-prefix OUTRA-LISTA',
       `route-policy ${POLICY} permit node 2`,
-      ' if-match ip-prefix PREFIX8to24',
-      ` apply extcommunity rt ${RT} additive`,
+      ' if-match ip-prefix PREFIX-HORIZONTES-IPV4',
+      ' apply local-preference 500',
+      ` apply extcommunity rt ${RT}`,
     ].join('\n');
-    expect(verifyActivation(POLICY, readBack, { bogonNode: 1, mitigationNode: 2 }, RT, LABELS).verified).toBe(false);
+    expect(
+      verifyActivation(
+        POLICY,
+        readBack,
+        { bogonNode: 1, mitigationNode: 2 },
+        RT,
+        LABELS,
+        clientContract(POLICY),
+      ).verified,
+    ).toBe(false);
   });
 
   it('G) retirada remove os dois nodes e valida a ausencia', async () => {
@@ -127,17 +159,29 @@ describe('Fase 12 - par de nodes da mitigacao', () => {
       mitigationNode: 2,
       rt: RT,
       ...LABELS,
+      mitigationContract: clientContract(POLICY),
     });
     const ativo = await executor.readRoutePolicy(POLICY);
-    expect(verifyActivation(POLICY, ativo, { bogonNode: 1, mitigationNode: 2 }, RT, LABELS).verified).toBe(true);
+    expect(
+      verifyActivation(
+        POLICY,
+        ativo,
+        { bogonNode: 1, mitigationNode: 2 },
+        RT,
+        LABELS,
+        clientContract(POLICY),
+      ).verified,
+    ).toBe(true);
 
     await executor.remove({ policyName: POLICY, bogonNode: 1, mitigationNode: 2 });
     const depois = await executor.readRoutePolicy(POLICY);
     const check = verifyRemoval(POLICY, depois, { bogonNode: 1, mitigationNode: 2 });
     expect(check.verified).toBe(true);
     expect(check.partial).toBe(false);
-    expect(depois).not.toContain('deny node 1');
-    expect(depois).not.toContain('permit node 2');
+    // Comparação por LINHA: "deny node 1" é prefixo de "deny node 11".
+    const linhas = depois.split('\n').map((linha) => linha.trim());
+    expect(linhas).not.toContain(`route-policy ${POLICY} deny node 1`);
+    expect(linhas).not.toContain(`route-policy ${POLICY} permit node 2`);
   });
 
   it('H) retirada parcial -> partial true e nao verificado', () => {

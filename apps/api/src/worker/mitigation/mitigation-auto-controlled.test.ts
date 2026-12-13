@@ -12,6 +12,7 @@ import type {
 } from '../../infrastructure/bgp/mitigation/huawei-mitigation-executor';
 import { MitigationAutoEngine } from './mitigation-auto-engine';
 import { SequenceTrafficSource } from './mitigation-traffic-source';
+import { clientContract, clientPolicyText } from '../../infrastructure/bgp/mitigation/mitigation-fixtures.test-helpers';
 
 // TESTE CONTROLADO SEM ESCRITA (janela pré-produção do AUTO).
 //
@@ -143,10 +144,13 @@ async function scenario(mode: 'AUTO' | 'ALERT_ONLY') {
     hosts: { getHost: async () => host() },
     executor: new MockMitigationExecutor(),
     live,
+    autoExecutionEnabled: () => true,
   });
   const traffic = new SequenceTrafficSource();
   const engine = new MitigationAutoEngine({
     sampling: { maxAgeMs: 3_600_000, maxGapMs: null },
+    // KILL SWITCH global ligado: este teste exercita o gate de LIVE_WRITE.
+    executionControl: { enabled: true },
     globalMode: 'AUTO',
     execution: { executor: 'HUAWEI', liveWrite: false, allowedDeviceIds: [F1A] },
     targets: {

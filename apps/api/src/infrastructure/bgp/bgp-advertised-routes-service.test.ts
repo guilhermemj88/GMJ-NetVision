@@ -57,6 +57,11 @@ function host(overrides: Partial<HostRecord> = {}): HostRecord {
   return makeHost({
     id: 'ne8000-1',
     hostname: 'NE-8000-1',
+    // Plataforma REAL: as acoes administrativas/consulta de rotas sao Huawei VRP
+    // e a release ativa recusa operar sem fabricante/modelo identificados.
+    vendor: 'Huawei',
+    model: 'NE40E-X8A',
+    deviceType: 'router',
     sshEnabled: true,
     ssh: {
       host: '172.16.0.1',

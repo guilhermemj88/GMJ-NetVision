@@ -105,6 +105,9 @@ async function buildHarness(
       repository,
       discovery,
       hosts: { getHost: async (id) => hosts.get(id) ?? null },
+      // Discovery MANUAL renova o metadata das interfaces antes de classificar;
+      // sem esta porta o service aborta o device (fail-visible).
+      interfaceMetadataRefresher: { refresh: async () => ({ interfaces: 4 }) },
       schemaProbe: {
         probe: async () => ({
           migrationReady: options.migrationReady ?? true,
@@ -361,7 +364,7 @@ describe('API de mitigacao DDoS (SIMULATION_ONLY)', () => {
     }
   });
 
-  it('simulacao WOULD_MITIGATE com preview de comandos apenas textual', async () => {
+  it('simulacao WOULD_MITIGATE sem leitura do equipamento => preview vazio (fail-closed)', async () => {
     const harness = await buildHarness();
     app = harness.app;
     const profile = await seedProfile(harness.repository);
@@ -391,18 +394,9 @@ describe('API de mitigacao DDoS (SIMULATION_ONLY)', () => {
       affectedPeers: ['10.200.200.10', '10.200.200.106'],
       persisted: true,
     });
-    expect(body.commandPreview).toEqual([
-      'system-view',
-      'route-policy PL-HORIZONTES_IPv4-IN deny node 1',
-      ' if-match ip-prefix BOGONS',
-      'route-policy PL-HORIZONTES_IPv4-IN permit node 2',
-      ' if-match ip-prefix PREFIX8to24',
-      ' apply extcommunity rt 268568:660 additive',
-      'commit',
-    ]);
-    for (const command of body.commandPreview) {
-      expect(typeof command).toBe('string');
-    }
+    // A simulação NÃO lê o equipamento: sem o contrato derivado do baseline
+    // físico nenhuma lista de comandos é apresentada (nunca um node inventado).
+    expect(body.commandPreview).toEqual([]);
     // A simulacao nao dispara discovery/SSH nenhum.
     expect(harness.discovery.calls).toEqual([]);
   });
@@ -486,7 +480,9 @@ describe('API de mitigacao DDoS (SIMULATION_ONLY)', () => {
       blockedReason: null,
       prefixStatus: 'UNKNOWN',
     });
-    expect(body.commandPreview.length).toBeGreaterThan(0);
+    // Sem leitura do equipamento não existe contrato do node 2, e o builder
+    // recusa gerar comandos: a previsão fica vazia em vez de inventar um node.
+    expect(body.commandPreview).toEqual([]);
   });
 
   it('simulacao exige autenticacao e 404 para profile inexistente', async () => {
@@ -629,6 +625,7 @@ describe('API de mitigacao DDoS (SIMULATION_ONLY)', () => {
         repository,
         discovery,
         hosts: { getHost: async () => host('device-1', 'BGP-01') },
+        interfaceMetadataRefresher: { refresh: async () => ({ interfaces: 1 }) },
         schemaProbe: { probe: async () => ({ migrationReady: false, databaseReady: true }) },
         repositoryKind: 'DATABASE',
         now: () => FIXED_NOW,
@@ -667,7 +664,8 @@ describe('API de mitigacao DDoS (SIMULATION_ONLY)', () => {
     expect(simulated.json()).toMatchObject({
       result: 'WOULD_MITIGATE',
       persisted: false,
-      commandPreview: expect.arrayContaining(['commit']),
+      // Sem leitura do equipamento não há contrato: previsão vazia (fail-closed).
+      commandPreview: [],
     });
 
     await app3.close();
@@ -703,6 +701,7 @@ describe('comando INTERNO da UI (mesma camada do n8n)', () => {
         repository,
         discovery: new FakeDiscovery(),
         hosts: { getHost: async () => host('device-1', 'BGP-01') },
+        interfaceMetadataRefresher: { refresh: async () => ({ interfaces: 1 }) },
         schemaProbe: { probe: async () => ({ migrationReady: false, databaseReady: true }) },
         repositoryKind: 'DATABASE',
         now: () => FIXED_NOW,

@@ -15,6 +15,10 @@ const DEVICE = {
   id: 'host-f1a',
   hostname: 'BHE-VTA-F1A-BGP-01',
   displayName: 'BHE-VTA-F1A-BGP-01',
+  // Gate de plataforma da release ativa: sem vendor/model o serviço recusa
+  // enviar comandos Huawei (HUAWEI_CLI_PLATFORM_NOT_SUPPORTED).
+  vendor: 'Huawei',
+  model: 'NE40E-X8A',
   sshEnabled: true,
   ssh: { host: '10.200.1.1', port: 22, username: 'netvision' },
 } as unknown as HostRecord;

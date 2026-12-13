@@ -332,7 +332,7 @@ describe('discovery de candidatos a mitigacao', () => {
     expect(result.profiles[0]?.plannedNode).toBe(2);
   });
 
-  it('14) node 1 ocupado empurra o par para BOGONS 2 + mitigacao 3', async () => {
+  it('14) node 1 ocupado NAO permite outro par (o contrato exige 1 e 2) => NOT_READY', async () => {
     const harness = createHarness({
       bgp: bgpV4('peer 10.200.200.50 route-policy PL-PARCIAL-IN import'),
       routePolicy: [
@@ -347,8 +347,10 @@ describe('discovery de candidatos a mitigacao', () => {
 
     expect(result.profiles[0]?.existingNodes).toEqual([1, 11]);
     expect(result.profiles[0]?.firstNormalNode).toBe(11);
-    expect(result.profiles[0]?.plannedNode).toBe(3);
-    expect(result.profiles[0]?.readiness).toBe('READY');
+    // O par reservado é sempre 1/2: com o node 1 ocupado não existe par seguro.
+    expect(result.profiles[0]?.plannedNode).toBeNull();
+    expect(result.profiles[0]?.readiness).toBe('NOT_READY');
+    expect(result.profiles[0]?.blockedReason).toBe('NO_SAFE_TEMPORARY_NODE');
   });
 
   it('15) nodes 1..9 ocupados bloqueiam por falta de node seguro', async () => {
@@ -549,7 +551,7 @@ describe('node de mitigacao e definido pela RT do motor (nao por qualquer RT)', 
     expect(profile.readiness).toBe('READY');
   });
 
-  it('node 1 com RT 268568:660 E node de mitigacao e empurra o candidato para 2', async () => {
+  it('node 1 com RT 268568:660 E node de mitigacao e nao forma par seguro', async () => {
     const harness = createHarness(
       rtFixture('PL-MIT-IN', [
         'route-policy PL-MIT-IN permit node 1',
@@ -564,7 +566,9 @@ describe('node de mitigacao e definido pela RT do motor (nao por qualquer RT)', 
 
     expect(profile.mitigationNodes).toEqual([1]);
     expect(profile.firstNormalNode).toBe(11);
-    expect(profile.plannedNode).toBe(3);
+    // O node de mitigação ocupa o lugar do par reservado 1/2.
+    expect(profile.plannedNode).toBeNull();
+    expect(profile.blockedReason).toBe('NO_SAFE_TEMPORARY_NODE');
   });
 
   it('node com duas RTs incluindo a de mitigacao E node de mitigacao', async () => {
@@ -582,7 +586,8 @@ describe('node de mitigacao e definido pela RT do motor (nao por qualquer RT)', 
     const profile = result.profiles[0]!;
 
     expect(profile.mitigationNodes).toEqual([1]);
-    expect(profile.plannedNode).toBe(3);
+    expect(profile.plannedNode).toBeNull();
+    expect(profile.blockedReason).toBe('NO_SAFE_TEMPORARY_NODE');
   });
 
   it('node sem RT nenhuma NAO e node de mitigacao', async () => {
@@ -735,24 +740,25 @@ describe('plannedNode nao sobrevive a condicao que deixou de existir', () => {
 
     expect(result.profiles[0]?.blockedReason).toBe('READBACK_FAILED');
     expect((await harness.repository.getRuntime(profile!.id))?.plannedNode).toBeNull();
-    expect((await harness.repository.getRuntime(profile!.id))?.state).toBe(
-      'RECONCILIATION_REQUIRED',
-    );
+    // O discovery NÃO é dono do `state`: runtime existente NUNCA é rebaixado nem
+    // promovido por uma leitura (só um caminho que prova o estado físico muda).
+    expect((await harness.repository.getRuntime(profile!.id))?.state).toBe('NORMAL');
   });
 });
 
 describe('retorno ao estado operacional apropriado', () => {
-  it('volta a READY e retorna a NORMAL quando o bloqueio desaparece', async () => {
+  it('volta a READY e mantem o runtime NORMAL quando o bloqueio desaparece', async () => {
     const harness = createHarness({ bgp: BGP_BUSY, routePolicy: RP_BUSY_FREE });
     await discover(harness, [makePeer({ peerAddress: '10.200.200.50' })]);
     const [profile] = await harness.repository.listProfiles({ deviceId: DEVICE.id });
     expect((await harness.repository.getRuntime(profile!.id))?.state).toBe('NORMAL');
 
     harness.config.routePolicy = RP_BUSY_IN;
-    await discover(harness, [makePeer({ peerAddress: '10.200.200.50' })]);
-    expect((await harness.repository.getRuntime(profile!.id))?.state).toBe(
-      'RECONCILIATION_REQUIRED',
-    );
+    const blocked = await discover(harness, [makePeer({ peerAddress: '10.200.200.50' })]);
+    expect(blocked.profiles[0]?.readiness).toBe('NOT_READY');
+    expect(blocked.profiles[0]?.blockedReason).toBe('NO_SAFE_TEMPORARY_NODE');
+    // Estado existente preservado pelo discovery (nunca vira RECONCILIATION_REQUIRED).
+    expect((await harness.repository.getRuntime(profile!.id))?.state).toBe('NORMAL');
 
     harness.config.routePolicy = RP_BUSY_FREE;
     const third = await discover(harness, [makePeer({ peerAddress: '10.200.200.50' })]);

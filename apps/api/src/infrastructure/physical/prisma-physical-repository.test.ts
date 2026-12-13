@@ -121,13 +121,7 @@ function buildPrismaStub() {
     findMany: mockAsync([]),
   };
 
-  return {
-    $transaction: vi.fn(async (arg: unknown) => {
-      if (typeof arg === 'function') return arg({} as never);
-      if (Array.isArray(arg)) return Promise.all(arg);
-      return arg;
-    }),
-    $disconnect: vi.fn(),
+  const models = {
     physicalEquipmentTemplate,
     physicalTemplateSlot,
     physicalTemplatePort,
@@ -138,6 +132,24 @@ function buildPrismaStub() {
     physicalRack,
     physicalSite,
     physicalConnection,
+  };
+
+  return {
+    $transaction: vi.fn(async (arg: unknown) => {
+      if (typeof arg === 'function') {
+        // O repositório abre a transação com um advisory lock (`tx.$executeRaw`)
+        // e reusa os MESMOS models dentro dela.
+        return arg({
+          ...models,
+          $executeRaw: vi.fn(async () => 0),
+          $queryRaw: vi.fn(async () => []),
+        } as never);
+      }
+      if (Array.isArray(arg)) return Promise.all(arg);
+      return arg;
+    }),
+    $disconnect: vi.fn(),
+    ...models,
   };
 }
 
@@ -222,8 +234,10 @@ describe('PrismaPhysicalRepository.syncCatalog', () => {
     await repository.syncCatalog([entry]);
     await repository.syncCatalog([entry]);
 
+    // Idempotência REAL da release: metadados e portas idênticos não geram
+    // nenhuma escrita na segunda passada (nem create, nem update).
     expect(prisma.physicalModuleTemplate.create).not.toHaveBeenCalled();
-    expect(prisma.physicalModuleTemplate.update).toHaveBeenCalledTimes(2);
+    expect(prisma.physicalModuleTemplate.update).not.toHaveBeenCalled();
     expect(prisma.physicalModuleTemplatePort.create).not.toHaveBeenCalled();
     expect(prisma.physicalModuleTemplatePort.update).not.toHaveBeenCalled();
   });

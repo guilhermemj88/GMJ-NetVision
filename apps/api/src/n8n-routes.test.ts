@@ -174,13 +174,16 @@ describe('canal IN (n8n -> NetVision)', () => {
     const remove = await post(harness.app, { requestId: 's2', action: 'SIMULATE_REMOVE', profileId: harness.profileId });
 
     expect(activ.json().status).toBe('WOULD_ACTIVATE');
+    // Caminho MOCK: o contrato do node 2 é derivado do baseline do próprio mock
+    // (lista do cliente + LP + RT de mitigação sem additive) — nunca um permit amplo.
     expect(activ.json().commandPreview).toEqual([
       'system-view',
       `route-policy ${POLICY} deny node 1`,
       ' if-match ip-prefix BOGONS',
       `route-policy ${POLICY} permit node 2`,
       ' if-match ip-prefix PREFIX8to24',
-      ' apply extcommunity rt 268568:660 additive',
+      ' apply local-preference 1100',
+      ' apply extcommunity rt 268568:660',
       'commit',
     ]);
     expect(remove.json().status).toBe('WOULD_REMOVE');
