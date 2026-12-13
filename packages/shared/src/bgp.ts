@@ -105,11 +105,21 @@ export interface BgpDashboardSummary {
   byFamily: Record<BgpAddressFamily, number>;
 }
 
+/** O que o equipamento permite fazer nesta versão (Juniper é read-only). */
+export interface BgpDeviceCapabilities {
+  platform: 'HUAWEI_VRP' | 'JUNIPER_JUNOS' | 'UNSUPPORTED';
+  adminActions: boolean;
+  advertisedRoutes: boolean;
+  mitigation: boolean;
+}
+
 export interface BgpDashboardDevice {
   id: string;
   hostname: string;
   displayName: string;
   bgpMonitoringEnabled: boolean;
+  /** Ausente em respostas antigas/test doubles: a UI assume "não suportado". */
+  capabilities?: BgpDeviceCapabilities;
   peers: BgpDashboardPeer[];
 }
 

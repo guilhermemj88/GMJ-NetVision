@@ -142,34 +142,54 @@ export interface BgpMitigationProfileDto {
   mode: MitigationProfileMode;
   enabled: boolean;
   mitigationRt: string;
+  lastDiscoveryAt: string | null;
   /**
-   * Campos abaixo reconstruídos do produtor único
-   * (`mitigation-service.discoveryRowToDto`) e do spread de
-   * `computeAutoStateView` (mitigation-auto-authorization): o DTO recuperado do
-   * bundle não os declarava, mas o objeto sempre os envia.
+   * Direcao de telemetria PERSISTIDA por perfil (RX/TX). `null` = nao
+   * configurada (motor fail-closed). O ENV legado continua valendo como
+   * fallback e a direcao EFETIVA aparece nas decisoes do motor.
    */
-  autoTrafficDirection: MitigationAutoTrafficDirection | null;
-  interfaceTrafficDirection: MitigationAutoTrafficDirection | null;
-  autoModeExempt: boolean;
-  autoPromotedBySweep: boolean;
-  /** Origem da banda efetiva (mesma união de `BandwidthSource` da API). */
-  bandwidthSource: 'DESCRIPTION' | 'MANUAL' | 'UNKNOWN' | null;
-  /**
-   * Amostras de trigger/recovery. Opcionais porque o produtor monta o DTO a
-   * partir de um registro que pode não existir (candidato sem policy).
-   */
+  autoTrafficDirection?: MitigationAutoTrafficDirection | null;
+  /** Direcao herdada da INTERFACE (fallback quando o perfil/ENV nao definem). */
+  interfaceTrafficDirection?: MitigationAutoTrafficDirection | null;
+  /** Origem da banda efetiva (DESCRIPTION/MANUAL/UNKNOWN). */
+  bandwidthSource?: string | null;
+  /** Histerese configurada (amostras) — auditoria do modo sombra. */
   triggerSamples?: number;
   recoverySamples?: number;
-  autoDesired: boolean;
-  autoReady: boolean;
-  autoEffective: boolean;
-  autoState: MitigationAutoState;
-  autoStateReason: string | null;
-  lastDiscoveryAt: string | null;
+  /**
+   * AUTO-ALL: excecao manual do AUTO por DESCRIPTION (pin de ALERT_ONLY).
+   * `true` = o sweep automatico NUNCA promove este perfil.
+   */
+  autoModeExempt?: boolean;
+  /**
+   * AUTO-ALL: proveniencia do modo AUTO. `true` = promovido pelo sweep da
+   * DESCRIPTION (nao por intervencao manual). Somente estes perfis podem ser
+   * pausados pelo controle de execucao (`MITIGATION_AUTO_EXECUTION_ENABLED`).
+   */
+  autoPromotedBySweep?: boolean;
+  /** AUTO desejado: autorizado pela DESCRIPTION (banda valida) e sem exclusao. */
+  autoDesired?: boolean;
+  /** AUTO pronto: verificacoes tecnicas aprovadas (snapshot/readiness/nodes). */
+  autoReady?: boolean;
+  /** AUTO efetivo: modo AUTO + pronto = motor autorizado a atuar. */
+  autoEffective?: boolean;
+  /** Estado agregado da autorizacao automatica (desejado/pronto/efetivo). */
+  autoState?: MitigationAutoState;
+  /** Codigo do bloqueio quando `autoState=BLOCKED` (nunca texto livre). */
+  autoStateReason?: string | null;
 }
 
 /** Decisão do motor AUTO exposta no health (sem segredos). */
 export interface MitigationAutoDecisionDto {
+  sampleAt?: string | null;
+  sampleToDecisionMs?: number | null;
+  decisionMs?: number;
+  firstAbnormalAt?: string | null;
+  confirmationMs?: number | null;
+  commandMs?: number;
+  timingsMs?: { preflight: number; execution: number; readback: number };
+  totalResponseMs?: number | null;
+  responseDeadlineExceeded?: boolean;
   at: string;
   profileId: string;
   deviceId: string;
@@ -182,6 +202,29 @@ export interface MitigationAutoDecisionDto {
   commandStatus: string | null;
   verified: boolean;
   detail: string | null;
+  /** Familia e direcao EFETIVA da avaliacao (auditoria do modo sombra). */
+  addressFamily?: MitigationAddressFamily;
+  direction?: MitigationAutoTrafficDirection | null;
+  directionSource?: MitigationAutoDirectionSource | null;
+  recoveryThresholdBps?: string | null;
+  samplesOver?: number;
+  samplesBelow?: number;
+  requiredSamples?: number;
+  /**
+   * DUAL: trafego por direcao e direcoes que cruzaram o threshold nesta
+   * avaliacao (`RX` = alerta sem escrita; `TX` = mitigacao BGP).
+   */
+  trafficByDirection?: { rx: string | null; tx: string | null } | null;
+  triggeredDirections?: MitigationAutoTrafficDirection[];
+  /** Policy compartilhada com outro target (config), informativo na decisao. */
+  sharedPolicy?: boolean;
+  /** Block preventivo de automacao por policy compartilhada (config). */
+  sharedPolicyAutomationBlocked?: boolean;
+  /**
+   * `published` = notificacao REALMENTE entregue a camada de midias (n8n).
+   * `skipped=true` = nada foi enviado. ALERT_TRIGGERED e LOG apenas.
+   */
+  notification?: { published: boolean; skipped: boolean } | null;
 }
 
 /** Estado do runtime do motor AUTO no processo da API. */
@@ -486,7 +529,13 @@ export interface MitigationFastBridgeStatusDto {
   }[];
   decisions: MitigationAutoDecisionDto[];
   shadow: { state: string; lastTickAt: string | null; lastError: string | null };
-  engine: { state: string; lastTickAt: string | null; lastError: string | null } | null;
+  engine: {
+    state: string;
+    lastTickAt: string | null;
+    lastError: string | null;
+    /** Operational decisions already returned by the API, including routed profiles. */
+    decisions?: MitigationAutoDecisionDto[];
+  } | null;
   responseBudgetMs: number;
 }
 
