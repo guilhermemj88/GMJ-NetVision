@@ -282,3 +282,56 @@ describe('PrismaHostRepository interface replacement persistence', () => {
     expect(deleteMany).not.toHaveBeenCalled();
   });
 });
+
+describe('PrismaHostRepository listHosts ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â sysName do equipamento', () => {
+  const deviceRow = {
+    id: 'device-1', name: 'ne40', displayName: 'NE40', hostname: 'NE40-BRAS-01',
+    ip: '10.0.0.1', managementIp: '10.0.0.1', vendor: 'Huawei', model: 'NE40E',
+    description: '', notes: '', origin: 'MANUAL', status: 'UP', deviceType: 'ROUTER', site: null,
+    source: 'SNMP', discoveryMethod: 'AUTO', useZabbix: false, zabbixHostId: null,
+    zabbixHostName: null, zabbixInterfaceId: null, zabbixIp: null, sshEnabled: false,
+    sshHost: null, sshPort: 22, sshUsername: null, sshAuthentication: null, sshContextCommand: null,
+    snmpEnabled: false, snmpVersion: null, snmpHost: null, snmpPort: 161, snmpUsername: null,
+    snmpSecurityLevel: null, snmpAuthProtocol: null, snmpPrivacyProtocol: null,
+    lastPollingAt: null, lastDiscoveryAt: null, uptimeSeconds: null,
+    detectedPlatform: null, detectedVendor: null, detectedModel: null,
+    pppSupported: false, pppOnline: 0, pppUpdatedAt: null, pppSource: null,
+    bgpMonitoringEnabled: false, bgpLocalAs: null,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'), updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    interfaces: [], mapNodes: [], sourceHealth: [],
+  };
+
+  // Sem interfaces no fixture, `loadLatestMetrics` retorna antes de consultar:
+  // a unica chamada de $queryRaw e a do sysName por equipamento.
+  function build(deviceRows: unknown[], sysNameRows: unknown[]) {
+    const findMany = vi.fn().mockResolvedValue(deviceRows);
+    const queryRaw = vi.fn().mockResolvedValue(sysNameRows);
+    const repository = new PrismaHostRepository(
+      { device: { findMany }, $queryRaw: queryRaw } as never,
+      null,
+    );
+    return { repository, findMany, queryRaw };
+  }
+
+  it('busca o sysName mais recente por equipamento fora do include aninhado', async () => {
+    const { repository, findMany, queryRaw } = build(
+      [deviceRow],
+      [{ deviceId: 'device-1', sysName: 'NE40-BRAS-01' }],
+    );
+
+    const hosts = await repository.listHosts();
+
+    const include = findMany.mock.calls[0]![0].include as Record<string, unknown>;
+    expect(include).not.toHaveProperty('metricSamples');
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(hosts[0]?.detectedHostname).toBe('NE40-BRAS-01');
+  });
+
+  it('mantem detectedHostname nulo quando o equipamento nao tem amostra', async () => {
+    const { repository } = build([deviceRow], []);
+
+    const hosts = await repository.listHosts();
+
+    expect(hosts[0]?.detectedHostname).toBeNull();
+  });
+});
