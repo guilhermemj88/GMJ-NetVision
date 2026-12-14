@@ -1,0 +1,30 @@
+{
+  "operator": "SPEEDYWAY",
+  "phase": "F34",
+  "status": "CANDIDATO_PREPARADO_NAO_PUBLICADO",
+  "releaseActive": "speedway-busca-global-620fff7bfca7",
+  "sourceSha": "speedway-lifecycle-c048b93e9a76",
+  "sourceOrigin": "sourcesContent do sourcemap da release (188 modulos); sourceSha e hash de release, nao commit git",
+  "bundleActive": { "sha256": "620fff7bfca76cc1c44e3e4fa8674f6eab05ab69f60561cea65bc784949127d5", "bytes": 1801964 },
+  "controlRebuild": { "sha256": "620fff7bfca76cc1c44e3e4fa8674f6eab05ab69f60561cea65bc784949127d5", "bytes": 1801964, "byteIdentical": true },
+  "changedFile": {
+    "path": "apps/api/src/infrastructure/persistence/prisma-host-repository.ts",
+    "beforeSha256": "6391f37a14ef12b59b1df9b2687e8a6501a9de8930a7a71c61985a42b5e62b43",
+    "afterSha256": "19fea4b07be9ecbb8921f89a3f28012e005e85b92a7b3e32fe5170fe9750df2b",
+    "eol": "CRLF (build Windows)",
+    "patch": "prisma-host-repository.patch"
+  },
+  "candidate": { "sha256": "ab9a401c9164c4bdc33ed68ed1f4b36cf90a695a39bb8391799143591457ec71", "bytes": 1803401, "deltaBytes": 1437 },
+  "bundleDiff": { "hunks": 7, "scope": "somente PrismaHostRepository (include removido, loadLatestDeviceSysNames, mapeamento metricSamples)" },
+  "routes": { "count": 142, "identicalToActive": true, "charts": [] },
+  "migrations": "nenhuma",
+  "indexUsed": "DeviceMetricSample_deviceId_timestamp_idx (deviceId, timestamp)",
+  "measuredBefore": { "apiHostsSeconds": [2.55, 2.51, 2.70, 2.29, 2.58], "explainAnalyzeMs": 292, "sortExternalMergeKb": 46664, "rows": 548229 },
+  "pending": [
+    "benchmark de laboratorio antes/depois",
+    "equivalencia semantica com dados congelados",
+    "testes de concorrencia e RSS/CPU",
+    "preflight/publish/smoke/compare e rollback"
+  ],
+  "notDeployed": true
+}

@@ -1,2 +1,4 @@
 # Artefatos de deploy sao binarios: nao normalizar EOL (sha256 fixado no MANIFEST)
 deploy/vnt/** -text -diff
+deploy/implantar/** -text -diff
+deploy/speedway/** -text -diff

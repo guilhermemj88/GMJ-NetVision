@@ -1,0 +1,34 @@
+{
+  "operator": "IMPLANTAR",
+  "phase": "F34",
+  "status": "CANDIDATO_PREPARADO_NAO_PUBLICADO",
+  "releaseActive": "graficos-429bf781",
+  "sourceSha": "429bf7814d47b886c0cd6f0af0ce707f59f74bc4",
+  "sourceOrigin": "commit 429bf781 (sourcemap da release com 337/337 arquivos iguais ao commit)",
+  "bundleActive": { "sha256": "ee7ebe97c5e5ed9fbfd52d10af05a7f6e45a67e05bfa51ad1c13bcde21040bce", "bytes": 3081688 },
+  "controlRebuild": { "sha256": "ee7ebe97c5e5ed9fbfd52d10af05a7f6e45a67e05bfa51ad1c13bcde21040bce", "bytes": 3081688, "byteIdentical": true },
+  "changedFile": {
+    "path": "apps/api/src/infrastructure/persistence/prisma-host-repository.ts",
+    "beforeSha256": "7d6690c109c0ef3da88e2fbfaa3c04bb21a402844c8d8f1400a58660004b37fb",
+    "afterSha256": "92573333af415e50060fb3e77b216f74b3efd9236f37a3fb5b855d6dda245735",
+    "patch": "prisma-host-repository.patch"
+  },
+  "candidate": { "sha256": "8d26137d56db9062ed58482942793e2b4fd93fa3ebdbb70c25583fd1329d5fef", "bytes": 3083125, "deltaBytes": 1437 },
+  "bundleDiff": { "hunks": 7, "scope": "somente PrismaHostRepository (include removido, loadLatestDeviceSysNames, mapeamento metricSamples)" },
+  "routes": {
+    "count": 196,
+    "identicalToActive": true,
+    "charts": ["GET /api/charts/v1/catalog", "POST /api/charts/v1/query", "GET /api/charts/v1/variables/:kind"]
+  },
+  "migrations": "nenhuma",
+  "indexUsed": "DeviceMetricSample_deviceId_timestamp_idx (deviceId, timestamp)",
+  "measuredBefore": { "apiHostsSeconds": [21.04, 19.39, 17.73, 26.93, 19.33], "explainAnalyzeMs": 1658, "sortExternalMergeKb": 60184, "rows": 669164 },
+  "pending": [
+    "benchmark de laboratorio antes/depois",
+    "equivalencia semantica com dados congelados",
+    "testes de concorrencia e RSS/CPU",
+    "testes das rotas /api/charts/v1/*",
+    "preflight/publish/smoke/compare e rollback"
+  ],
+  "notDeployed": true
+}
