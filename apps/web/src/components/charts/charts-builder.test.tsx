@@ -263,6 +263,14 @@ describe('montagem temporária', () => {
     expect($('.charts-panel__identity')?.textContent).toBe('BHE-VTA · 100GE0/0/1 · ENLACE 1 · bps');
   });
 
+  it('comparar com métricas escondidas empilha os painéis, sem buracos na grade', async () => {
+    await onlyTraffic(1, 2);
+    await click(byText('.charts-segmented button', 'Comparar'));
+    expect($$('.charts-panel')).toHaveLength(1);
+    expect($('.charts-grid')?.className).toContain('charts-grid--flow');
+    expect($('.charts-panel')?.style.getPropertyValue('--panel-span')).toBe('24');
+  });
+
   it('remove, duplica, reordena e restaura painéis sem gravar nada', async () => {
     await onlyTraffic(1, 2, 3);
     await click(labelled('Mover para depois: Tráfego RX / TX — 100GE0/0/1'));
