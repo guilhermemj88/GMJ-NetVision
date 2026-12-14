@@ -7,6 +7,7 @@ import {
   CHART_DASHBOARD_LIMITS,
   CHART_METRICS,
   CHART_REFRESH_INTERVALS,
+  CHART_REPEAT_VARIABLES,
   CHART_VARIABLE_NAMES,
   type ChartCatalogEntry,
   type ChartDashboardDefinition,
@@ -20,6 +21,7 @@ import {
   type ChartPanelQuery,
   type ChartPanelTarget,
   type ChartPanelType,
+  type ChartRepeatVariable,
   type ChartReducer,
   type ChartRefreshInterval,
   type ChartVariableName,
@@ -239,6 +241,31 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
           <option value="stat">Valor atual (sem histórico)</option>
         </select>
       </label>
+      {(() => {
+        // Repetição por variável (F3c): só variáveis múltiplas usadas por todas as consultas do painel.
+        const eligible = CHART_REPEAT_VARIABLES.filter(
+          (name) => draft.variables.some((variable) => variable.name === name && variable.multi) && panel.queries.length > 0 && panel.queries.every((query) => Object.values(query.target).includes(`$${name}`)),
+        );
+        const current = panel.repeat?.variable;
+        const choices = current && !eligible.includes(current) ? [current, ...eligible] : eligible;
+        if (!choices.length) return null;
+        return (
+          <label className="charts-field">
+            <span>Repetição por variável</span>
+            <select
+              aria-label="Repetição por variável"
+              value={current ?? ''}
+              onChange={(event) => apply({ op: 'update_panel', panelId: panel.id, repeat: event.target.value ? { variable: event.target.value as ChartRepeatVariable } : null })}
+            >
+              <option value="">Não repetir (painel único)</option>
+              {choices.map((name) => (
+                <option key={name} value={name}>Um painel por valor de {VARIABLE_LABELS[name]}</option>
+              ))}
+            </select>
+            <small>Na tela, cada valor selecionado da variável {VARIABLE_LABELS[current ?? choices[0]!].toLowerCase()} gera um painel próprio (até 64 valores e 320 painéis).</small>
+          </label>
+        );
+      })()}
       <fieldset className="charts-field charts-position">
         <legend>Posição na grade (24 colunas)</legend>
         {(['x', 'y', 'w', 'h'] as const).map((key) => (

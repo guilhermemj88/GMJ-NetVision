@@ -17,7 +17,7 @@ import { describeChartsError, fetchChartCatalog } from '@/lib/charts-api';
 import { describeUnavailableReason } from '@/lib/charts-format';
 import {
   applyPanelLayout,
-  buildPanelInstances,
+  buildPanelInstancesReport,
   byReadingOrder,
   CHART_COLUMN_CHOICES,
   CHART_GRID_UNITS,
@@ -121,10 +121,13 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
 
   const hiddenFamilies = useMemo(() => new Set(hidden), [hidden]);
   const ordered = useMemo(() => ({ ...dashboard, panels: byReadingOrder(dashboard.panels) }), [dashboard]);
-  const instances = useMemo(() => buildPanelInstances(ordered, { mode, values, labels, hiddenFamilies }), [ordered, mode, values, labels, hiddenFamilies]);
+  const built = useMemo(() => buildPanelInstancesReport(ordered, { mode, values, labels, hiddenFamilies }), [ordered, mode, values, labels, hiddenFamilies]);
+  const instances = built.instances;
   const panels = useMemo(() => (mode === 'separate' ? applyPanelLayout(instances, layout) : instances), [mode, instances, layout]);
   const visibleKeys = panels.map((item) => item.key);
   const comparable = dashboard.variables.some((variable) => variable.multi);
+  // Com repetição por variável, a seleção múltipla aceita o mesmo teto do modo separado (64).
+  const repeatDeclared = dashboard.panels.some((panel) => panel.repeat !== undefined);
   const families = comparable ? dashboardFamilies(dashboard) : [];
   // Sem nada separado nem ajustado, o dashboard conserva a sua própria grade (é o caso de um dashboard guardado).
   const flowing = mode === 'separate' && (columnsChosen || isCustomLayout(layout) || instances.some((item) => item.split));
@@ -227,7 +230,7 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
         values={values}
         labels={labels}
         onChange={onChangeVariable}
-        maxValues={mode === 'separate' ? CHART_SEPARATE_MAX_TARGETS : CHART_DASHBOARD_LIMITS.maxMultiValues}
+        maxValues={mode === 'separate' || repeatDeclared ? CHART_SEPARATE_MAX_TARGETS : CHART_DASHBOARD_LIMITS.maxMultiValues}
       />
 
       {arrange && (
@@ -271,6 +274,12 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
             ))}
           </ul>
         </details>
+      )}
+
+      {built.truncated && (
+        <p className="charts-notice charts-notice--warn" role="status">
+          Limite de {CHART_DASHBOARD_LIMITS.maxExpandedPanels} painéis na tela: reduza os valores selecionados nas variáveis para ver os restantes.
+        </p>
       )}
 
       <div className={`charts-grid${flowing || stacked ? ' charts-grid--flow' : ''}`}>

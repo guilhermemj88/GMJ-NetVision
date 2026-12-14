@@ -216,15 +216,20 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
           <div className="charts-skeleton" style={{ height: plotHeight }} aria-label={visible ? 'Carregando' : 'Carrega ao aparecer na tela'} />
         ) : panel.type === 'timeseries' ? (
           model && model.series.length > 0 && query.data ? (
-            <UPlotChart
-              model={model}
-              fromMs={query.data.fromMs}
-              toMs={query.data.toMs}
-              height={plotHeight}
-              syncKey={syncKey}
-              onZoom={onZoom}
-              ariaLabel={`Gráfico: ${panel.title}`}
-            />
+            // Virtualização (F3c): longe da tela o gráfico é desmontado (liberta canvas e uPlot); os dados ficam em cache.
+            visible ? (
+              <UPlotChart
+                model={model}
+                fromMs={query.data.fromMs}
+                toMs={query.data.toMs}
+                height={plotHeight}
+                syncKey={syncKey}
+                onZoom={onZoom}
+                ariaLabel={`Gráfico: ${panel.title}`}
+              />
+            ) : (
+              <div className="charts-skeleton" style={{ height: plotHeight }} data-virtualized="true" aria-label="Gráfico fora da tela — carrega ao rolar" />
+            )
           ) : (
             <p className="charts-empty">
               {results.length > 0 && results.every((result) => result.status === 'UNAVAILABLE' || result.status === 'ERROR')

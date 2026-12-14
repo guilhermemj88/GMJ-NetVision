@@ -115,13 +115,19 @@ function shortLegend(query: ChartPanelQuery): ChartPanelQuery {
   return { ...query, legend: legend || (chartMetricDefinition(query.metric)?.label ?? query.metric) };
 }
 
-export function buildPanelInstances(dashboard: ChartDashboardDefinition, options: ChartInstanceOptions): ChartPanelInstance[] {
+export interface ChartPanelInstances {
+  instances: ChartPanelInstance[];
+  /** A seleção atual produziria mais painéis do que o teto da tela (`maxExpandedPanels`). */
+  truncated: boolean;
+}
+
+export function buildPanelInstancesReport(dashboard: ChartDashboardDefinition, options: ChartInstanceOptions): ChartPanelInstances {
   const hidden = options.hiddenFamilies ?? new Set<string>();
   const panels = dashboard.panels
     .map((panel) => ({ ...panel, queries: panel.queries.filter((query) => !hidden.has(chartMetricFamily(query.metric))) }))
     .filter((panel) => panel.queries.length > 0);
   const whole = (panel: ChartPanelDefinition): ChartPanelInstance => ({ key: panel.id, panel, targetId: null, split: false, identity: null });
-  if (options.mode === 'compare') return panels.map(whole);
+  if (options.mode === 'compare') return { instances: panels.map(whole), truncated: false };
 
   const device = options.values.device?.[0];
   const deviceName = device ? options.labels.device?.[device] ?? null : null;
@@ -171,7 +177,14 @@ export function buildPanelInstances(dashboard: ChartDashboardDefinition, options
   const selected = [...(options.values.interface ?? []), ...(options.values.bgpPeer ?? [])];
   const rank = (id: string) => (selected.includes(id) ? selected.indexOf(id) : selected.length);
   const targets = [...perTarget.keys()].sort((left, right) => rank(left) - rank(right));
-  return [...fixed, ...targets.flatMap((id) => perTarget.get(id)!)];
+  const instances = [...fixed, ...targets.flatMap((id) => perTarget.get(id)!)];
+  const limit = CHART_DASHBOARD_LIMITS.maxExpandedPanels;
+  if (instances.length > limit) return { instances: instances.slice(0, limit), truncated: true };
+  return { instances, truncated: false };
+}
+
+export function buildPanelInstances(dashboard: ChartDashboardDefinition, options: ChartInstanceOptions): ChartPanelInstance[] {
+  return buildPanelInstancesReport(dashboard, options).instances;
 }
 
 /**
@@ -190,7 +203,9 @@ export function draftFromPanels(draft: ChartDashboardDefinition, panels: readonl
     }
     used.add(id);
     const h = instance.panel.gridPos.h;
-    return { ...instance.panel, id, gridPos: { x: (index % columns) * width, y: Math.floor(index / columns) * h, w: width, h } };
+    // Os painéis da tela já têm alvos resolvidos: a repetição por variável não os acompanha no rascunho.
+    const { repeat: _repeat, ...panel } = instance.panel;
+    return { ...panel, id, gridPos: { x: (index % columns) * width, y: Math.floor(index / columns) * h, w: width, h } };
   });
   const result = validateChartDashboard({ ...draft, panels: next });
   return result.ok ? result.dashboard : null;
