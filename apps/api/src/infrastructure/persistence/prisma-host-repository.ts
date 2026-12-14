@@ -1076,8 +1076,38 @@ export class PrismaHostRepository implements HostRepository {
     };
   }
 
+  /**
+   * Última amostra utilizável por interface.
+   *
+   * `InterfaceMetricSample` é particionada por dia em `timestamp`. Sem limite
+   * de tempo no predicado o planejador não elimina nenhuma partição: cada
+   * interface faz um index scan em cada uma (3 027 × 42 buscas de índice na
+   * IMPLANTAR, ~5,8 s). A consulta recente restringe a janela a 24 h (com teto
+   * de +1 dia para o pruning descartar as partições futuras) e resolve as
+   * interfaces com coleta recente investigando só as partições da janela.
+   *
+   * Interface sem amostra utilizável na janela (coleta parada, interface fora
+   * do ar, última amostra sentinela ou spike) cai na consulta sem janela, que
+   * percorre o histórico inteiro como antes. O resultado é exatamente o mesmo:
+   * a última amostra utilizável em todo o histórico — métricas antigas
+   * continuam aparecendo quando não há coleta recente.
+   */
   private async loadLatestMetrics(interfaceIds: string[]): Promise<Map<string, LatestMetricRow>> {
     if (!interfaceIds.length) return new Map();
+    const recent = await this.loadLatestMetricsQuery(interfaceIds, true);
+    const pending = interfaceIds.filter((id) => !recent.has(id));
+    if (!pending.length) return recent;
+    const older = await this.loadLatestMetricsQuery(pending, false);
+    for (const [id, row] of older) recent.set(id, row);
+    return recent;
+  }
+
+  private async loadLatestMetricsQuery(interfaceIds: string[], recentOnly: boolean): Promise<Map<string, LatestMetricRow>> {
+    if (!interfaceIds.length) return new Map();
+    const windowFilter = recentOnly
+      ? Prisma.sql`AND m."timestamp" >= (now() AT TIME ZONE 'utc') - interval '24 hours'
+          AND m."timestamp" < (now() AT TIME ZONE 'utc') + interval '1 day'`
+      : Prisma.empty;
     const rows = await this.prisma.$queryRaw<LatestMetricRow[]>(Prisma.sql`
       SELECT
         i."id" AS "interfaceId",
@@ -1116,6 +1146,7 @@ export class PrismaHostRepository implements HostRepository {
           m."operStatus"
         FROM "InterfaceMetricSample" m
         WHERE m."interfaceId" = i."id"
+          ${windowFilter}
           AND (${Prisma.raw(USABLE_TRAFFIC_SAMPLE_SQL)})
         ORDER BY m."timestamp" DESC
         LIMIT 1
