@@ -206,7 +206,9 @@ describe('ChartsWorkspace (F3a)', () => {
     expect(panel('trafego').querySelector('h3')?.textContent).toBe('Tráfego RX / TX');
     expect(panel('trafego').querySelector('.charts-panel__identity')?.textContent).toBe('PE-VTA-01 · 100GE0/0/1 · bps');
     // Cada interface começa numa linha nova, em duas colunas.
-    expect($$<HTMLElement>('.charts-panel').map((element) => element.style.gridColumnStart)).toEqual(['1', '', '', '', '', '1', '', '', '', '']);
+    expect($$<HTMLElement>('.charts-panel').map((element) => element.classList.contains('charts-panel--new-row'))).toEqual([true, false, false, false, false, true, false, false, false, false]);
+    // A largura vem sempre do `span`: nada de posição fixa no elemento.
+    expect($$<HTMLElement>('.charts-panel').every((element) => element.style.gridColumnStart === '' && element.style.gridColumn === '')).toBe(true);
     expect($$<HTMLElement>('.charts-panel')[0]!.style.getPropertyValue('--panel-span')).toBe('12');
     expect(new Set($$('[data-testid="plot"]').map((element) => element.getAttribute('data-sync')))).toEqual(new Set(['charts-interface-visao-geral']));
   });

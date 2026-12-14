@@ -1281,13 +1281,19 @@
   order: 2;
   width: 100%;
 }
+.charts-grid--flow .charts-panel--new-row {
+  grid-column: 1 / span var(--panel-span);
+}
 @media (max-width: 1100px) {
-  .charts-grid--flow .charts-panel--flow {
-    grid-column: span max(var(--panel-span), 12);
+  .charts-grid--flow .charts-panel--third {
+    grid-column: span 12;
+  }
+  .charts-grid--flow .charts-panel--third.charts-panel--new-row {
+    grid-column: 1 / span 12;
   }
 }
 @media (max-width: 820px) {
-  .charts-grid--flow .charts-panel--flow {
+  .charts-grid--flow .charts-panel.charts-panel--flow {
     grid-column: 1 / -1;
   }
   .charts-builder__note {

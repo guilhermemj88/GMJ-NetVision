@@ -71,11 +71,17 @@ const NO_RETRY_STATUS = new Set([400, 401, 403, 409]);
 export const CHART_STALE_CURRENT_SECONDS = 15 * 60;
 const isStale = (ageSeconds: number | null | undefined) => typeof ageSeconds === 'number' && ageSeconds > CHART_STALE_CURRENT_SECONDS;
 
+/** Classes da posição em fluxo. A linha nova é CSS: fixar só o início no elemento anularia a largura (`span`). */
+function flowClasses(flow: ChartPanelProps['flow']): string {
+  if (!flow) return '';
+  return ` charts-panel--flow${flow.newRow ? ' charts-panel--new-row' : ''}${flow.span < 12 ? ' charts-panel--third' : ''}`;
+}
+
 function panelStyle(panel: ChartPanelDefinition, flow: ChartPanelProps['flow'], minHeight: number): React.CSSProperties {
   const variables: Record<string, number> = flow
     ? { '--panel-span': flow.span }
     : { '--panel-x': panel.gridPos.x + 1, '--panel-w': panel.gridPos.w, '--panel-y': panel.gridPos.y + 1, '--panel-h': panel.gridPos.h };
-  return { ...(variables as React.CSSProperties), ...(flow?.newRow ? { gridColumnStart: 1 } : {}), minHeight };
+  return { ...(variables as React.CSSProperties), minHeight };
 }
 
 export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, instanceId = panel.id }: ChartPanelProps) {
@@ -134,7 +140,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   return (
     <section
       ref={ref}
-      className={`charts-panel charts-panel--${panel.type}${flow ? ' charts-panel--flow' : ''}`}
+      className={`charts-panel charts-panel--${panel.type}${flowClasses(flow)}`}
       style={panelStyle(panel, flow, height)}
       aria-labelledby={`panel-${dashboardUid}-${instanceId}`}
       data-panel-id={instanceId}
