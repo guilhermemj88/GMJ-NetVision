@@ -1,0 +1,75 @@
+diff --git a/apps/api/src/infrastructure/persistence/prisma-host-repository.ts b/apps/api/src/infrastructure/persistence/prisma-host-repository.ts
+index f023c761..353b69ad 100644
+--- a/apps/api/src/infrastructure/persistence/prisma-host-repository.ts
++++ b/apps/api/src/infrastructure/persistence/prisma-host-repository.ts
+@@ -149,15 +149,16 @@ export class PrismaHostRepository implements HostRepository {
+     const devices = await this.prisma.device.findMany({
+       include: {
+         interfaces: { orderBy: { ifIndex: 'asc' } },
+-        metricSamples: { orderBy: { timestamp: 'desc' }, take: 1, select: { sysName: true } },
+         mapNodes: { select: { mapId: true } },
+         sourceHealth: true,
+       },
+       orderBy: { hostname: 'asc' },
+     });
+     const latest = await this.loadLatestMetrics(devices.flatMap((device) => device.interfaces.map((item) => item.id)));
++    const latestSysNames = await this.loadLatestDeviceSysNames(devices.map((device) => device.id));
+     return devices.map((device) => this.toHostRecord({
+       ...device,
++      metricSamples: latestSysNames.has(device.id) ? [{ sysName: latestSysNames.get(device.id)! }] : [],
+       interfaces: device.interfaces.map((item) => ({
+         ...item,
+         metricSamples: latest.has(item.id) ? [latest.get(item.id)!] : [],
+@@ -283,15 +284,16 @@ export class PrismaHostRepository implements HostRepository {
+       where: { id: hostId },
+       include: {
+         interfaces: { orderBy: { ifIndex: 'asc' } },
+-        metricSamples: { orderBy: { timestamp: 'desc' }, take: 1, select: { sysName: true } },
+         mapNodes: { select: { mapId: true } },
+         sourceHealth: true,
+       },
+     });
+     if (!device) return null;
+     const latest = await this.loadLatestMetrics(device.interfaces.map((item) => item.id));
++    const latestSysNames = await this.loadLatestDeviceSysNames([device.id]);
+     return this.toHostRecord({
+       ...device,
++      metricSamples: latestSysNames.has(device.id) ? [{ sysName: latestSysNames.get(device.id)! }] : [],
+       interfaces: device.interfaces.map((item) => ({
+         ...item,
+         metricSamples: latest.has(item.id) ? [latest.get(item.id)!] : [],
+@@ -1043,6 +1045,34 @@ export class PrismaHostRepository implements HostRepository {
+     return new Map(rows.map((row) => [row.interfaceId, row]));
+   }
+ 
++  /**
++   * `sysName` da amostra mais recente de cada equipamento.
++   *
++   * Substitui o `include: { metricSamples: { orderBy: timestamp desc, take: 1 } }`:
++   * nesse formato o Prisma busca TODAS as amostras dos equipamentos e descarta
++   * todas menos uma — eram 1,48 M linhas por chamada de `/api/hosts`. O LATERAL
++   * usa o indice (deviceId, timestamp) e devolve no maximo uma linha por
++   * equipamento. Mesma semantica: array vazio quando nao ha amostra.
++   */
++  private async loadLatestDeviceSysNames(deviceIds: string[]): Promise<Map<string, string | null>> {
++    if (!deviceIds.length) return new Map();
++    const rows = await this.prisma.$queryRaw<Array<{ deviceId: string; sysName: string | null }>>(Prisma.sql`
++      SELECT
++        d."id" AS "deviceId",
++        s."sysName" AS "sysName"
++      FROM "Device" d
++      JOIN LATERAL (
++        SELECT m."sysName"
++        FROM "DeviceMetricSample" m
++        WHERE m."deviceId" = d."id"
++        ORDER BY m."timestamp" DESC
++        LIMIT 1
++      ) s ON TRUE
++      WHERE d."id" IN (${Prisma.join(deviceIds)})
++    `);
++    return new Map(rows.map((row) => [row.deviceId, row.sysName]));
++  }
++
+   private toHostRecord(device: {
+     id: string; name: string; displayName: string; hostname: string; ip: string; managementIp: string;
+     vendor: string | null; model: string | null; description: string; notes: string; origin: string; status: string;
