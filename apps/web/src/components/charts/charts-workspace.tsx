@@ -2,11 +2,12 @@
 
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, Copy, Download, FilePlus2, FileUp, Lock, Pencil, Share2, Trash2, Type, User } from 'lucide-react';
+import { BarChart3, Copy, Download, FilePlus2, FileUp, Lock, Pencil, Share2, Sparkles, Trash2, Type, User } from 'lucide-react';
 import {
   CHART_DASHBOARD_TEMPLATES,
   createBlankChartDashboard,
   validateChartDashboard,
+  type AionChartsConversation,
   type ChartDashboardDefinition,
   type ChartDashboardRecord,
   type ChartDashboardSummary,
@@ -23,6 +24,8 @@ import {
   listChartDashboards,
   updateChartDashboard,
 } from '@/lib/charts-dashboards-api';
+import { CHART_GRID_UNITS } from '@/lib/charts-layout';
+import { AionChartsPanel, type AionChartsResult } from './aion-charts-panel';
 import { ChartDashboardEditor, type ChartEditorSession } from './chart-dashboard-editor';
 import { ChartImportDialog } from './chart-import-dialog';
 import { dependentsOf, type ChartVariableLabels } from './chart-variable-bar';
@@ -38,7 +41,10 @@ function validTemplates(list: readonly ChartDashboardDefinition[]): ChartDashboa
   });
 }
 
-type Selection = { kind: 'template'; uid: string } | { kind: 'saved'; id: string };
+type Selection = { kind: 'template'; uid: string } | { kind: 'saved'; id: string } | { kind: 'aion' };
+
+/** O rascunho do AION só existe neste navegador, até recarregar a página ou ser guardado pelo utilizador. */
+const AION_DRAFT_UID = 'aion-rascunho';
 
 export interface ChartsWorkspaceProps {
   /** Para testes: templates alternativos (também validados). */
@@ -71,6 +77,10 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
   const [actionError, setActionError] = useState<string | null>(null);
   const [values, setValues] = useState<ChartVariableValues>({});
   const [labels, setLabels] = useState<ChartVariableLabels>({});
+  const [aionDraft, setAionDraft] = useState<{ dashboard: ChartDashboardDefinition; version: number; values: ChartVariableValues; labels: ChartVariableLabels } | null>(null);
+  const [aionOpen, setAionOpen] = useState(false);
+  const [conversation, setConversation] = useState<AionChartsConversation | null>(null);
+  const [arranged, setArranged] = useState<ChartDashboardDefinition | null | undefined>(undefined);
 
   const list = useQuery({ queryKey: DASHBOARDS_KEY, queryFn: ({ signal }) => listChartDashboards(signal), retry: false, staleTime: 30_000 });
   const savedId = selection.kind === 'saved' ? selection.id : null;
@@ -89,12 +99,18 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
   const listError = list.error ? describeChartsError(list.error) : null;
 
   const template = selection.kind === 'template' ? templates.find((item) => item.uid === selection.uid) ?? templates[0] ?? null : null;
-  const current: ChartDashboardDefinition | null = template ?? record.data?.definition ?? null;
+  const aionSelected = selection.kind === 'aion' && aionDraft !== null;
+  const current: ChartDashboardDefinition | null = aionSelected ? aionDraft.dashboard : template ?? record.data?.definition ?? null;
   const currentRecord = selection.kind === 'saved' ? record.data ?? null : null;
 
   const select = (next: Selection, definition?: ChartDashboardDefinition) => {
     setSelection(next);
     setActionError(null);
+    // O rascunho do AION volta com as variáveis que o AION escolheu.
+    if (next.kind === 'aion' && aionDraft) {
+      setValues(aionDraft.values);
+      setLabels(aionDraft.labels);
+    }
     // As seleções compatíveis são mantidas: trocar de dashboard não obriga a escolher de novo o equipamento.
     if (definition) setValues((current) => Object.fromEntries(Object.entries(current).filter(([name]) => definition.variables.some((variable) => variable.name === name))));
   };
@@ -114,6 +130,30 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
     setEditor(null);
     select({ kind: 'saved', id: stored.id }, stored.definition);
   };
+
+  const applyAionDraft = (result: AionChartsResult) => {
+    // Entrada não confiável: passa pelo mesmo validador de qualquer dashboard.
+    const { readOnly: _readOnly, ...definition } = result.draft;
+    const checked = validateChartDashboard({ ...definition, uid: AION_DRAFT_UID });
+    if (!checked.ok) return;
+    setAionDraft({ dashboard: checked.dashboard, version: result.version, values: result.values, labels: result.labels });
+    setArranged(undefined);
+    setValues(result.values);
+    setLabels(result.labels);
+    setSelection({ kind: 'aion' });
+    setAionOpen(false);
+  };
+
+  /** A montagem da tela segue para o editor; só lá, e com confirmação, é gravada. */
+  const openInEditor = (definition: ChartDashboardDefinition, origin: ChartEditorSession['origin']) =>
+    setEditor({ initial: editableCopy(definition, origin === 'aion' ? definition.title : `${definition.title} (cópia)`), id: null, version: null, visibility: 'PRIVATE', origin });
+
+  const viewerSave = current === null ? undefined
+    : aionSelected ? { label: 'Guardar como dashboard', disabled: !canCreate, always: true, onSave: (definition: ChartDashboardDefinition) => openInEditor(definition, 'aion') }
+    : template ? { label: 'Guardar como dashboard', disabled: !canCreate, onSave: (definition: ChartDashboardDefinition) => openInEditor(definition, 'template') }
+    : currentRecord?.permissions.canEdit
+      ? { label: 'Guardar alterações', onSave: (definition: ChartDashboardDefinition) => setEditor({ initial: definition, original: currentRecord.definition, id: currentRecord.id, version: currentRecord.version, visibility: currentRecord.visibility, origin: 'saved' as const }) }
+      : { label: 'Guardar como meu', disabled: !canCreate, onSave: (definition: ChartDashboardDefinition) => openInEditor(definition, 'duplicate') };
 
   const run = async (work: () => Promise<void>) => {
     setActionError(null);
@@ -174,6 +214,9 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
         <h2>
           <BarChart3 size={15} /> Gráficos
         </h2>
+        <button type="button" className="charts-button charts-button--primary charts-sidebar__aion" onClick={() => setAionOpen(true)}>
+          <Sparkles size={14} /> <span>Criar com AION</span>
+        </button>
         <div className="charts-sidebar__actions">
           <button
             type="button"
@@ -192,9 +235,10 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
           <span className="sr-only">Dashboard</span>
           <select
             aria-label="Dashboard"
-            value={selection.kind === 'template' ? `t:${template?.uid ?? ''}` : `s:${selection.id}`}
+            value={selection.kind === 'template' ? `t:${template?.uid ?? ''}` : selection.kind === 'saved' ? `s:${selection.id}` : 'a:'}
             onChange={(event) => {
               const kind = event.target.value.slice(0, 1);
+              if (kind === 'a') return select({ kind: 'aion' });
               const value = event.target.value.slice(2);
               if (kind === 't') {
                 const next = templates.find((item) => item.uid === value);
@@ -202,12 +246,26 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
               } else select({ kind: 'saved', id: value });
             }}
           >
+            {aionDraft && <option value="a:">{aionDraft.dashboard.title} (rascunho do AION)</option>}
             {mine.length > 0 && <optgroup label="Meus dashboards">{mine.map((item) => <option key={item.id} value={`s:${item.id}`}>{item.title}</option>)}</optgroup>}
             {shared.length > 0 && <optgroup label="Partilhados">{shared.map((item) => <option key={item.id} value={`s:${item.id}`}>{item.title}</option>)}</optgroup>}
             <optgroup label="Templates">{templates.map((item) => <option key={item.uid} value={`t:${item.uid}`}>{item.title}</option>)}</optgroup>
           </select>
         </label>
 
+        {aionDraft && (
+          <section className="charts-sidebar__section" aria-label="Rascunho do AION">
+            <h3>Rascunho do AION</h3>
+            <ul className="charts-dashboards">
+              <li>
+                <button type="button" className={aionSelected ? 'is-active' : ''} aria-current={aionSelected ? 'true' : undefined} onClick={() => select({ kind: 'aion' })}>
+                  <strong>{aionDraft.dashboard.title}</strong>
+                  <small>não guardado · {aionDraft.dashboard.panels.length} painéis</small>
+                </button>
+              </li>
+            </ul>
+          </section>
+        )}
         <section className="charts-sidebar__section" aria-label="Meus dashboards">
           <h3>Meus dashboards</h3>
           {list.isPending ? (
@@ -253,6 +311,15 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
 
       <main className="charts-main">
         {actionError && <p className="charts-notice charts-notice--warn" role="alert">{actionError}</p>}
+        {aionOpen && (
+          <AionChartsPanel
+            conversation={conversation}
+            onConversation={setConversation}
+            currentDraft={aionSelected && conversation?.draftVersion === aionDraft.version ? arranged : undefined}
+            onUseDraft={applyAionDraft}
+            onClose={() => setAionOpen(false)}
+          />
+        )}
         {selection.kind === 'saved' && record.isPending ? (
           <p className="charts-empty">Carregando dashboard…</p>
         ) : selection.kind === 'saved' && record.error ? (
@@ -264,14 +331,19 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
           <p className="charts-empty">Nenhum dashboard disponível.</p>
         ) : (
           <DashboardViewer
-            key={selection.kind === 'template' ? `t:${current.uid}` : `s:${currentRecord?.id}:${currentRecord?.version}`}
+            key={aionSelected ? `a:${aionDraft.version}` : selection.kind === 'template' ? `t:${current.uid}` : `s:${currentRecord?.id}:${currentRecord?.version}`}
             dashboard={current}
             values={values}
             labels={labels}
             onChangeVariable={changeVariable}
-            cacheKey={selection.kind === 'template' ? current.uid : `s-${currentRecord?.id}`}
+            cacheKey={aionSelected || selection.kind === 'template' ? current.uid : `s-${currentRecord?.id}`}
+            {...(aionSelected ? { initialColumns: Math.min(3, Math.max(1, Math.round(CHART_GRID_UNITS / (current.panels[0]?.gridPos.w ?? CHART_GRID_UNITS)))) } : {})}
+            {...(viewerSave ? { save: viewerSave } : {})}
+            {...(aionSelected ? { onArrangement: setArranged } : {})}
             badge={
-              template ? (
+              aionSelected ? (
+                <span className="charts-badge">rascunho do AION · não guardado</span>
+              ) : template ? (
                 template.readOnly ? <span className="charts-badge"><Lock size={10} /> somente leitura</span> : null
               ) : currentRecord ? (
                 <span className="charts-badge">

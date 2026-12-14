@@ -133,9 +133,11 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   const error = query.error ? describeChartsError(query.error) : null;
   // Só há «um alvo» quando todas as séries são dele; num painel sobreposto o cabeçalho não escolhe o primeiro.
   const target = new Set(results.map((result) => result.target?.label ?? null)).size === 1 ? results[0]?.target ?? null : null;
-  const targetName = identity?.target ?? (flow && target ? target.label.replace(`${target.hostname} · `, '') : null);
-  const deviceName = identity?.device ?? (flow && target && target.label !== target.hostname ? target.hostname : null);
-  const subtitle = [deviceName, targetName, identity?.description, chartUnitsText(panel)].filter(Boolean).join(' · ');
+  const targetName = identity?.target ?? (target ? target.label.replace(`${target.hostname} · `, '') : null);
+  const deviceName = identity?.device ?? (target && target.label !== target.hostname ? target.hostname : null);
+  // Painéis com alvo fixo (dashboards guardados a partir da tela, rascunhos do AION) levam o nome da interface na descrição.
+  const literal = panel.queries.every((query) => Object.values(query.target).every((value) => !String(value).startsWith('$')));
+  const subtitle = [deviceName, targetName, identity?.description ?? (literal ? panel.description : null), chartUnitsText(panel)].filter(Boolean).join(' · ');
   const name = [panel.title, targetName].filter(Boolean).join(' — ');
 
   return (

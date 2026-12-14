@@ -236,7 +236,7 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
               <Send size={13} /> Enviar
             </button>
           </form>
-          <p className="charts-footnote">O AION só propõe rascunhos: nada é guardado (gravar dashboards requer a F3b). Conversas apagadas após {AION_CHARTS_LIMITS.retentionDays} dias.</p>
+          <p className="charts-footnote">O AION só propõe rascunhos: para gravar, use «Guardar como dashboard» e confirme no editor. Conversas apagadas após {AION_CHARTS_LIMITS.retentionDays} dias.</p>
         </div>
 
           <aside className="charts-aion__preview" aria-label="Pré-visualização da proposta">

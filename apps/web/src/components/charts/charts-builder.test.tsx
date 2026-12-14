@@ -297,7 +297,8 @@ describe('montagem temporária', () => {
     expect(queries).toHaveLength(before);
     await click(byText('.charts-builder button', 'Restaurar painéis'));
     expect(panelIds()).toEqual([traffic(1), traffic(2), traffic(3)]);
-    expect(fetchMock.mock.calls.every(([input]) => !String(input).includes('/dashboards'))).toBe(true);
+    // A lista de dashboards guardados é lida; nada é escrito sem o utilizador confirmar no editor.
+    expect(fetchMock.mock.calls.filter(([input, init]) => String(input).includes('/dashboards') && ((init as RequestInit | undefined)?.method ?? 'GET') !== 'GET')).toEqual([]);
   });
 
   it('arrastar um painel sobre outro troca a posição; colunas mudam a largura', async () => {

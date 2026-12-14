@@ -34,6 +34,8 @@ interface Server {
   records: ChartDashboardRecord[];
   conflictOnPut: boolean;
   listStatus: number;
+  /** Segunda interface na lista de opções (testes de montagem a partir da tela). */
+  twoInterfaces?: boolean;
   calls: Array<{ method: string; path: string; body: unknown }>;
   queries: ChartQueryRequest[];
 }
@@ -70,7 +72,7 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   }
   if (url.pathname.startsWith('/api/charts/v1/variables/')) {
     const kind = url.pathname.split('/').pop();
-    const options = kind === 'hosts' ? [{ value: 'cmdev1', text: 'PE-VTA-01' }] : kind === 'interfaces' ? [{ value: 'cmif1', text: '100GE0/0/1' }] : [];
+    const options = kind === 'hosts' ? [{ value: 'cmdev1', text: 'PE-VTA-01' }] : kind === 'interfaces' ? [{ value: 'cmif1', text: '100GE0/0/1' }, ...(server.twoInterfaces ? [{ value: 'cmif2', text: '100GE0/0/2' }] : [])] : [];
     return json(200, { operator: 'IMPLANTAR', kind, options, pagination: { limit: 200, offset: 0, returned: options.length, total: options.length, hasMore: false } });
   }
   if (url.pathname === '/api/charts/v1/query') {
@@ -475,5 +477,114 @@ describe('funções auxiliares', () => {
     expect(describeIssuePath({ path: '$.time', message: 'x' }, draft).text).toBe('Período: x');
     expect(ensureVariables([], 'interface').map((variable) => variable.name)).toEqual(['device', 'interface']);
     expect(metricsForPanelType('timeseries').some((metric) => metric.history === 'CURRENT_ONLY')).toBe(false);
+  });
+});
+
+describe('guardar a montagem da tela e reabrir', () => {
+  const shownPanels = () => [...container.querySelectorAll<HTMLElement>('.charts-panel')];
+  const titles = () => shownPanels().map((element) => element.querySelector('h3')!.textContent);
+  const spans = () => shownPanels().map((element) => element.style.gridColumn);
+  const select = (label: string) => container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  const posts = () => server.calls.filter((call) => call.method === 'POST' && call.path === '/api/charts/v1/dashboards');
+  const puts = () => server.calls.filter((call) => call.method === 'PUT');
+  const hasButton = (text: string) => buttons().some((item) => item.textContent?.trim() === text);
+
+  async function pick(variable: string, ...options: string[]) {
+    await click(container.querySelector(`button[aria-labelledby="var-${variable}"]`)!);
+    for (const option of options) await click([...container.querySelectorAll('[role="option"]')].find((item) => item.textContent?.includes(option))!);
+    if (variable === 'interface') await click(button('Aplicar seleção'));
+  }
+
+  /** Recarregar a página: nada do que estava em memória sobrevive, só o que a API guardou. */
+  async function reload() {
+    await act(async () => root.unmount());
+    client.clear();
+    root = createRoot(container);
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await render();
+  }
+
+  async function confirmSave() {
+    await click(button(/Guardar…/));
+    await click(button(/Confirmar e guardar/));
+  }
+
+  it('um painel por interface e métrica é guardado, sobrevive à recarga e pode ser editado e duplicado', async () => {
+    server.twoInterfaces = true;
+    await render();
+    await pick('device', 'PE-VTA-01');
+    await pick('interface', '100GE0/0/1', '100GE0/0/2');
+    expect(shownPanels()).toHaveLength(10);
+    await setValue(select('Colunas'), '3');
+    await setValue(select('Atualização automática'), '5m');
+    await click(button(/^Remover painel: .*100GE0\/0\/2/));
+    const onScreen = shownPanels().length;
+    expect(onScreen).toBe(9);
+
+    await click(button('Guardar como dashboard'));
+    // Abrir o editor não grava nada.
+    expect(posts()).toEqual([]);
+    await confirmSave();
+    const definition = (posts()[0]!.body as { definition: ChartDashboardDefinition }).definition;
+    expect(definition.panels).toHaveLength(9);
+    expect(definition.refresh).toBe('5m');
+    expect(definition.variables).toEqual([]);
+    expect(definition.panels.every((item) => item.gridPos.w === 8)).toBe(true);
+    const targets = definition.panels.map((item) => new Set(item.queries.map((query) => query.target.interfaceId)));
+    expect(targets.every((set) => set.size === 1)).toBe(true);
+    expect([...new Set(targets.map((set) => [...set][0]))]).toEqual(['cmif1', 'cmif2']);
+
+    const saved = { titles: titles(), spans: spans() };
+    await reload();
+    await click(button(/Interface — visão geral \(cópia\)/));
+    expect(titles()).toEqual(saved.titles);
+    expect(spans()).toEqual(saved.spans);
+    expect(select('Atualização automática').value).toBe('5m');
+    // Sem ajustes, não há nada para gravar.
+    expect(hasButton('Guardar alterações')).toBe(false);
+
+    await click(button(/^Duplicar painel: /));
+    expect(shownPanels()).toHaveLength(10);
+    await click(button('Guardar alterações'));
+    expect(puts()).toEqual([]);
+    await confirmSave();
+    expect(puts()).toHaveLength(1);
+    expect((puts()[0]!.body as { version: number; definition: ChartDashboardDefinition }).version).toBe(1);
+    await reload();
+    await click(button(/Interface — visão geral \(cópia\)/));
+    expect(shownPanels()).toHaveLength(10);
+  });
+
+  it('reordenar um dashboard guardado mantém a nova ordem depois da recarga', async () => {
+    server.twoInterfaces = true;
+    await render();
+    await pick('device', 'PE-VTA-01');
+    await pick('interface', '100GE0/0/1', '100GE0/0/2');
+    await click(button('Guardar como dashboard'));
+    await confirmSave();
+    const before = titles();
+    await click(button(/^Mover para depois: /));
+    const moved = titles();
+    expect(moved).not.toEqual(before);
+    expect([...moved].sort()).toEqual([...before].sort());
+    await click(button('Guardar alterações'));
+    await confirmSave();
+    await reload();
+    await click(button(/Interface — visão geral \(cópia\)/));
+    expect(titles()).toEqual(moved);
+  });
+
+  it('partilhado de outro dono: os ajustes só podem virar um dashboard próprio', async () => {
+    await render();
+    await click(button(/NOC partilhado/));
+    expect(hasButton('Guardar como meu')).toBe(false);
+    await setValue(select('Atualização automática'), '15m');
+    expect(hasButton('Guardar alterações')).toBe(false);
+    await click(button('Guardar como meu'));
+    await confirmSave();
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0]!.body).toMatchObject({ visibility: 'PRIVATE', definition: { refresh: '15m' } });
+    expect(puts()).toEqual([]);
+    expect(server.records.find((record) => record.id === 'd2')!.version).toBe(1);
   });
 });

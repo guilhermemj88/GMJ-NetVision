@@ -6,9 +6,13 @@
  * Funções puras: nada aqui consulta a API.
  */
 import {
+  CHART_DASHBOARD_LIMITS,
   chartMetricDefinition,
+  expandPanelQueries,
   validateChartDashboard,
   type ChartDashboardDefinition,
+  type ChartDashboardTime,
+  type ChartRefreshInterval,
   type ChartPanelDefinition,
   type ChartPanelQuery,
   type ChartPanelTarget,
@@ -133,8 +137,8 @@ export function buildPanelInstances(dashboard: ChartDashboardDefinition, options
       groups.set(key, [...(groups.get(key) ?? []), item]);
     }
     const perInterface = targeted.some((item) => item.fromVariable && item.targetKey !== 'deviceId');
-    // Sem seleção, ou um único alvo fixo e uma métrica: o painel do dashboard fica como está.
-    if (!groups.size || (groups.size === 1 && !perInterface)) {
+    // Sem seleção, ou só alvos fixos (escolha de quem montou o dashboard): o painel fica como está.
+    if (!groups.size || !targeted.some((item) => item.fromVariable) || (groups.size === 1 && !perInterface)) {
       fixed.push(whole(panel));
       continue;
     }
@@ -248,4 +252,106 @@ export function duplicatePanel(layout: ChartLayoutState, visibleKeys: readonly s
 
 export function removePanel(layout: ChartLayoutState, key: string): ChartLayoutState {
   return { ...layout, removed: [...layout.removed, key] };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Guardar o que está na tela (F3b)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ChartViewSnapshot {
+  time: ChartDashboardTime;
+  refresh: ChartRefreshInterval | null;
+  values: ChartVariableValues;
+  columns: number;
+  /** Painéis em fluxo (separados ou ajustados); sem isto conservam a grade do dashboard. */
+  flowing: boolean;
+  /** «Comparar» com métricas escondidas: empilhados a toda a largura. */
+  stacked: boolean;
+  /** Cada interface começa numa linha nova. */
+  rowPerTarget: boolean;
+}
+
+export type ChartViewDefinition = { ok: true; dashboard: ChartDashboardDefinition } | { ok: false; reason: string };
+
+/**
+ * A montagem da tela como definição de dashboard: interfaces escolhidas ficam fixas nas consultas, métricas escondidas e
+ * painéis removidos ficam de fora, e posições, período e atualização são os que se veem. O contrato não muda: o resultado
+ * passa pelo mesmo validador (24 painéis, 12 consultas por painel) e só é gravado depois de o utilizador confirmar no editor.
+ */
+export function dashboardFromView(base: ChartDashboardDefinition, panels: readonly ChartPanelInstance[], view: ChartViewSnapshot): ChartViewDefinition {
+  const { maxPanels, maxQueriesPerPanel, maxTitleLength, maxDescriptionLength } = CHART_DASHBOARD_LIMITS;
+  if (!panels.length) return { ok: false, reason: 'Não há painéis para guardar.' };
+  if (panels.length > maxPanels) {
+    return { ok: false, reason: `Um dashboard guardado tem no máximo ${maxPanels} painéis e há ${panels.length}. Remova painéis ou reduza interfaces e métricas.` };
+  }
+  const usedIds = new Set<string>();
+  const referenced = new Set<string>();
+  const next: ChartPanelDefinition[] = [];
+  let x = 0;
+  let y = 0;
+  let rowHeight = 0;
+  for (const [index, instance] of panels.entries()) {
+    const panel = instance.panel;
+    const queries = expandPanelQueries(panel, view.values);
+    // Consultas de variável ainda sem seleção continuam a apontar para a variável.
+    const pending = panel.queries.filter((query) => {
+      const reference = VARIABLE_REF.exec(Object.values(query.target)[0] as string);
+      if (!reference || view.values[reference[1] as ChartVariableName]?.length) return false;
+      referenced.add(reference[1]!);
+      return true;
+    });
+    const resolved: ChartPanelQuery[] = [
+      ...queries.queries.map(({ refId, metric, target, reducer, legend }) => ({ refId, metric, target, ...(reducer ? { reducer } : {}), ...(legend ? { legend } : {}) })),
+      ...pending,
+    ];
+    if (resolved.length > maxQueriesPerPanel) {
+      return { ok: false, reason: `O painel «${panel.title}» tem ${resolved.length} séries e um painel guardado aceita ${maxQueriesPerPanel}. Use o modo Separado ou menos interfaces.` };
+    }
+
+    let id = panel.id;
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id) || usedIds.has(id)) {
+      let serial = index + 1;
+      while (usedIds.has(`painel-${serial}`)) serial += 1;
+      id = `painel-${serial}`;
+    }
+    usedIds.add(id);
+
+    let gridPos = panel.gridPos;
+    if (view.flowing || view.stacked) {
+      const w = view.stacked ? CHART_GRID_UNITS : CHART_GRID_UNITS / view.columns;
+      const newRow = view.rowPerTarget && instance.split && panels[index - 1]?.targetId !== instance.targetId;
+      if ((newRow && x > 0) || x + w > CHART_GRID_UNITS) {
+        y += rowHeight;
+        x = 0;
+        rowHeight = 0;
+      }
+      gridPos = { x, y, w, h: panel.gridPos.h };
+      x += w;
+      rowHeight = Math.max(rowHeight, panel.gridPos.h);
+    }
+
+    const target = instance.split ? instance.identity?.target ?? null : null;
+    const description = panel.description ?? (instance.split ? instance.identity?.description ?? undefined : undefined);
+    next.push({
+      id,
+      type: panel.type,
+      title: (target ? `${target} — ${panel.title}` : panel.title).slice(0, maxTitleLength),
+      ...(description ? { description: description.slice(0, maxDescriptionLength) } : {}),
+      gridPos,
+      queries: resolved,
+    });
+  }
+  // Uma variável que continua por escolher mantém os seletores de que depende (POP → equipamento → interfaces/peers).
+  if (referenced.has('interface') || referenced.has('bgpPeer')) referenced.add('device');
+  if (referenced.has('device')) referenced.add('site');
+  const { readOnly: _readOnly, ...rest } = base;
+  const result = validateChartDashboard({ ...rest, time: view.time, refresh: view.refresh, variables: base.variables.filter((variable) => referenced.has(variable.name)), panels: next });
+  return result.ok ? { ok: true, dashboard: result.dashboard } : { ok: false, reason: result.issues[0]?.message ?? 'Montagem inválida.' };
+}
+
+/** A tela difere do que está guardado? (identificador e marca de somente leitura não contam). */
+export function viewDiffers(stored: ChartDashboardDefinition, view: ChartDashboardDefinition): boolean {
+  const checked = validateChartDashboard(stored);
+  const body = (item: ChartDashboardDefinition) => JSON.stringify([item.time, item.refresh, item.variables, item.panels]);
+  return !checked.ok || body(checked.dashboard) !== body(view);
 }

@@ -35,7 +35,7 @@ import { dependentsOf, type ChartVariableLabels } from './chart-variable-bar';
 import { ChartsDialog } from './charts-dialog';
 import { DashboardViewer } from './dashboard-viewer';
 
-export type ChartEditorOrigin = 'saved' | 'new' | 'import' | 'template' | 'duplicate';
+export type ChartEditorOrigin = 'saved' | 'new' | 'import' | 'template' | 'duplicate' | 'aion';
 
 export interface ChartEditorSession {
   /** Definição inicial (já validada ou ainda rascunho). */
@@ -45,6 +45,8 @@ export interface ChartEditorSession {
   version: number | null;
   visibility: ChartDashboardVisibility;
   origin: ChartEditorOrigin;
+  /** O que está guardado, quando o rascunho já chega alterado (arrumação feita no visualizador). */
+  original?: ChartDashboardDefinition;
 }
 
 export interface ChartDashboardEditorProps {
@@ -66,6 +68,7 @@ const ORIGIN_LABEL: Record<ChartEditorOrigin, string> = {
   import: 'Importado (rascunho)',
   template: 'Cópia de template (rascunho)',
   duplicate: 'Cópia (rascunho)',
+  aion: 'Rascunho do AION',
 };
 
 /** Descreve o caminho de um problema de validação em termos do editor (painel e consulta). */
@@ -93,7 +96,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
  */
 export function ChartDashboardEditor({ session, canShare, onSaved, onClose, onReload, initialValues, initialLabels }: ChartDashboardEditorProps) {
   const [history, setHistory] = useState<ChartEditHistory<ChartDashboardDefinition>>(() => createChartEditHistory(session.initial));
-  const [baseline, setBaseline] = useState(() => ({ json: JSON.stringify(session.initial), visibility: session.visibility }));
+  const [baseline, setBaseline] = useState(() => ({ json: JSON.stringify(session.original ?? session.initial), visibility: session.visibility }));
   const [visibility, setVisibility] = useState<ChartDashboardVisibility>(session.visibility);
   const [selectedId, setSelectedId] = useState<string | null>(session.initial.panels[0]?.id ?? null);
   const [tab, setTab] = useState<'panel' | 'dashboard'>(session.origin === 'saved' ? 'panel' : 'dashboard');
@@ -272,7 +275,7 @@ export function ChartDashboardEditor({ session, canShare, onSaved, onClose, onRe
           {validation.ok ? (
             <>
               <p className="charts-notice charts-notice--muted">Pré-visualização do rascunho com dados reais. Nada foi guardado.</p>
-              <DashboardViewer key={JSON.stringify(draft.time) + draft.refresh} dashboard={validation.dashboard} values={values} labels={labels} onChangeVariable={changeVariable} cacheKey={cacheKey} />
+              <DashboardViewer key={JSON.stringify(draft.time) + draft.refresh} dashboard={validation.dashboard} values={values} labels={labels} onChangeVariable={changeVariable} cacheKey={cacheKey} arrange={false} />
             </>
           ) : (
             <p className="charts-notice charts-notice--warn" role="alert">

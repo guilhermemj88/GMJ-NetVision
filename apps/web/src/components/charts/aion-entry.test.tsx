@@ -178,7 +178,8 @@ describe('entrada «Criar com AION»', () => {
     await click(byText('.charts-sidebar__aion', 'Criar com AION'));
     await ask('acrescente descartes');
     expect(server.sent.at(-1)!.draft?.panels.map((item) => item.id)).toEqual(['p2']);
-    expect(server.other).toEqual([]);
-    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/dashboards'))).toBe(false);
+    // Só a leitura da lista de guardados além do próprio AION.
+    expect(server.other.filter((url) => url !== '/api/charts/v1/dashboards')).toEqual([]);
+    expect(fetchMock.mock.calls.filter(([input, init]) => String(input).includes('/dashboards') && ((init as RequestInit | undefined)?.method ?? 'GET') !== 'GET')).toEqual([]);
   });
 });
