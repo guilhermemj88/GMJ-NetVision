@@ -603,3 +603,20 @@
 .charts-stat__meta.is-stale {
   color: var(--amber);
 }
+
+/* Os estilos globais de formulário (label em coluna; input/select com 100% de largura e 36px) não valem aqui. */
+.charts-variables [role='listbox'] input[type='checkbox'] {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+}
+.charts-search,
+.charts-refresh {
+  flex-direction: row;
+  align-items: center;
+}
+.charts-refresh select {
+  width: auto;
+  height: 30px;
+}
