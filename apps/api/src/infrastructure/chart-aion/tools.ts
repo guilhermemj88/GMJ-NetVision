@@ -94,6 +94,7 @@ const querySchema = z
     legend: z.string().max(CHART_DASHBOARD_LIMITS.maxLegendLength).optional(),
   })
   .strict();
+const repeatSchema = z.object({ variable: z.enum(['interface', 'bgpPeer']) }).strict();
 const panelSchema = z
   .object({
     id: PANEL_ID,
@@ -102,6 +103,7 @@ const panelSchema = z
     description: DESCRIPTION.optional(),
     gridPos: gridPosSchema,
     queries: z.array(querySchema).min(1).max(CHART_DASHBOARD_LIMITS.maxQueriesPerPanel),
+    repeat: repeatSchema.optional(),
   })
   .strict();
 const variableSchema = z.object({ name: z.enum(CHART_VARIABLE_NAMES as unknown as ['site', 'device', 'interface', 'bgpPeer']), label: z.string().min(1).max(40), multi: z.boolean().optional() }).strict();
@@ -113,7 +115,7 @@ const operationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('set_refresh'), refresh: z.enum(Object.keys(CHART_REFRESH_INTERVALS) as ['30s', '1m', '5m', '15m']).nullable() }).strict(),
   z.object({ op: z.literal('set_variables'), variables: z.array(variableSchema).max(CHART_DASHBOARD_LIMITS.maxVariables) }).strict(),
   z.object({ op: z.literal('add_panel'), panel: panelSchema }).strict(),
-  z.object({ op: z.literal('update_panel'), panelId: PANEL_ID, title: TITLE.optional(), description: DESCRIPTION.nullable().optional(), type: z.enum(['timeseries', 'stat']).optional() }).strict(),
+  z.object({ op: z.literal('update_panel'), panelId: PANEL_ID, title: TITLE.optional(), description: DESCRIPTION.nullable().optional(), type: z.enum(['timeseries', 'stat']).optional(), repeat: repeatSchema.nullable().optional() }).strict(),
   z.object({ op: z.literal('set_panel_queries'), panelId: PANEL_ID, queries: z.array(querySchema).min(1).max(CHART_DASHBOARD_LIMITS.maxQueriesPerPanel) }).strict(),
   z.object({ op: z.literal('move_panel'), panelId: PANEL_ID, gridPos: gridPosSchema }).strict(),
   z.object({ op: z.literal('remove_panel'), panelId: PANEL_ID }).strict(),
@@ -133,8 +135,8 @@ const ARGS = {
     .object({
       site: z.array(SEARCH.min(1)).max(1).optional(),
       device: z.array(ENTITY_ID).max(1).optional(),
-      interface: z.array(ENTITY_ID).max(CHART_DASHBOARD_LIMITS.maxMultiValues).optional(),
-      bgpPeer: z.array(ENTITY_ID).max(CHART_DASHBOARD_LIMITS.maxMultiValues).optional(),
+      interface: z.array(ENTITY_ID).max(CHART_DASHBOARD_LIMITS.maxRepeatValues).optional(),
+      bgpPeer: z.array(ENTITY_ID).max(CHART_DASHBOARD_LIMITS.maxRepeatValues).optional(),
     })
     .strict(),
   charts_validate_draft: z.object({}).strict(),
@@ -155,8 +157,9 @@ const queryJson = obj(
   },
   ['refId', 'metric', 'target'],
 );
+const repeatJson = obj({ variable: S.str({ enum: ['interface', 'bgpPeer'], description: 'Variável múltipla: um painel por valor selecionado (até 64 valores, 320 painéis na tela)' }) }, ['variable']);
 const panelJson = obj(
-  { id: S.str(), type: S.str({ enum: ['timeseries', 'stat'] }), title: S.str(), description: S.str(), gridPos: gridPosJson, queries: { type: 'array', items: queryJson } },
+  { id: S.str(), type: S.str({ enum: ['timeseries', 'stat'] }), title: S.str(), description: S.str(), gridPos: gridPosJson, queries: { type: 'array', items: queryJson }, repeat: repeatJson },
   ['id', 'type', 'title', 'gridPos', 'queries'],
 );
 const variableJson = obj({ name: S.str({ enum: [...CHART_VARIABLE_NAMES] }), label: S.str(), multi: { type: 'boolean' } }, ['name', 'label']);
@@ -169,7 +172,7 @@ const operationJson = {
     op('set_refresh', { refresh: { type: ['string', 'null'], enum: [...Object.keys(CHART_REFRESH_INTERVALS), null] } }, ['refresh']),
     op('set_variables', { variables: { type: 'array', items: variableJson } }, ['variables']),
     op('add_panel', { panel: panelJson }, ['panel']),
-    op('update_panel', { panelId: S.str(), title: S.str(), description: S.str(), type: S.str({ enum: ['timeseries', 'stat'] }) }, ['panelId']),
+    op('update_panel', { panelId: S.str(), title: S.str(), description: S.str(), type: S.str({ enum: ['timeseries', 'stat'] }), repeat: { anyOf: [repeatJson, { type: 'null' }] } }, ['panelId']),
     op('set_panel_queries', { panelId: S.str(), queries: { type: 'array', items: queryJson } }, ['panelId', 'queries']),
     op('move_panel', { panelId: S.str(), gridPos: gridPosJson }, ['panelId', 'gridPos']),
     op('remove_panel', { panelId: S.str() }, ['panelId']),
@@ -244,7 +247,7 @@ function draftForModel(state: ChartAionWorkingDraft) {
           time: draft.time,
           refresh: draft.refresh,
           variables: draft.variables,
-          panels: draft.panels.map((panel) => ({ id: panel.id, type: panel.type, title: quote(panel.title, 120), gridPos: panel.gridPos, queries: panel.queries })),
+          panels: draft.panels.map((panel) => ({ id: panel.id, type: panel.type, title: quote(panel.title, 120), gridPos: panel.gridPos, queries: panel.queries, ...(panel.repeat ? { repeat: panel.repeat } : {}) })),
         }
       : null,
     selectedValues: labels,
@@ -294,10 +297,13 @@ async function setValues(args: z.infer<(typeof ARGS)['charts_set_variable_values
   return { ok: true, output: { ok: true, notice: DATA_NOTICE, selected: echo } };
 }
 
+/** Teto de operações por mensagem: um dashboard inteiro (64 painéis) mais variáveis e período. Cada chamada leva até 20. */
+const AION_MAX_OPERATIONS_PER_MESSAGE = CHART_DASHBOARD_LIMITS.maxPanels + 2 * CHART_DASHBOARD_LIMITS.maxVariables + 4;
+
 async function applyOperations(args: z.infer<(typeof ARGS)['charts_apply_operations']>, ctx: ChartAionToolContext): Promise<ChartAionToolResult> {
   const { state } = ctx;
   if (args.baseVersion !== state.version) return fail('VERSION_CONFLICT', 'O rascunho mudou: leia-o de novo (charts_get_draft).', { version: state.version });
-  if (state.operations + args.operations.length > 40) return fail('LIMIT', 'Limite de operações por mensagem atingido.');
+  if (state.operations + args.operations.length > AION_MAX_OPERATIONS_PER_MESSAGE) return fail('LIMIT', 'Limite de operações por mensagem atingido.');
   const before = state.draft;
   let working = before ?? emptyAionDraft();
   for (const [index, operation] of args.operations.entries()) {

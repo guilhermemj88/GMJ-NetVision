@@ -13,6 +13,7 @@ import {
   type ChartGridPos,
   type ChartPanelDefinition,
   type ChartPanelQuery,
+  type ChartPanelRepeat,
   type ChartPanelType,
   type ChartRefreshInterval,
 } from './chart-dashboard';
@@ -162,7 +163,7 @@ export type ChartDraftOperation =
   | { op: 'set_refresh'; refresh: ChartRefreshInterval | null }
   | { op: 'set_variables'; variables: ChartDashboardVariable[] }
   | { op: 'add_panel'; panel: ChartPanelDefinition }
-  | { op: 'update_panel'; panelId: string; title?: string; description?: string | null; type?: ChartPanelType }
+  | { op: 'update_panel'; panelId: string; title?: string; description?: string | null; type?: ChartPanelType; repeat?: ChartPanelRepeat | null }
   | { op: 'set_panel_queries'; panelId: string; queries: ChartPanelQuery[] }
   | { op: 'move_panel'; panelId: string; gridPos: ChartGridPos }
   | { op: 'remove_panel'; panelId: string }
@@ -207,6 +208,10 @@ export function applyChartDraftOperation(draft: ChartDashboardDefinition, operat
       if (operation.description !== undefined) {
         if (operation.description) next.description = operation.description;
         else delete next.description;
+      }
+      if (operation.repeat !== undefined) {
+        if (operation.repeat) next.repeat = { variable: operation.repeat.variable };
+        else delete next.repeat;
       }
       return { ok: true, dashboard: { ...draft, panels: panels.map((panel) => (panel.id === current.id ? next : panel)) } };
     }

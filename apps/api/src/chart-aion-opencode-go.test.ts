@@ -350,7 +350,7 @@ describe('OpenCode Go — falhas e limites no serviço (mocks)', () => {
     burst.choices[0]!.message.tool_calls = Array.from({ length: 15 }, (_, index) => ({ id: `c${index}`, type: 'function', function: { name: 'charts_get_draft', arguments: '{}' } }));
     const heavy = { ...chatCall('charts_get_draft', {}), usage: { prompt_tokens: 70_000, completion_tokens: 10 } };
     const cases: Array<[unknown, Record<string, number>, string, number]> = [
-      [loop, {}, 'LIMIT_ROUNDS', 8],
+      [loop, { maxModelRoundsPerTurn: 8 }, 'LIMIT_ROUNDS', 8],
       [burst, {}, 'LIMIT_TOOL_CALLS', 1],
       [heavy, {}, 'LIMIT_TOKENS', 1],
       [{ ...chatCall('charts_get_draft', {}), usage: { prompt_tokens: 50_000, completion_tokens: 10 } }, { maxCostUsdPerTurn: 0.006 }, 'LIMIT_COST', 1],

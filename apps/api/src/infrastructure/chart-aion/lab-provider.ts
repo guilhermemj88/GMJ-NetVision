@@ -463,7 +463,7 @@ export class LabChartsProvider implements ChartsModelProvider {
       ...swaps,
       { op: 'set_variables', variables: [] },
     ];
-    if (operations.length > 2 * BATCH) return { text: 'Este rascunho já tem muitos painéis para substituir de uma vez: comece uma nova conversa e repita o pedido.' };
+    if (operations.length > 5 * BATCH) return { text: 'Este rascunho já tem muitos painéis para substituir de uma vez: comece uma nova conversa e repita o pedido.' };
 
     const applied = outputs.filter((item) => item.name === 'charts_apply_operations');
     if (applied.length * BATCH < operations.length) {

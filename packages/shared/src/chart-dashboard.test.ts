@@ -243,3 +243,78 @@ describe('expandPanelQueries', () => {
     expect(chartLegendText(null, 'Tráfego RX', 'GE0/0/1', false)).toBe('Tráfego RX');
   });
 });
+
+describe('repetição por variável e limites F3c', () => {
+  const repeated = (): ChartDashboardDefinition => {
+    const dashboard = base();
+    dashboard.panels[0]!.repeat = { variable: 'interface' };
+    return dashboard;
+  };
+
+  it('aceita painel repetido por variável múltipla declarada e preserva o campo', () => {
+    const result = validateChartDashboard(repeated(), { nowMs: NOW });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.dashboard.panels[0]!.repeat).toEqual({ variable: 'interface' });
+  });
+
+  it('recusa repetição sobre variável não declarada, sem seleção múltipla ou fora da allowlist', () => {
+    const undeclared = base();
+    undeclared.variables = [];
+    undeclared.panels[0]!.repeat = { variable: 'interface' };
+    expect(issuesOf(undeclared).some((issue) => issue.path === '$.panels[0].repeat.variable')).toBe(true);
+
+    const single = base();
+    single.variables = [{ name: 'interface', label: 'Interfaces' }];
+    single.panels[0]!.repeat = { variable: 'interface' };
+    expect(issuesOf(single).some((issue) => issue.message.includes('seleção múltipla'))).toBe(true);
+
+    const device = base();
+    device.panels[0]!.repeat = { variable: 'device' as never };
+    expect(issuesOf(device).some((issue) => issue.path === '$.panels[0].repeat.variable')).toBe(true);
+
+    const extra = { ...repeated(), panels: [{ ...repeated().panels[0]!, repeat: { variable: 'interface', extra: true } }] };
+    expect(issuesOf(extra).some((issue) => (issue.path ?? '').startsWith('$.panels[0].repeat.'))).toBe(true);
+  });
+
+  it('exige que todas as consultas do painel usem a variável repetida', () => {
+    const literal = base();
+    literal.panels[0]!.queries = [{ refId: 'A', metric: 'interface.traffic.rx_bps', target: { interfaceId: 'if1' } }];
+    literal.panels[0]!.repeat = { variable: 'interface' };
+    expect(issuesOf(literal).some((issue) => issue.message.includes('Nenhuma consulta'))).toBe(true);
+
+    const mixed = base();
+    mixed.panels[0]!.queries.push({ refId: 'B', metric: 'interface.traffic.tx_bps', target: { interfaceId: 'if1' } });
+    mixed.panels[0]!.repeat = { variable: 'interface' };
+    expect(issuesOf(mixed).some((issue) => issue.message.includes('Todas as consultas'))).toBe(true);
+  });
+
+  it('mantém o teto de comparação (8) fora da repetição e sobe para 64 na variável repetida', () => {
+    const many = Array.from({ length: 70 }, (_, index) => `if${index}`);
+    expect(expandPanelQueries(base().panels[0]!, { interface: many }).queries).toHaveLength(CHART_DASHBOARD_LIMITS.maxMultiValues);
+    // 64 valores na variável repetida; um único pedido leva no máximo 60 consultas (limite da F2).
+    const expanded = expandPanelQueries(repeated().panels[0]!, { interface: many });
+    expect(CHART_DASHBOARD_LIMITS.maxRepeatValues).toBe(64);
+    expect(expanded.queries.length).toBeGreaterThan(CHART_DASHBOARD_LIMITS.maxMultiValues);
+    expect(expanded.queries.length).toBeLessThanOrEqual(60);
+    expect(expanded.queries).toHaveLength(60);
+    expect(expanded.truncated).toBe(true);
+  });
+
+  it('aceita 64 painéis e grade até 640 linhas', () => {
+    expect(CHART_DASHBOARD_LIMITS.maxPanels).toBe(64);
+    expect(CHART_DASHBOARD_LIMITS.maxGridY).toBe(640);
+    expect(CHART_DASHBOARD_LIMITS.maxExpandedPanels).toBe(320);
+    const far = validateChartDashboard({ ...base(), panels: [{ ...base().panels[0]!, gridPos: { x: 0, y: 630, w: 24, h: 8 } }] }, { nowMs: NOW });
+    expect(far.ok).toBe(true);
+    const tooFar = validateChartDashboard({ ...base(), panels: [{ ...base().panels[0]!, gridPos: { x: 0, y: 641, w: 24, h: 8 } }] }, { nowMs: NOW });
+    expect(tooFar.ok).toBe(false);
+  });
+
+  it('guarda cinco painéis repetidos (5 × 64 = 320 na tela) sem exceder o teto de expansão', () => {
+    const panels = Array.from({ length: 5 }, (_, index) => ({ ...base().panels[0]!, id: `r${index}`, gridPos: { x: 0, y: index * 8, w: 24, h: 8 }, repeat: { variable: 'interface' as const } }));
+    const result = validateChartDashboard({ ...base(), panels }, { nowMs: NOW });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.dashboard.panels.every((panel) => panel.repeat?.variable === 'interface')).toBe(true);
+    expect(Math.min(panels.length * CHART_DASHBOARD_LIMITS.maxRepeatValues, CHART_DASHBOARD_LIMITS.maxExpandedPanels)).toBe(320);
+  });
+});

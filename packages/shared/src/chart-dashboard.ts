@@ -55,6 +55,15 @@ export interface ChartPanelQuery {
   legend?: string;
 }
 
+/** Variáveis que podem repetir um painel: um painel por valor selecionado (F3c). */
+export type ChartRepeatVariable = 'interface' | 'bgpPeer';
+export const CHART_REPEAT_VARIABLES: readonly ChartRepeatVariable[] = ['interface', 'bgpPeer'];
+
+/** Repetição do painel por variável (F3c): cada valor selecionado gera um painel próprio na tela. */
+export interface ChartPanelRepeat {
+  variable: ChartRepeatVariable;
+}
+
 export interface ChartPanelDefinition {
   id: string;
   type: ChartPanelType;
@@ -62,6 +71,8 @@ export interface ChartPanelDefinition {
   description?: string;
   gridPos: ChartGridPos;
   queries: ChartPanelQuery[];
+  /** Só em painéis cujas consultas usam todas a variável indicada (declarada com seleção múltipla). */
+  repeat?: ChartPanelRepeat;
 }
 
 export interface ChartDashboardVariable {
@@ -92,11 +103,16 @@ export interface ChartDashboardDefinition {
 }
 
 export const CHART_DASHBOARD_LIMITS = {
-  maxPanels: 24,
+  /** Painéis declarados num dashboard guardado (F3c: 24 → 64). */
+  maxPanels: 64,
   maxQueriesPerPanel: 12,
   maxVariables: 4,
   /** Valores simultâneos de uma variável múltipla (comparação de interfaces/peers). */
   maxMultiValues: 8,
+  /** Valores simultâneos de uma variável repetida por painel (`repeat`). */
+  maxRepeatValues: 64,
+  /** Teto de painéis depois de expandir a repetição por variável na tela (limite de recursos do navegador). */
+  maxExpandedPanels: 320,
   maxTitleLength: 120,
   maxDescriptionLength: 500,
   maxLegendLength: 80,
@@ -104,7 +120,7 @@ export const CHART_DASHBOARD_LIMITS = {
   maxTagLength: 32,
   maxPanelHeight: 20,
   minPanelHeight: 2,
-  maxGridY: 400,
+  maxGridY: 640,
   /** Unidades distintas num painel de série (um eixo de cada lado). */
   maxUnitsPerPanel: 2,
 } as const;
@@ -289,7 +305,7 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
     input.panels.forEach((panel, index) => {
       const path = `$.panels[${index}]`;
       if (!isRecord(panel)) return issues.push({ path, message: 'Painel inválido.' });
-      checkKeys(panel, ['id', 'type', 'title', 'description', 'gridPos', 'queries'], path, issues);
+      checkKeys(panel, ['id', 'type', 'title', 'description', 'gridPos', 'queries', 'repeat'], path, issues);
       if (typeof panel.id !== 'string' || !PANEL_ID.test(panel.id)) issues.push({ path: `${path}.id`, message: 'Identificador de painel inválido.' });
       else if (panelIds.has(panel.id)) issues.push({ path: `${path}.id`, message: 'Identificador de painel repetido.' });
       else panelIds.add(panel.id);
@@ -357,6 +373,28 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
       if (units.size > CHART_DASHBOARD_LIMITS.maxUnitsPerPanel) {
         issues.push({ path: `${path}.queries`, message: `No máximo ${CHART_DASHBOARD_LIMITS.maxUnitsPerPanel} unidades por painel.` });
       }
+
+      if (panel.repeat !== undefined) {
+        const repeatPath = `${path}.repeat`;
+        if (!isRecord(panel.repeat)) {
+          issues.push({ path: repeatPath, message: 'Repetição inválida.' });
+        } else {
+          checkKeys(panel.repeat, ['variable'], repeatPath, issues);
+          const variable = panel.repeat.variable as ChartVariableName;
+          if (!CHART_REPEAT_VARIABLES.includes(variable as ChartRepeatVariable)) {
+            issues.push({ path: `${repeatPath}.variable`, message: 'Repetição só para interface e peer BGP.' });
+          } else {
+            const declaration = declared.get(variable);
+            if (!declaration) issues.push({ path: `${repeatPath}.variable`, message: 'Variável não declarada no dashboard.' });
+            else if (!declaration.multi) issues.push({ path: `${repeatPath}.variable`, message: 'A variável repetida tem de permitir seleção múltipla.' });
+            else {
+              const uses = panel.queries.filter((query) => isRecord(query) && isRecord(query.target) && Object.values(query.target).includes(`$${variable}`)).length;
+              if (uses === 0) issues.push({ path: repeatPath, message: `Nenhuma consulta usa $${variable}.` });
+              else if (uses !== panel.queries.length) issues.push({ path: repeatPath, message: `Todas as consultas do painel repetido têm de usar $${variable}.` });
+            }
+          }
+        }
+      }
     });
   }
 
@@ -409,6 +447,7 @@ function rebuild(input: Record<string, unknown>): ChartDashboardDefinition {
       title: panel.title,
       ...(panel.description !== undefined ? { description: panel.description } : {}),
       gridPos: { x: panel.gridPos.x, y: panel.gridPos.y, w: panel.gridPos.w, h: panel.gridPos.h },
+      ...(panel.repeat ? { repeat: { variable: panel.repeat.variable } } : {}),
       queries: panel.queries.map((query) => ({
         refId: query.refId,
         metric: query.metric,
@@ -436,7 +475,7 @@ export interface ExpandedPanel {
   queries: ExpandedPanelQuery[];
   /** Variáveis exigidas pelo painel e ainda sem valor. */
   missing: ChartVariableName[];
-  /** Valores descartados por excesso (acima de `maxMultiValues`). */
+  /** Valores descartados por excesso (acima de `maxMultiValues`, ou `maxRepeatValues` na variável repetida). */
   truncated: boolean;
 }
 
@@ -455,8 +494,9 @@ export function expandPanelQueries(panel: ChartPanelDefinition, values: ChartVar
         missing.add(reference[1] as ChartVariableName);
         continue;
       }
-      if (selected.length > CHART_DASHBOARD_LIMITS.maxMultiValues) truncated = true;
-      ids = selected.slice(0, CHART_DASHBOARD_LIMITS.maxMultiValues);
+      const cap = panel.repeat?.variable === reference[1] ? CHART_DASHBOARD_LIMITS.maxRepeatValues : CHART_DASHBOARD_LIMITS.maxMultiValues;
+      if (selected.length > cap) truncated = true;
+      ids = selected.slice(0, cap);
     } else {
       ids = [raw];
     }

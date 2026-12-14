@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateChartDashboard, type ChartDashboardDefinition, type ChartPanelDefinition } from './chart-dashboard';
+import { CHART_DASHBOARD_LIMITS, validateChartDashboard, type ChartDashboardDefinition, type ChartPanelDefinition } from './chart-dashboard';
 import { CHART_DASHBOARD_TEMPLATES } from './chart-dashboard-templates';
 import {
   applyChartDraftOperation,
@@ -131,7 +131,7 @@ describe('operações de rascunho', () => {
   it('recusa painel inexistente e limites, sem alterar o rascunho', () => {
     const base = draft();
     expect(applyChartDraftOperation(base, { op: 'remove_panel', panelId: 'nao-existe' })).toMatchObject({ ok: false });
-    const full = { ...base, panels: Array.from({ length: 24 }, (_, index) => ({ ...base.panels[0]!, id: `p${index}`, gridPos: { x: 0, y: index * 8, w: 24, h: 8 } })) };
+    const full = { ...base, panels: Array.from({ length: CHART_DASHBOARD_LIMITS.maxPanels }, (_, index) => ({ ...base.panels[0]!, id: `p${index}`, gridPos: { x: 0, y: index * 8, w: 24, h: 8 } })) };
     expect(applyChartDraftOperation(full, { op: 'add_panel', panel: createChartPanel('stat', full.panels) })).toMatchObject({ ok: false });
     expect(applyChartDraftOperation(base, { op: 'set_panel_queries', panelId: 'trafego', queries: Array.from({ length: 13 }, (_, index) => ({ refId: `Q${index}`, metric: 'interface.traffic.rx_bps' as const, target: { interfaceId: '$interface' } })) })).toMatchObject({ ok: false });
     expect(applyChartDraftOperation(base, { op: 'nope' } as never)).toMatchObject({ ok: false });
@@ -242,5 +242,37 @@ describe('importação e exportação', () => {
     expect(chartDashboardUidFromTitle('Tráfego — POP Vitória!', 'Ab12')).toBe('trafego-pop-vitoria-ab12');
     expect(chartDashboardUidFromTitle('###', 'x9')).toBe('dashboard-x9');
     expect(utf8ByteLength('aé€😀')).toBe(1 + 2 + 3 + 4);
+  });
+});
+
+describe('repetição por variável nas operações (F3c)', () => {
+  it('define e limpa a repetição com update_panel e a cópia conserva o campo', () => {
+    const blank = createBlankChartDashboard('Repetir', 'repetir');
+    const set = applyChartDraftOperation(blank, { op: 'update_panel', panelId: 'trafego', repeat: { variable: 'interface' } });
+    expect(set.ok).toBe(true);
+    if (!set.ok) return;
+    expect(set.dashboard.panels[0]!.repeat).toEqual({ variable: 'interface' });
+    expect(validateChartDashboard(set.dashboard, { nowMs: NOW }).ok).toBe(true);
+    const copy = applyChartDraftOperation(set.dashboard, { op: 'duplicate_panel', panelId: 'trafego' });
+    expect(copy.ok).toBe(true);
+    if (copy.ok) expect(copy.dashboard.panels.filter((panel) => panel.repeat?.variable === 'interface')).toHaveLength(2);
+    const cleared = applyChartDraftOperation(set.dashboard, { op: 'update_panel', panelId: 'trafego', repeat: null });
+    expect(cleared.ok).toBe(true);
+    if (cleared.ok) expect(cleared.dashboard.panels[0]!.repeat).toBeUndefined();
+  });
+
+  it('aceita rascunho com 64 painéis e recusa o 65.º', () => {
+    let draft = createBlankChartDashboard('Muitos', 'muitos');
+    let accepted = 1;
+    for (let index = 1; index < 70; index += 1) {
+      const result = applyChartDraftOperation(draft, { op: 'add_panel', panel: createChartPanel('stat', draft.panels) });
+      if (!result.ok) {
+        expect(result.message).toContain('64');
+        break;
+      }
+      draft = result.dashboard;
+      accepted += 1;
+    }
+    expect(accepted).toBe(CHART_DASHBOARD_LIMITS.maxPanels);
   });
 });

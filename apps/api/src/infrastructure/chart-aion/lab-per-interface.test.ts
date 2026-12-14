@@ -72,10 +72,10 @@ describe('pedido «um painel por interface» no provedor simulado', () => {
     expect(JSON.stringify(audit)).not.toContain('TOOL_NOT_ALLOWED');
   });
 
-  it('respeita o teto de 24 painéis e diz quantas portas ficaram de fora', async () => {
-    const { service } = setup(20);
+  it('respeita o teto de 64 painéis e diz quantas portas ficaram de fora', async () => {
+    const { service } = setup(40);
     const conversation = await ask(service, PEDIDO);
-    expect(conversation.draft!.panels).toHaveLength(24);
+    expect(conversation.draft!.panels).toHaveLength(64);
     expect(conversation.messages.at(-1)!.text).toContain('8 porta(s) ficaram de fora');
   });
 

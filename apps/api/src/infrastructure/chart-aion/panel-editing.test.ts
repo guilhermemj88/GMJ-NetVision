@@ -45,6 +45,7 @@ class Scripted implements ChartsModelProvider {
   operations: unknown[] = [];
   toolOutputs: unknown[] = [];
   toolNames: string[][] = [];
+  toolSchemas: unknown[][] = [];
   private version = 0;
   private step = 0;
 
@@ -56,6 +57,7 @@ class Scripted implements ChartsModelProvider {
 
   async complete(request: ChartsModelRequest): Promise<ChartsModelTurn> {
     this.toolNames.push(request.tools.map((tool) => tool.name));
+    this.toolSchemas.push(request.tools.map((tool) => tool.parameters));
     const base = { text: '', raw: [], inputTokens: 100, outputTokens: 20, costUsd: 0 };
     this.step += 1;
     if (this.step === 1) {
@@ -135,6 +137,38 @@ describe('AION — criar, editar, remover e reorganizar painéis por interface',
     const trimmed = { ...draft, panels: draft.panels.filter((panel) => panel.id !== panelId(2)) };
     const after = await apply([{ op: 'update_panel', panelId: panelId(3), title: 'Terceira' }], trimmed);
     expect(after.panels.map((panel) => panel.id)).toEqual([panelId(1), panelId(3)]);
+  });
+
+  it('cria um painel repetido por interface (repeat) e aceita limpá-lo (F3c)', async () => {
+    const { apply, provider } = await session();
+    const repeated = {
+      op: 'add_panel',
+      panel: {
+        id: 'repetido',
+        type: 'timeseries',
+        title: 'Tráfego por interface',
+        gridPos: { x: 0, y: 0, w: 12, h: 8 },
+        repeat: { variable: 'interface' },
+        queries: [
+          { refId: 'RX', metric: 'interface.traffic.rx_bps', target: { interfaceId: '$interface' }, legend: 'RX {{target}}' },
+          { refId: 'TX', metric: 'interface.traffic.tx_bps', target: { interfaceId: '$interface' }, legend: 'TX {{target}}' },
+        ],
+      },
+    };
+    const variables = [
+      { name: 'site', label: 'POP' },
+      { name: 'device', label: 'Equipamento' },
+      { name: 'interface', label: 'Interfaces', multi: true },
+    ];
+    const draft = await apply([{ op: 'set_variables', variables }, repeated]);
+    expect(draft.panels).toHaveLength(1);
+    expect(draft.panels[0]!.repeat).toEqual({ variable: 'interface' });
+    expect(draft.variables.find((variable) => variable.name === 'interface')?.multi).toBe(true);
+    // O esquema enviado ao modelo já descreve o campo repeat.
+    expect(JSON.stringify(provider.toolSchemas[0])).toContain('"repeat"');
+    const cleared = await apply([{ op: 'update_panel', panelId: 'repetido', repeat: null }]);
+    expect(cleared.panels[0]!.repeat).toBeUndefined();
+    expect(cleared.variables).toEqual(draft.variables);
   });
 
   it('lote com um painel inexistente é recusado por inteiro', async () => {
