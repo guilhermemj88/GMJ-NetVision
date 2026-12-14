@@ -1149,6 +1149,8 @@
 }
 .charts-query__row > .charts-field {
   flex: 1 1 140px;
+}
+
 /* Os estilos globais de formulário (label em coluna; input/select com 100% de largura e 36px) não valem aqui. */
 .charts-variables [role='listbox'] input[type='checkbox'] {
   flex: none;
