@@ -56,7 +56,7 @@ const envSchema = z.object({
    * AION GRÁFICOS (F4, contexto AION_CHARTS). Sem valor: `lab` em DEMO_MODE e `disabled` em produção.
    * `openai` só liga com AION_CHARTS_ALLOW_PAID_AI=true, modelo, preços e ficheiro de chave PRÓPRIO deste módulo.
    */
-  AION_CHARTS_PROVIDER: z.enum(['disabled', 'lab', 'openai', 'openai-sim', 'opencode-go', 'opencode-go-sim']).optional(),
+  AION_CHARTS_PROVIDER: z.enum(['disabled', 'lab', 'gmj-aion', 'openai', 'openai-sim', 'opencode-go', 'opencode-go-sim']).optional(),
   AION_CHARTS_ALLOW_PAID_AI: z
     .string()
     .default('false')
@@ -94,6 +94,13 @@ const envSchema = z.object({
   AION_CHARTS_OPENCODE_MODEL: z.string().trim().min(1).max(80).optional(),
   AION_CHARTS_OPENCODE_PROTOCOL: z.enum(['chat', 'responses']).optional(),
   AION_CHARTS_OPENCODE_API_KEY_FILE: z.string().trim().min(1).optional(),
+  /**
+   * gmj-aion: adaptador do GMJ AION (HERMES) que propõe chamadas charts_* sem as executar; o NetVision valida e
+   * executa localmente. URL conceitual pelo túnel: http://10.253.100.1:8642 (laboratório: loopback, DEMO_MODE).
+   */
+  AION_CHARTS_GMJ_AION_URL: z.string().trim().url().optional(),
+  /** Credencial de aplicação NetVision -> AION (ficheiro próprio 0400/0600, fora do repositório; nunca a chave de um modelo). */
+  AION_CHARTS_GMJ_AION_KEY_FILE: z.string().trim().min(1).optional(),
   /**
    * Piloto controlado: nomes de utilizador (separados por vírgula) autorizados a usar o AION GRÁFICOS.
    * Obrigatório com provedor pago; vazio = ninguém autorizado. Comparação sem distinção de maiúsculas.

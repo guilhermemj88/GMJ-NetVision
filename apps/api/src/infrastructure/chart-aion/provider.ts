@@ -49,10 +49,24 @@ export interface ChartsModelRequest {
    * provedores que não precisam dele ignoram-no. O provedor nunca o envia em claro (deriva um UUID com hash).
    */
   sessionKey?: string;
+  /** Contexto do pedido para provedores de agente (gmj-aion): identidade autenticada e estado do rascunho. */
+  context?: ChartsModelContext;
+}
+
+/** Contexto autorizado do pedido (nunca contém credenciais; o utilizador segue opaco para o provedor). */
+export interface ChartsModelContext {
+  conversationId: string;
+  operator: string;
+  /** ID interno do utilizador autenticado (o provedor deriva um identificador opaco). */
+  userId: string;
+  draftRevision: number;
+  draft: unknown;
+  /** Rótulos das variáveis selecionadas (mínimo necessário para a proposta). */
+  selections: unknown;
 }
 
 export interface ChartsModelProvider {
-  readonly name: 'lab' | 'openai' | 'openai-sim' | 'opencode-go' | 'opencode-go-sim' | 'test';
+  readonly name: 'lab' | 'gmj-aion' | 'openai' | 'openai-sim' | 'opencode-go' | 'opencode-go-sim' | 'test';
   readonly model: string | null;
   /** Provedor pago: custo desconhecido interrompe a conversa. */
   readonly paid: boolean;

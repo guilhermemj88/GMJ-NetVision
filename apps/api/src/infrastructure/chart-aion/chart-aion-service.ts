@@ -525,7 +525,14 @@ export class ChartAionService {
         audit.outcome = 'KILL_SWITCH';
         throw new ChartAionError('AION_CHARTS_DISABLED', blocked);
       }
-      const request = { instructions: CHART_AION_INSTRUCTIONS, items, tools: [...CHART_AION_TOOL_SPECS], maxOutputTokens: this.limits.maxOutputTokensPerCall, sessionKey: row.id };
+      const request = {
+        instructions: CHART_AION_INSTRUCTIONS,
+        items,
+        tools: [...CHART_AION_TOOL_SPECS],
+        maxOutputTokens: this.limits.maxOutputTokensPerCall,
+        sessionKey: row.id,
+        context: { conversationId: row.id, operator: this.operator, userId: audit.userId, draftRevision: state.version, draft: state.draft, selections: state.labels },
+      };
       // Sem `estimate` (provedores de teste) não há reserva prévia; o custo real continua obrigatório após a chamada.
       const estimate = provider.estimate?.(request) ?? { requestBytes: 0, worstCaseUsd: 0 };
       if (provider.paid) {

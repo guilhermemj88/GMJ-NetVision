@@ -33,11 +33,12 @@ import type { ChartAionLimits } from './infrastructure/chart-aion/chart-aion-ser
 import { LabChartsProvider } from './infrastructure/chart-aion/lab-provider';
 import { OPENAI_RESPONSES_URL, OpenAIResponsesChartsProvider } from './infrastructure/chart-aion/openai-responses-provider';
 import { OPENCODE_GO_CHAT_URL, OpenCodeGoChartsProvider, type OpenCodeGoProtocol } from './infrastructure/chart-aion/opencode-go-provider';
+import { GmjAionChartsProvider } from './infrastructure/chart-aion/gmj-aion-provider';
 import { ChartsProviderError, type ChartsModelProvider } from './infrastructure/chart-aion/provider';
 
 export interface ChartAionSetupConfig {
   DEMO_MODE: boolean;
-  AION_CHARTS_PROVIDER?: 'disabled' | 'lab' | 'openai' | 'openai-sim' | 'opencode-go' | 'opencode-go-sim' | undefined;
+  AION_CHARTS_PROVIDER?: 'disabled' | 'lab' | 'gmj-aion' | 'openai' | 'openai-sim' | 'opencode-go' | 'opencode-go-sim' | undefined;
   AION_CHARTS_ALLOW_PAID_AI: boolean;
   AION_CHARTS_OPENAI_MODEL?: string | undefined;
   AION_CHARTS_PRICE_IN?: number | undefined;
@@ -59,6 +60,8 @@ export interface ChartAionSetupConfig {
   AION_CHARTS_OPENCODE_API_KEY_FILE?: string | undefined;
   /** Piloto controlado: usernames autorizados (obrigatório com provedor pago). */
   AION_CHARTS_ALLOWED_USERS?: readonly string[] | undefined;
+  AION_CHARTS_GMJ_AION_URL?: string | undefined;
+  AION_CHARTS_GMJ_AION_KEY_FILE?: string | undefined;
 }
 
 export interface ChartAionSetup {
@@ -175,6 +178,7 @@ export function createChartAionSetup(
     };
   }
 
+  if (name === 'gmj-aion') return gmjAionSetup(config, deps, { base, off, governorFor });
   if (name === 'opencode-go' || name === 'opencode-go-sim') return openCodeGoSetup(name, config, deps, { base, off, governorFor });
 
   if (!config.AION_CHARTS_ALLOW_PAID_AI) return off('Provedor pago não autorizado (AION_CHARTS_ALLOW_PAID_AI).');
@@ -208,6 +212,56 @@ export function createChartAionSetup(
     providerName: 'openai',
     disabledReason: null,
     governor: governorFor(config.AION_CHARTS_DATA_DIR, config.AION_CHARTS_PILOT_BUDGET_USD, config.AION_CHARTS_MAX_COST_USD_PER_DAY),
+  };
+}
+
+/**
+ * gmj-aion: o GMJ AION (HERMES) propõe chamadas charts_* e o NetVision valida-as e executa-as localmente.
+ * Sem chave de modelo no NetVision: só credencial de aplicação (Bearer+HMAC) para o adaptador, URL pelo túnel
+ * (10.253.100.1; laboratório só em loopback com DEMO_MODE), lista de utilizadores autorizados e diretório do piloto
+ * (ledger, lock e kill switch). Nunca há fallback para outro provedor.
+ */
+function gmjAionSetup(
+  config: ChartAionSetupConfig,
+  deps: { fetch?: typeof fetch; readKey?: (file: string) => Promise<string> },
+  helpers: {
+    base: { governor: null; limits: Partial<ChartAionLimits>; allowedUsers: string[] };
+    off: (reason: string) => ChartAionSetup;
+    governorFor: (dataDir: string, pilotBudgetUsd: number | null, dayBudgetUsd: number | null) => FileChartAionGovernor;
+  },
+): ChartAionSetup {
+  const { base, off, governorFor } = helpers;
+  const rawUrl = config.AION_CHARTS_GMJ_AION_URL;
+  if (!rawUrl) return off('Endereço do adaptador AION não definido (AION_CHARTS_GMJ_AION_URL).');
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return off('AION_CHARTS_GMJ_AION_URL inválido.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return off('AION_CHARTS_GMJ_AION_URL tem de ser http(s).');
+  const host = parsed.hostname.toLowerCase();
+  const tunnel = host === '10.253.100.1';
+  const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  if (!config.DEMO_MODE && !tunnel) return off('gmj-aion só é permitido pelo túnel WireGuard (10.253.100.1): URL recusada.');
+  if (!tunnel && !loopback) return off('gmj-aion de laboratório só pode apontar para loopback (simulador).');
+  if (!base.allowedUsers.length) return off('Piloto controlado: defina AION_CHARTS_ALLOWED_USERS com os nomes de utilizador autorizados.');
+  if (!config.AION_CHARTS_GMJ_AION_KEY_FILE) return off('Credencial de aplicação não definida (AION_CHARTS_GMJ_AION_KEY_FILE).');
+  const keyProblem = chartAionKeyPathProblem(config.AION_CHARTS_GMJ_AION_KEY_FILE);
+  if (keyProblem) return off(`Credencial do AION recusada: ${keyProblem}.`);
+  if (!config.AION_CHARTS_DATA_DIR) return off('Diretório do piloto não definido (AION_CHARTS_DATA_DIR): sem ledger não há quota persistente.');
+  const file = config.AION_CHARTS_GMJ_AION_KEY_FILE;
+  const readKey = deps.readKey ?? ((path: string) => readChartAionApiKey(path));
+  return {
+    ...base,
+    provider: new GmjAionChartsProvider({
+      url: parsed.toString().replace(/\/+$/, ''),
+      apiKey: () => readKey(file),
+      ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    }),
+    providerName: 'gmj-aion',
+    disabledReason: null,
+    governor: governorFor(config.AION_CHARTS_DATA_DIR, config.AION_CHARTS_PILOT_BUDGET_USD ?? null, config.AION_CHARTS_MAX_COST_USD_PER_DAY ?? null),
   };
 }
 

@@ -63,7 +63,7 @@ export function isAionChartsToolName(name: unknown): name is AionChartsToolName 
   return typeof name === 'string' && (AION_CHARTS_TOOL_NAMES as readonly string[]).includes(name);
 }
 
-export type AionChartsProviderName = 'disabled' | 'lab' | 'openai' | 'openai-sim' | 'opencode-go' | 'opencode-go-sim';
+export type AionChartsProviderName = 'disabled' | 'lab' | 'gmj-aion' | 'openai' | 'openai-sim' | 'opencode-go' | 'opencode-go-sim';
 
 export interface AionChartsStatus {
   context: typeof AION_CHARTS_CONTEXT;
