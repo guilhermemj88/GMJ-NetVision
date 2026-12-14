@@ -1,0 +1,22 @@
+# arquivo | linha | trecho (new PrismaClient) | disconnect() no mesmo arquivo
+infrastructure\alarms\prisma-alarm-repository.ts | 87 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\alarms\prisma-alarm-rule-repository.ts | 14 | constructor(private readonly prisma = new PrismaClient()) {} | 0
+infrastructure\alarms\prisma-alarm-suppression-repository.ts | 43 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\alarms\prisma-alert-center-repository.ts | 212 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\alarms\prisma-operational-occurrence-repository.ts | 67 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\bgp\mitigation\mitigation-schema-probe.ts | 11 | constructor(private readonly prisma = new PrismaClient()) {} | 2
+infrastructure\bgp\mitigation\mitigation-schema-probe.ts | 50 | constructor(private readonly prisma = new PrismaClient()) {} | 2
+infrastructure\bgp\mitigation\prisma-interface-traffic-reader.ts | 29 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\bgp\mitigation\prisma-mitigation-repository.ts | 153 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\bgp\prisma-bgp-admin-audit-repository.ts | 5 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\bgp\prisma-bgp-repository.ts | 52 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\media\media-schema-probe.ts | 11 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\media\prisma-media-repository.ts | 20 | constructor(private readonly prisma = new PrismaClient()) {} | 0
+infrastructure\mpls\prisma-mpls-repository.ts | 132 | constructor(private readonly prisma = new PrismaClient()) {} | 1
+infrastructure\persistence\prisma-auth-repository.ts | 26 | private readonly prisma = new PrismaClient(); | 1
+infrastructure\persistence\prisma-host-repository.ts | 1405 | return new PrismaHostRepository(new PrismaClient(), vault); | 1
+infrastructure\persistence\prisma-map-repository.ts | 277 | private readonly prisma = new PrismaClient(); | 1
+infrastructure\persistence\prisma-public-view-repository.ts | 31 | private readonly prisma = new PrismaClient(); | 1
+infrastructure\persistence\prisma-topology-preview-store.ts | 11 | private readonly prisma = new PrismaClient(); | 1
+infrastructure\physical\prisma-physical-repository.ts | 305 | constructor(prisma = new PrismaClient()) { | 1
+infrastructure\ppp\prisma-ppp-repository.ts | 5 | constructor(private readonly prisma = new PrismaClient()) {} | 1
