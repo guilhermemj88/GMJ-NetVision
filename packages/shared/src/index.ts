@@ -31,3 +31,6 @@ export * from './traffic-colors';
 export * from './types';
 export * from './diagnostics';
 export * from './diagnostics-cli';
+export * from './charts';
+export * from './chart-dashboard';
+export * from './chart-dashboard-templates';

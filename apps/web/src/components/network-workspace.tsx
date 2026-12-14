@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { ActionPanels } from './action-panels';
 import { ContextDrawer } from './context-drawer';
@@ -14,6 +14,8 @@ import { BgpWorkspace } from './bgp/bgp-workspace';
 import { PhysicalWorkspace } from './physical/physical-workspace';
 import { AlertCenterWorkspace } from './alerts/alert-center-workspace';
 import { DiagnosticsWorkspace } from './diagnostics/diagnostics-workspace';
+// GRÁFICOS sob demanda: o uPlot só é carregado quando a aba é aberta (não pesa nas outras views).
+const ChartsWorkspace = lazy(() => import('./charts/charts-workspace').then((module) => ({ default: module.ChartsWorkspace })));
 
 export function NetworkWorkspace({ publicMode = false }: { publicMode?: boolean }) {
   const toast = useMapStore((state) => state.toast);
@@ -31,6 +33,7 @@ export function NetworkWorkspace({ publicMode = false }: { publicMode?: boolean 
     else if (requested === 'bgp') setView('BGP');
     else if (requested === 'alerts' || requested === 'alertas') setView('ALERTS');
     else if (requested === 'diagnostics' || requested === 'diagnostico') setView('DIAGNOSTICS');
+    else if (requested === 'charts' || requested === 'graficos') setView('CHARTS');
   }, [publicMode, setView]);
 
   return (
@@ -52,6 +55,10 @@ export function NetworkWorkspace({ publicMode = false }: { publicMode?: boolean 
         <AlertCenterWorkspace />
       ) : view === 'DIAGNOSTICS' && !publicMode ? (
         <DiagnosticsWorkspace />
+      ) : view === 'CHARTS' && !publicMode ? (
+        <Suspense fallback={<div className="charts-loading">Carregando gráficos…</div>}>
+          <ChartsWorkspace />
+        </Suspense>
       ) : (
         <>
           <ReactFlowProvider>
