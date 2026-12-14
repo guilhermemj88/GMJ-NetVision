@@ -555,6 +555,25 @@ describe('guardar a montagem da tela e reabrir', () => {
     expect(shownPanels()).toHaveLength(10);
   });
 
+  it('remover um painel de um dashboard guardado em 3 colunas não o passa para 2', async () => {
+    server.twoInterfaces = true;
+    await render();
+    await pick('device', 'PE-VTA-01');
+    await pick('interface', '100GE0/0/1', '100GE0/0/2');
+    await setValue(select('Colunas'), '3');
+    await click(button('Guardar como dashboard'));
+    await confirmSave();
+    await reload();
+    await click(button(/Interface — visão geral \(cópia\)/));
+    expect(select('Colunas').value).toBe('3');
+    await click(button(/^Remover painel: /));
+    await click(button('Guardar alterações'));
+    await confirmSave();
+    const definition = (puts()[0]!.body as { definition: ChartDashboardDefinition }).definition;
+    expect(definition.panels).toHaveLength(9);
+    expect(definition.panels.every((item) => item.gridPos.w === 8)).toBe(true);
+  });
+
   it('reordenar um dashboard guardado mantém a nova ordem depois da recarga', async () => {
     server.twoInterfaces = true;
     await render();

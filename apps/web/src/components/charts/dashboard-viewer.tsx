@@ -18,6 +18,7 @@ import { describeUnavailableReason } from '@/lib/charts-format';
 import {
   applyPanelLayout,
   buildPanelInstances,
+  byReadingOrder,
   CHART_COLUMN_CHOICES,
   CHART_GRID_UNITS,
   CHART_SEPARATE_MAX_TARGETS,
@@ -29,6 +30,7 @@ import {
   isCustomLayout,
   movePanel,
   removePanel,
+  uniformColumns,
   viewDiffers,
   type ChartLayoutState,
   type ChartViewMode,
@@ -78,7 +80,8 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
   const [zoomStack, setZoomStack] = useState<ChartDashboardTime[]>([]);
   const [refresh, setRefresh] = useState<ChartRefreshInterval | null>(dashboard.refresh ?? null);
   const [mode, setMode] = useState<ChartViewMode>('separate');
-  const [columns, setColumns] = useState<number>(initialColumns ?? 2);
+  // Um dashboard guardado em 3 colunas continua em 3 quando se remove ou move um painel.
+  const [columns, setColumns] = useState<number>(() => initialColumns ?? uniformColumns(dashboard.panels) ?? 2);
   const [columnsChosen, setColumnsChosen] = useState(initialColumns !== undefined);
   const [layout, setLayout] = useState<ChartLayoutState>(EMPTY_CHART_LAYOUT);
   const [hidden, setHidden] = useState<string[]>([]);
@@ -117,7 +120,8 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
   };
 
   const hiddenFamilies = useMemo(() => new Set(hidden), [hidden]);
-  const instances = useMemo(() => buildPanelInstances(dashboard, { mode, values, labels, hiddenFamilies }), [dashboard, mode, values, labels, hiddenFamilies]);
+  const ordered = useMemo(() => ({ ...dashboard, panels: byReadingOrder(dashboard.panels) }), [dashboard]);
+  const instances = useMemo(() => buildPanelInstances(ordered, { mode, values, labels, hiddenFamilies }), [ordered, mode, values, labels, hiddenFamilies]);
   const panels = useMemo(() => (mode === 'separate' ? applyPanelLayout(instances, layout) : instances), [mode, instances, layout]);
   const visibleKeys = panels.map((item) => item.key);
   const comparable = dashboard.variables.some((variable) => variable.multi);

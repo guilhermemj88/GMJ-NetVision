@@ -258,6 +258,18 @@ export function removePanel(layout: ChartLayoutState, key: string): ChartLayoutS
 // Guardar o que está na tela (F3b)
 // ---------------------------------------------------------------------------------------------------------------------
 
+/** Painéis de cima para baixo e da esquerda para a direita. */
+export function byReadingOrder(panels: readonly ChartPanelDefinition[]): ChartPanelDefinition[] {
+  return [...panels].sort((left, right) => left.gridPos.y - right.gridPos.y || left.gridPos.x - right.gridPos.x);
+}
+
+/** Nº de colunas de um dashboard em que todos os painéis têm a mesma largura; `null` se as larguras variam. */
+export function uniformColumns(panels: readonly ChartPanelDefinition[]): number | null {
+  const width = panels[0]?.gridPos.w;
+  if (!width || panels.some((panel) => panel.gridPos.w !== width)) return null;
+  return CHART_COLUMN_CHOICES.find((choice) => choice === CHART_GRID_UNITS / width) ?? null;
+}
+
 export interface ChartViewSnapshot {
   time: ChartDashboardTime;
   refresh: ChartRefreshInterval | null;
@@ -331,7 +343,8 @@ export function dashboardFromView(base: ChartDashboardDefinition, panels: readon
     }
 
     const target = instance.split ? instance.identity?.target ?? null : null;
-    const description = panel.description ?? (instance.split ? instance.identity?.description ?? undefined : undefined);
+    // Num painel separado, o que identifica é o nome do enlace (é o que se via na tela); sem ele, a nota do painel.
+    const description = (instance.split ? instance.identity?.description : null) ?? panel.description;
     next.push({
       id,
       type: panel.type,
@@ -352,6 +365,7 @@ export function dashboardFromView(base: ChartDashboardDefinition, panels: readon
 /** A tela difere do que está guardado? (identificador e marca de somente leitura não contam). */
 export function viewDiffers(stored: ChartDashboardDefinition, view: ChartDashboardDefinition): boolean {
   const checked = validateChartDashboard(stored);
-  const body = (item: ChartDashboardDefinition) => JSON.stringify([item.time, item.refresh, item.variables, item.panels]);
+  // A ordem na lista não conta: o que se vê é a posição na grade.
+  const body = (item: ChartDashboardDefinition) => JSON.stringify([item.time, item.refresh, item.variables, byReadingOrder(item.panels)]);
   return !checked.ok || body(checked.dashboard) !== body(view);
 }
