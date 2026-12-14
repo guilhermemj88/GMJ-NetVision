@@ -1,71 +1,150 @@
 {
     "release":  "vnt-hosts-perf-1feab410",
-    "built_at":  "2026-12-14T00:40:07Z",
+    "runbook_revision":  2,
+    "built_at":  "2026-12-14T00:49:33Z",
     "operator":  "VNT",
+    "scope":  {
+                  "included":  [
+                                   "apps/api/src/infrastructure/persistence/prisma-host-repository.ts"
+                               ],
+                  "excluded":  [
+                                   "cliente Prisma unico",
+                                   "endpoint /api/pppoe/summary",
+                                   "janelas de frescor"
+                               ],
+                  "migrations":  [
+
+                                 ],
+                  "touches":  [
+                                  "netvision-api (restart na janela)",
+                                  "drop-in novo"
+                              ],
+                  "does_not_touch":  [
+                                         "netvision-mcp",
+                                         "netvision-mcp-readonly",
+                                         "gateway.json",
+                                         ".env",
+                                         "credenciais",
+                                         "equipamentos",
+                                         "outras operadoras"
+                                     ]
+              },
     "base":  {
                  "active_release":  "/opt/GMJ-NetVision-releases/vnt-busca-global-7feef326f564",
-                 "bundle":  "dist/server.cjs",
                  "bundle_sha256":  "7feef326f564a10d6568819ad3fa27454012c54d77a2b5f32d518243149dc264",
                  "bundle_bytes":  1738752,
                  "sourcemap_sha256":  "318bd1f18ebbe8869bae52a853f7db8adbcc06b975a5653fa49a31ca46c6d270",
                  "source_origin":  "sourcesContent do sourcemap do release ativo (177 modulos)",
-                 "source_files":  177,
                  "target_file_sha256_before":  "d1ff1acbe26f7f22fb918ea91a5aa20e80bd16b259154936d9376fefda39e1e5",
-                 "disk_tree":  "/opt/GMJ-NetVision @ 619bc01 com 14 arquivos modificados NAO compilados (nao usado)",
-                 "disk_tree_target_sha256":  "c33a214cc3ccb863f18633763b2373e611beada05d955147a11b4a5c9608717d"
+                 "target_file_sha256_after":  "355f77ca78e755968a8692ca0758da08383509297361d7f3d32505420118edef"
              },
-    "change":  {
-                   "patch":  "prisma-host-repository.patch",
-                   "patch_sha256":  "c881863a379e01f425766fbc2b4383b4ed7dc95fb208e8638e8456a37d842292",
-                   "files":  [
-                                 "apps/api/src/infrastructure/persistence/prisma-host-repository.ts"
-                             ],
-                   "target_file_sha256_after":  "355f77ca78e755968a8692ca0758da08383509297361d7f3d32505420118edef",
-                   "migrations":  [
-
-                                  ]
-               },
     "artifact":  {
                      "file":  "server.cjs",
                      "sha256":  "1feab410ae00882d2e98087ce2c61af68930f39b044b7f2321b3d7b892998ce0",
                      "bytes":  1739846,
-                     "build":  "tsup 8.5.1/esbuild cjs, noExternal=@gmj/shared, node v24.19.0",
-                     "control_rebuild_without_fix_bytes":  1738563
+                     "node_check":  "ok (medido no laboratorio)"
                  },
-    "equivalence":  {
-                        "routes":  142,
-                        "routes_missing":  0,
-                        "routes_added":  0,
-                        "api_hosts_body_sha256":  "de47d8783ed76b4d57887351e2e6a0e0ce5bdf1d2db7825276827b03cc7eb7a6",
-                        "api_hosts_bytes":  12209893,
-                        "api_host_detail_body_sha256":  "ceba18cd0bfa6ab354eda397afd1285328f23eb391019d995ce3ca1103b78f52"
-                    },
-    "benchmark_linux_docker":  {
-                                   "hosts":  11,
-                                   "interfaces":  12884,
-                                   "device_samples":  1476541,
-                                   "interface_samples":  5153600,
-                                   "production_p50_ms":  13618,
-                                   "production_p95_ms":  20668,
-                                   "production_p99_ms":  20668,
-                                   "production_iterations":  5,
-                                   "candidate_p50_ms":  874,
-                                   "candidate_p95_ms":  1366,
-                                   "candidate_p99_ms":  1366,
-                                   "candidate_iterations":  12,
-                                   "concurrent_5_production_ms":  41630,
-                                   "concurrent_5_candidate_ms":  2343,
-                                   "container_mem_production_gib":  4.61,
-                                   "container_mem_candidate_gib":  1.02,
-                                   "postgres_down_candidate":  "login 500 em 44ms; rota protegida 401 em 2ms"
-                               },
+    "files":  [
+                  "README.md",
+                  "MANIFEST.json",
+                  "prisma-host-repository.patch",
+                  "compare.js",
+                  "preflight.sh",
+                  "publish.sh",
+                  "smoke.sh",
+                  "server.cjs"
+              ],
+    "gates":  {
+                  "preflight":  [
+                                    "sha do bundle ativo",
+                                    "links=1",
+                                    "sha do candidato",
+                                    "142 rotas",
+                                    "sem migrations",
+                                    "migrations pendentes = 0",
+                                    "servicos ativos",
+                                    "gateway presente",
+                                    "login 200",
+                                    "/api/hosts 200 + baseline",
+                                    "espaco \u003e= 1 GB"
+                                ],
+                  "publish_inode_assertions":  [
+                                                   "novo inode != inode antigo",
+                                                   "release ativa sha inalterado",
+                                                   "release ativa links=1",
+                                                   "node --check"
+                                               ],
+                  "smoke_structural":  [
+                                           "array",
+                                           "conjunto de hostIds",
+                                           "interfaces por host",
+                                           "ordenacao",
+                                           "id em toda interface"
+                                       ],
+                  "smoke_semantic":  [
+                                         "hostname por id",
+                                         "pppSupported",
+                                         "pppSource",
+                                         "detectedHostname"
+                                     ],
+                  "smoke_invariants":  [
+                                           "pppOnline numerico \u003e= 0",
+                                           "sem host novo/ausente"
+                                       ],
+                  "smoke_routes":  [
+                                       "GET /api/bgp",
+                                       "GET /api/alarms",
+                                       "GET /api/maps",
+                                       "GET /api/alert-center",
+                                       "GET /api/hosts/:id"
+                                   ],
+                  "smoke_mcp":  [
+                                    "tools/call get_pppoe_online available=true"
+                                ],
+                  "performance":  {
+                                      "warmup":  2,
+                                      "samples":  12,
+                                      "p50_max_ms":  3000,
+                                      "p95_max_ms":  6000,
+                                      "p99":  "omitido quando n \u003c 20"
+                                  }
+              },
+    "evidence":  {
+                     "body_sha256_frozen_data":  [
+                                                     "/api/hosts=de47d8783ed76b4d57887351e2e6a0e0ce5bdf1d2db7825276827b03cc7eb7a6",
+                                                     "/api/hosts/:id=ceba18cd0bfa6ab354eda397afd1285328f23eb391019d995ce3ca1103b78f52"
+                                                 ],
+                     "inode_experiment":  {
+                                              "cp_al_shares_inode":  true,
+                                              "cp_over_hardlink_corrupts_original":  "SIM (medido: conteudo do original virou o novo)",
+                                              "install_new_inode_original_intact":  "SIM (medido: inode novo, sha do original igual, links=1)",
+                                              "cp_remove_destination_safe":  "SIM"
+                                          },
+                     "benchmark_linux_docker":  {
+                                                    "production_p50_ms":  13618,
+                                                    "production_p95_ms":  20668,
+                                                    "candidate_p50_ms":  874,
+                                                    "candidate_p95_ms":  1366,
+                                                    "concurrent_5_production_ms":  41630,
+                                                    "concurrent_5_candidate_ms":  2343
+                                                }
+                 },
     "rollback":  {
+                     "automatic_on":  [
+                                          "pre-condicao",
+                                          "inode",
+                                          "health",
+                                          "autenticacao",
+                                          "paridade",
+                                          "desempenho"
+                                      ],
                      "steps":  [
-                                   "remover drop-in novo",
-                                   "systemctl daemon-reload",
-                                   "systemctl restart netvision-api"
+                                   "rm drop-in",
+                                   "daemon-reload",
+                                   "restart netvision-api"
                                ],
                      "previous_release_untouched":  true,
-                     "migrations_to_revert":  0
+                     "migrations_to_revert":  0,
+                     "expected_seconds":  60
                  }
 }

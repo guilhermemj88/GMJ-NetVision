@@ -1,118 +1,154 @@
-# Pacote VNT — correção de performance de `/api/hosts` (F30)
+# RUNBOOK — VNT / vnt-hosts-perf-1feab410 (revisão 2)
 
-Pacote **específico da VNT**, gerado a partir do código exato da release ativa.
-Não substitui a API por outra operadora nem por versão anterior: aplica uma única
-mudança em `PrismaHostRepository` e recompila o mesmo módulo com o mesmo toolchain.
+Correção de performance de `GET /api/hosts` (`PrismaHostRepository.listHosts/getHost`).
+Pacote **específico da VNT**; não substitui a API por outra operadora nem por versão anterior.
 
-## Base
+**Escopo estrito.** Entram: um arquivo de código + o bundle recompilado.
+**Não entram:** cliente Prisma único (preparado em `../vnt-prisma-single-client-PREP/`),
+endpoint PPPoE dedicado e ajustes de frescor. Nenhuma migration. Nenhuma alteração em
+MCP, gateway, `.env`, credenciais ou equipamento.
+
+---
+
+## 1. Base e artefato
 
 | Item | Valor |
 |---|---|
 | Release ativa | `/opt/GMJ-NetVision-releases/vnt-busca-global-7feef326f564` |
-| Bundle ativo | `dist/server.cjs` — 1 738 752 B — sha256 `7feef326f564a10d6568819ad3fa27454012c54d77a2b5f32d518243149dc264` |
-| Sourcemap | `dist/server.cjs.map` — sha256 `318bd1f18ebbe8869bae52a853f7db8adbcc06b975a5653fa49a31ca46c6d270` |
-| Origem do código | `sourcesContent` do sourcemap (177 módulos) — o **código exato compilado** |
-| Arquivo alterado no estado original | sha256 `d1ff1acbe26f7f22fb918ea91a5aa20e80bd16b259154936d9376fefda39e1e5` |
+| Bundle ativo | 1 738 752 B — sha256 `7feef326f564a10d6568819ad3fa27454012c54d77a2b5f32d518243149dc264` |
+| Sourcemap ativo | sha256 `318bd1f18ebbe8869bae52a853f7db8adbcc06b975a5653fa49a31ca46c6d270` |
+| Origem do código | `sourcesContent` do sourcemap (177 módulos) = código exato compilado |
+| Arquivo alterado (antes → depois) | `d1ff1acb…` (57 656 B) → `355f77ca…` (59 027 B) |
+| Artefato | `server.cjs` 1 739 846 B — sha256 `1feab410ae00882d2e98087ce2c61af68930f39b044b7f2321b3d7b892998ce0` |
+| Reconstrução de controle (sem a correção) | 1 738 563 B — 189 B de diferença do bundle de produção |
 
-Por que não a árvore `/opt/GMJ-NetVision`: ela está no commit `619bc01` **com 14 arquivos
-modificados não compilados**, e o `prisma-host-repository.ts` do disco difere do bundle
-ativo em 150 linhas (já contém `searchInterfacesPage`). Compilar a árvore do disco
-publicaria funcionalidades que não estão em produção — proibido nesta fase.
+A árvore `/opt/GMJ-NetVision` (commit `619bc01`, **14 arquivos modificados não compilados**)
+não foi usada: o `prisma-host-repository.ts` do disco difere do bundle ativo em 150 linhas.
 
-## Mudança
+---
 
-Um arquivo: `apps/api/src/infrastructure/persistence/prisma-host-repository.ts`
-(patch `prisma-host-repository.patch`, sha256 `c881863a379e01f425766fbc2b4383b4ed7dc95fb208e8638e8456a37d842292`).
+## 2. Correção 1 — sem sha256 de corpo em produção
 
-- Remove o `include: { metricSamples: { orderBy: timestamp desc, take: 1 } }` de
-  `listHosts()` e `getHost()`.
-- Adiciona `loadLatestDeviceSysNames()` com `JOIN LATERAL … ORDER BY timestamp DESC LIMIT 1`
-  usando o índice existente `(deviceId, timestamp)`.
-- Nenhuma outra alteração; nenhuma migration; nenhum índice novo.
+`/api/hosts` carrega dados SNMP dinâmicos: o corpo muda a cada ciclo de coleta. Exigir
+sha256 idêntico **em produção** produziria falso NO-GO (ou, pior, rollback de uma release
+boa).
 
-Estado após o patch: sha256 `355f77ca78e755968a8692ca0758da08383509297361d7f3d32505420118edef`.
-
-## Artefato
-
-| Item | Valor |
+| Onde | Como se valida |
 |---|---|
-| `server.cjs` | 1 739 846 B |
-| sha256 | `1feab410ae00882d2e98087ce2c61af68930f39b044b7f2321b3d7b892998ce0` |
-| Build | tsup 8.5.1 / esbuild, `format=cjs`, `noExternal=@gmj/shared`, Node v24.19.0 |
-| Reconstrução de controle (sem a correção) | 1 738 563 B — **189 B de diferença** do bundle de produção |
+| Testes com **dados congelados** (F29/F30, laboratório) | **byte a byte**: sha256 `de47d878…` em `/api/hosts` e `ceba18cd…` em `/api/hosts/:id`, idênticos entre produção e candidato |
+| **Produção** (este runbook) | comparação **estrutural, semântica e de invariantes** contra um baseline capturado antes da janela |
 
-## Paridade medida (bundle de produção × candidato)
+Checagens em produção (`smoke.sh` + `compare.js`):
 
-| Verificação | Resultado |
+| Tipo | Verificação |
 |---|---|
-| Rotas HTTP | **142 = 142**, nenhuma ausente, nenhuma nova |
-| `GET /api/hosts` (mesmo banco, mesmos dados) | sha256 do corpo **`de47d8783ed76b4d…` idêntico** (12 209 893 B) |
-| `GET /api/hosts/:id` | sha256 **`ceba18cd0bfa6ab3…` idêntico** |
-| `detectedHostname` (campo afetado) | idêntico por consequência do corpo idêntico |
+| Estrutural | resposta é array; **conjunto de `hostId` idêntico** ao baseline; mesma **contagem de interfaces por equipamento**; ordenação por `hostname`; toda interface tem `id` |
+| Semântica | `hostname` por id inalterado; `pppSupported` inalterado; `pppSource` inalterado onde existia; `detectedHostname` preservado onde existia |
+| Invariante | `pppOnline` numérico e ≥ 0 em todos; nenhum host novo/ausente |
 
-## Benchmark (Linux/Docker, PostgreSQL 16 com a forma da VNT)
+O baseline é gerado por `preflight.sh` (somente leitura) antes de qualquer alteração.
 
-Base do laboratório: 11 equipamentos, 12 884 interfaces, 1 476 541 `DeviceMetricSample`,
-5 153 600 `InterfaceMetricSample`.
+---
 
-| Métrica | Produção | Candidato | Ganho |
-|---|---|---|---|
-| `/api/hosts` p50 | 13 618 ms | **874 ms** | **15,6×** |
-| `/api/hosts` p95 / p99 | 20 668 ms | 1 366 ms | 15,1× |
-| 5 chamadas concorrentes | 41 630 ms | **2 343 ms** | 17,8× |
-| Memória do container após a carga | 4,61 GiB | **1,02 GiB** | 4,5× |
-| PostgreSQL indisponível | — | HTTP **500 em 44 ms** (login), 401 em 2 ms (rota protegida) | falha rápida e explícita |
+## 3. Correção 2 — inode e imutabilidade da release anterior
 
-Amostragem: 5 requisições no bundle de produção e 12 no candidato para p50/p95/p99.
+O runbook cria a release nova com `cp -al` (hardlink). Isso significa que, até a
+substituição, **os dois caminhos apontam para o mesmo inode**. Medido em laboratório
+(GNU coreutils 9.1, Linux):
 
-## Publicação (janela autorizada, não executada aqui)
+| Operação sobre o arquivo hardlinkado | Inode do original | Conteúdo do original |
+|---|---|---|
+| `cp -al` | compartilhado (`links=2`) | intacto |
+| **`cp novo destino`** | **mesmo inode** | **CORROMPIDO** (passa a ser o bundle novo) |
+| `cp --remove-destination novo destino` | novo inode | intacto |
+| **`install -m 644 novo destino`** | **novo inode** | **intacto** (`links=1`) |
 
-1. Conferir o sha256 do bundle ativo (deve ser `7feef326…`); abortar se diferente.
-2. `install -d /opt/netvision-mcp-none` não é necessário: novo diretório de release
-   `/opt/GMJ-NetVision-releases/vnt-hosts-perf-1feab410`.
-3. Copiar `dist/` do release ativo (hardlink) e **substituir apenas** `dist/server.cjs`
-   pelo artefato deste pacote (`install -o root -g root -m 644`).
-4. Backup das configurações: drop-ins de `netvision-api.service.d/` e o `.env`
-   (somente os nomes/versões; nenhuma credencial é alterada).
-5. Novo drop-in `zzzz…-hosts-perf.conf` com `ExecStart` para a nova release
-   (o padrão de drop-ins já existe com 5 níveis).
-6. `systemctl daemon-reload && systemctl restart netvision-api` — **somente** a API.
-7. Smoke (abaixo). Falhando qualquer item, rollback imediato.
+Por isso `publish.sh` usa **`install`** e **verifica**, logo após a substituição:
 
-## Smoke pós-publicação
+```
+OK   novo bundle tem inode proprio (<ino_novo>)
+OK   release ativa intacta apos substituicao      (sha256 == 7feef326…)
+OK   release ativa com links=1
+OK   node --check no novo bundle
+```
 
-`smoke.sh` executa: `/health`, login, `/api/hosts` (status + sha256 do corpo + tempo),
-`/api/hosts/:id`, `/api/bgp/peers`, `/api/alarms` e a consulta PPPoE pelo gateway MCP
-(`tools/call get_pppoe_online`).
+Se qualquer uma falhar, o script **aborta antes de reiniciar** qualquer serviço. O rollback
+é imutável por construção: a release anterior nunca é escrita — só perde o link extra.
 
-Critérios objetivos (qualquer falha ⇒ rollback):
+---
 
-| Critério | Limite |
+## 4. Correção 3 — critérios de desempenho
+
+Aquecimento de 2 chamadas + **12 amostras** reais. Publica-se **p50 e p95** apenas.
+**p99 não é calculado com n < 20** — o script imprime `p99 omitido (n=12 < 20)` em vez de
+inventar um número. Para p99 é preciso rodar com `SAMPLES=30` numa janela mais longa.
+
+| Critério | Limite | Base |
+|---|---|---|
+| `/health` | 200 em < 2 s | medido 1,2 ms no laboratório |
+| login | 200 em < 5 s | medido 0,24–0,51 s na VNT |
+| `/api/hosts` **p50** | ≤ 3 000 ms | candidato mediu 874 ms (lab) |
+| `/api/hosts` **p95** | ≤ 6 000 ms | candidato mediu 1 366 ms (lab) |
+| qualquer amostra | status 200 | — |
+
+Os limites têm folga de ~3,4× sobre o medido para absorver a carga real da VNT (a produção
+atual mede 13,6 s de p50; o limite de 3 s já é **4,5× menor** que o status quo).
+
+---
+
+## 5. Gates de pré-publicação (`preflight.sh`, somente leitura)
+
+| # | Gate | Falha ⇒ |
+|---|---|---|
+| 1 | sha256 do bundle ativo == `7feef326…`; `links=1` | NO-GO |
+| 2 | sha256 do candidato == `1feab410…` | NO-GO |
+| 3 | rotas `/api` no candidato == **142** | NO-GO |
+| 4 | pacote sem `migrations/`; nenhuma migration pendente no banco | NO-GO |
+| 5 | `netvision-mcp`, `netvision-mcp-readonly`, `postgresql` `active`; gateway presente (sha registrado) | NO-GO |
+| 6 | login 200 e `/api/hosts` 200 → **baseline gravado** | NO-GO |
+| 7 | ≥ 1 GB livre em `/opt` | NO-GO |
+
+Saída: `RESULTADO: GO` ou `RESULTADO: NO-GO`.
+
+---
+
+## 6. Publicação (`publish.sh --confirm`)
+
+1. Revalida gates 1–3 e que o diretório de destino não existe.
+2. Backup em `/opt/GMJ-NetVision-backups/vnt-hosts-perf-<UTC>/`: drop-ins, `systemctl cat`,
+   sha256 do `.env` e do `gateway.json`, `stat` do bundle ativo.
+3. `cp -al` da release ativa → `vnt-hosts-perf-1feab410`.
+4. `install` do `server.cjs` + as quatro verificações da seção 3.
+5. Drop-in `zzz…-hosts-perf.conf` com `WorkingDirectory`/`ExecStart` da nova release.
+6. `daemon-reload` + `restart netvision-api` (**somente a API**).
+7. Espera `/health` 200 (até 60 s).
+8. `smoke.sh` completo.
+
+`publish.sh --dry-run` valida tudo e imprime o plano **sem alterar nada**.
+
+---
+
+## 7. Rollback
+
+Automático (trap no `publish.sh`) em qualquer falha de pré-condição, inode, health,
+autenticação, paridade estrutural ou desempenho. Manual:
+
+```
+rm /etc/systemd/system/netvision-api.service.d/zzz…-hosts-perf.conf
+systemctl daemon-reload && systemctl restart netvision-api
+```
+
+A release anterior (`vnt-busca-global-7feef326f564`) volta a valer intacta. Sem migration a
+desfazer, sem dado alterado. Tempo medido de restart: < 60 s.
+
+---
+
+## 8. O que NÃO muda
+
+| Componente | Verificação |
 |---|---|
-| `/health` | HTTP 200 em < 2 s |
-| login | HTTP 200 em < 5 s |
-| `/api/hosts` | HTTP 200, **sha256 do corpo igual ao da release anterior**, < 3 s |
-| `/api/hosts/:id` | HTTP 200 e mesmo sha256 do corpo |
-| `/api/bgp/peers` | HTTP 200 |
-| `/api/alarms` | HTTP 200 |
-| `get_pppoe_online` pelo gateway | `available=true` e total igual ao do banco |
-
-O critério do **sha256 do corpo** é o mais forte: prova que a resposta é bit a bit a mesma
-da release anterior. Antes da janela, capturar o sha256 de `/api/hosts` e de
-`/api/hosts/:id` na release ativa.
-
-## Rollback
-
-1. Restaurar o drop-in anterior (renomear o novo para `.disabled`) e `daemon-reload`.
-2. `systemctl restart netvision-api`.
-3. A release anterior (`vnt-busca-global-7feef326f564`) nunca é modificada — volta a valer
-   com o drop-in anterior.
-4. Nenhuma migration a desfazer; nenhum dado alterado.
-
-Tempo esperado de rollback: < 60 s.
-
-## MCP PPPoE
-
-`get_pppoe_online` consome `GET /api/hosts`. Como o corpo é **byte a byte idêntico**
-(sha256 medido), a ferramenta publicada continua compatível sem qualquer mudança. O
-endpoint dedicado `/api/pppoe/summary` fica para uma fase posterior.
+| MCP `get_pppoe_online` | consome `/api/hosts`; contrato (ids, contagens, `pppSource`, `detectedHostname`) validado no smoke |
+| Gateway MCP | não é reiniciado; sha do `gateway.json` registrado no backup |
+| Migrations | nenhuma no pacote; `prisma migrate status` checado |
+| `.env` / credenciais | não tocados (apenas sha registrado) |
+| Outras operadoras | nenhum comando; pacote é VNT-only |
