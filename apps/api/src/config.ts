@@ -52,6 +52,48 @@ const envSchema = z.object({
   SNAPSHOT_TTL_SECONDS: z.coerce.number().int().min(60).max(7200).default(900),
   /** Retencao dos PNGs no cache do snapshot (horas). */
   SNAPSHOT_CACHE_KEEP_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  /**
+   * AION GRÁFICOS (F4, contexto AION_CHARTS). Sem valor: `lab` em DEMO_MODE e `disabled` em produção.
+   * `openai` só liga com AION_CHARTS_ALLOW_PAID_AI=true, modelo, preços e ficheiro de chave PRÓPRIO deste módulo.
+   */
+  AION_CHARTS_PROVIDER: z.enum(['disabled', 'lab', 'openai', 'openai-sim', 'opencode-go', 'opencode-go-sim']).optional(),
+  AION_CHARTS_ALLOW_PAID_AI: z
+    .string()
+    .default('false')
+    .transform((value) => value === 'true'),
+  AION_CHARTS_OPENAI_MODEL: z.string().trim().min(1).max(80).optional(),
+  AION_CHARTS_PRICE_IN: z.coerce.number().positive().max(1000).optional(),
+  AION_CHARTS_PRICE_OUT: z.coerce.number().positive().max(1000).optional(),
+  AION_CHARTS_OPENAI_API_KEY_FILE: z.string().trim().min(1).optional(),
+  /** F5 — piloto: diretório do ledger/lock/kill switch (obrigatório para openai e openai-sim). */
+  AION_CHARTS_DATA_DIR: z.string().trim().min(1).optional(),
+  AION_CHARTS_KILL_SWITCH_FILE: z.string().trim().min(1).optional(),
+  /** Teto TOTAL do piloto e teto diário da instalação, em USD (obrigatórios para openai). */
+  AION_CHARTS_PILOT_BUDGET_USD: z.coerce.number().positive().max(100).optional(),
+  AION_CHARTS_MAX_COST_USD_PER_DAY: z.coerce.number().positive().max(50).optional(),
+  AION_CHARTS_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(256).max(8000).optional(),
+  AION_CHARTS_REASONING_EFFORT: z.enum(['none', 'minimal', 'low', 'medium']).optional(),
+  /** Structured Outputs nas ferramentas (padrão true); false só como recurso se o modelo rejeitar `strict`. */
+  AION_CHARTS_STRICT_TOOLS: z
+    .string()
+    .default('true')
+    .transform((value) => value !== 'false'),
+  AION_CHARTS_MODEL_TIMEOUT_MS: z.coerce.number().int().min(5000).max(120000).optional(),
+  AION_CHARTS_TURN_TIMEOUT_MS: z.coerce.number().int().min(5000).max(180000).optional(),
+  /** Só openai-sim/opencode-go-sim: URL do simulador local (nunca o fornecedor real; nunca recebe a chave real). */
+  AION_CHARTS_SIM_URL: z.string().trim().url().optional(),
+  /**
+   * OpenCode Go (assinatura). Adaptador independente; exige, além de AION_CHARTS_ALLOW_PAID_AI, a confirmação explícita
+   * de que o uso fora de agentes de programação foi autorizado por escrito pelo OpenCode (os termos do Go pedem
+   * «typical coding agent traffic»). Chave em ficheiro PRÓPRIO (não a da OpenAI nem a de outros agentes).
+   */
+  AION_CHARTS_OPENCODE_USE_AUTHORIZED: z
+    .string()
+    .default('false')
+    .transform((value) => value === 'true'),
+  AION_CHARTS_OPENCODE_MODEL: z.string().trim().min(1).max(80).optional(),
+  AION_CHARTS_OPENCODE_PROTOCOL: z.enum(['chat', 'responses']).optional(),
+  AION_CHARTS_OPENCODE_API_KEY_FILE: z.string().trim().min(1).optional(),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -71,4 +113,8 @@ export const config = {
   SNAPSHOT_SIGNING_KEY: isTest ? undefined : parsed.SNAPSHOT_SIGNING_KEY,
   SNAPSHOT_WEB_INTERNAL_URL: isTest ? undefined : parsed.SNAPSHOT_WEB_INTERNAL_URL,
   SNAPSHOT_PUBLIC_API_URL: isTest ? undefined : parsed.SNAPSHOT_PUBLIC_API_URL,
+  // Testes nunca usam o provedor pago: o AION GRÁFICOS fica no laboratório (sem rede).
+  AION_CHARTS_PROVIDER: isTest ? ('lab' as const) : parsed.AION_CHARTS_PROVIDER,
+  AION_CHARTS_ALLOW_PAID_AI: isTest ? false : parsed.AION_CHARTS_ALLOW_PAID_AI,
+  AION_CHARTS_OPENCODE_USE_AUTHORIZED: isTest ? false : parsed.AION_CHARTS_OPENCODE_USE_AUTHORIZED,
 };

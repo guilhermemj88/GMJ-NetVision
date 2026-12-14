@@ -35,3 +35,6 @@ export * from './vsi-mcp-web';
 export * from './vsi-service-compose';
 export * from './vsi-service-diagnosis';
 export * from './vsi-service-legacy';
+export * from './chart-dashboard-records';
+export * from './chart-dashboard-editor';
+export * from './chart-aion';

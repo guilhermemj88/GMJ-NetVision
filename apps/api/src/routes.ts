@@ -233,6 +233,9 @@ import { registerChartDashboardsRoutes } from './chart-dashboards-routes';
 import { ChartDashboardService } from './infrastructure/chart-dashboards/chart-dashboard-service';
 import { InMemoryChartDashboardRepository } from './infrastructure/chart-dashboards/chart-dashboard-repository';
 import { PrismaChartDashboardRepository } from './infrastructure/chart-dashboards/prisma-chart-dashboard-repository';
+import { registerChartAionRoutes } from './chart-aion-routes';
+import { createChartAionSetup } from './chart-aion-setup';
+import { ChartAionService } from './infrastructure/chart-aion/chart-aion-service';
 import { ChartQueryService } from './infrastructure/charts/chart-query-service';
 import { PrismaChartDb } from './infrastructure/charts/chart-db';
 import { PrismaChartSeriesSource } from './infrastructure/charts/prisma-chart-series-source';
@@ -3459,6 +3462,34 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     registerChartDashboardsRoutes(app, {
       service: chartDashboards,
       currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
+    });
+    // F4: AION GRÁFICOS (AION_CHARTS). Só rascunhos: não recebe o serviço de dashboards guardados (não grava).
+    const chartAionSetup = createChartAionSetup(config);
+    const chartAion = new ChartAionService({
+      provider: chartAionSetup.provider,
+      providerName: chartAionSetup.providerName,
+      disabledReason: chartAionSetup.disabledReason,
+      inventory: chartInventory,
+      query: chartService,
+      operator: config.NETVISION_OPERATOR,
+      audit: (event) => app.log.info({ chartAionAudit: event }, 'aion charts ' + event.outcome),
+      // F5: limites configuráveis, governador do piloto (kill switch, ledger, tetos, instância única) e auditoria por chamada.
+      limits: chartAionSetup.limits,
+      guard: chartAionSetup.governor,
+      auditModelCall: (event) => app.log.info({ chartAionModelCall: event }, 'aion charts model call ' + event.status),
+    });
+    const stopChartAionRetention = chartAion.startRetention();
+    app.addHook('onClose', async () => {
+      stopChartAionRetention();
+      chartAionSetup.governor?.close();
+    });
+    registerChartAionRoutes(app, {
+      service: chartAion,
+      currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
+      killSwitch: chartAionSetup.governor
+        ? { set: (engaged, by) => chartAionSetup.governor!.setKillSwitch(engaged, by), engaged: () => chartAionSetup.governor!.killSwitchEngaged() }
+        : null,
+      adminAudit: (event) => app.log.warn({ chartAionAdmin: event }, 'aion charts admin ' + event.action),
     });
   }
 
