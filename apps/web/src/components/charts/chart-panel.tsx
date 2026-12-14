@@ -1,8 +1,8 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Clock3, Info, Loader2 } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Clock3, Copy, GripVertical, Info, Loader2, X } from 'lucide-react';
 import {
   chartLegendText,
   chartMetricDefinition,
@@ -16,8 +16,11 @@ import {
 } from '@gmj/shared';
 import { ChartsApiError, describeChartsError, queryCharts } from '@/lib/charts-api';
 import { CHART_SOURCE_LABEL, describeSeriesStatus, formatChartDuration, formatChartValue, formatResolution } from '@/lib/charts-format';
+import { chartUnitsText, type ChartPanelIdentity } from '@/lib/charts-layout';
+import { chartQueryGate } from '@/lib/charts-query-gate';
 import { buildPlotModel, summarizeQuality } from '@/lib/charts-series';
 import { UPlotChart } from './uplot-chart';
+import { useInView } from './use-popover';
 
 /** Altura de uma linha da grade (px). */
 export const CHART_ROW_HEIGHT = 34;
@@ -33,12 +36,27 @@ const VARIABLE_LABEL: Record<ChartVariableName, string> = {
 export interface ChartPanelProps {
   dashboardUid: string;
   panel: ChartPanelDefinition;
+  /** Identidade no ecrã quando difere do painel (cópias partilham a consulta do original). */
+  instanceId?: string;
   time: ChartDashboardTime;
   values: ChartVariableValues;
   multi: boolean;
   refreshMs: number | null;
   syncKey: string;
   onZoom: (fromMs: number, toMs: number) => void;
+  /** Equipamento, interface e descrição exibidos no cabeçalho. */
+  identity?: ChartPanelIdentity | null;
+  /** Posição em fluxo (montagem temporária). Sem isto vale a `gridPos` do dashboard. */
+  flow?: { span: number; newRow: boolean } | null;
+  controls?: ChartPanelControls | null;
+}
+
+export interface ChartPanelControls {
+  onMove: (delta: number) => void;
+  onDuplicate: () => void;
+  onRemove: () => void;
+  onDragStart: () => void;
+  onDrop: () => void;
 }
 
 interface PanelData {
@@ -53,15 +71,25 @@ const NO_RETRY_STATUS = new Set([400, 401, 403, 409]);
 export const CHART_STALE_CURRENT_SECONDS = 15 * 60;
 const isStale = (ageSeconds: number | null | undefined) => typeof ageSeconds === 'number' && ageSeconds > CHART_STALE_CURRENT_SECONDS;
 
-export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom }: ChartPanelProps) {
+function panelStyle(panel: ChartPanelDefinition, flow: ChartPanelProps['flow'], minHeight: number): React.CSSProperties {
+  const variables: Record<string, number> = flow
+    ? { '--panel-span': flow.span }
+    : { '--panel-x': panel.gridPos.x + 1, '--panel-w': panel.gridPos.w, '--panel-y': panel.gridPos.y + 1, '--panel-h': panel.gridPos.h };
+  return { ...(variables as React.CSSProperties), ...(flow?.newRow ? { gridColumnStart: 1 } : {}), minHeight };
+}
+
+export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, instanceId = panel.id }: ChartPanelProps) {
+  const ref = useRef<HTMLElement | null>(null);
+  // Fora da tela não consulta nem atualiza: o carregamento acompanha a rolagem.
+  const visible = useInView(ref);
   const expanded = useMemo(() => expandPanelQueries(panel, values), [panel, values]);
   const maxDataPoints = Math.min(1000, Math.max(120, panel.gridPos.w * 40));
   const legends = useMemo(() => new Map(expanded.queries.map((query) => [query.refId, query.legend])), [expanded]);
 
   const query = useQuery<PanelData>({
     queryKey: ['charts', 'panel', dashboardUid, panel.id, time.from, time.to, maxDataPoints, expanded.queries.map((item) => `${item.refId}:${item.metric}:${Object.values(item.target)[0]}:${item.reducer ?? ''}`)],
-    enabled: expanded.queries.length > 0,
-    queryFn: async ({ signal }) => {
+    enabled: visible && expanded.queries.length > 0,
+    queryFn: ({ signal }) => chartQueryGate.run(async () => {
       // "now" é resolvido a cada busca: a atualização automática avança a janela relativa.
       const range = resolveChartTimeRange(time, Date.now());
       if (!range.ok) throw new ChartsApiError(400, 'CHARTS_RANGE_INVALID', range.message);
@@ -76,7 +104,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
         signal,
       );
       return { response, fromMs: range.fromMs, toMs: range.toMs };
-    },
+    }, signal),
     refetchInterval: refreshMs ?? false,
     refetchIntervalInBackground: false,
     placeholderData: keepPreviousData,
@@ -97,19 +125,46 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   const height = panel.gridPos.h * CHART_ROW_HEIGHT;
   const plotHeight = Math.max(120, height - PANEL_CHROME - (notices.length ? 22 : 0));
   const error = query.error ? describeChartsError(query.error) : null;
+  const target = results[0]?.target ?? null;
+  const targetName = identity?.target ?? (flow && target ? target.label.replace(`${target.hostname} · `, '') : null);
+  const subtitle = [identity?.device ?? (flow ? target?.hostname : null), targetName, identity?.description, chartUnitsText(panel)].filter(Boolean).join(' · ');
+  const name = [panel.title, targetName].filter(Boolean).join(' — ');
 
   return (
     <section
-      className={`charts-panel charts-panel--${panel.type}`}
-      style={{ '--panel-x': panel.gridPos.x + 1, '--panel-w': panel.gridPos.w, '--panel-y': panel.gridPos.y + 1, '--panel-h': panel.gridPos.h, minHeight: height } as React.CSSProperties}
-      aria-labelledby={`panel-${dashboardUid}-${panel.id}`}
-      data-panel-id={panel.id}
+      ref={ref}
+      className={`charts-panel charts-panel--${panel.type}${flow ? ' charts-panel--flow' : ''}`}
+      style={panelStyle(panel, flow, height)}
+      aria-labelledby={`panel-${dashboardUid}-${instanceId}`}
+      data-panel-id={instanceId}
+      onDragOver={controls ? (event) => event.preventDefault() : undefined}
+      onDrop={controls ? (event) => { event.preventDefault(); controls.onDrop(); } : undefined}
     >
       <header className="charts-panel__header">
-        <h3 id={`panel-${dashboardUid}-${panel.id}`} title={panel.description ?? undefined}>
-          {panel.title}
-          {query.isFetching && <Loader2 size={12} className="charts-spin" aria-label="Atualizando" />}
-        </h3>
+        <div className="charts-panel__titles">
+          <h3 id={`panel-${dashboardUid}-${instanceId}`} title={panel.description ?? undefined}>
+            {panel.title}
+            {query.isFetching && <Loader2 size={12} className="charts-spin" aria-label="Atualizando" />}
+          </h3>
+          {subtitle && <p className="charts-panel__identity" title={subtitle}>{subtitle}</p>}
+        </div>
+        {controls && (
+          <div className="charts-panel__controls" role="group" aria-label={`Organizar painel ${name}`}>
+            <span
+              className="charts-panel__grip"
+              draggable
+              onDragStart={(event) => { event.dataTransfer?.setData('text/plain', instanceId); controls.onDragStart(); }}
+              title="Arrastar para reordenar"
+              aria-hidden="true"
+            >
+              <GripVertical size={13} />
+            </span>
+            <button type="button" className="charts-icon-button" aria-label={`Mover para antes: ${name}`} title="Mover para antes" onClick={() => controls.onMove(-1)}><ChevronLeft size={12} /></button>
+            <button type="button" className="charts-icon-button" aria-label={`Mover para depois: ${name}`} title="Mover para depois" onClick={() => controls.onMove(1)}><ChevronRight size={12} /></button>
+            <button type="button" className="charts-icon-button" aria-label={`Duplicar painel: ${name}`} title="Duplicar" onClick={controls.onDuplicate}><Copy size={12} /></button>
+            <button type="button" className="charts-icon-button" aria-label={`Remover painel: ${name}`} title="Remover" onClick={controls.onRemove}><X size={12} /></button>
+          </div>
+        )}
         {panel.type === 'timeseries' && quality.plotted > 0 && (
           <dl className="charts-quality" aria-label="Qualidade dos dados">
             <div title="Maior entre o intervalo de agrupamento e a cadência real da coleta">
@@ -148,7 +203,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
             </div>
           </div>
         ) : query.isPending ? (
-          <div className="charts-skeleton" style={{ height: plotHeight }} aria-label="Carregando" />
+          <div className="charts-skeleton" style={{ height: plotHeight }} aria-label={visible ? 'Carregando' : 'Carrega ao aparecer na tela'} />
         ) : panel.type === 'timeseries' ? (
           model && model.series.length > 0 && query.data ? (
             <UPlotChart

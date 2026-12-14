@@ -125,10 +125,13 @@ async function click(element: Element | null | undefined) {
   await flush();
 }
 
+const toggleButton = (variable: string) => $(`button[aria-labelledby="var-${variable}"]`);
+const applyButton = () => byText('.charts-selection-actions button', 'Aplicar seleção');
+
 async function pick(variable: string, ...options: string[]) {
-  await click($(`button[aria-labelledby="var-${variable}"]`));
+  await click(toggleButton(variable));
   for (const option of options) await click(byText('[role="option"]', option));
-  if (variable === 'interface' || variable === 'bgpPeer') await click($(`button[aria-labelledby="var-${variable}"]`));
+  if (variable === 'interface' || variable === 'bgpPeer') await click(applyButton());
 }
 
 async function selectValue(select: HTMLSelectElement | null, value: string) {
@@ -142,7 +145,9 @@ async function selectValue(select: HTMLSelectElement | null, value: string) {
   await flush();
 }
 
-const panel = (id: string) => $(`[data-panel-id="${id}"]`)!;
+/** Painel do dashboard ou o primeiro painel separado a partir dele. */
+const panel = (id: string) => $$('.charts-panel').find((element) => element.dataset.panelId === id || element.dataset.panelId?.startsWith(`${id}|`))!;
+const panelIds = () => $$('.charts-panel').map((element) => element.dataset.panelId!);
 const queriesFor = (metric: string) => server.queries.filter((body) => body.queries.some((query) => query.metric === metric));
 
 beforeEach(() => {
@@ -181,24 +186,43 @@ describe('ChartsWorkspace (F3a)', () => {
     expect($('.charts-availability summary')?.textContent).toContain('1 métricas indisponíveis');
   });
 
-  it('seleção de equipamento e várias interfaces consulta cada painel com a repetição por interface', async () => {
+  it('separa por interface e métrica por padrão: RX e TX juntos, interfaces nunca misturadas', async () => {
     await render();
     await pick('device', 'PE-VTA-01');
-    expect($('button[aria-labelledby="var-interface"]')?.hasAttribute('disabled')).toBe(false);
+    expect(toggleButton('interface')?.hasAttribute('disabled')).toBe(false);
     await pick('interface', '100GE0/0/1', '100GE0/0/2');
 
-    // Uma rodada por mudança de seleção (1ª interface, depois a 2ª): a última reflete a seleção final.
-    expect(server.queries).toHaveLength(8);
-    const traffic = queriesFor('interface.traffic.rx_bps').at(-1)!;
-    expect(traffic.queries.map((query) => [query.refId, query.target.interfaceId])).toEqual([
-      ['RX_1', 'cmif1'], ['RX_2', 'cmif2'], ['TX_1', 'cmif1'], ['TX_2', 'cmif2'],
+    expect(panelIds()).toEqual([
+      'trafego|interface.traffic|cmif1', 'utilizacao|interface.utilization|cmif1', 'erros-descartes|interface.errors|cmif1', 'erros-descartes|interface.discards|cmif1', 'optica|interface.optical|cmif1',
+      'trafego|interface.traffic|cmif2', 'utilizacao|interface.utilization|cmif2', 'erros-descartes|interface.errors|cmif2', 'erros-descartes|interface.discards|cmif2', 'optica|interface.optical|cmif2',
     ]);
-    expect(traffic.to as number - (traffic.from as number)).toBe(86_400_000);
-    expect(traffic.maxDataPoints).toBeLessThanOrEqual(1000);
-    const plot = panel('trafego').querySelector('[data-testid="plot"]')!;
-    expect(plot.getAttribute('data-series')).toBe('RX 100GE0/0/1|RX 100GE0/0/2|TX 100GE0/0/1|TX 100GE0/0/2');
-    // Cursor sincronizado entre os painéis do mesmo dashboard.
+    // Um pedido por painel, e só depois de «Aplicar seleção».
+    expect(server.queries).toHaveLength(10);
+    for (const body of server.queries) expect(new Set(body.queries.map((query) => query.target.interfaceId)).size).toBe(1);
+    const traffic = queriesFor('interface.traffic.rx_bps')[0]!;
+    expect(traffic.queries.map((query) => [query.refId, query.target.interfaceId])).toEqual([['RX', 'cmif1'], ['TX', 'cmif1']]);
+    expect((traffic.to as number) - (traffic.from as number)).toBe(86_400_000);
+    expect(panel('trafego').querySelector('[data-testid="plot"]')!.getAttribute('data-series')).toBe('RX|TX');
+    expect(panel('trafego').querySelector('h3')?.textContent).toBe('Tráfego RX / TX');
+    expect(panel('trafego').querySelector('.charts-panel__identity')?.textContent).toBe('PE-VTA-01 · 100GE0/0/1 · bps');
+    // Cada interface começa numa linha nova, em duas colunas.
+    expect($$<HTMLElement>('.charts-panel').map((element) => element.style.gridColumnStart)).toEqual(['1', '', '', '', '', '1', '', '', '', '']);
+    expect($$<HTMLElement>('.charts-panel')[0]!.style.getPropertyValue('--panel-span')).toBe('12');
     expect(new Set($$('[data-testid="plot"]').map((element) => element.getAttribute('data-sync')))).toEqual(new Set(['charts-interface-visao-geral']));
+  });
+
+  it('modo «Comparar» sobrepõe as interfaces na grade original do dashboard', async () => {
+    await render();
+    await pick('device', 'PE-VTA-01');
+    await pick('interface', '100GE0/0/1', '100GE0/0/2');
+    const before = server.queries.length;
+    await click(byText('.charts-segmented button', 'Comparar'));
+    expect(panelIds()).toEqual(['trafego', 'utilizacao', 'erros-descartes', 'optica']);
+    expect(server.queries.length - before).toBe(4);
+    const traffic = queriesFor('interface.traffic.rx_bps').at(-1)!;
+    expect(traffic.queries.map((query) => [query.refId, query.target.interfaceId])).toEqual([['RX_1', 'cmif1'], ['RX_2', 'cmif2'], ['TX_1', 'cmif1'], ['TX_2', 'cmif2']]);
+    expect(panel('trafego').querySelector('[data-testid="plot"]')!.getAttribute('data-series')).toBe('RX 100GE0/0/1|RX 100GE0/0/2|TX 100GE0/0/1|TX 100GE0/0/2');
+    expect($('.charts-panel__controls')).toBeNull();
   });
 
   it('mostra lacunas reais sem preenchê-las, com resolução e cobertura', async () => {
@@ -225,7 +249,7 @@ describe('ChartsWorkspace (F3a)', () => {
     await click(byText('.charts-time__presets button', '7 dias'));
     expect($('.charts-time > button')?.textContent).toContain('Últimos 7 dias');
     const after = server.queries.slice(before);
-    expect(after).toHaveLength(4);
+    expect(after).toHaveLength(5);
     expect(after.every((body) => (body.to as number) - (body.from as number) === 7 * 86_400_000)).toBe(true);
   });
 
@@ -304,7 +328,7 @@ describe('ChartsWorkspace (F3a)', () => {
     const alert = panel('trafego').querySelector('[role="alert"]')!;
     expect(alert.textContent).toContain('Serviço indisponível');
     expect(alert.getAttribute('data-status')).toBe('503');
-    expect($$('.charts-panel')).toHaveLength(4);
+    expect($$('.charts-panel')).toHaveLength(5);
     expect(queriesFor('interface.traffic.rx_bps')).toHaveLength(2);
   });
 
@@ -316,7 +340,7 @@ describe('ChartsWorkspace (F3a)', () => {
     const before = server.queries.length;
     await flush(30_500);
     await flush();
-    expect(server.queries.length - before).toBe(4);
+    expect(server.queries.length - before).toBe(5);
     // A janela relativa avança junto com o relógio.
     const latest = server.queries[server.queries.length - 1]!;
     expect(latest.to as number).toBeGreaterThan(NOW);

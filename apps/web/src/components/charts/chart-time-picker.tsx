@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CalendarClock } from 'lucide-react';
 import { isRelativeChartTime, resolveChartTimeRange, type ChartDashboardTime } from '@gmj/shared';
+import { useDismiss } from './use-popover';
 
 export const CHART_TIME_PRESETS: ReadonlyArray<{ from: string; label: string }> = [
   { from: 'now-15m', label: '15 min' },
@@ -47,6 +48,8 @@ export function ChartTimePicker({ time, onChange }: ChartTimePickerProps) {
   const [fromInput, setFromInput] = useState('');
   const [toInput, setToInput] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement | null>(null);
+  useDismiss(ref, open, () => setOpen(false));
 
   useEffect(() => {
     if (!open) return;
@@ -70,7 +73,7 @@ export function ChartTimePicker({ time, onChange }: ChartTimePickerProps) {
   };
 
   return (
-    <div className="charts-time">
+    <div className="charts-time" ref={ref}>
       <button type="button" className="charts-button" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen((value) => !value)}>
         <CalendarClock size={14} />
         <span>{describeChartTime(time)}</span>
