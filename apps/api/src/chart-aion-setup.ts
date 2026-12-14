@@ -57,6 +57,8 @@ export interface ChartAionSetupConfig {
   AION_CHARTS_OPENCODE_MODEL?: string | undefined;
   AION_CHARTS_OPENCODE_PROTOCOL?: OpenCodeGoProtocol | undefined;
   AION_CHARTS_OPENCODE_API_KEY_FILE?: string | undefined;
+  /** Piloto controlado: usernames autorizados (obrigatório com provedor pago). */
+  AION_CHARTS_ALLOWED_USERS?: readonly string[] | undefined;
 }
 
 export interface ChartAionSetup {
@@ -65,6 +67,8 @@ export interface ChartAionSetup {
   disabledReason: string | null;
   governor: FileChartAionGovernor | null;
   limits: Partial<ChartAionLimits>;
+  /** Usernames autorizados (vazio = sem restrição; provedor pago exige lista não vazia no setup). */
+  allowedUsers: string[];
 }
 
 /** Chave fictícia do simulador: não é segredo e nunca sai para a Internet. */
@@ -76,11 +80,11 @@ const FOREIGN_KEY_PATH = /(hermes|gmj-ai|aion-agent|n8n|\.netvision-[^\\/]*-tool
 const OPENCODE_CLIENT_STORE = /(opencode[\\/]auth|[\\/]share[\\/]opencode[\\/])/i;
 
 /**
- * Piloto OpenCode Go: modelo único, sem substituição. Catálogo oficial consultado em 13/12/2026:
- * `deepseek-v4.1-flash` (canónico `deepseek/deepseek-v4.1-flash-1017`), API nativa chat/completions.
+ * Piloto OpenCode Go: modelo único, sem substituição. Catálogo oficial (13–14/12/2026):
+ * `deepseek-v4.1-flash` (canónicos datados `deepseek/deepseek-v4.1-flash-1017` → `-1214`), API nativa chat/completions.
  */
 export const OPENCODE_GO_PINNED_MODEL = 'deepseek-v4.1-flash';
-export const OPENCODE_GO_SERVED_MODEL = /^(deepseek\/)?deepseek-v4\.1-flash(-1017)?$/;
+export const OPENCODE_GO_SERVED_MODEL = /^(deepseek\/)?deepseek-v4\.1-flash(-\d{4})?$/;
 /** USD por milhão de tokens nas horas de pico (2× de seg. a sex., 01–04 h e 06–10 h UTC). */
 export const OPENCODE_GO_PEAK_PRICES = { in: 0.3, out: 1.2 } as const;
 
@@ -138,7 +142,8 @@ export function createChartAionSetup(
 ): ChartAionSetup {
   const name = config.AION_CHARTS_PROVIDER ?? (config.DEMO_MODE ? 'lab' : 'disabled');
   const limits = limitsOf(config);
-  const base = { governor: null, limits };
+  const allowedUsers = [...new Set((config.AION_CHARTS_ALLOWED_USERS ?? []).map((item) => item.trim().toLowerCase()).filter((item) => item.length > 0))];
+  const base = { governor: null, limits, allowedUsers };
   if (name === 'disabled') return { ...base, provider: null, providerName: 'disabled', disabledReason: 'AION GRÁFICOS desligado nesta instalação.' };
   if (name === 'lab') return { ...base, provider: new LabChartsProvider(), providerName: 'lab', disabledReason: null };
   const off = (reason: string): ChartAionSetup => ({ ...base, provider: null, providerName: name, disabledReason: reason });
@@ -182,6 +187,9 @@ export function createChartAionSetup(
   if (config.AION_CHARTS_PILOT_BUDGET_USD === undefined || config.AION_CHARTS_MAX_COST_USD_PER_DAY === undefined) {
     return off('Tetos de custo não definidos (AION_CHARTS_PILOT_BUDGET_USD e AION_CHARTS_MAX_COST_USD_PER_DAY).');
   }
+  if (!base.allowedUsers.length) {
+    return off('Piloto controlado: defina AION_CHARTS_ALLOWED_USERS com os nomes de utilizador autorizados.');
+  }
   const file = config.AION_CHARTS_OPENAI_API_KEY_FILE;
   const readKey = deps.readKey ?? ((path: string) => readChartAionApiKey(path));
   return {
@@ -209,7 +217,7 @@ function openCodeGoSetup(
   config: ChartAionSetupConfig,
   deps: { fetch?: typeof fetch; readKey?: (file: string) => Promise<string> },
   helpers: {
-    base: { governor: null; limits: Partial<ChartAionLimits> };
+    base: { governor: null; limits: Partial<ChartAionLimits>; allowedUsers: string[] };
     off: (reason: string) => ChartAionSetup;
     governorFor: (dataDir: string, pilotBudgetUsd: number | null, dayBudgetUsd: number | null) => FileChartAionGovernor;
   },
@@ -252,6 +260,9 @@ function openCodeGoSetup(
     };
   }
   if (!config.AION_CHARTS_ALLOW_PAID_AI) return off('Provedor pago não autorizado (AION_CHARTS_ALLOW_PAID_AI).');
+  if (!helpers.base.allowedUsers.length) {
+    return off('Piloto controlado: defina AION_CHARTS_ALLOWED_USERS com os nomes de utilizador autorizados.');
+  }
   if (!config.AION_CHARTS_OPENCODE_USE_AUTHORIZED) {
     return off('OpenCode Go bloqueado: os termos do Go limitam o uso a agentes de programação; falta autorização escrita do OpenCode (AION_CHARTS_OPENCODE_USE_AUTHORIZED).');
   }

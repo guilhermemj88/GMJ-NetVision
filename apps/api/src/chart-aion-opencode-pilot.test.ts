@@ -48,6 +48,7 @@ function real(patch: Partial<ChartAionSetupConfig> = {}): ChartAionSetupConfig {
     AION_CHARTS_DATA_DIR: tempDir(),
     AION_CHARTS_PILOT_BUDGET_USD: 3,
     AION_CHARTS_MAX_COST_USD_PER_DAY: 2,
+    AION_CHARTS_ALLOWED_USERS: ['admin'],
     ...patch,
   };
 }
@@ -169,8 +170,10 @@ describe('paragem imediata em recusa do fornecedor', () => {
   });
 
   it('nome canónico datado do mesmo modelo é aceite', async () => {
-    const { fetchImpl } = mockFetch(() => reply({ content: 'ok' }, { model: 'deepseek/deepseek-v4.1-flash-1017' }));
-    expect((await firstMessage(build(fromSetup(fetchImpl)))).error).toBeNull();
+    for (const model of ['deepseek/deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4.1-flash-1214']) {
+      const { fetchImpl } = mockFetch(() => reply({ content: 'ok' }, { model }));
+      expect((await firstMessage(build(fromSetup(fetchImpl)))).error).toBeNull();
+    }
   });
 
   it('chave de outro fornecedor nunca sai da máquina', async () => {

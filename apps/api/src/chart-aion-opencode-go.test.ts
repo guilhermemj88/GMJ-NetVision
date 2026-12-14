@@ -242,6 +242,7 @@ describe('OpenCode Go — setup', () => {
     AION_CHARTS_DATA_DIR: tempDir(),
     AION_CHARTS_PILOT_BUDGET_USD: 5,
     AION_CHARTS_MAX_COST_USD_PER_DAY: 1,
+    AION_CHARTS_ALLOWED_USERS: ['admin'],
   });
 
   it('bloqueado sem autorização escrita, sem pago, outro modelo, sem preço, com a chave da OpenAI', () => {
@@ -253,6 +254,7 @@ describe('OpenCode Go — setup', () => {
       [{ AION_CHARTS_OPENAI_API_KEY_FILE: full().AION_CHARTS_OPENCODE_API_KEY_FILE }, /mesmo ficheiro/],
       [{ AION_CHARTS_OPENCODE_API_KEY_FILE: '/srv/hermes/chave' }, /outro agente/],
       [{ AION_CHARTS_PILOT_BUDGET_USD: undefined }, /Tetos/],
+      [{ AION_CHARTS_ALLOWED_USERS: [] }, /AION_CHARTS_ALLOWED_USERS/],
     ];
     for (const [patch, reason] of cases) {
       const setup = createChartAionSetup({ ...full(), ...patch });

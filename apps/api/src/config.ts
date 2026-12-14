@@ -94,6 +94,15 @@ const envSchema = z.object({
   AION_CHARTS_OPENCODE_MODEL: z.string().trim().min(1).max(80).optional(),
   AION_CHARTS_OPENCODE_PROTOCOL: z.enum(['chat', 'responses']).optional(),
   AION_CHARTS_OPENCODE_API_KEY_FILE: z.string().trim().min(1).optional(),
+  /**
+   * Piloto controlado: nomes de utilizador (separados por vírgula) autorizados a usar o AION GRÁFICOS.
+   * Obrigatório com provedor pago; vazio = ninguém autorizado. Comparação sem distinção de maiúsculas.
+   */
+  AION_CHARTS_ALLOWED_USERS: z
+    .string()
+    .default('')
+    .transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter((item) => item.length > 0))
+    .refine((items) => items.length <= 20 && items.every((item) => /^[a-z0-9_.@-]{1,64}$/.test(item)), 'AION_CHARTS_ALLOWED_USERS inválido'),
 });
 
 const parsed = envSchema.parse(process.env);

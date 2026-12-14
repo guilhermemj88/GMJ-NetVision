@@ -113,7 +113,7 @@ describe('createChartAionSetup — gates do provedor pago', () => {
   });
 
   it('openai só liga com autorização explícita, modelo, preços e ficheiro de chave próprio', () => {
-    const full = { ...base, AION_CHARTS_PROVIDER: 'openai' as const, AION_CHARTS_ALLOW_PAID_AI: true, AION_CHARTS_OPENAI_MODEL: 'm', AION_CHARTS_PRICE_IN: 1, AION_CHARTS_PRICE_OUT: 4, AION_CHARTS_OPENAI_API_KEY_FILE: '/x/chave' };
+    const full = { ...base, AION_CHARTS_PROVIDER: 'openai' as const, AION_CHARTS_ALLOW_PAID_AI: true, AION_CHARTS_OPENAI_MODEL: 'm', AION_CHARTS_PRICE_IN: 1, AION_CHARTS_PRICE_OUT: 4, AION_CHARTS_OPENAI_API_KEY_FILE: '/x/chave', AION_CHARTS_ALLOWED_USERS: ['admin'] };
     expect(createChartAionSetup({ ...full, AION_CHARTS_ALLOW_PAID_AI: false })).toMatchObject({ provider: null, disabledReason: expect.stringContaining('AION_CHARTS_ALLOW_PAID_AI') });
     expect(createChartAionSetup({ ...full, AION_CHARTS_OPENAI_MODEL: undefined }).provider).toBeNull();
     expect(createChartAionSetup({ ...full, AION_CHARTS_PRICE_OUT: undefined }).disabledReason).toContain('custo desconhecido');

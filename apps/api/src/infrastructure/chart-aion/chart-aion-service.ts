@@ -47,6 +47,8 @@ export type ChartAionLimits = { -readonly [K in keyof typeof AION_CHARTS_LIMITS]
 export interface ChartAionUser {
   id: string;
   role: string;
+  /** Nome de utilizador (usado pelo piloto controlado; opcional para compatibilidade). */
+  username?: string;
 }
 
 export type ChartAionOutcome =
@@ -145,6 +147,8 @@ export interface ChartAionServiceOptions {
   guard?: ChartAionGuard | null;
   /** F5: um evento por chamada ao modelo (tokens, custo, latência, bytes), sem conteúdo. */
   auditModelCall?: (event: ChartAionModelCallEvent) => void;
+  /** Piloto controlado: usernames autorizados (vazio/omitido = sem restrição; provedor pago exige lista no setup). */
+  allowedUsers?: readonly string[] | undefined;
 }
 
 /** Instruções fixas do servidor. O texto do utilizador nunca é concatenado aqui. */
@@ -216,6 +220,19 @@ export class ChartAionService {
     if (!(CHART_AION_ROLES as readonly string[]).includes(user.role)) throw new ChartAionError('AION_CHARTS_FORBIDDEN', 'Papel sem acesso ao AION GRÁFICOS.');
   }
 
+  private isAllowedUser(user: ChartAionUser): boolean {
+    const allowed = this.options.allowedUsers ?? [];
+    if (!allowed.length) return true;
+    const username = typeof user.username === 'string' ? user.username.trim().toLowerCase() : '';
+    return username.length > 0 && allowed.includes(username);
+  }
+
+  /** Papel + lista de utilizadores autorizados (piloto controlado). */
+  private assertAccess(user: ChartAionUser): void {
+    this.assertRole(user);
+    if (!this.isAllowedUser(user)) throw new ChartAionError('AION_CHARTS_FORBIDDEN', 'Acesso ao AION GRÁFICOS restrito a utilizadores autorizados.');
+  }
+
   private assertEnabled(): ChartsModelProvider {
     if (!this.options.provider) throw new ChartAionError('AION_CHARTS_DISABLED', this.options.disabledReason ?? 'AION GRÁFICOS desligado nesta instalação.');
     return this.options.provider;
@@ -241,16 +258,22 @@ export class ChartAionService {
   status(user: ChartAionUser): AionChartsStatus {
     this.assertRole(user);
     const usage = this.usageOf(user.id);
+    const allowed = this.isAllowedUser(user);
+    const enabled = this.enabled && allowed;
     return {
       context: AION_CHARTS_CONTEXT,
-      enabled: this.enabled,
-      provider: this.options.providerName,
-      model: this.options.provider?.model ?? null,
-      reason: this.enabled ? this.options.guard?.blockedReason() ?? null : this.options.disabledReason ?? 'AION GRÁFICOS desligado nesta instalação.',
+      enabled,
+      provider: allowed ? this.options.providerName : 'disabled',
+      model: allowed ? this.options.provider?.model ?? null : null,
+      reason: enabled
+        ? this.options.guard?.blockedReason() ?? null
+        : !allowed
+          ? 'Acesso ao AION GRÁFICOS restrito a utilizadores autorizados.'
+          : this.options.disabledReason ?? 'AION GRÁFICOS desligado nesta instalação.',
       notice: AION_CHARTS_SCOPE_NOTICE,
       limits: AION_CHARTS_LIMITS,
       usageToday: { messages: usage.messages, tokens: usage.tokens, costUsd: Math.round(usage.costUsd * 10_000) / 10_000 },
-      ...(user.role === 'ADMIN' && this.options.guard ? { governance: this.options.guard.snapshot() } : {}),
+      ...(user.role === 'ADMIN' && allowed && this.options.guard ? { governance: this.options.guard.snapshot() } : {}),
     };
   }
 
@@ -296,7 +319,7 @@ export class ChartAionService {
   }
 
   async createConversation(user: ChartAionUser, input: { draft?: unknown } = {}): Promise<AionChartsConversation> {
-    this.assertRole(user);
+    this.assertAccess(user);
     this.assertEnabled();
     const draft = input.draft === undefined || input.draft === null ? null : await this.acceptDraft(input.draft);
     const row = this.store.create(user.id, this.operator);
@@ -309,12 +332,12 @@ export class ChartAionService {
   }
 
   getConversation(user: ChartAionUser, id: string): AionChartsConversation {
-    this.assertRole(user);
+    this.assertAccess(user);
     return this.view(this.find(user, id));
   }
 
   listConversations(user: ChartAionUser): AionChartsConversationSummary[] {
-    this.assertRole(user);
+    this.assertAccess(user);
     return this.store.list(user.id, this.operator).map((row) => ({
       id: row.id,
       title: row.draft?.title ?? 'Conversa sem rascunho',
@@ -325,12 +348,12 @@ export class ChartAionService {
   }
 
   deleteConversation(user: ChartAionUser, id: string): void {
-    this.assertRole(user);
+    this.assertAccess(user);
     if (!this.store.delete(id, user.id, this.operator)) throw new ChartAionError('AION_CHARTS_NOT_FOUND', 'Conversa não encontrada (expirou ou não é sua).');
   }
 
   deleteAllConversations(user: ChartAionUser): number {
-    this.assertRole(user);
+    this.assertAccess(user);
     return this.store.deleteAll(user.id, this.operator);
   }
 
@@ -347,7 +370,7 @@ export class ChartAionService {
   // ------------------------------------------------------------------ mensagem
 
   async sendMessage(user: ChartAionUser, id: string, input: { text: string; draft?: unknown }): Promise<AionChartsTurnResponse> {
-    this.assertRole(user);
+    this.assertAccess(user);
     const provider = this.assertEnabled();
     const blocked = this.options.guard?.blockedReason() ?? null;
     if (blocked) throw new ChartAionError('AION_CHARTS_DISABLED', blocked);
