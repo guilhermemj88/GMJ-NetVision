@@ -30,6 +30,17 @@ let peak = 0;
 let held: Array<() => void> = [];
 let hold = false;
 
+/** Série vazia mas com o alvo identificado, como a API devolve. */
+function series(query: ChartQueryRequest['queries'][number]) {
+  const metric = CHART_METRICS.find((item) => item.id === query.metric)!;
+  const id = String(Object.values(query.target)[0]);
+  return {
+    refId: query.refId, metric: query.metric, status: 'OK', reason: null, message: null, unit: metric.unit, reducer: metric.defaultReducer,
+    target: { kind: metric.entity, id, label: `BHE-VTA · ${id}`, deviceId: 'cmdev1', hostname: 'BHE-VTA', site: 'VTA' },
+    source: 'RAW', bucketSeconds: 300, resolutionSeconds: 360, points: [], gaps: [], coverage: null, current: null, skipped: [], notes: [], cached: false,
+  };
+}
+
 const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), 'http://web.local');
   if (url.pathname === '/api/charts/v1/catalog') {
@@ -47,7 +58,7 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
     peak = Math.max(peak, inFlight);
     if (hold) await new Promise<void>((resolve) => held.push(resolve));
     inFlight -= 1;
-    return json(200, { operator: 'IMPLANTAR', generatedAt: new Date(NOW).toISOString(), from: new Date(Number(body.from)).toISOString(), to: new Date(Number(body.to)).toISOString(), maxDataPoints: body.maxDataPoints, results: [] });
+    return json(200, { operator: 'IMPLANTAR', generatedAt: new Date(NOW).toISOString(), from: new Date(Number(body.from)).toISOString(), to: new Date(Number(body.to)).toISOString(), maxDataPoints: body.maxDataPoints, results: body.queries.map(series) });
   }
   return json(404, { message: 'rota inesperada' });
 });
@@ -269,6 +280,8 @@ describe('montagem temporária', () => {
     expect($$('.charts-panel')).toHaveLength(1);
     expect($('.charts-grid')?.className).toContain('charts-grid--flow');
     expect($('.charts-panel')?.style.getPropertyValue('--panel-span')).toBe('24');
+    // Duas interfaces sobrepostas: o cabeçalho não pode dizer que o painel é de uma delas.
+    expect($('.charts-panel__identity')?.textContent).toBe('bps');
   });
 
   it('remove, duplica, reordena e restaura painéis sem gravar nada', async () => {

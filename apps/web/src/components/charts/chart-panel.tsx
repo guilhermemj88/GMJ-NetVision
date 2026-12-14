@@ -131,7 +131,8 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   const height = panel.gridPos.h * CHART_ROW_HEIGHT;
   const plotHeight = Math.max(120, height - PANEL_CHROME - (notices.length ? 22 : 0));
   const error = query.error ? describeChartsError(query.error) : null;
-  const target = results[0]?.target ?? null;
+  // Só há «um alvo» quando todas as séries são dele; num painel sobreposto o cabeçalho não escolhe o primeiro.
+  const target = new Set(results.map((result) => result.target?.label ?? null)).size === 1 ? results[0]?.target ?? null : null;
   const targetName = identity?.target ?? (flow && target ? target.label.replace(`${target.hostname} · `, '') : null);
   const deviceName = identity?.device ?? (flow && target && target.label !== target.hostname ? target.hostname : null);
   const subtitle = [deviceName, targetName, identity?.description, chartUnitsText(panel)].filter(Boolean).join(' · ');
