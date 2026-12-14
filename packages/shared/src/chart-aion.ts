@@ -21,8 +21,8 @@ export const AION_CHARTS_LIMITS = {
   maxMessageChars: 2000,
   /** Chamadas de ferramenta por mensagem do utilizador. */
   maxToolCallsPerTurn: 12,
-  /** Voltas ao modelo por mensagem. */
-  maxModelRoundsPerTurn: 8,
+  /** Voltas ao modelo por mensagem (F3c: até 12 ferramentas + resposta final). */
+  maxModelRoundsPerTurn: 16,
   /** Tempo total de uma mensagem (todas as voltas). */
   turnTimeoutMs: 45_000,
   /** Tempo de uma chamada ao modelo. */

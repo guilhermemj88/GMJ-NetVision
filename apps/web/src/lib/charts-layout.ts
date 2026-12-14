@@ -303,7 +303,7 @@ export type ChartViewDefinition = { ok: true; dashboard: ChartDashboardDefinitio
 /**
  * A montagem da tela como definição de dashboard: interfaces escolhidas ficam fixas nas consultas, métricas escondidas e
  * painéis removidos ficam de fora, e posições, período e atualização são os que se veem. O contrato não muda: o resultado
- * passa pelo mesmo validador (24 painéis, 12 consultas por painel) e só é gravado depois de o utilizador confirmar no editor.
+ * passa pelo mesmo validador (64 painéis, 12 consultas por painel) e só é gravado depois de o utilizador confirmar no editor.
  */
 export function dashboardFromView(base: ChartDashboardDefinition, panels: readonly ChartPanelInstance[], view: ChartViewSnapshot): ChartViewDefinition {
   const { maxPanels, maxQueriesPerPanel, maxTitleLength, maxDescriptionLength } = CHART_DASHBOARD_LIMITS;
