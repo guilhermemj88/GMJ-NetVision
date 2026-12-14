@@ -36,3 +36,4 @@ export * from './chart-dashboard';
 export * from './chart-dashboard-templates';
 export * from './chart-dashboard-records';
 export * from './chart-dashboard-editor';
+export * from './chart-aion';

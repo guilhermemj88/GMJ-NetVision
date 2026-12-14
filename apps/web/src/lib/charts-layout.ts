@@ -7,6 +7,7 @@
  */
 import {
   chartMetricDefinition,
+  validateChartDashboard,
   type ChartDashboardDefinition,
   type ChartPanelDefinition,
   type ChartPanelQuery,
@@ -167,6 +168,28 @@ export function buildPanelInstances(dashboard: ChartDashboardDefinition, options
   const rank = (id: string) => (selected.includes(id) ? selected.indexOf(id) : selected.length);
   const targets = [...perTarget.keys()].sort((left, right) => rank(left) - rank(right));
   return [...fixed, ...targets.flatMap((id) => perTarget.get(id)!)];
+}
+
+/**
+ * O rascunho tal como está na tela (removidos, duplicados, ordem e colunas), para o AION continuar a partir dele.
+ * `null` quando deixou de ser um dashboard válido (vazio ou acima do limite de painéis).
+ */
+export function draftFromPanels(draft: ChartDashboardDefinition, panels: readonly ChartPanelInstance[], columns: number): ChartDashboardDefinition | null {
+  const width = CHART_GRID_UNITS / columns;
+  const used = new Set<string>();
+  const next = panels.map((instance, index) => {
+    let id = instance.panel.id;
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id) || used.has(id)) {
+      let serial = index + 1;
+      while (used.has(`copia-${serial}`)) serial += 1;
+      id = `copia-${serial}`;
+    }
+    used.add(id);
+    const h = instance.panel.gridPos.h;
+    return { ...instance.panel, id, gridPos: { x: (index % columns) * width, y: Math.floor(index / columns) * h, w: width, h } };
+  });
+  const result = validateChartDashboard({ ...draft, panels: next });
+  return result.ok ? result.dashboard : null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -127,7 +127,8 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   const error = query.error ? describeChartsError(query.error) : null;
   const target = results[0]?.target ?? null;
   const targetName = identity?.target ?? (flow && target ? target.label.replace(`${target.hostname} · `, '') : null);
-  const subtitle = [identity?.device ?? (flow ? target?.hostname : null), targetName, identity?.description, chartUnitsText(panel)].filter(Boolean).join(' · ');
+  const deviceName = identity?.device ?? (flow && target && target.label !== target.hostname ? target.hostname : null);
+  const subtitle = [deviceName, targetName, identity?.description, chartUnitsText(panel)].filter(Boolean).join(' · ');
   const name = [panel.title, targetName].filter(Boolean).join(' — ');
 
   return (
