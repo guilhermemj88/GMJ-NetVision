@@ -37,6 +37,8 @@ export function isReadOnlyMode(env: NodeJS.ProcessEnv = process.env): boolean {
 export const READ_ONLY_WRITE_ALLOWLIST: readonly RegExp[] = [
   /^\/api\/auth\/login\/?$/,
   /^\/api\/auth\/logout\/?$/,
+  // Módulo GRÁFICOS: POST apenas pelo corpo da consulta; a rota só lê (transação read-only, sem executeRaw).
+  /^\/api\/charts\/v1\/query\/?$/,
 ];
 
 export function readOnlyPathOf(url: string): string {

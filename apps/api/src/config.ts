@@ -30,6 +30,11 @@ const envSchema = z.object({
   /** Cooldown por device depois de falha SSH ao coletar thresholds. */
   OPTICAL_THRESHOLD_FAILURE_COOLDOWN_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(7),
+  /**
+   * Rótulo da instalação (IMPLANTAR, SPEEDWAY, VNT, ITOP). O isolamento é a fronteira da implantação; o módulo
+   * GRÁFICOS devolve o rótulo e recusa o parâmetro `operator` que não lhe corresponda.
+   */
+  NETVISION_OPERATOR: z.string().trim().min(1).max(40).default('UNKNOWN'),
   DEMO_ADMIN_PASSWORD: z.string().min(1).default('admin'),
   DEFAULT_ADMIN_USERNAME: z.string().min(1).default('admin'),
   DEFAULT_ADMIN_EMAIL: z.string().email().default('admin@netvision.local'),

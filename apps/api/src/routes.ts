@@ -228,6 +228,12 @@ import { MitigationDirectionReview } from './infrastructure/bgp/mitigation/mitig
 import { PrismaDirectionReviewStore } from './infrastructure/bgp/mitigation/prisma-direction-review-store';
 import { registerN8nRoutes } from './n8n-routes';
 import { registerHistoryRangeRoute } from './history-range-route';
+import { registerChartsRoutes } from './charts-routes';
+import { ChartQueryService } from './infrastructure/charts/chart-query-service';
+import { PrismaChartDb } from './infrastructure/charts/chart-db';
+import { PrismaChartSeriesSource } from './infrastructure/charts/prisma-chart-series-source';
+import { PrismaChartInventory } from './infrastructure/charts/prisma-chart-inventory';
+import { DemoChartSource } from './infrastructure/charts/demo-chart-source';
 import { MitigationCommandService } from './infrastructure/bgp/mitigation/mitigation-command-service';
 import { manualProfilePolicyFromEnv } from './infrastructure/bgp/mitigation/mitigation-manual-policy';
 import type { MitigationAutoEvidence } from './infrastructure/bgp/mitigation/mitigation-command-service';
@@ -3417,6 +3423,30 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     supports: (interfaceId) => !config.DEMO_MODE && !(zabbix && interfaceId.startsWith('zabbix-interface-')),
     load: (interfaceId, plan) => hosts.getInterfaceHistoryRange(interfaceId, plan),
   });
+
+  // ---- Módulo GRÁFICOS (Fase 2): API temporal somente leitura ----
+  {
+    const demoCharts = config.DEMO_MODE ? new DemoChartSource(() => hosts.listHosts()) : null;
+    const chartSource = demoCharts ?? new PrismaChartSeriesSource(new PrismaChartDb(prismaClient as never));
+    const chartInventory = demoCharts ?? new PrismaChartInventory(prismaClient);
+    const chartService = new ChartQueryService({
+      source: chartSource,
+      inventory: chartInventory,
+      operator: config.NETVISION_OPERATOR,
+      longHistoryEnabled: config.SNMP_LONG_HISTORY_ENABLED,
+      // O histórico PPPoE não está publicado nesta instalação: PPPoE só como valor atual.
+      pppoeHistoryEnabled: false,
+      pollIntervalSeconds: config.SNMP_POLL_INTERVAL_SECONDS,
+      opticalIntervalSeconds: config.OPTICAL_POLL_INTERVAL_SECONDS,
+      log: (message, context) => app.log.warn(context, message),
+    });
+    registerChartsRoutes(app, {
+      service: chartService,
+      inventory: chartInventory,
+      requireAuth: options.requireAuth ?? !config.DEMO_MODE,
+      currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
+    });
+  }
 
   app.get('/api/public/view/:token/hosts/:hostId/mpls', async (request, reply) => {
     const { token, hostId } = z

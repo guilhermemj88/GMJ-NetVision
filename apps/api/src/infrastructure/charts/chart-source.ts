@@ -1,0 +1,132 @@
+/**
+ * Portas do módulo GRÁFICOS: de onde vêm as séries (`ChartSeriesSource`) e os alvos/variáveis (`ChartInventory`).
+ * Cada método de série devolve intervalos já agregados no banco (no máximo alguns milhares de linhas) e SÓ intervalos com dado.
+ */
+
+export interface ChartWindow {
+  /** Início (inclusive), alinhado ao intervalo. */
+  fromMs: number;
+  /** Fim (exclusivo). */
+  toMs: number;
+  bucketMs: number;
+  /** Origem do alinhamento (ms). */
+  originMs: number;
+}
+
+export interface TrafficBucket {
+  t: number;
+  samples: number;
+  rxAvg: number;
+  rxMin: number;
+  rxMax: number;
+  txAvg: number;
+  txMin: number;
+  txMax: number;
+  rxErrors: number;
+  txErrors: number;
+  rxDiscards: number;
+  txDiscards: number;
+}
+
+export interface TrafficHourlyResult {
+  buckets: TrafficBucket[];
+  skipped: Array<{ fromMs: number; toMs: number }>;
+}
+
+export interface GaugeBucket {
+  t: number;
+  /** Amostras com valor não nulo desta coluna. */
+  samples: number;
+  avg: number | null;
+  min: number | null;
+  max: number | null;
+}
+
+export interface OpticalBucket {
+  t: number;
+  rx: GaugeBucket;
+  tx: GaugeBucket;
+}
+
+export interface BgpBucket {
+  t: number;
+  samples: number;
+  prefixes: GaugeBucket;
+  /** Percentual de amostras Established (0–100). */
+  establishedPercent: number;
+}
+
+export interface ChartSeriesSource {
+  /** Amostras originais de tráfego (até 7 dias), agregadas no banco. */
+  trafficRaw(interfaceId: string, window: ChartWindow): Promise<TrafficBucket[]>;
+  /** Agregados horários (History + Trends) via leitor existente. */
+  trafficHourly(interfaceId: string, window: ChartWindow): Promise<TrafficHourlyResult>;
+  optical(interfaceId: string, window: ChartWindow): Promise<OpticalBucket[]>;
+  bgpPeer(peerId: string, window: ChartWindow): Promise<BgpBucket[]>;
+  deviceUptime(deviceId: string, window: ChartWindow): Promise<GaugeBucket[]>;
+  pppOnlineHistory(deviceId: string, window: ChartWindow): Promise<GaugeBucket[]>;
+  capabilities(): Promise<ChartSourceCapabilities>;
+}
+
+export interface ChartSourceCapabilities {
+  /** Tabelas de agregados horários + livro-razão presentes. */
+  hourlyTraffic: boolean;
+  /** Tabela `PppoeOnlineSample` presente (migration aplicada). */
+  pppoeHistoryTable: boolean;
+  /** Fonte de demonstração (sem banco). */
+  demo: boolean;
+}
+
+export interface InterfaceTarget {
+  id: string;
+  name: string;
+  alias: string | null;
+  speedBps: number | null;
+  deviceId: string;
+  hostname: string;
+  site: string | null;
+}
+
+export interface DeviceTarget {
+  id: string;
+  hostname: string;
+  displayName: string | null;
+  site: string | null;
+  vendor: string | null;
+  model: string | null;
+  cpuPercent: number | null;
+  lastPollingAt: Date | null;
+  pppSupported: boolean;
+  pppOnline: number | null;
+  pppUpdatedAt: Date | null;
+}
+
+export interface BgpPeerTarget {
+  id: string;
+  peerAddress: string;
+  description: string | null;
+  deviceId: string;
+  hostname: string;
+  site: string | null;
+}
+
+export interface PageRequest {
+  q?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+}
+
+export interface ChartInventory {
+  getInterface(id: string): Promise<InterfaceTarget | null>;
+  getDevice(id: string): Promise<DeviceTarget | null>;
+  getBgpPeer(id: string): Promise<BgpPeerTarget | null>;
+  listSites(page: PageRequest): Promise<Page<{ site: string; devices: number }>>;
+  listHosts(page: PageRequest & { site?: string }): Promise<Page<DeviceTarget>>;
+  listInterfaces(page: PageRequest & { deviceIds: string[] }): Promise<Page<InterfaceTarget>>;
+  listBgpPeers(page: PageRequest & { deviceIds: string[] }): Promise<Page<BgpPeerTarget>>;
+}

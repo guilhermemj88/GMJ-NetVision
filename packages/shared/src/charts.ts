@@ -1,0 +1,415 @@
+/**
+ * Módulo GRÁFICOS — contrato compartilhado (API, Web e exportação Grafana).
+ *
+ * Regras puras: catálogo de métricas, limites de consulta, escolha do intervalo de agrupamento e montagem honesta da série
+ * (lacunas explícitas, cobertura e resolução efetiva). Nada aqui interpola, preenche com zero ou inventa valor.
+ */
+
+const MINUTE_S = 60;
+const HOUR_S = 3_600;
+const DAY_S = 86_400;
+const DAY_MS = DAY_S * 1000;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Catálogo
+// ---------------------------------------------------------------------------------------------------------------------
+
+export type ChartEntityKind = 'INTERFACE' | 'DEVICE' | 'BGP_PEER';
+
+export type ChartUnit = 'bps' | 'percent' | 'dBm' | 'count' | 'seconds' | 'prefixes' | 'sessions';
+
+/** Como a métrica existe no banco. */
+export type ChartHistoryKind =
+  /** Série temporal gravada pela coleta. */
+  | 'SERIES'
+  /** Só o último valor (sem histórico gravado). */
+  | 'CURRENT_ONLY';
+
+/** Agregação de cada intervalo. `sum` só para contadores de eventos (erros/descartes). `last` só em valores atuais. */
+export type ChartReducer = 'avg' | 'min' | 'max' | 'sum' | 'last';
+
+export type ChartMetricGroup = 'INTERFACE' | 'OPTICAL' | 'BGP' | 'DEVICE' | 'PPPOE';
+
+export const CHART_METRIC_IDS = [
+  'interface.traffic.rx_bps',
+  'interface.traffic.tx_bps',
+  'interface.utilization.rx_percent',
+  'interface.utilization.tx_percent',
+  'interface.errors.rx',
+  'interface.errors.tx',
+  'interface.discards.rx',
+  'interface.discards.tx',
+  'interface.optical.rx_dbm',
+  'interface.optical.tx_dbm',
+  'bgp.peer.received_prefixes',
+  'bgp.peer.established_percent',
+  'device.uptime.seconds',
+  'device.cpu.percent',
+  'device.ppp.online',
+  'device.ppp.online_history',
+] as const;
+
+export type ChartMetricId = (typeof CHART_METRIC_IDS)[number];
+
+export interface ChartMetricDefinition {
+  id: ChartMetricId;
+  label: string;
+  group: ChartMetricGroup;
+  entity: ChartEntityKind;
+  unit: ChartUnit;
+  history: ChartHistoryKind;
+  reducers: readonly ChartReducer[];
+  defaultReducer: ChartReducer;
+  /** Maior período consultável desta métrica (independente da capacidade detectada na instalação). */
+  maxRangeMs: number;
+  /** Observação exibida ao operador (ex.: derivação, limitação conhecida). */
+  note?: string;
+}
+
+/** Óptica, BGP, uptime e PPPoE não têm agregados horários: o período é limitado para proteger o banco (§2.2 da Fase 1). */
+export const CHART_RAW_ONLY_MAX_RANGE_MS = 30 * DAY_MS;
+/** Tráfego: amostras originais até 7 dias e agregados horários até 366 dias. */
+export const CHART_TRAFFIC_MAX_RANGE_MS = 366 * DAY_MS;
+
+const TRAFFIC_REDUCERS = ['avg', 'min', 'max'] as const;
+const EVENT_REDUCERS = ['sum'] as const;
+const GAUGE_REDUCERS = ['avg', 'min', 'max'] as const;
+const CURRENT_REDUCERS = ['last'] as const;
+
+export const CHART_METRICS: readonly ChartMetricDefinition[] = [
+  { id: 'interface.traffic.rx_bps', label: 'Tráfego RX', group: 'INTERFACE', entity: 'INTERFACE', unit: 'bps', history: 'SERIES', reducers: TRAFFIC_REDUCERS, defaultReducer: 'avg', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS },
+  { id: 'interface.traffic.tx_bps', label: 'Tráfego TX', group: 'INTERFACE', entity: 'INTERFACE', unit: 'bps', history: 'SERIES', reducers: TRAFFIC_REDUCERS, defaultReducer: 'avg', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS },
+  {
+    id: 'interface.utilization.rx_percent', label: 'Utilização RX', group: 'INTERFACE', entity: 'INTERFACE', unit: 'percent', history: 'SERIES',
+    reducers: TRAFFIC_REDUCERS, defaultReducer: 'avg', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS,
+    note: 'Calculada sobre a velocidade ATUAL da interface: se a velocidade mudou, o passado é recalculado com o valor novo.',
+  },
+  {
+    id: 'interface.utilization.tx_percent', label: 'Utilização TX', group: 'INTERFACE', entity: 'INTERFACE', unit: 'percent', history: 'SERIES',
+    reducers: TRAFFIC_REDUCERS, defaultReducer: 'avg', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS,
+    note: 'Calculada sobre a velocidade ATUAL da interface: se a velocidade mudou, o passado é recalculado com o valor novo.',
+  },
+  { id: 'interface.errors.rx', label: 'Erros RX', group: 'INTERFACE', entity: 'INTERFACE', unit: 'count', history: 'SERIES', reducers: EVENT_REDUCERS, defaultReducer: 'sum', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS },
+  { id: 'interface.errors.tx', label: 'Erros TX', group: 'INTERFACE', entity: 'INTERFACE', unit: 'count', history: 'SERIES', reducers: EVENT_REDUCERS, defaultReducer: 'sum', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS },
+  { id: 'interface.discards.rx', label: 'Descartes RX', group: 'INTERFACE', entity: 'INTERFACE', unit: 'count', history: 'SERIES', reducers: EVENT_REDUCERS, defaultReducer: 'sum', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS },
+  { id: 'interface.discards.tx', label: 'Descartes TX', group: 'INTERFACE', entity: 'INTERFACE', unit: 'count', history: 'SERIES', reducers: EVENT_REDUCERS, defaultReducer: 'sum', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS },
+  {
+    id: 'interface.optical.rx_dbm', label: 'Potência óptica RX', group: 'OPTICAL', entity: 'INTERFACE', unit: 'dBm', history: 'SERIES',
+    reducers: GAUGE_REDUCERS, defaultReducer: 'min', maxRangeMs: CHART_RAW_ONLY_MAX_RANGE_MS,
+    note: 'Valor total da interface. A média de dBm é aritmética (escala logarítmica); para degradação use mínimo.',
+  },
+  {
+    id: 'interface.optical.tx_dbm', label: 'Potência óptica TX', group: 'OPTICAL', entity: 'INTERFACE', unit: 'dBm', history: 'SERIES',
+    reducers: GAUGE_REDUCERS, defaultReducer: 'min', maxRangeMs: CHART_RAW_ONLY_MAX_RANGE_MS,
+    note: 'Valor total da interface. A média de dBm é aritmética (escala logarítmica); para degradação use mínimo.',
+  },
+  {
+    id: 'bgp.peer.received_prefixes', label: 'Prefixos recebidos', group: 'BGP', entity: 'BGP_PEER', unit: 'prefixes', history: 'SERIES',
+    reducers: GAUGE_REDUCERS, defaultReducer: 'min', maxRangeMs: CHART_RAW_ONLY_MAX_RANGE_MS,
+  },
+  {
+    id: 'bgp.peer.established_percent', label: 'Sessão BGP estabelecida', group: 'BGP', entity: 'BGP_PEER', unit: 'percent', history: 'SERIES',
+    reducers: ['avg'], defaultReducer: 'avg', maxRangeMs: CHART_RAW_ONLY_MAX_RANGE_MS,
+    note: 'Percentual das amostras do intervalo em que a sessão estava Established.',
+  },
+  {
+    id: 'device.uptime.seconds', label: 'Uptime', group: 'DEVICE', entity: 'DEVICE', unit: 'seconds', history: 'SERIES',
+    reducers: ['max', 'min'], defaultReducer: 'max', maxRangeMs: CHART_RAW_ONLY_MAX_RANGE_MS,
+    note: 'Uma queda brusca indica reinício do equipamento.',
+  },
+  {
+    id: 'device.cpu.percent', label: 'CPU (valor atual)', group: 'DEVICE', entity: 'DEVICE', unit: 'percent', history: 'CURRENT_ONLY',
+    reducers: CURRENT_REDUCERS, defaultReducer: 'last', maxRangeMs: 0,
+    note: 'Sem histórico: a coleta grava apenas o último valor.',
+  },
+  {
+    id: 'device.ppp.online', label: 'PPP online (valor atual)', group: 'PPPOE', entity: 'DEVICE', unit: 'sessions', history: 'CURRENT_ONLY',
+    reducers: CURRENT_REDUCERS, defaultReducer: 'last', maxRangeMs: 0,
+  },
+  {
+    id: 'device.ppp.online_history', label: 'PPP online (histórico)', group: 'PPPOE', entity: 'DEVICE', unit: 'sessions', history: 'SERIES',
+    reducers: ['avg', 'min', 'max'], defaultReducer: 'max', maxRangeMs: CHART_RAW_ONLY_MAX_RANGE_MS,
+    note: 'Agregados de 5 min do módulo PPPoE; disponível só com a migration e a flag de histórico habilitadas.',
+  },
+];
+
+const METRIC_INDEX = new Map(CHART_METRICS.map((metric) => [metric.id, metric]));
+
+export function chartMetricDefinition(id: string): ChartMetricDefinition | null {
+  return METRIC_INDEX.get(id as ChartMetricId) ?? null;
+}
+
+/** Motivos de indisponibilidade: sempre explícitos (uma série vazia nunca pode ser confundida com "não aconteceu nada"). */
+export type ChartUnavailableReason =
+  | 'METRIC_NOT_COLLECTED'
+  | 'NO_HISTORY_CURRENT_ONLY'
+  | 'RANGE_EXCEEDS_METRIC_LIMIT'
+  | 'LONG_HISTORY_DISABLED'
+  | 'HISTORY_STRUCTURE_MISSING'
+  | 'PPPOE_HISTORY_DISABLED'
+  | 'PPPOE_HISTORY_MIGRATION_PENDING'
+  | 'PPP_NOT_SUPPORTED'
+  | 'NO_INTERFACE_SPEED'
+  | 'TARGET_NOT_FOUND'
+  | 'DEMO_MODE_UNSUPPORTED'
+  | 'BUSY'
+  | 'TIMEOUT'
+  | 'READ_FAILED';
+
+export interface ChartCatalogEntry extends ChartMetricDefinition {
+  /** Capacidade detectada NESTA instalação. */
+  available: boolean;
+  reason: ChartUnavailableReason | null;
+  /** Período máximo efetivo nesta instalação (pode ser menor que `maxRangeMs`, ex.: sem histórico longo). */
+  effectiveMaxRangeMs: number;
+}
+
+export interface ChartCatalogResponse {
+  operator: string;
+  generatedAt: string;
+  limits: ChartQueryLimits;
+  metrics: ChartCatalogEntry[];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Limites
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ChartQueryLimits {
+  maxQueriesPerRequest: number;
+  maxDataPoints: number;
+  minDataPoints: number;
+  minRangeMs: number;
+  maxRangeMs: number;
+  /** Amostras originais de tráfego garantidas pela retenção. */
+  rawTrafficWindowMs: number;
+}
+
+export const CHART_QUERY_LIMITS: ChartQueryLimits = {
+  maxQueriesPerRequest: 60,
+  maxDataPoints: 1000,
+  minDataPoints: 10,
+  minRangeMs: 15 * MINUTE_S * 1000,
+  maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS,
+  rawTrafficWindowMs: 7 * DAY_MS,
+};
+
+export const CHART_VARIABLE_LIMITS = { maxLimit: 200, defaultLimit: 50, maxOffset: 10_000, minQueryLength: 1 } as const;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Agrupamento
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Intervalos "redondos" (segundos), como no Grafana. */
+export const CHART_BUCKET_LADDER_SECONDS = [
+  MINUTE_S, 2 * MINUTE_S, 5 * MINUTE_S, 10 * MINUTE_S, 15 * MINUTE_S, 30 * MINUTE_S,
+  HOUR_S, 2 * HOUR_S, 3 * HOUR_S, 6 * HOUR_S, 12 * HOUR_S, DAY_S,
+] as const;
+
+/** Agregados horários: só múltiplos de 1 h. */
+export const CHART_HOURLY_BUCKET_LADDER_SECONDS = [HOUR_S, 2 * HOUR_S, 3 * HOUR_S, 6 * HOUR_S, 12 * HOUR_S, DAY_S] as const;
+
+/**
+ * Menor intervalo da escada que mantém o período em no máximo `maxDataPoints` pontos e não fica abaixo de `minBucketSeconds`
+ * (a cadência da fonte: agrupar abaixo dela só fabricaria intervalos vazios).
+ */
+export function chooseChartBucketSeconds(
+  spanMs: number,
+  maxDataPoints: number,
+  options: { minBucketSeconds?: number; ladder?: readonly number[] } = {},
+): number {
+  const ladder = options.ladder ?? CHART_BUCKET_LADDER_SECONDS;
+  const points = Math.max(1, Math.floor(maxDataPoints));
+  const needed = Math.max(spanMs / 1000 / points, options.minBucketSeconds ?? 0);
+  return ladder.find((size) => size >= needed) ?? ladder[ladder.length - 1]!;
+}
+
+/** Alinha ao início do intervalo a partir de uma origem (ms). */
+export function alignChartBucket(ms: number, bucketMs: number, originMs: number): number {
+  return originMs + Math.floor((ms - originMs) / bucketMs) * bucketMs;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Consulta
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ChartQueryTarget {
+  interfaceId?: string;
+  deviceId?: string;
+  bgpPeerId?: string;
+}
+
+export interface ChartQueryItem {
+  refId: string;
+  metric: ChartMetricId;
+  target: ChartQueryTarget;
+  reducer?: ChartReducer;
+}
+
+export interface ChartQueryRequest {
+  /** ISO com fuso ou epoch em ms. */
+  from: string | number;
+  to: string | number;
+  /** Minutos (local − UTC); alinha intervalos de 1 dia ao fuso de quem consulta. Brasília = −180. */
+  tzOffsetMinutes?: number;
+  maxDataPoints?: number;
+  operator?: string;
+  queries: ChartQueryItem[];
+}
+
+export type ChartSeriesSource = 'RAW' | 'HOURLY' | 'BUCKETED' | 'CURRENT';
+
+export interface ChartTargetInfo {
+  kind: ChartEntityKind;
+  id: string;
+  label: string;
+  deviceId: string | null;
+  hostname: string | null;
+  site: string | null;
+}
+
+export interface ChartGap {
+  from: string;
+  to: string;
+}
+
+export interface ChartCoverage {
+  /** Tempo coberto por dado (ms) ÷ duração do período. */
+  percent: number;
+  bucketsWithData: number;
+  bucketsExpected: number;
+}
+
+export type ChartResultStatus = 'OK' | 'NO_DATA' | 'UNAVAILABLE' | 'ERROR';
+
+export interface ChartSeriesResult {
+  refId: string;
+  metric: ChartMetricId;
+  status: ChartResultStatus;
+  reason: ChartUnavailableReason | null;
+  message: string | null;
+  unit: ChartUnit;
+  reducer: ChartReducer;
+  target: ChartTargetInfo | null;
+  source: ChartSeriesSource | null;
+  /** Intervalo de agrupamento usado (null = valor atual). */
+  bucketSeconds: number | null;
+  /** Resolução real dos dados: maior entre o intervalo e a cadência observada da coleta. */
+  resolutionSeconds: number | null;
+  /** Somente intervalos COM dado: [epochMs do início do intervalo, valor]. */
+  points: Array<[number, number]>;
+  /** Trechos sem dado dentro do período (nunca preenchidos). */
+  gaps: ChartGap[];
+  coverage: ChartCoverage | null;
+  /** Valor atual (métricas CURRENT_ONLY). */
+  current: { value: number | null; at: string | null; ageSeconds: number | null } | null;
+  /** Trechos que o leitor de agregados não leu (limite de leitura das amostras originais não agregadas). */
+  skipped: ChartGap[];
+  notes: string[];
+  cached: boolean;
+}
+
+export interface ChartQueryResponse {
+  operator: string;
+  generatedAt: string;
+  from: string;
+  to: string;
+  maxDataPoints: number;
+  results: ChartSeriesResult[];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Montagem honesta da série
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ChartBucketValue {
+  /** Início do intervalo (ms). */
+  t: number;
+  value: number;
+  /** Amostras que entraram no intervalo. */
+  samples: number;
+}
+
+export interface AssembledChartSeries {
+  points: Array<[number, number]>;
+  gaps: Array<{ fromMs: number; toMs: number }>;
+  coverage: ChartCoverage;
+  resolutionSeconds: number;
+}
+
+/** Mediana do espaçamento entre intervalos com dado (cadência observada). `null` com menos de 2 pontos. */
+export function observedSpacingMs(timestamps: readonly number[]): number | null {
+  if (timestamps.length < 2) return null;
+  const deltas: number[] = [];
+  for (let index = 1; index < timestamps.length; index += 1) deltas.push(timestamps[index]! - timestamps[index - 1]!);
+  deltas.sort((left, right) => left - right);
+  return deltas[Math.floor((deltas.length - 1) / 2)]!;
+}
+
+/** Fator sobre a resolução a partir do qual a distância entre dois pontos é lacuna (e não cadência normal). */
+export const CHART_GAP_FACTOR = 2.5;
+
+/**
+ * Ordena, descarta valores não finitos e calcula lacunas e cobertura. A resolução efetiva é o maior entre o intervalo e a cadência
+ * observada: com coleta a cada ~6 min e intervalo de 1 min, cada ponto representa 6 min (e não 5 lacunas de 1 min).
+ * Uma lacuna é qualquer trecho maior que `CHART_GAP_FACTOR × resolução` sem dado, inclusive no início e no fim do período.
+ */
+export function assembleChartSeries(
+  buckets: readonly ChartBucketValue[],
+  window: { fromMs: number; toMs: number; bucketMs: number; minResolutionMs?: number },
+): AssembledChartSeries {
+  const valid = buckets
+    .filter((bucket) => Number.isFinite(bucket.value) && bucket.samples > 0 && bucket.t >= window.fromMs - window.bucketMs && bucket.t < window.toMs)
+    .sort((left, right) => left.t - right.t);
+  const points: Array<[number, number]> = valid.map((bucket) => [bucket.t, bucket.value]);
+  const spacing = observedSpacingMs(points.map(([t]) => t));
+  const resolutionMs = Math.max(window.bucketMs, window.minResolutionMs ?? 0, spacing ?? 0);
+  const threshold = resolutionMs * CHART_GAP_FACTOR;
+  const span = Math.max(1, window.toMs - window.fromMs);
+  const gaps: Array<{ fromMs: number; toMs: number }> = [];
+
+  if (!points.length) {
+    gaps.push({ fromMs: window.fromMs, toMs: window.toMs });
+  } else {
+    const first = Math.max(points[0]![0], window.fromMs);
+    if (first - window.fromMs > threshold) gaps.push({ fromMs: window.fromMs, toMs: first });
+    for (let index = 1; index < points.length; index += 1) {
+      const previousEnd = points[index - 1]![0] + window.bucketMs;
+      const next = points[index]![0];
+      if (next - points[index - 1]![0] > threshold) gaps.push({ fromMs: previousEnd, toMs: next });
+    }
+    const lastEnd = points[points.length - 1]![0] + window.bucketMs;
+    if (window.toMs - lastEnd > threshold) gaps.push({ fromMs: lastEnd, toMs: window.toMs });
+  }
+
+  const missing = gaps.reduce((total, gap) => total + Math.max(0, Math.min(gap.toMs, window.toMs) - Math.max(gap.fromMs, window.fromMs)), 0);
+  const expected = Math.max(1, Math.ceil(span / Math.max(window.bucketMs, resolutionMs)));
+  return {
+    points,
+    gaps,
+    coverage: {
+      percent: Math.round(Math.max(0, Math.min(1, 1 - missing / span)) * 1000) / 10,
+      bucketsWithData: points.length,
+      bucketsExpected: expected,
+    },
+    resolutionSeconds: Math.round(resolutionMs / 1000),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Variáveis (POP, equipamento, interface, peer)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ChartVariableOption {
+  value: string;
+  text: string;
+  /** Contexto mínimo para exibição (nunca credenciais nem endereços de gerência). */
+  meta?: Record<string, string | number | boolean | null>;
+}
+
+export interface ChartVariableResponse {
+  operator: string;
+  kind: 'sites' | 'hosts' | 'interfaces' | 'bgp-peers';
+  options: ChartVariableOption[];
+  pagination: { limit: number; offset: number; returned: number; total: number; hasMore: boolean };
+}
