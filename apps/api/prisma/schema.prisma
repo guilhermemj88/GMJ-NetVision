@@ -555,9 +555,6 @@ model Device {
   remoteMplsPws        MplsPw[]               @relation("MplsPwRemoteHost")
   mplsStateEvents      MplsStateEvent[]
   bgpPeers             BgpPeer[]
-  pppoeSessions        PppoeSession[]
-  pppoeOnlineSamples   PppoeOnlineSample[]
-  pppoeRoleAssignment  PppoeDeviceRoleAssignment?
   mitigationProfiles   BgpMitigationProfile[]
   alarms               Alarm[]
   alarmSuppressions    AlarmSuppression[]
@@ -1222,103 +1219,6 @@ model InterfaceOpticalSample {
   interface    Interface @relation(fields: [interfaceId], references: [id], onDelete: Cascade)
 
   @@index([interfaceId, timestamp])
-}
-
-/**
- * Inventário de sessões PPPoE individuais. É a base de leitura de
- * `search_pppoe_sessions`; nenhuma ferramenta escreve nesta tabela.
- *
- * O coletor que a popula (HUAWEI-BRAS-PPPoX-MIB, JUNIPER-SUBSCRIBER-MIB ou
- * RADIUS Accounting) ainda não existe: enquanto ele não for validado em campo a
- * API responde `available: false` e nem consulta esta tabela. `subscriberId`,
- * `ipAddress` e `macAddress` são sensíveis e só saem mascarados na API/MCP.
- */
-model PppoeSession {
-  id            String    @id @default(cuid())
-  deviceId      String
-  /** Identificador estável da sessão no equipamento (handle / índice). */
-  sessionHandle String
-  clientType    String?
-  state         String?
-  subscriberId  String?
-  ipAddress     String?
-  macAddress    String?
-  upSince       DateTime?
-  firstSeenAt   DateTime  @default(now())
-  lastSeenAt    DateTime
-  collectedAt   DateTime
-  device        Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
-
-  @@unique([deviceId, sessionHandle])
-  @@index([deviceId, lastSeenAt])
-  @@index([state])
-  @@index([ipAddress])
-  @@index([subscriberId])
-}
-
-/**
- * Série temporal das contagens PPPoE online por BNG, em baldes de 5 min.
- *
- * `onlineMin`/`onlineMax` preservam quedas e picos dentro do balde (um `last`
- * sozinho esconderia uma queda de 12k para 0 e volta). `failedSamples` marca
- * buraco de coleta — nunca é preenchido com valor antigo.
- *
- * Só o coletor SNMP escreve aqui; API/MCP apenas leem.
- */
-model PppoeOnlineSample {
-  id            BigInt   @id @default(autoincrement())
-  deviceId      String
-  bucketStart   DateTime
-  onlineLast    Int?
-  onlineMin     Int?
-  onlineMax     Int?
-  validSamples  Int      @default(0)
-  failedSamples Int      @default(0)
-  source        String?
-  updatedAt     DateTime @updatedAt
-  device        Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
-
-  @@unique([deviceId, bucketStart])
-  @@index([bucketStart])
-}
-
-/**
- * Confirmação explícita da função PPPoE de um equipamento.
- *
- * É a ÚNICA fonte da verdade da classificação: sem linha aqui o equipamento é
- * UNKNOWN. `deviceType`, hostname, modelo e `pppSupported` são apenas evidência
- * auxiliar — router/edge/core pode ser PE ou core sem PPPoE, e MX pode ser PE.
- * A ausência da tabela (migration pendente) degrada o resumo para todos UNKNOWN.
- */
-model PppoeDeviceRoleAssignment {
-  id          String   @id @default(cuid())
-  deviceId    String   @unique
-  role        String
-  /** Justificativa declarada por quem confirmou (auditoria). */
-  evidence    String?
-  confirmedBy String
-  confirmedAt DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  device      Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
-
-  @@index([role])
-}
-
-/** Histórico append-only das alterações de função PPPoE. */
-model PppoeDeviceRoleEvent {
-  id           BigInt   @id @default(autoincrement())
-  deviceId     String
-  /** CONFIRM | CLEAR */
-  action       String
-  /** Papel gravado pela operação (null em CLEAR). */
-  role         String?
-  /** Papel que existia antes da operação (null quando era UNKNOWN). */
-  previousRole String?
-  evidence     String?
-  actor        String
-  at           DateTime @default(now())
-
-  @@index([deviceId, at])
 }
 
 model MapWidget {

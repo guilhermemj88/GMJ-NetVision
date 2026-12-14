@@ -11,7 +11,6 @@ import {
   type HistoryRangePlan,
   type InterfaceHistoryRange,
   type HostRecord,
-  type InterfaceSearchPage,
   type InterfaceSearchResult,
   type InterfaceStatus,
   type MetricPoint,

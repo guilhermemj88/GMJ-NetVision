@@ -1,11 +1,5 @@
 import { z } from 'zod';
 
-/** Aceita vazio/não definido como `undefined` para não cair no `coerce.number()` (0). */
-const optionalSeconds = z.preprocess(
-  (value) => (value === '' || value === null || value === undefined ? undefined : value),
-  z.coerce.number().int().min(60).max(86_400).optional(),
-);
-
 const envSchema = z.object({
   DEMO_MODE: z
     .string()
@@ -36,46 +30,6 @@ const envSchema = z.object({
   /** Cooldown por device depois de falha SSH ao coletar thresholds. */
   OPTICAL_THRESHOLD_FAILURE_COOLDOWN_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(7),
-  /**
-   * Rótulo da instalação (IMPLANTAR, SPEEDWAY, VNT, ITOP). O NetVision não tem
-   * entidade multi-operadora no banco: o isolamento é a fronteira da implantação.
-   * Este valor é devolvido nas leituras PPPoE e confere o parâmetro `operator`.
-   */
-  NETVISION_OPERATOR: z.string().trim().min(1).max(40).default('UNKNOWN'),
-  /**
-   * Inventário de sessões PPPoE individuais. Fica desligado até existir coletor
-   * validado (HUAWEI-BRAS-PPPoX-MIB / JUNIPER-SUBSCRIBER-MIB / RADIUS). Com a
-   * flag desligada a API nem consulta a tabela de sessões.
-   */
-  PPPOE_SESSION_INVENTORY_ENABLED: z
-    .string()
-    .default('false')
-    .transform((value) => value === 'true'),
-  /**
-   * Autoriza OPERATOR (além de ADMIN) a confirmar a função PPPoE. VIEWER é
-   * sempre recusado (403) e o MCP/AION não tem rota de escrita. Default false:
-   * a política RBAC local precisa autorizar explicitamente.
-   */
-  PPPOE_ROLE_OPERATOR_CAN_CONFIRM: z
-    .string()
-    .default('false')
-    .transform((value) => value === 'true'),
-  /**
-   * Histórico agregado de contagens PPPoE (série temporal por BNG). Desligado
-   * por padrão: depende da migration `20261211120000_pppoe_session_inventory`
-   * ou de migration própria, que não é aplicada automaticamente.
-   */
-  PPPOE_HISTORY_ENABLED: z
-    .string()
-    .default('false')
-    .transform((value) => value === 'true'),
-  /**
-   * Janela de frescor (segundos) das leituras PPPoE no resumo/histórico. Ausente
-   * mantém 180 s (Huawei/MikroTik) e 660 s (Juniper). A janela precisa cobrir o
-   * ciclo real de poll da implantação; na IMPLANTAR o ciclo medido é ~6 min.
-   */
-  PPPOE_FRESHNESS_WINDOW_SECONDS: optionalSeconds,
-  PPPOE_JUNIPER_FRESHNESS_WINDOW_SECONDS: optionalSeconds,
   DEMO_ADMIN_PASSWORD: z.string().min(1).default('admin'),
   DEFAULT_ADMIN_USERNAME: z.string().min(1).default('admin'),
   DEFAULT_ADMIN_EMAIL: z.string().email().default('admin@netvision.local'),

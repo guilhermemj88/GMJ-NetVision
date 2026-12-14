@@ -271,7 +271,7 @@ export function registerBgpRoutes(
             peerAddress: peer.peerAddress,
             addressFamily: peer.addressFamily,
             remoteAs: peer.remoteAs === null ? null : peer.remoteAs.toString(),
-            localAs: peer.localAs == null ? null : peer.localAs.toString(),
+            localAs: peer.localAs === null ? null : peer.localAs.toString(),
             stateCode: peer.stateCode,
             state: peer.state,
             sessionUptimeSeconds: peer.sessionUptimeSeconds,
