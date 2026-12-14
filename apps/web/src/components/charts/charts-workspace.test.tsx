@@ -183,7 +183,7 @@ describe('ChartsWorkspace (F3a)', () => {
     expect(panel('trafego').textContent).toContain('Selecione interface');
     // Nenhuma consulta de série sem alvo escolhido.
     expect(server.queries).toHaveLength(0);
-    expect($('.charts-availability summary')?.textContent).toContain('1 métricas indisponíveis');
+    expect($('.charts-availability summary')?.textContent).toContain('1 métrica indisponível');
   });
 
   it('separa por interface e métrica por padrão: RX e TX juntos, interfaces nunca misturadas', async () => {

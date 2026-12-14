@@ -34,6 +34,8 @@ export function dependentsOf(name: ChartVariableName): ChartVariableName[] {
 }
 
 export function ChartVariableBar({ variables, values, labels, onChange, maxValues = CHART_DASHBOARD_LIMITS.maxMultiValues }: ChartVariableBarProps) {
+  // Sem variáveis (rascunho com alvos fixos) não há barra: ficaria uma faixa vazia.
+  if (variables.length === 0) return null;
   return (
     <div className="charts-variables" role="group" aria-label="Variáveis do dashboard">
       {variables.map((variable) => (
