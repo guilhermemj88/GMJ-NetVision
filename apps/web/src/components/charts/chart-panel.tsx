@@ -1,7 +1,7 @@
 'use client';
 
-import { useMemo, useRef } from 'react';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ChevronLeft, ChevronRight, Clock3, Copy, GripVertical, Info, Loader2, X } from 'lucide-react';
 import {
   chartLegendText,
@@ -98,9 +98,20 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   // parâmetro (período, variáveis, métricas) ou o utilizador/papel muda a chave e consulta de novo.
   const cacheScope = chartsCacheScope(user);
   const tzOffsetMinutes = -new Date().getTimezoneOffset();
+  const queryKey = useMemo(
+    () => chartPanelQueryKey({ scope: cacheScope, timeFrom: time.from, timeTo: time.to, maxDataPoints, tzOffsetMinutes, queries: expanded.queries }),
+    [cacheScope, time.from, time.to, maxDataPoints, tzOffsetMinutes, expanded],
+  );
+  const queryClient = useQueryClient();
+  // Painel que sai da tela: a consulta em voo ou à espera na fila é cancelada — não fica a ocupar a fila nem a API por um
+  // gráfico que já não está visível. Ao voltar, é refeita se não houver dados válidos em cache.
+  useEffect(() => {
+    if (visible) return;
+    void queryClient.cancelQueries({ queryKey, exact: true });
+  }, [visible, queryClient, queryKey]);
 
   const query = useQuery<PanelData>({
-    queryKey: chartPanelQueryKey({ scope: cacheScope, timeFrom: time.from, timeTo: time.to, maxDataPoints, tzOffsetMinutes, queries: expanded.queries }),
+    queryKey,
     enabled: visible && expanded.queries.length > 0,
     queryFn: ({ signal }) => chartQueryGate.run(async () => {
       // "now" é resolvido a cada busca: a atualização automática avança a janela relativa.

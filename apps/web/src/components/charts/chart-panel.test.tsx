@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChartPanelDefinition, ChartQueryRequest, ChartSeriesResult } from '@gmj/shared';
+import type { ChartPanelDefinition, ChartQueryRequest, ChartQueryResponse, ChartSeriesResult } from '@gmj/shared';
 
 vi.mock('./uplot-chart', () => ({
   UPlotChart: ({ ariaLabel }: { ariaLabel: string }) => createElement('div', { 'data-uplot': ariaLabel }),
@@ -232,5 +232,76 @@ describe('cache das consultas de painel (F3c — P1)', () => {
     await render(renderPanel({ instanceId: 'pvar', panel: variablePanel, values: { interface: ['if1'] } }));
     await intersect(true);
     expect(queryCount()).toBe(3);
+  });
+
+  it('consulta em voo é cancelada quando o painel sai da tela e refeita quando volta (sem dados em cache)', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    vi.mocked(queryCharts).mockImplementationOnce((_request, signal) => {
+      signals.push(signal);
+      return new Promise<ChartQueryResponse>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('consulta cancelada', 'AbortError')));
+      });
+    });
+    await render(renderPanel({ instanceId: 'p1' }));
+    await intersect(true);
+    expect(queryCount()).toBe(1);
+    expect(signals[0]?.aborted).toBe(false);
+    await intersect(false);
+    expect(signals[0]?.aborted).toBe(true);
+    // Ao voltar à tela não há dados em cache: consulta de novo.
+    await intersect(true);
+    expect(queryCount()).toBe(2);
+    expect(container.querySelector('[data-uplot]')).not.toBeNull();
+  });
+
+  it('consulta enfileirada de um painel que saiu da tela antes da vez não chega a ser executada', async () => {
+    const resolvers: Array<(value: ChartQueryResponse) => void> = [];
+    for (let index = 0; index < 3; index += 1) {
+      vi.mocked(queryCharts).mockImplementationOnce((_request, signal) => {
+        return new Promise<ChartQueryResponse>((resolve, reject) => {
+          resolvers.push(resolve);
+          signal?.addEventListener('abort', () => reject(new DOMException('consulta cancelada', 'AbortError')));
+        });
+      });
+    }
+    const panels: ChartPanelDefinition[] = ['if1', 'if2', 'if3', 'if4'].map((id, index) => ({
+      ...panel,
+      id: `p${index + 1}`,
+      queries: [{ refId: 'A', metric: 'interface.traffic.rx_bps', target: { interfaceId: id } }],
+    }));
+    await render(
+      createElement('div', null, ...panels.map((item, index) => renderPanel({ panel: item, instanceId: `p${index + 1}` }))) as unknown as ReturnType<typeof createElement>,
+    );
+    expect(observed).toHaveLength(4);
+    await act(async () => {
+      for (const item of observed) item.callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    await flush();
+    // A fila do cliente admite 3 consultas simultâneas: a 4.ª espera.
+    expect(queryCount()).toBe(3);
+    await act(async () => {
+      observed[3]!.callback([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    await flush();
+    const empty: ChartQueryResponse = {
+      operator: 'IMPLANTAR',
+      generatedAt: new Date().toISOString(),
+      from: '2026-12-13T06:00:00.000Z',
+      to: '2026-12-13T12:00:00.000Z',
+      maxDataPoints: 480,
+      results: [],
+    };
+    await act(async () => {
+      for (const resolve of resolvers) resolve({ ...empty });
+    });
+    await flush();
+    // A consulta do 4.º painel (que já não está visível) não chegou a ser executada.
+    expect(queryCount()).toBe(3);
+    // Se voltar à tela, é feita então.
+    await act(async () => {
+      observed[3]!.callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    await flush();
+    expect(queryCount()).toBe(4);
   });
 });
