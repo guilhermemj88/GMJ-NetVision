@@ -4,6 +4,7 @@
  * O provedor só PROPÕE chamadas de ferramenta; quem as executa é o servidor do NetVision (allowlist em `tools.ts`).
  * Nenhum provedor recebe credenciais administrativas, sessões MCP, acesso a SSH ou ao banco.
  */
+import type { AionChartsTurnLimits } from '@gmj/shared';
 
 export interface ChartsToolCall {
   id: string;
@@ -63,6 +64,12 @@ export interface ChartsModelContext {
   draft: unknown;
   /** Rótulos das variáveis selecionadas (mínimo necessário para a proposta). */
   selections: unknown;
+  /** Identidade estável da mensagem lógica: igual em todas as voltas do mesmo pedido do utilizador. */
+  turnId?: string;
+  /** Ordinal da volta dentro da mensagem (1-based). */
+  round?: number;
+  /** Tetos efetivos da mensagem/instalação comunicados ao adaptador (informativos; execução é local). */
+  turnLimits?: AionChartsTurnLimits;
 }
 
 export interface ChartsModelProvider {

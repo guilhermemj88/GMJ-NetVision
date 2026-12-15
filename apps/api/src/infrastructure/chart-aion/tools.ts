@@ -11,6 +11,8 @@
  */
 import {
   AION_CHARTS_LIMITS,
+  AION_CHARTS_MAX_OPERATIONS_PER_APPLY,
+  AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE,
   CHART_DASHBOARD_LIMITS,
   CHART_DASHBOARD_SCHEMA_VERSION,
   CHART_METRIC_IDS,
@@ -130,7 +132,7 @@ const ARGS = {
   charts_search_interfaces: z.object({ deviceIds: z.array(ENTITY_ID).min(1).max(5), query: SEARCH.optional(), limit: LIMIT.optional() }).strict(),
   charts_search_bgp_peers: z.object({ deviceIds: z.array(ENTITY_ID).min(1).max(5), query: SEARCH.optional(), limit: LIMIT.optional() }).strict(),
   charts_get_draft: z.object({}).strict(),
-  charts_apply_operations: z.object({ baseVersion: z.number().int().min(0), operations: z.array(operationSchema).min(1).max(20) }).strict(),
+  charts_apply_operations: z.object({ baseVersion: z.number().int().min(0), operations: z.array(operationSchema).min(1).max(AION_CHARTS_MAX_OPERATIONS_PER_APPLY) }).strict(),
   charts_set_variable_values: z
     .object({
       site: z.array(SEARCH.min(1)).max(1).optional(),
@@ -298,12 +300,10 @@ async function setValues(args: z.infer<(typeof ARGS)['charts_set_variable_values
 }
 
 /** Teto de operações por mensagem: um dashboard inteiro (64 painéis) mais variáveis e período. Cada chamada leva até 20. */
-const AION_MAX_OPERATIONS_PER_MESSAGE = CHART_DASHBOARD_LIMITS.maxPanels + 2 * CHART_DASHBOARD_LIMITS.maxVariables + 4;
-
 async function applyOperations(args: z.infer<(typeof ARGS)['charts_apply_operations']>, ctx: ChartAionToolContext): Promise<ChartAionToolResult> {
   const { state } = ctx;
   if (args.baseVersion !== state.version) return fail('VERSION_CONFLICT', 'O rascunho mudou: leia-o de novo (charts_get_draft).', { version: state.version });
-  if (state.operations + args.operations.length > AION_MAX_OPERATIONS_PER_MESSAGE) return fail('LIMIT', 'Limite de operações por mensagem atingido.');
+  if (state.operations + args.operations.length > AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE) return fail('LIMIT', 'Limite de operações por mensagem atingido.');
   const before = state.draft;
   let working = before ?? emptyAionDraft();
   for (const [index, operation] of args.operations.entries()) {

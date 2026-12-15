@@ -5,6 +5,7 @@
  * RBAC do utilizador autenticado; gravar continua a exigir confirmação humana no editor (API da F3b).
  */
 import {
+  CHART_DASHBOARD_LIMITS,
   CHART_GRID_COLUMNS,
   type ChartDashboardDefinition,
   type ChartDashboardIssue,
@@ -43,6 +44,64 @@ export const AION_CHARTS_LIMITS = {
   contextMessages: 10,
   maxReplyChars: 1_500,
 } as const;
+
+/** Perfil de limites da release que compila estes valores (F3b: 24 painéis/8 voltas; F3c: 64 painéis/16 voltas). */
+export const AION_CHARTS_LIMITS_PROFILE = 'F3c' as const;
+
+/** Operações por chamada `charts_apply_operations` (igual ao Zod da ferramenta). */
+export const AION_CHARTS_MAX_OPERATIONS_PER_APPLY = 20;
+/** Teto de operações por mensagem: um dashboard inteiro (64 painéis) mais variáveis e período. */
+export const AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE = CHART_DASHBOARD_LIMITS.maxPanels + 2 * CHART_DASHBOARD_LIMITS.maxVariables + 4;
+
+/**
+ * Tetos efetivos comunicados ao adaptador AION (envelope `limits`). São informativos para o HERMES dimensionar a
+ * proposta; a execução e a autoridade continuam no NetVision (que valida de novo antes de executar).
+ */
+export interface AionChartsTurnLimits {
+  profile: string;
+  maxOutputTokens: number;
+  maxRoundsPerMessage: number;
+  maxToolCallsPerMessage: number;
+  maxToolCallsPerRound: number;
+  maxOperationsPerApply: number;
+  maxOperationsPerMessage: number;
+  maxPanels: number;
+  maxQueriesPerPanel: number;
+  maxVariables: number;
+  maxMultiValues: number;
+  maxRepeatValues: number;
+  maxExpandedPanels: number;
+  remainingRounds: number;
+  remainingToolCalls: number;
+}
+
+export function aionChartsTurnLimits(input: {
+  maxOutputTokens: number;
+  maxRoundsPerMessage?: number;
+  maxToolCallsPerMessage?: number;
+  roundsDone: number;
+  toolCallsDone: number;
+}): AionChartsTurnLimits {
+  const maxRoundsPerMessage = input.maxRoundsPerMessage ?? AION_CHARTS_LIMITS.maxModelRoundsPerTurn;
+  const maxToolCallsPerMessage = input.maxToolCallsPerMessage ?? AION_CHARTS_LIMITS.maxToolCallsPerTurn;
+  return {
+    profile: AION_CHARTS_LIMITS_PROFILE,
+    maxOutputTokens: input.maxOutputTokens,
+    maxRoundsPerMessage,
+    maxToolCallsPerMessage,
+    maxToolCallsPerRound: AION_CHARTS_LIMITS.maxToolCallsPerTurn,
+    maxOperationsPerApply: AION_CHARTS_MAX_OPERATIONS_PER_APPLY,
+    maxOperationsPerMessage: AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE,
+    maxPanels: CHART_DASHBOARD_LIMITS.maxPanels,
+    maxQueriesPerPanel: CHART_DASHBOARD_LIMITS.maxQueriesPerPanel,
+    maxVariables: CHART_DASHBOARD_LIMITS.maxVariables,
+    maxMultiValues: CHART_DASHBOARD_LIMITS.maxMultiValues,
+    maxRepeatValues: CHART_DASHBOARD_LIMITS.maxRepeatValues,
+    maxExpandedPanels: CHART_DASHBOARD_LIMITS.maxExpandedPanels,
+    remainingRounds: Math.max(0, maxRoundsPerMessage - input.roundsDone),
+    remainingToolCalls: Math.max(0, maxToolCallsPerMessage - input.toolCallsDone),
+  };
+}
 
 /** Allowlist fechada (nomes compatíveis com function calling: sem pontos). Qualquer outro nome é recusado e auditado. */
 export const AION_CHARTS_TOOL_NAMES = [

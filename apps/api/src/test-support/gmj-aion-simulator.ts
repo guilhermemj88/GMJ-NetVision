@@ -1,22 +1,26 @@
 /**
  * Simulador local do adaptador GMJ AION (lado HERMES) para testes de laboratório.
  *
- * Implementa apenas o protocolo `/v1/aion/charts/turn` descrito em CONTRATO-INTEGRACAO-v0.1.0.md: valida Bearer +
- * HMAC, envelope, expiração, replay/idempotência e devolve respostas roteirizadas (`proposes_operations`,
- * `final_draft`, `needs_input`, `denied`, `cancelled`, `error`) ou falhas injetadas. Nunca contacta a Internet nem
- * executa ferramentas: é o NetVision que executa localmente as chamadas propostas.
+ * Implementa o protocolo `/v1/aion/charts/turn` 0.2.0 (CONTRATO-INTEGRACAO-v0.2.0): valida Bearer (identidade de
+ * serviço) e HMAC do corpo com chave própria identificada por `X-NetVision-Key-Id` (aceita duas chaves durante uma
+ * transição de rotação), envelope (turnId/round/limites), expiração, replay/idempotência e devolve respostas
+ * roteirizadas (`proposes_operations`, `final_draft`, `needs_input`, `denied`, `cancelled`, `error`) ou falhas
+ * injetadas. Nunca contacta a Internet nem executa ferramentas: é o NetVision que executa localmente as chamadas.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
 import {
+  GMJ_AION_AUTH_SCHEME,
   GMJ_AION_PROTOCOL_VERSION,
   GMJ_AION_TURN_PATH,
   canonicalJson,
+  secretsMatch,
   sha256Hex,
   signatureOf,
   signaturesMatch,
   type GmjAionEnvelope,
+  type GmjAionHmacKey,
   type GmjAionResponse,
 } from '../infrastructure/chart-aion/gmj-aion-provider';
 
@@ -27,13 +31,15 @@ export interface SimulatorStep {
   calls?: Array<{ operationId?: string; name: string; arguments?: unknown }>;
   text?: string;
   question?: string;
-  /** `'auto'` calcula o digest do rascunho recebido no envelope (simula confirmação do rascunho aplicado). */
+  /** `'auto'` (omissão em `final_draft`) calcula o digest do rascunho recebido no envelope. */
   draftDigest?: 'auto' | string;
+  /** Omite `draftDigest` num `final_draft` (resposta inválida: o NetVision tem de recusar). */
+  omitDraftDigest?: boolean;
   error?: { code?: string };
   /** Falhas injetadas. */
   httpStatus?: number;
   invalidJson?: boolean;
-  wrongEcho?: Partial<Pick<GmjAionResponse, 'requestId' | 'conversationId' | 'draftRevision' | 'contractDigest'>>;
+  wrongEcho?: Partial<Pick<GmjAionResponse, 'requestId' | 'conversationId' | 'turnId' | 'round' | 'draftRevision' | 'contractDigest'>>;
   delayMs?: number;
   /** Nunca responde: o cliente tem de abortar pelo timeout. */
   hang?: boolean;
@@ -46,6 +52,7 @@ export interface SimulatorReceived {
   rawBody: string;
   envelope: GmjAionEnvelope | null;
   authorizationOk: boolean;
+  keyId: string | null;
   signatureOk: boolean;
   envelopeOk: boolean;
   envelopeProblem: string | null;
@@ -56,7 +63,12 @@ export interface SimulatorReceived {
 }
 
 export interface GmjAionSimulatorOptions {
-  apiKey: string;
+  /** Token de identidade de serviço esperado no cabeçalho Authorization. */
+  bearer: string;
+  /** Chave HMAC ativa (identificada por keyId). */
+  hmacKey: GmjAionHmacKey;
+  /** Chaves HMAC anteriores ainda aceites durante a transição de rotação (máximo duas no total). */
+  previousHmacKeys?: GmjAionHmacKey[];
   /** Fila de respostas (uma por volta). Esgotada a fila: `final_draft` neutro. */
   steps?: SimulatorStep[];
   planner?: (envelope: GmjAionEnvelope, context: { step: number; received: readonly SimulatorReceived[] }) => SimulatorStep | Promise<SimulatorStep>;
@@ -77,7 +89,7 @@ function headerOf(req: IncomingMessage, name: string): string {
   return Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
 }
 
-function envelopeProblemOf(raw: string, now: number): { envelope: GmjAionEnvelope | null; problem: string | null } {
+export function gmjAionEnvelopeProblemOf(raw: string, now: number): { envelope: GmjAionEnvelope | null; problem: string | null } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -89,6 +101,8 @@ function envelopeProblemOf(raw: string, now: number): { envelope: GmjAionEnvelop
   if (env.protocolVersion !== GMJ_AION_PROTOCOL_VERSION) return { envelope: null, problem: 'protocolVersion' };
   if (typeof env.requestId !== 'string' || !env.requestId) return { envelope: null, problem: 'requestId' };
   if (typeof env.conversationId !== 'string' || !env.conversationId) return { envelope: null, problem: 'conversationId' };
+  if (typeof env.turnId !== 'string' || !env.turnId) return { envelope: null, problem: 'turnId' };
+  if (typeof env.round !== 'number' || !Number.isInteger(env.round) || env.round < 1) return { envelope: null, problem: 'round' };
   if (typeof env.nonce !== 'string' || !env.nonce) return { envelope: null, problem: 'nonce' };
   if (typeof env.expiresAt !== 'string' || !(Date.parse(env.expiresAt) > now)) return { envelope: null, problem: 'expiresAt' };
   if (typeof env.operator !== 'string' || !env.operator) return { envelope: null, problem: 'operator' };
@@ -98,6 +112,13 @@ function envelopeProblemOf(raw: string, now: number): { envelope: GmjAionEnvelop
   if (!Array.isArray(env.allowedToolSchemas) || env.allowedToolSchemas.length === 0) return { envelope: null, problem: 'allowedToolSchemas' };
   if (!env.intent || typeof env.intent !== 'object' || typeof env.intent.text !== 'string') return { envelope: null, problem: 'intent' };
   if (!Array.isArray(env.toolResults)) return { envelope: null, problem: 'toolResults' };
+  const limits = env.limits as unknown;
+  if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return { envelope: null, problem: 'limits' };
+  const record = limits as Record<string, unknown>;
+  for (const key of ['maxOutputTokens', 'maxRoundsPerMessage', 'maxToolCallsPerMessage', 'maxToolCallsPerRound', 'maxOperationsPerApply', 'maxOperationsPerMessage', 'maxPanels', 'remainingRounds', 'remainingToolCalls']) {
+    if (typeof record[key] !== 'number' || !Number.isFinite(record[key] as number)) return { envelope: null, problem: `limits.${key}` };
+  }
+  if (typeof record.profile !== 'string' || !record.profile) return { envelope: null, problem: 'limits.profile' };
   return { envelope: env as GmjAionEnvelope, problem: null };
 }
 
@@ -134,6 +155,7 @@ export async function startGmjAionSimulator(options: GmjAionSimulatorOptions): P
   const now = options.now ?? (() => Date.now());
   const queue = [...(options.steps ?? [])];
   const requests: SimulatorReceived[] = [];
+  const acceptedKeys = [options.hmacKey, ...(options.previousHmacKeys ?? [])].slice(0, 2);
   const replayCache = new Map<string, { bodyHash: string; status: number; body: GmjAionResponse }>();
   let stepIndex = 0;
 
@@ -160,6 +182,7 @@ export async function startGmjAionSimulator(options: GmjAionSimulatorOptions): P
       rawBody,
       envelope: null,
       authorizationOk: false,
+      keyId: null,
       signatureOk: false,
       envelopeOk: false,
       envelopeProblem: null,
@@ -175,15 +198,20 @@ export async function startGmjAionSimulator(options: GmjAionSimulatorOptions): P
       res.end(JSON.stringify({ error: 'not_found' }));
       return;
     }
-    entry.authorizationOk = headerOf(req, 'authorization') === `Bearer ${options.apiKey}`;
-    entry.signatureOk = entry.authorizationOk && signaturesMatch(signatureOf(options.apiKey, rawBody), headerOf(req, 'x-netvision-signature'));
-    if (!entry.authorizationOk || !entry.signatureOk) {
+    const scheme = `${GMJ_AION_AUTH_SCHEME} `;
+    const authz = headerOf(req, 'authorization');
+    entry.authorizationOk = authz.startsWith(scheme) && secretsMatch(options.bearer, authz.slice(scheme.length));
+    const keyId = headerOf(req, 'x-netvision-key-id');
+    entry.keyId = keyId || null;
+    const key = acceptedKeys.find((item) => item.keyId === keyId) ?? null;
+    entry.signatureOk = key !== null && entry.authorizationOk && signaturesMatch(signatureOf(key.secret, rawBody), headerOf(req, 'x-netvision-signature'));
+    if (!entry.authorizationOk || key === null || !entry.signatureOk) {
       entry.responseStatus = 401;
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'unauthorized' }));
       return;
     }
-    const { envelope, problem } = envelopeProblemOf(rawBody, now());
+    const { envelope, problem } = gmjAionEnvelopeProblemOf(rawBody, now());
     entry.envelope = envelope;
     entry.envelopeProblem = problem;
     entry.envelopeOk = problem === null && envelope !== null;
@@ -235,22 +263,30 @@ export async function startGmjAionSimulator(options: GmjAionSimulatorOptions): P
     }
     if (step.httpStatus && step.httpStatus >= 400) {
       entry.responseStatus = step.httpStatus;
-      entry.responseBody = { error: 'simulated_failure' };
+      entry.responseBody = { error: step.error?.code ?? 'simulated_failure' };
       res.writeHead(step.httpStatus, { 'content-type': 'application/json' });
       res.end(JSON.stringify(entry.responseBody));
       return;
     }
+    const draftDigest =
+      step.status === 'final_draft' && !step.omitDraftDigest
+        ? step.draftDigest && step.draftDigest !== 'auto'
+          ? step.draftDigest
+          : `sha256:${sha256Hex(canonicalJson(envelope.draft))}`
+        : undefined;
     const body: GmjAionResponse = {
       protocolVersion: GMJ_AION_PROTOCOL_VERSION,
       requestId: envelope.requestId,
       conversationId: envelope.conversationId,
+      turnId: envelope.turnId,
+      round: envelope.round,
       draftRevision: envelope.draftRevision,
       contractDigest: envelope.contractDigest,
       status: step.status,
       ...(step.text !== undefined ? { text: step.text } : {}),
       ...(step.question !== undefined ? { question: step.question } : {}),
       ...(step.calls !== undefined ? { calls: step.calls } : {}),
-      ...(step.draftDigest === 'auto' ? { draftDigest: `sha256:${sha256Hex(canonicalJson(envelope.draft))}` } : step.draftDigest ? { draftDigest: step.draftDigest } : {}),
+      ...(draftDigest !== undefined ? { draftDigest } : {}),
       ...(step.status === 'error' ? { error: step.error ?? { code: 'SIM_ERROR' } } : {}),
       model: 'hermes-sim/deepseek-v4.1-flash',
       usage: { inputTokens: 120, outputTokens: 40 },

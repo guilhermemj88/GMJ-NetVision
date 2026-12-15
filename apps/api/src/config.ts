@@ -99,8 +99,10 @@ const envSchema = z.object({
    * executa localmente. URL conceitual pelo túnel: http://10.253.100.1:8642 (laboratório: loopback, DEMO_MODE).
    */
   AION_CHARTS_GMJ_AION_URL: z.string().trim().url().optional(),
-  /** Credencial de aplicação NetVision -> AION (ficheiro próprio 0400/0600, fora do repositório; nunca a chave de um modelo). */
+  /** Token de identidade de serviço NetVision -> AION (Authorization, ficheiro próprio 0400/0600, fora do repositório; nunca a chave de um modelo). */
   AION_CHARTS_GMJ_AION_KEY_FILE: z.string().trim().min(1).optional(),
+  /** Chave HMAC de integridade do corpo (JSON `{"keyId","secret"}`), independente do Bearer e rotacionável (ficheiro próprio 0400/0600). */
+  AION_CHARTS_GMJ_AION_HMAC_KEY_FILE: z.string().trim().min(1).optional(),
   /**
    * Piloto controlado: nomes de utilizador (separados por vírgula) autorizados a usar o AION GRÁFICOS.
    * Obrigatório com provedor pago; vazio = ninguém autorizado. Comparação sem distinção de maiúsculas.

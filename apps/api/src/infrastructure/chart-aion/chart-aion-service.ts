@@ -16,6 +16,7 @@ import {
   AION_CHARTS_LIMITS,
   AION_CHARTS_REFUSAL_MESSAGES,
   AION_CHARTS_SCOPE_NOTICE,
+  aionChartsTurnLimits,
   classifyAionChartsRequest,
   describeChartDashboardChanges,
   maskSensitiveText,
@@ -508,6 +509,8 @@ export class ChartAionService {
     const items: ChartsModelItem[] = [...this.contextItems(row), { type: 'user', text: `${USER_OPEN}\n${maskSensitiveText(text, this.limits.maxMessageChars)}\n${USER_CLOSE}` }];
     const deadline = this.now() + this.limits.turnTimeoutMs;
     const warnings: string[] = [];
+    // Identidade estável da mensagem lógica (todas as voltas desta mensagem partilham o mesmo turnId).
+    const turnId = randomUUID();
     const stop = (outcome: ChartAionOutcome, message: string) => {
       audit.outcome = outcome;
       warnings.push(message);
@@ -531,7 +534,23 @@ export class ChartAionService {
         tools: [...CHART_AION_TOOL_SPECS],
         maxOutputTokens: this.limits.maxOutputTokensPerCall,
         sessionKey: row.id,
-        context: { conversationId: row.id, operator: this.operator, userId: audit.userId, draftRevision: state.version, draft: state.draft, selections: state.labels },
+        context: {
+          conversationId: row.id,
+          operator: this.operator,
+          userId: audit.userId,
+          draftRevision: state.version,
+          draft: state.draft,
+          selections: state.labels,
+          turnId,
+          round: audit.rounds + 1,
+          turnLimits: aionChartsTurnLimits({
+            maxOutputTokens: this.limits.maxOutputTokensPerCall,
+            maxRoundsPerMessage: this.limits.maxModelRoundsPerTurn,
+            maxToolCallsPerMessage: this.limits.maxToolCallsPerTurn,
+            roundsDone: audit.rounds,
+            toolCallsDone: audit.tools.length,
+          }),
+        },
       };
       // Sem `estimate` (provedores de teste) não há reserva prévia; o custo real continua obrigatório após a chamada.
       const estimate = provider.estimate?.(request) ?? { requestBytes: 0, worstCaseUsd: 0 };

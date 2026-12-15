@@ -33,7 +33,7 @@ import type { ChartAionLimits } from './infrastructure/chart-aion/chart-aion-ser
 import { LabChartsProvider } from './infrastructure/chart-aion/lab-provider';
 import { OPENAI_RESPONSES_URL, OpenAIResponsesChartsProvider } from './infrastructure/chart-aion/openai-responses-provider';
 import { OPENCODE_GO_CHAT_URL, OpenCodeGoChartsProvider, type OpenCodeGoProtocol } from './infrastructure/chart-aion/opencode-go-provider';
-import { GmjAionChartsProvider } from './infrastructure/chart-aion/gmj-aion-provider';
+import { GMJ_AION_HMAC_SECRET_MIN, GMJ_AION_KEY_ID_PATTERN, GmjAionChartsProvider, type GmjAionHmacKey } from './infrastructure/chart-aion/gmj-aion-provider';
 import { ChartsProviderError, type ChartsModelProvider } from './infrastructure/chart-aion/provider';
 
 export interface ChartAionSetupConfig {
@@ -61,7 +61,10 @@ export interface ChartAionSetupConfig {
   /** Piloto controlado: usernames autorizados (obrigatório com provedor pago). */
   AION_CHARTS_ALLOWED_USERS?: readonly string[] | undefined;
   AION_CHARTS_GMJ_AION_URL?: string | undefined;
+  /** Token de identidade de serviço (Authorization) — credencial distinta da chave HMAC. */
   AION_CHARTS_GMJ_AION_KEY_FILE?: string | undefined;
+  /** Chave HMAC de integridade do corpo (JSON `{"keyId","secret"}`), independente do Bearer e rotacionável. */
+  AION_CHARTS_GMJ_AION_HMAC_KEY_FILE?: string | undefined;
 }
 
 export interface ChartAionSetup {
@@ -106,29 +109,52 @@ export function chartAionKeyPathProblem(file: string, root = repositoryRoot()): 
   return null;
 }
 
-export async function readChartAionApiKey(file: string, options: { platform?: NodeJS.Platform; root?: string } = {}): Promise<string> {
+async function readChartAionSecretFile(file: string, label: string, options: { platform?: NodeJS.Platform; root?: string }): Promise<string> {
   const problem = chartAionKeyPathProblem(file, options.root);
-  if (problem) throw new ChartsProviderError(`chave do AION GRÁFICOS recusada: ${problem}`, 'DISABLED');
-  let key: string;
+  if (problem) throw new ChartsProviderError(`${label} recusada: ${problem}`, 'DISABLED');
+  let secret: string;
   try {
     const handle = await open(file, 'r');
     try {
       const info = await handle.stat();
-      if (!info.isFile() || info.size > 4096) throw new ChartsProviderError('chave do AION GRÁFICOS em formato inválido', 'DISABLED');
+      if (!info.isFile() || info.size > 4096) throw new ChartsProviderError(`${label} em formato inválido`, 'DISABLED');
       // Linux: só o dono lê (0600/0400). Permissões abertas ⇒ recusada.
       if ((options.platform ?? process.platform) !== 'win32' && (info.mode & 0o077) !== 0) {
-        throw new ChartsProviderError('chave do AION GRÁFICOS recusada: permissões abertas (use chmod 600)', 'DISABLED');
+        throw new ChartsProviderError(`${label} recusada: permissões abertas (use chmod 600)`, 'DISABLED');
       }
-      key = (await handle.readFile('utf8')).trim();
+      secret = (await handle.readFile('utf8')).trim();
     } finally {
       await handle.close();
     }
   } catch (error) {
     if (error instanceof ChartsProviderError) throw error;
-    throw new ChartsProviderError('chave do AION GRÁFICOS indisponível', 'DISABLED');
+    throw new ChartsProviderError(`${label} indisponível`, 'DISABLED');
   }
+  return secret;
+}
+
+export async function readChartAionApiKey(file: string, options: { platform?: NodeJS.Platform; root?: string } = {}): Promise<string> {
+  const key = await readChartAionSecretFile(file, 'chave do AION GRÁFICOS', options);
   if (key.length < 20 || /\s/.test(key)) throw new ChartsProviderError('chave do AION GRÁFICOS em formato inválido', 'DISABLED');
   return key;
+}
+
+/** Lê a chave HMAC de integridade: JSON `{"keyId":"...","secret":"..."}` num ficheiro próprio (0400/0600). */
+export async function readChartAionHmacKey(file: string, options: { platform?: NodeJS.Platform; root?: string } = {}): Promise<GmjAionHmacKey> {
+  const raw = await readChartAionSecretFile(file, 'chave HMAC do AION GRÁFICOS', options);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new ChartsProviderError('chave HMAC do AION GRÁFICOS em formato inválido', 'DISABLED');
+  }
+  const record = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as { keyId?: unknown; secret?: unknown }) : null;
+  const keyId = typeof record?.keyId === 'string' ? record.keyId.trim() : '';
+  const secret = typeof record?.secret === 'string' ? record.secret.trim() : '';
+  if (!GMJ_AION_KEY_ID_PATTERN.test(keyId) || secret.length < GMJ_AION_HMAC_SECRET_MIN || /\s/.test(secret)) {
+    throw new ChartsProviderError('chave HMAC do AION GRÁFICOS em formato inválido', 'DISABLED');
+  }
+  return { keyId, secret };
 }
 
 function limitsOf(config: ChartAionSetupConfig): Partial<ChartAionLimits> {
@@ -141,7 +167,12 @@ function limitsOf(config: ChartAionSetupConfig): Partial<ChartAionLimits> {
 
 export function createChartAionSetup(
   config: ChartAionSetupConfig,
-  deps: { fetch?: typeof fetch; readKey?: (file: string) => Promise<string>; governor?: (options: ChartAionGovernorOptions) => FileChartAionGovernor } = {},
+  deps: {
+    fetch?: typeof fetch;
+    readKey?: (file: string) => Promise<string>;
+    readHmacKey?: (file: string) => Promise<GmjAionHmacKey>;
+    governor?: (options: ChartAionGovernorOptions) => FileChartAionGovernor;
+  } = {},
 ): ChartAionSetup {
   const name = config.AION_CHARTS_PROVIDER ?? (config.DEMO_MODE ? 'lab' : 'disabled');
   const limits = limitsOf(config);
@@ -223,7 +254,7 @@ export function createChartAionSetup(
  */
 function gmjAionSetup(
   config: ChartAionSetupConfig,
-  deps: { fetch?: typeof fetch; readKey?: (file: string) => Promise<string> },
+  deps: { fetch?: typeof fetch; readKey?: (file: string) => Promise<string>; readHmacKey?: (file: string) => Promise<GmjAionHmacKey> },
   helpers: {
     base: { governor: null; limits: Partial<ChartAionLimits>; allowedUsers: string[] };
     off: (reason: string) => ChartAionSetup;
@@ -249,14 +280,23 @@ function gmjAionSetup(
   if (!config.AION_CHARTS_GMJ_AION_KEY_FILE) return off('Credencial de aplicação não definida (AION_CHARTS_GMJ_AION_KEY_FILE).');
   const keyProblem = chartAionKeyPathProblem(config.AION_CHARTS_GMJ_AION_KEY_FILE);
   if (keyProblem) return off(`Credencial do AION recusada: ${keyProblem}.`);
+  if (!config.AION_CHARTS_GMJ_AION_HMAC_KEY_FILE) return off('Chave HMAC do adaptador AION não definida (AION_CHARTS_GMJ_AION_HMAC_KEY_FILE).');
+  const hmacProblem = chartAionKeyPathProblem(config.AION_CHARTS_GMJ_AION_HMAC_KEY_FILE);
+  if (hmacProblem) return off(`Chave HMAC do AION recusada: ${hmacProblem}.`);
+  if (resolve(config.AION_CHARTS_GMJ_AION_HMAC_KEY_FILE) === resolve(config.AION_CHARTS_GMJ_AION_KEY_FILE)) {
+    return off('A credencial HMAC tem de ser independente do Bearer (ficheiros distintos).');
+  }
   if (!config.AION_CHARTS_DATA_DIR) return off('Diretório do piloto não definido (AION_CHARTS_DATA_DIR): sem ledger não há quota persistente.');
   const file = config.AION_CHARTS_GMJ_AION_KEY_FILE;
+  const hmacFile = config.AION_CHARTS_GMJ_AION_HMAC_KEY_FILE;
   const readKey = deps.readKey ?? ((path: string) => readChartAionApiKey(path));
+  const readHmac = deps.readHmacKey ?? ((path: string) => readChartAionHmacKey(path));
   return {
     ...base,
     provider: new GmjAionChartsProvider({
       url: parsed.toString().replace(/\/+$/, ''),
-      apiKey: () => readKey(file),
+      bearer: () => readKey(file),
+      hmacKey: () => readHmac(hmacFile),
       ...(deps.fetch ? { fetch: deps.fetch } : {}),
     }),
     providerName: 'gmj-aion',

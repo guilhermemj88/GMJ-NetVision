@@ -8,13 +8,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { HostRecord } from '@gmj/shared';
-import { createChartAionSetup, type ChartAionSetup, type ChartAionSetupConfig } from './chart-aion-setup';
+import { createChartAionSetup, readChartAionHmacKey, type ChartAionSetup, type ChartAionSetupConfig } from './chart-aion-setup';
 import type { FileChartAionGovernor } from './chart-aion-governor';
 import { ChartAionService, type ChartAionAuditEvent, type ChartAionLimits } from './infrastructure/chart-aion/chart-aion-service';
 import { CHART_AION_TOOL_SPECS, emptyAionDraft, executeChartAionTool, type ChartAionToolContext, type ChartAionWorkingDraft } from './infrastructure/chart-aion/tools';
 import {
+  GMJ_AION_AUTH_SCHEME,
+  GMJ_AION_MAX_PROPOSED_CALLS,
   GMJ_AION_PROTOCOL_VERSION,
   GMJ_AION_TURN_PATH,
+  GmjAionChartsProvider,
   aionUserSubject,
   buildGmjAionEnvelope,
   canonicalJson,
@@ -22,13 +25,16 @@ import {
   sha256Hex,
   signatureOf,
   type GmjAionEnvelope,
+  type GmjAionHmacKey,
 } from './infrastructure/chart-aion/gmj-aion-provider';
 import { startGmjAionSimulator, type GmjAionSimulator, type SimulatorStep } from './test-support/gmj-aion-simulator';
 import { ChartQueryService } from './infrastructure/charts/chart-query-service';
 import { DemoChartSource } from './infrastructure/charts/demo-chart-source';
 import { makeHost, makeInterface } from './test-fixtures';
 
-const KEY = 'nv_aion_app_chave_de_teste_0123456789';
+const BEARER = 'nv_aion_app_chave_de_teste_0123456789';
+const HMAC: GmjAionHmacKey = { keyId: 'nv-hmac-1', secret: 'nv_hmac_segredo_de_teste_0123456789abcdef' };
+const HMAC_OLD: GmjAionHmacKey = { keyId: 'nv-hmac-0', secret: 'nv_hmac_segredo_anterior_de_teste_0123456789' };
 const ADMIN = { id: 'u-admin', role: 'ADMIN', username: 'admin' };
 const VIEWER = { id: 'u-viewer', role: 'VIEWER', username: 'Engenharia' };
 const HOSTS: HostRecord[] = [
@@ -66,6 +72,7 @@ function labConfig(simulator: GmjAionSimulator, patch: Partial<ChartAionSetupCon
     AION_CHARTS_ALLOW_PAID_AI: false,
     AION_CHARTS_GMJ_AION_URL: simulator.url,
     AION_CHARTS_GMJ_AION_KEY_FILE: join(dir, 'app.key'),
+    AION_CHARTS_GMJ_AION_HMAC_KEY_FILE: join(dir, 'hmac.key'),
     AION_CHARTS_DATA_DIR: join(dir, 'data'),
     AION_CHARTS_ALLOWED_USERS: ['admin'],
     ...patch,
@@ -73,7 +80,7 @@ function labConfig(simulator: GmjAionSimulator, patch: Partial<ChartAionSetupCon
 }
 
 function setupOf(config: ChartAionSetupConfig): ChartAionSetup {
-  const setup = createChartAionSetup(config, { readKey: async () => KEY });
+  const setup = createChartAionSetup(config, { readKey: async () => BEARER, readHmacKey: async () => HMAC });
   if (setup.governor) governors.push(setup.governor);
   return setup;
 }
@@ -95,8 +102,24 @@ function serviceOf(setup: ChartAionSetup, audits: ChartAionAuditEvent[], limits:
   });
 }
 
-async function lab(steps: SimulatorStep[], options: { limits?: Partial<ChartAionLimits>; operator?: string; apiKey?: string; patch?: Partial<ChartAionSetupConfig> } = {}) {
-  const simulator = track(await startGmjAionSimulator({ apiKey: options.apiKey ?? KEY, steps }));
+interface LabOptions {
+  limits?: Partial<ChartAionLimits>;
+  operator?: string;
+  bearer?: string;
+  hmacKey?: GmjAionHmacKey;
+  previousHmacKeys?: GmjAionHmacKey[];
+  patch?: Partial<ChartAionSetupConfig>;
+}
+
+async function lab(steps: SimulatorStep[], options: LabOptions = {}) {
+  const simulator = track(
+    await startGmjAionSimulator({
+      bearer: options.bearer ?? BEARER,
+      hmacKey: options.hmacKey ?? HMAC,
+      ...(options.previousHmacKeys ? { previousHmacKeys: options.previousHmacKeys } : {}),
+      steps,
+    }),
+  );
   const setup = setupOf(labConfig(simulator, options.patch));
   const audits: ChartAionAuditEvent[] = [];
   const aion = serviceOf(setup, audits, options.limits, options.operator);
@@ -155,15 +178,43 @@ describe('gmj-aion — ciclo completo com o executor local charts_*', () => {
     expect(first!.path).toBe(GMJ_AION_TURN_PATH);
     const env1 = first!.envelope!;
     const env2 = second!.envelope!;
-    expect(env1).toMatchObject({ protocolVersion: '0.1.0', conversationId: conversation.id, operator: 'IMPLANTAR', draftRevision: 0, draft: null, toolResults: [] });
+    expect(env1).toMatchObject({ protocolVersion: '0.2.0', conversationId: conversation.id, operator: 'IMPLANTAR', draftRevision: 0, draft: null, toolResults: [] });
     expect(env1.contractDigest).toBe(contractDigestOf(CHART_AION_TOOL_SPECS));
     expect(env1.allowedToolSchemas.map((tool) => tool.name)).toEqual(CHART_AION_TOOL_SPECS.map((tool) => tool.name));
     expect(env1.intent.text).toContain('UPLINK-PRIMARY');
     expect(env1.userSubject).toBe(aionUserSubject('IMPLANTAR', ADMIN.id));
     expect(env1.userSubject).not.toContain('u-admin');
+    // 0.2.0: turnId estável na mensagem, round ordinal e tetos efetivos no envelope.
+    expect(env1.turnId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(env1.round).toBe(1);
+    expect(env1.limits).toMatchObject({
+      profile: 'F3c',
+      maxOutputTokens: 1500,
+      maxRoundsPerMessage: 16,
+      maxToolCallsPerMessage: 12,
+      maxToolCallsPerRound: 12,
+      maxOperationsPerApply: 20,
+      maxOperationsPerMessage: 76,
+      maxPanels: 64,
+      maxVariables: 4,
+      maxRepeatValues: 64,
+      maxExpandedPanels: 320,
+      remainingRounds: 16,
+      remainingToolCalls: 12,
+    });
+    // Credenciais: Bearer no cabeçalho, HMAC com segredo próprio identificado por keyId.
+    expect(first!.headers['x-netvision-key-id']).toBe(HMAC.keyId);
+    expect(first!.headers.authorization).toBe(`${GMJ_AION_AUTH_SCHEME} ${BEARER}`);
+    expect(first!.headers['x-netvision-signature']).toBe(signatureOf(HMAC.secret, first!.rawBody));
+    expect(first!.headers['x-netvision-signature']).not.toBe(signatureOf(BEARER, first!.rawBody));
+    expect(first!.headers['x-netvision-turn-id']).toBe(env1.turnId);
 
     // Segunda volta: o AION recebe o resultado sanitizado das ferramentas que o NetVision executou.
     expect(env2.requestId).not.toBe(env1.requestId);
+    expect(env2.turnId).toBe(env1.turnId);
+    expect(env2.round).toBe(2);
+    expect(env2.limits.remainingRounds).toBe(15);
+    expect(env2.limits.remainingToolCalls).toBe(10);
     expect(env2.draftRevision).toBe(1);
     expect(env2.draft).toMatchObject({ title: 'Tráfego agregado' });
     expect(env2.selections).toMatchObject({ interface: { 'if-up1': 'AGG-CENTRO-01 100GE1/0/1 (UPLINK-PRIMARY)' } });
@@ -207,7 +258,7 @@ describe('gmj-aion — ciclo completo com o executor local charts_*', () => {
   });
 
   it('propostas acima do teto por volta são rejeitadas sem executar nenhuma', async () => {
-    const calls = Array.from({ length: 21 }, (_, index) => ({ operationId: `c-${index}`, name: 'charts_get_draft', arguments: {} }));
+    const calls = Array.from({ length: GMJ_AION_MAX_PROPOSED_CALLS + 1 }, (_, index) => ({ operationId: `c-${index}`, name: 'charts_get_draft', arguments: {} }));
     const { simulator, aion, audits } = await lab([{ status: 'proposes_operations', calls }]);
     const conversation = await aion.createConversation(ADMIN);
     await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Lê o rascunho' })).rejects.toMatchObject({ code: 'AION_CHARTS_PROVIDER_FAILED', status: 502 });
@@ -230,6 +281,13 @@ describe('gmj-aion — ciclo completo com o executor local charts_*', () => {
     await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' })).rejects.toMatchObject({ code: 'AION_CHARTS_PROVIDER_FAILED', status: 502 });
     expect(audits.at(-1)!.outcome).toBe('PROVIDER_ERROR');
   });
+
+  it('final_draft sem draftDigest é rejeitado (0.2.0 exige a confirmação explícita do rascunho recebido)', async () => {
+    const { aion, audits } = await lab([{ status: 'final_draft', text: 'Pronto', omitDraftDigest: true }]);
+    const conversation = await aion.createConversation(ADMIN);
+    await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' })).rejects.toMatchObject({ code: 'AION_CHARTS_PROVIDER_FAILED', status: 502 });
+    expect(audits.at(-1)!.outcome).toBe('PROVIDER_ERROR');
+  });
 });
 
 describe('gmj-aion — falhas, timeout, recusa e kill switch', () => {
@@ -245,21 +303,27 @@ describe('gmj-aion — falhas, timeout, recusa e kill switch', () => {
 
   it.each([
     ['HTTP 500 do adaptador', { status: 'final_draft' as const, httpStatus: 500 } satisfies SimulatorStep],
+    ['HTTP 503 worker_paused', { status: 'final_draft' as const, httpStatus: 503, error: { code: 'worker_paused' } } satisfies SimulatorStep],
+    ['HTTP 403 operator_forbidden', { status: 'final_draft' as const, httpStatus: 403, error: { code: 'operator_forbidden' } } satisfies SimulatorStep],
     ['JSON inválido', { status: 'final_draft' as const, invalidJson: true } satisfies SimulatorStep],
     ['estado desconhecido', { status: 'inventado' as unknown as SimulatorStep['status'] } satisfies SimulatorStep],
     ['eco com contractDigest errado', { status: 'final_draft' as const, wrongEcho: { contractDigest: 'sha256:outro' } } satisfies SimulatorStep],
+    ['eco com turnId errado', { status: 'final_draft' as const, wrongEcho: { turnId: 'outro-turno' } } satisfies SimulatorStep],
+    ['eco com round errado', { status: 'final_draft' as const, wrongEcho: { round: 9 } } satisfies SimulatorStep],
     ['status error', { status: 'error' as const, error: { code: 'MODEL_REFUSED' } } satisfies SimulatorStep],
   ])('%s → PROVIDER_FAILED (502), sem repetição nem fallback', async (_label, step) => {
-    const { simulator, aion, audits } = await lab([step]);
+    const { simulator, aion, audits, setup } = await lab([step]);
     const conversation = await aion.createConversation(ADMIN);
     await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' })).rejects.toMatchObject({ code: 'AION_CHARTS_PROVIDER_FAILED', status: 502 });
     expect(audits.at(-1)!.outcome).toBe('PROVIDER_ERROR');
     expect(simulator.requests).toHaveLength(1);
     expect((await aion.getConversation(ADMIN, conversation.id)).draft).toBeNull();
+    // 403 (âmbito) e 503 (pausa) não bloqueiam o provider: só 401 (identidade) aciona o kill switch.
+    expect(setup.governor!.blockedReason()).toBeFalsy();
   });
 
   it('credencial recusada (401): PROVIDER_BLOCKED, kill switch persistente e nenhuma chamada seguinte', async () => {
-    const simulator = track(await startGmjAionSimulator({ apiKey: 'outra_chave_que_nao_confere_0000', steps: [{ status: 'final_draft', text: 'nunca' }] }));
+    const simulator = track(await startGmjAionSimulator({ bearer: 'outra_chave_que_nao_confere_0000', hmacKey: HMAC, steps: [{ status: 'final_draft', text: 'nunca' }] }));
     const setup = setupOf(labConfig(simulator));
     const audits: ChartAionAuditEvent[] = [];
     const aion = serviceOf(setup, audits);
@@ -272,11 +336,13 @@ describe('gmj-aion — falhas, timeout, recusa e kill switch', () => {
     expect(simulator.requests[0]!.authorizationOk).toBe(false);
   });
 
-  it('AION recusa o pedido (denied): PROVIDER_BLOCKED sem executar operações', async () => {
-    const { aion, audits, simulator } = await lab([{ status: 'denied' }]);
+  it('AION recusa o pedido (denied): PROVIDER_FAILED (502), sem executar operações e sem bloqueio persistente', async () => {
+    const { aion, audits, simulator, setup } = await lab([{ status: 'denied' }]);
     const conversation = await aion.createConversation(ADMIN);
-    await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' })).rejects.toMatchObject({ code: 'AION_CHARTS_PROVIDER_BLOCKED', status: 503 });
-    expect(audits.at(-1)!.outcome).toBe('PROVIDER_BLOCKED');
+    await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' })).rejects.toMatchObject({ code: 'AION_CHARTS_PROVIDER_FAILED', status: 502 });
+    expect(audits.at(-1)!.outcome).toBe('PROVIDER_ERROR');
+    expect(audits.at(-1)!.tools).toEqual([]);
+    expect(setup.governor!.blockedReason()).toBeFalsy();
     expect(simulator.requests).toHaveLength(1);
   });
 
@@ -289,7 +355,7 @@ describe('gmj-aion — falhas, timeout, recusa e kill switch', () => {
   });
 
   it('kill switch presente: bloqueia antes de qualquer chamada ao AION', async () => {
-    const simulator = track(await startGmjAionSimulator({ apiKey: KEY, steps: [{ status: 'final_draft' }] }));
+    const simulator = track(await startGmjAionSimulator({ bearer: BEARER, hmacKey: HMAC, steps: [{ status: 'final_draft' }] }));
     const dir = tempDir();
     const killSwitch = join(dir, 'KILL_SWITCH');
     writeFileSync(killSwitch, 'engaged\n', 'utf8');
@@ -352,18 +418,22 @@ describe('gmj-aion — isolamento por utilizador e operadora', () => {
 });
 
 describe('gmj-aion — configuração (gates de setup)', () => {
-  const base = (patch: Partial<ChartAionSetupConfig>): ChartAionSetupConfig => ({
-    DEMO_MODE: true,
-    AION_CHARTS_PROVIDER: 'gmj-aion',
-    AION_CHARTS_ALLOW_PAID_AI: false,
-    AION_CHARTS_GMJ_AION_URL: 'http://127.0.0.1:8642',
-    AION_CHARTS_GMJ_AION_KEY_FILE: '/etc/netvision/aion-charts/app.key',
-    AION_CHARTS_DATA_DIR: '/var/lib/netvision/aion-charts',
-    AION_CHARTS_ALLOWED_USERS: ['admin'],
-    ...patch,
-  });
+  const base = (patch: Partial<ChartAionSetupConfig>): ChartAionSetupConfig => {
+    const dir = tempDir();
+    return {
+      DEMO_MODE: true,
+      AION_CHARTS_PROVIDER: 'gmj-aion',
+      AION_CHARTS_ALLOW_PAID_AI: false,
+      AION_CHARTS_GMJ_AION_URL: 'http://127.0.0.1:8642',
+      AION_CHARTS_GMJ_AION_KEY_FILE: join(dir, 'app.key'),
+      AION_CHARTS_GMJ_AION_HMAC_KEY_FILE: join(dir, 'hmac.key'),
+      AION_CHARTS_DATA_DIR: join(dir, 'data'),
+      AION_CHARTS_ALLOWED_USERS: ['admin'],
+      ...patch,
+    };
+  };
   const setupOfNoRead = () => {
-    const setup = createChartAionSetup(base({}), { readKey: async () => KEY });
+    const setup = createChartAionSetup(base({}), { readKey: async () => BEARER, readHmacKey: async () => HMAC });
     if (setup.governor) governors.push(setup.governor);
     return setup;
   };
@@ -400,19 +470,27 @@ describe('gmj-aion — configuração (gates de setup)', () => {
     expect(setupOf(base({ AION_CHARTS_GMJ_AION_KEY_FILE: undefined })).disabledReason).toContain('AION_CHARTS_GMJ_AION_KEY_FILE');
     expect(setupOf(base({ AION_CHARTS_GMJ_AION_KEY_FILE: join(tmpdir(), 'hermes', 'chave.key') })).disabledReason).toContain('Credencial do AION recusada');
     expect(setupOf(base({ AION_CHARTS_GMJ_AION_KEY_FILE: join(tmpdir(), '.env') })).disabledReason).toContain('Credencial do AION recusada');
+    expect(setupOf(base({ AION_CHARTS_GMJ_AION_HMAC_KEY_FILE: undefined })).disabledReason).toContain('AION_CHARTS_GMJ_AION_HMAC_KEY_FILE');
+    expect(setupOf(base({ AION_CHARTS_GMJ_AION_HMAC_KEY_FILE: join(tmpdir(), 'hermes', 'hmac.key') })).disabledReason).toContain('Chave HMAC do AION recusada');
+    expect(setupOf(base({ AION_CHARTS_GMJ_AION_HMAC_KEY_FILE: join(tmpdir(), '.env') })).disabledReason).toContain('Chave HMAC do AION recusada');
+    const sameFile = join(tmpdir(), 'aion-gmj-mesmo.key');
+    expect(setupOf(base({ AION_CHARTS_GMJ_AION_KEY_FILE: sameFile, AION_CHARTS_GMJ_AION_HMAC_KEY_FILE: sameFile })).disabledReason).toContain('independente');
     expect(setupOf(base({ AION_CHARTS_DATA_DIR: undefined })).disabledReason).toContain('AION_CHARTS_DATA_DIR');
   });
 
   it('não regista a credencial no envelope nem no estado do módulo', async () => {
-    const simulator = track(await startGmjAionSimulator({ apiKey: KEY, steps: [{ status: 'final_draft', text: 'Pronto' }] }));
+    const simulator = track(await startGmjAionSimulator({ bearer: BEARER, hmacKey: HMAC, steps: [{ status: 'final_draft', text: 'Pronto' }] }));
     const setup = setupOf(labConfig(simulator));
     const audits: ChartAionAuditEvent[] = [];
     const aion = serviceOf(setup, audits);
     const conversation = await aion.createConversation(ADMIN);
     await aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' });
-    expect(JSON.stringify(simulator.requests[0]!.envelope)).not.toContain(KEY);
-    expect(JSON.stringify(audits)).not.toContain(KEY);
-    expect(JSON.stringify(aion.status(ADMIN))).not.toContain(KEY);
+    expect(JSON.stringify(simulator.requests[0]!.envelope)).not.toContain(BEARER);
+    expect(JSON.stringify(simulator.requests[0]!.envelope)).not.toContain(HMAC.secret);
+    expect(JSON.stringify(audits)).not.toContain(BEARER);
+    expect(JSON.stringify(audits)).not.toContain(HMAC.secret);
+    expect(JSON.stringify(aion.status(ADMIN))).not.toContain(BEARER);
+    expect(JSON.stringify(aion.status(ADMIN))).not.toContain(HMAC.secret);
   });
 });
 
@@ -425,13 +503,13 @@ describe('simulador do protocolo /v1/aion/charts/turn', () => {
           { type: 'assistant_text', text: 'Contexto anterior' },
           { type: 'user', text: 'Pedido anterior' },
           { type: 'user', text: 'Pedido atual' },
-          { type: 'assistant', turn: { calls: [{ id: 'c-1', name: 'charts_get_draft', args: {} }], text: '', raw: [{ kind: 'gmj-aion', protocolVersion: '0.1.0', requestId: 'req-0', status: 'proposes_operations', calls: [{ id: 'c-1', name: 'charts_get_draft' }] }], inputTokens: 1, outputTokens: 1, costUsd: null } },
+          { type: 'assistant', turn: { calls: [{ id: 'c-1', name: 'charts_get_draft', args: {} }], text: '', raw: [{ kind: 'gmj-aion', protocolVersion: '0.2.0', requestId: 'req-0', turnId: 'turn-0', round: 1, status: 'proposes_operations', calls: [{ id: 'c-1', name: 'charts_get_draft' }] }], inputTokens: 1, outputTokens: 1, costUsd: null } },
           { type: 'tool', callId: 'c-1', name: 'charts_get_draft', output: { ok: true, draft: null } },
         ],
         tools: [...CHART_AION_TOOL_SPECS],
         maxOutputTokens: 1000,
         signal: new AbortController().signal,
-        context: { conversationId: 'conv-1', operator: 'IMPLANTAR', userId: 'u-admin', draftRevision: 3, draft: null, selections: {} },
+        context: { conversationId: 'conv-1', operator: 'IMPLANTAR', userId: 'u-admin', draftRevision: 3, draft: null, selections: {}, turnId: 'turn-1', round: 1 },
       },
       { now: Date.now(), requestId, nonce },
     );
@@ -439,7 +517,7 @@ describe('simulador do protocolo /v1/aion/charts/turn', () => {
   const post = (simulator: GmjAionSimulator, body: string, headers: Record<string, string> = {}) =>
     fetch(`${simulator.url}${GMJ_AION_TURN_PATH}`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json', 'x-netvision-signature': signatureOf(KEY, body), ...headers },
+      headers: { authorization: `${GMJ_AION_AUTH_SCHEME} ${BEARER}`, 'content-type': 'application/json', 'x-netvision-key-id': HMAC.keyId, 'x-netvision-signature': signatureOf(HMAC.secret, body), ...headers },
       body,
     });
 
@@ -450,16 +528,21 @@ describe('simulador do protocolo /v1/aion/charts/turn', () => {
     expect(envelope.contractDigest).toBe(`sha256:${sha256Hex(canonicalJson([...CHART_AION_TOOL_SPECS]))}`);
     expect(envelope.expiresAt).toBe(new Date(Date.parse(envelope.expiresAt)).toISOString());
     expect(Date.parse(envelope.expiresAt)).toBeGreaterThan(Date.now());
+    expect(envelope.turnId).toBe('turn-1');
+    expect(envelope.round).toBe(1);
+    expect(envelope.protocolVersion).toBe('0.2.0');
+    expect(envelope.targetRelease).toBe('netvision-charts-contract-0.2.0');
+    expect(envelope.limits).toMatchObject({ profile: 'F3c', maxOutputTokens: 1000, maxPanels: 64, remainingRounds: 16, remainingToolCalls: 12 });
   });
 
   it('aceita, responde e é idempotente no reenvio exato; reenvio com corpo diferente é conflito', async () => {
-    const simulator = track(await startGmjAionSimulator({ apiKey: KEY, steps: [{ status: 'final_draft', text: 'Pronto', draftDigest: 'auto' }] }));
+    const simulator = track(await startGmjAionSimulator({ bearer: BEARER, hmacKey: HMAC, steps: [{ status: 'final_draft', text: 'Pronto', draftDigest: 'auto' }] }));
     const body = JSON.stringify(envelopeFor('req-1', 'nonce-1'));
     const first = await post(simulator, body);
     expect(first.status).toBe(200);
     expect(first.headers.get('x-hermes-replay')).toBeNull();
     const parsed = (await first.json()) as Record<string, unknown>;
-    expect(parsed).toMatchObject({ protocolVersion: '0.1.0', requestId: 'req-1', conversationId: 'conv-1', draftRevision: 3, status: 'final_draft', draftDigest: `sha256:${sha256Hex(canonicalJson(null))}` });
+    expect(parsed).toMatchObject({ protocolVersion: '0.2.0', requestId: 'req-1', conversationId: 'conv-1', turnId: 'turn-1', round: 1, draftRevision: 3, status: 'final_draft', draftDigest: `sha256:${sha256Hex(canonicalJson(null))}` });
 
     const replay = await post(simulator, body);
     expect(replay.status).toBe(200);
@@ -473,11 +556,11 @@ describe('simulador do protocolo /v1/aion/charts/turn', () => {
   });
 
   it('recusa assinatura inválida (401), envelope inválido (400) e método/rota errados (404)', async () => {
-    const simulator = track(await startGmjAionSimulator({ apiKey: KEY }));
+    const simulator = track(await startGmjAionSimulator({ bearer: BEARER, hmacKey: HMAC }));
     const body = JSON.stringify(envelopeFor('req-2', 'nonce-2'));
     const badSignature = await post(simulator, body, { 'x-netvision-signature': 'sha256=deadbeef' });
     expect(badSignature.status).toBe(401);
-    const badKey = await post(simulator, body, { authorization: 'Bearer outra-chave-qualquer-0000000' });
+    const badKey = await post(simulator, body, { authorization: `${GMJ_AION_AUTH_SCHEME} outra-chave-qualquer-0000000` });
     expect(badKey.status).toBe(401);
     const expired = await post(simulator, JSON.stringify({ ...JSON.parse(body), expiresAt: new Date(Date.now() - 60_000).toISOString() }));
     expect(expired.status).toBe(400);
@@ -557,8 +640,175 @@ describe('charts_preview_quality — coveragePercent em percentagem (0–100)', 
 });
 
 describe('constantes do protocolo', () => {
-  it('versão 0.1.0 e rota /v1/aion/charts/turn fixas', () => {
-    expect(GMJ_AION_PROTOCOL_VERSION).toBe('0.1.0');
+  it('versão 0.2.0 e rota /v1/aion/charts/turn fixas', () => {
+    expect(GMJ_AION_PROTOCOL_VERSION).toBe('0.2.0');
     expect(GMJ_AION_TURN_PATH).toBe('/v1/aion/charts/turn');
+  });
+});
+
+describe('gmj-aion 0.2.0 — credenciais separadas, rotação, retry e cancelamento', () => {
+  const request = (patch: { signal?: AbortSignal; turnId?: string; round?: number } = {}) => ({
+    instructions: 'regras',
+    items: [{ type: 'user' as const, text: 'Cria um gráfico' }],
+    tools: [...CHART_AION_TOOL_SPECS],
+    maxOutputTokens: 1000,
+    signal: patch.signal ?? new AbortController().signal,
+    context: {
+      conversationId: 'conv-1',
+      operator: 'IMPLANTAR',
+      userId: 'u-admin',
+      draftRevision: 0,
+      draft: null,
+      selections: {},
+      ...(patch.turnId ? { turnId: patch.turnId } : {}),
+      ...(patch.round ? { round: patch.round } : {}),
+    },
+  });
+
+  it('segredo HMAC é independente do Bearer: o corpo é assinado com o segredo HMAC, não com o token de identidade', async () => {
+    const simulator = track(await startGmjAionSimulator({ bearer: BEARER, hmacKey: HMAC, steps: [{ status: 'final_draft', text: 'Pronto' }] }));
+    const provider = new GmjAionChartsProvider({ url: simulator.url, bearer: async () => BEARER, hmacKey: async () => HMAC, retryDelayMs: 1 });
+    const turn = await provider.complete(request({ turnId: 'turn-sep' }));
+    expect(turn.text).toBe('Pronto');
+    const received = simulator.requests[0]!;
+    expect(received.authorizationOk).toBe(true);
+    expect(received.keyId).toBe(HMAC.keyId);
+    expect(received.signatureOk).toBe(true);
+    expect(received.headers['x-netvision-signature']).toBe(signatureOf(HMAC.secret, received.rawBody));
+    expect(received.headers['x-netvision-signature']).not.toBe(signatureOf(BEARER, received.rawBody));
+    expect(received.rawBody).not.toContain(HMAC.secret);
+  });
+
+  it('HMAC divergente (chave errada) → 401 → PROVIDER_BLOCKED com kill switch persistente e zero execuções', async () => {
+    const { aion, audits, simulator, setup } = await lab([{ status: 'final_draft', text: 'nunca' }], {
+      hmacKey: { keyId: HMAC.keyId, secret: 'outro_segredo_hmac_de_teste_0123456789abcd' },
+    });
+    const conversation = await aion.createConversation(ADMIN);
+    await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' })).rejects.toMatchObject({ code: 'AION_CHARTS_PROVIDER_BLOCKED', status: 503 });
+    expect(audits.at(-1)!.outcome).toBe('PROVIDER_BLOCKED');
+    expect(setup.governor!.blockedReason()).toBeTruthy();
+    expect(simulator.requests).toHaveLength(1);
+    expect(simulator.requests[0]!.authorizationOk).toBe(true);
+    expect(simulator.requests[0]!.signatureOk).toBe(false);
+  });
+
+  it('keyId desconhecido no worker (só aceita a chave anterior) → 401 → PROVIDER_BLOCKED (sem downgrade nem fallback de credencial)', async () => {
+    const { aion, simulator, setup } = await lab([{ status: 'final_draft', text: 'nunca' }], { hmacKey: HMAC_OLD });
+    const conversation = await aion.createConversation(ADMIN);
+    await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' })).rejects.toMatchObject({ code: 'AION_CHARTS_PROVIDER_BLOCKED', status: 503 });
+    expect(setup.governor!.blockedReason()).toBeTruthy();
+    expect(simulator.requests[0]!.keyId).toBe(HMAC.keyId);
+    expect(simulator.requests[0]!.signatureOk).toBe(false);
+  });
+
+  it('rotação de chave HMAC: durante a transição o worker aceita a chave anterior e a nova; a assinatura antiga continua válida', async () => {
+    const simulator = track(
+      await startGmjAionSimulator({
+        bearer: BEARER,
+        hmacKey: HMAC,
+        previousHmacKeys: [HMAC_OLD],
+        steps: [{ status: 'final_draft', text: 'Pronto antigo' }, { status: 'final_draft', text: 'Pronto novo' }],
+      }),
+    );
+    const oldProvider = new GmjAionChartsProvider({ url: simulator.url, bearer: async () => BEARER, hmacKey: async () => HMAC_OLD });
+    const newProvider = new GmjAionChartsProvider({ url: simulator.url, bearer: async () => BEARER, hmacKey: async () => HMAC });
+    expect((await oldProvider.complete(request({ turnId: 'turn-old' }))).text).toBe('Pronto antigo');
+    expect((await newProvider.complete(request({ turnId: 'turn-new' }))).text).toBe('Pronto novo');
+    expect(simulator.requests.map((item) => [item.keyId, item.signatureOk])).toEqual([
+      [HMAC_OLD.keyId, true],
+      [HMAC.keyId, true],
+    ]);
+    // A chave anterior deixa de ser aceite quando sai da janela de transição.
+    const retired = track(await startGmjAionSimulator({ bearer: BEARER, hmacKey: HMAC, steps: [{ status: 'final_draft', text: 'nunca' }] }));
+    const retiredProvider = new GmjAionChartsProvider({ url: retired.url, bearer: async () => BEARER, hmacKey: async () => HMAC_OLD });
+    await expect(retiredProvider.complete(request({ turnId: 'turn-retired' }))).rejects.toMatchObject({ code: 'BLOCKED' });
+  });
+
+  it('HTTP 504 do worker → AION_CHARTS_TIMEOUT (504) sem bloquear o provider', async () => {
+    const { aion, audits, setup } = await lab([{ status: 'final_draft', httpStatus: 504 }]);
+    const conversation = await aion.createConversation(ADMIN);
+    await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' })).rejects.toMatchObject({ code: 'AION_CHARTS_TIMEOUT', status: 504 });
+    expect(audits.at(-1)!.outcome).toBe('TIMEOUT');
+    expect(setup.governor!.blockedReason()).toBeFalsy();
+  });
+
+  it('retry idempotente em falha de transporte: reenvia os MESMOS bytes (mesmo turnId/requestId/nonce/assinatura) e o worker não reinfere', async () => {
+    const simulator = track(await startGmjAionSimulator({ bearer: BEARER, hmacKey: HMAC, steps: [{ status: 'final_draft', text: 'Pronto', draftDigest: 'auto' }] }));
+    const seen: Array<{ body: string; headers: Record<string, string> }> = [];
+    const flaky: typeof fetch = async (input, init) => {
+      seen.push({ body: String(init?.body ?? ''), headers: init?.headers as Record<string, string> });
+      if (seen.length === 1) throw new TypeError('fetch failed');
+      return fetch(input as string, init);
+    };
+    const provider = new GmjAionChartsProvider({ url: simulator.url, bearer: async () => BEARER, hmacKey: async () => HMAC, fetch: flaky, maxAttempts: 2, retryDelayMs: 1 });
+    const turn = await provider.complete(request({ turnId: 'turn-retry' }));
+    expect(turn.text).toBe('Pronto');
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.body).toBe(seen[0]!.body);
+    expect(seen[1]!.headers['x-netvision-signature']).toBe(seen[0]!.headers['x-netvision-signature']);
+    expect(seen[1]!.headers['x-netvision-turn-id']).toBe(seen[0]!.headers['x-netvision-turn-id']);
+    // O servidor recebeu apenas um pedido (a 1.ª tentativa nem chegou a ligar); o replay idêntico devolveria a mesma resposta.
+    expect(simulator.requests).toHaveLength(1);
+    expect(simulator.requests[0]!.envelope).toMatchObject({ turnId: 'turn-retry', round: 1 });
+  });
+
+  it('retry não acontece em cancelamento: abortar interrompe a chamada e não há segunda tentativa', async () => {
+    const simulator = track(await startGmjAionSimulator({ bearer: BEARER, hmacKey: HMAC, steps: [{ status: 'final_draft', hang: true }] }));
+    let attempts = 0;
+    const aborting: typeof fetch = async () => {
+      attempts += 1;
+      const error = new Error('aborted');
+      error.name = 'AbortError';
+      throw error;
+    };
+    const controller = new AbortController();
+    const provider = new GmjAionChartsProvider({ url: simulator.url, bearer: async () => BEARER, hmacKey: async () => HMAC, fetch: aborting, maxAttempts: 3, retryDelayMs: 1 });
+    controller.abort();
+    await expect(provider.complete(request({ signal: controller.signal, turnId: 'turn-abort' }))).rejects.toMatchObject({ code: 'ABORTED' });
+    expect(attempts).toBe(0);
+
+    const live = new GmjAionChartsProvider({ url: simulator.url, bearer: async () => BEARER, hmacKey: async () => HMAC, maxAttempts: 3, retryDelayMs: 1 });
+    const liveController = new AbortController();
+    const pending = live.complete(request({ signal: liveController.signal, turnId: 'turn-abort-2' }));
+    setTimeout(() => liveController.abort(), 40);
+    await expect(pending).rejects.toMatchObject({ code: 'ABORTED' });
+    expect(simulator.requests).toHaveLength(1);
+  });
+
+  it('turnId é estável nas voltas da mesma mensagem e distinto entre mensagens; round reinicia por mensagem', async () => {
+    const { simulator, aion } = await lab([
+      { status: 'proposes_operations', calls: CREATE_CALLS },
+      { status: 'final_draft', text: 'Pronto 1' },
+      { status: 'final_draft', text: 'Pronto 2' },
+    ]);
+    const conversation = await aion.createConversation(ADMIN);
+    await aion.sendMessage(ADMIN, conversation.id, { text: 'Primeira mensagem' });
+    await aion.sendMessage(ADMIN, conversation.id, { text: 'Segunda mensagem' });
+    const envs = simulator.requests.map((item) => item.envelope!);
+    expect(envs).toHaveLength(3);
+    expect(envs[0]!.turnId).toBe(envs[1]!.turnId);
+    expect(envs[2]!.turnId).not.toBe(envs[0]!.turnId);
+    expect(envs.map((env) => env.round)).toEqual([1, 2, 1]);
+    expect(new Set(envs.map((env) => env.requestId)).size).toBe(3);
+    expect(envs[2]!.limits.remainingRounds).toBe(16);
+    expect(envs[2]!.limits.remainingToolCalls).toBe(12);
+  });
+
+  it('leitura do ficheiro HMAC: JSON {keyId, secret}; recusa formato inválido e caminhos proibidos', async () => {
+    const dir = tempDir();
+    const okFile = join(dir, 'hmac.key');
+    writeFileSync(okFile, JSON.stringify(HMAC), 'utf8');
+    await expect(readChartAionHmacKey(okFile)).resolves.toEqual(HMAC);
+    const badSecret = join(dir, 'hmac-curto.key');
+    writeFileSync(badSecret, JSON.stringify({ keyId: 'nv-hmac-1', secret: 'curto' }), 'utf8');
+    await expect(readChartAionHmacKey(badSecret)).rejects.toMatchObject({ code: 'DISABLED' });
+    const badKeyId = join(dir, 'hmac-kid.key');
+    writeFileSync(badKeyId, JSON.stringify({ keyId: 'kid com espaço', secret: HMAC.secret }), 'utf8');
+    await expect(readChartAionHmacKey(badKeyId)).rejects.toMatchObject({ code: 'DISABLED' });
+    const notJson = join(dir, 'hmac.txt');
+    writeFileSync(notJson, 'segredo em texto simples', 'utf8');
+    await expect(readChartAionHmacKey(notJson)).rejects.toMatchObject({ code: 'DISABLED' });
+    await expect(readChartAionHmacKey(join(dir, '.env'))).rejects.toMatchObject({ code: 'DISABLED' });
+    await expect(readChartAionHmacKey(join(dir, 'hermes', 'hmac.key'))).rejects.toMatchObject({ code: 'DISABLED' });
   });
 });
