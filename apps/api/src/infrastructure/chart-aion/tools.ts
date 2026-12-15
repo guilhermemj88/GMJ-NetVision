@@ -362,7 +362,7 @@ async function previewQuality(panelId: string, ctx: ChartAionToolContext): Promi
         metric: result.metric,
         status: result.status,
         reason: result.reason,
-        coveragePercent: result.coverage ? Math.round(result.coverage.percent * 1000) / 10 : null,
+        coveragePercent: result.coverage ? Math.round(result.coverage.percent * 10) / 10 : null,
         points: result.points.length,
         resolutionSeconds: result.resolutionSeconds,
       })),
