@@ -818,6 +818,9 @@
 }
 .charts-inspector__tabs {
   align-self: flex-start;
+  /* Sem encolher: o inspetor é uma coluna flex com overflow e, com painéis de várias consultas, o separador era
+     comprimido a 3 px (overflow: hidden) e o separador «Dashboard» ficava inacessível. */
+  flex: 0 0 auto;
 }
 .charts-inspector__section {
   display: flex;
