@@ -134,6 +134,106 @@ export function utf8ByteLength(text: string): number {
   return bytes;
 }
 
+function jsonbKeyOrder(a: string, b: string): number {
+  const lengthDiff = utf8ByteLength(a) - utf8ByteLength(b);
+  if (lengthDiff !== 0) return lengthDiff;
+  const ai = a[Symbol.iterator]();
+  const bi = b[Symbol.iterator]();
+  for (;;) {
+    const an = ai.next();
+    const bn = bi.next();
+    if (an.done || bn.done) return an.done && bn.done ? 0 : an.done ? -1 : 1;
+    const ac = an.value.codePointAt(0) ?? 0;
+    const bc = bn.value.codePointAt(0) ?? 0;
+    if (ac !== bc) return ac - bc;
+  }
+}
+
+/** Escape do `escape_json` do PostgreSQL: não escapa não-ASCII; controles usam as formas curtas ou `\u00xx`. */
+function jsonbEscapeText(text: string): string {
+  let out = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 0x22) out += '\\"';
+    else if (code === 0x5c) out += '\\\\';
+    else if (code === 0x08) out += '\\b';
+    else if (code === 0x0c) out += '\\f';
+    else if (code === 0x0a) out += '\\n';
+    else if (code === 0x0d) out += '\\r';
+    else if (code === 0x09) out += '\\t';
+    else if (code < 0x20) out += `\\u${code.toString(16).padStart(4, '0')}`;
+    else out += text[index];
+  }
+  return out;
+}
+
+/** O `numeric` do PostgreSQL não guarda expoente: `1e-7` vira `0.0000001` e `1e+21` vira 22 dígitos. */
+function jsonbNumberText(value: number): string {
+  if (!Number.isFinite(value)) return 'null';
+  if (Object.is(value, -0)) return '0';
+  const raw = String(value);
+  if (!/[eE]/.test(raw)) return raw;
+  const match = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(raw);
+  if (!match) return raw;
+  const sign = match[1] ?? '';
+  const digits = `${match[2] ?? ''}${match[3] ?? ''}`;
+  const point = (match[2] ?? '').length + Number(match[4]);
+  const integerPart = point <= 0 ? '0' : digits.slice(0, point).padEnd(point, '0');
+  const fraction = point >= digits.length ? '' : point <= 0 ? `${'0'.repeat(-point)}${digits}` : digits.slice(point);
+  return `${sign}${integerPart}${fraction ? `.${fraction}` : ''}`;
+}
+
+function writeJsonbText(value: unknown, seen: unknown[]): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return jsonbNumberText(value);
+  if (typeof value === 'string') return `"${jsonbEscapeText(value)}"`;
+  if (typeof value !== 'object') return 'null';
+  if (seen.includes(value)) throw new TypeError('valor circular não pode ser convertido em jsonb');
+  seen.push(value);
+  let text: string;
+  if (Array.isArray(value)) {
+    text = `[${value.map((item) => writeJsonbText(item, seen)).join(', ')}]`;
+  } else {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => typeof item !== 'function' && typeof item !== 'symbol' && item !== undefined)
+      .sort(([a], [b]) => jsonbKeyOrder(a, b));
+    text = `{${entries.map(([key, item]) => `"${jsonbEscapeText(key)}": ${writeJsonbText(item, seen)}`).join(', ')}}`;
+  }
+  seen.pop();
+  return text;
+}
+
+/**
+ * Texto que o PostgreSQL produz para um valor `jsonb` (`valor::text`): chaves ordenadas por comprimento em bytes UTF-8
+ * e depois pelos bytes; `", "` entre elementos e `": "` entre chave e valor; strings com o escape do `escape_json`;
+ * números em notação decimal sem expoente. É este texto — não o JSON compacto do `JSON.stringify` — que o CHECK
+ * `octet_length(definition::text) <= 131072` mede.
+ */
+export function jsonbValueText(value: unknown): string {
+  return writeJsonbText(value, []);
+}
+
+/** Tamanho em bytes do texto `jsonb` canónico (o mesmo que `octet_length(definition::text)` no PostgreSQL). */
+export function jsonbTextByteLength(value: unknown): number {
+  return utf8ByteLength(jsonbValueText(value));
+}
+
+/**
+ * Validação do teto de armazenamento da definição pelo tamanho do texto `jsonb` (compatível com o CHECK da tabela
+ * `ChartDashboard`): uma definição que passa aqui é aceite pelo PostgreSQL sem erro interno; acima devolve o problema
+ * que a API converte em 413.
+ */
+export function chartDashboardDefinitionSizeIssue(definition: unknown, maxBytes: number = CHART_DASHBOARD_STORAGE_LIMITS.maxDefinitionBytes): ChartDashboardIssue | null {
+  let bytes: number;
+  try {
+    bytes = jsonbTextByteLength(definition);
+  } catch {
+    return { path: '$', message: 'Definição inválida.' };
+  }
+  return bytes > maxBytes ? { path: '$', message: `Definição maior que ${maxBytes / 1024} KiB.` } : null;
+}
+
 export type ChartDashboardImportResult =
   | { ok: true; dashboard: ChartDashboardDefinition }
   | { ok: false; issues: ChartDashboardIssue[] };

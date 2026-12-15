@@ -13,8 +13,8 @@
 import { randomBytes } from 'node:crypto';
 import {
   CHART_DASHBOARD_STORAGE_LIMITS,
+  chartDashboardDefinitionSizeIssue,
   chartDashboardUidFromTitle,
-  utf8ByteLength,
   validateChartDashboard,
   type ChartDashboardDefinition,
   type ChartDashboardIssue,
@@ -133,13 +133,7 @@ export class ChartDashboardService {
   }
 
   private sizeIssue(definition: unknown): ChartDashboardIssue | null {
-    let text: string;
-    try {
-      text = JSON.stringify(definition) ?? '';
-    } catch {
-      return { path: '$', message: 'Definição inválida.' };
-    }
-    return utf8ByteLength(text) > this.limits.maxDefinitionBytes ? { path: '$', message: `Definição maior que ${this.limits.maxDefinitionBytes / 1024} KiB.` } : null;
+    return chartDashboardDefinitionSizeIssue(definition, this.limits.maxDefinitionBytes);
   }
 
   /** Valida e normaliza a definição recebida para gravação com uid/título/descrição do registro. */
@@ -152,6 +146,9 @@ export class ChartDashboardService {
     const candidate: ChartDashboardDefinition = { ...rest, uid: meta.uid, title: meta.title, ...(meta.description ? { description: meta.description } : {}) };
     const second = validateChartDashboard(candidate, { nowMs: this.now() });
     if (!second.ok) throw new ChartDashboardError(400, 'CHARTS_DASHBOARD_INVALID', 'Definição de dashboard inválida', { issues: second.issues.slice(0, 50) });
+    // O que é gravado é `second.dashboard` (com uid/título/descrição do registro): o teto mede-se sobre o objeto final.
+    const storedIssue = this.sizeIssue(second.dashboard);
+    if (storedIssue) throw new ChartDashboardError(413, 'CHARTS_DASHBOARD_TOO_LARGE', storedIssue.message);
     return second.dashboard;
   }
 
