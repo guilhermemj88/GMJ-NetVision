@@ -234,24 +234,34 @@ describe('cache das consultas de painel (F3c — P1)', () => {
     expect(queryCount()).toBe(3);
   });
 
-  it('consulta em voo é cancelada quando o painel sai da tela e refeita quando volta (sem dados em cache)', async () => {
+  it('consulta em voo quando o painel sai da tela conclui e fica em cache (não se descarta a resposta a caminho)', async () => {
     const signals: Array<AbortSignal | undefined> = [];
+    let resolveFetch: ((value: ChartQueryResponse) => void) | null = null;
     vi.mocked(queryCharts).mockImplementationOnce((_request, signal) => {
       signals.push(signal);
-      return new Promise<ChartQueryResponse>((_resolve, reject) => {
-        signal?.addEventListener('abort', () => reject(new DOMException('consulta cancelada', 'AbortError')));
-      });
+      return new Promise<ChartQueryResponse>((resolve) => { resolveFetch = resolve; });
     });
     await render(renderPanel({ instanceId: 'p1' }));
     await intersect(true);
     expect(queryCount()).toBe(1);
-    expect(signals[0]?.aborted).toBe(false);
     await intersect(false);
-    expect(signals[0]?.aborted).toBe(true);
-    // Ao voltar à tela não há dados em cache: consulta de novo.
+    // Já em voo: não é abortada; conclui e guarda em cache.
+    expect(signals[0]?.aborted).toBe(false);
+    await act(async () => {
+      resolveFetch!({
+        operator: 'IMPLANTAR',
+        generatedAt: new Date().toISOString(),
+        from: '2026-12-13T06:00:00.000Z',
+        to: '2026-12-13T12:00:00.000Z',
+        maxDataPoints: 480,
+        results: [],
+      });
+    });
+    await flush();
     await intersect(true);
-    expect(queryCount()).toBe(2);
-    expect(container.querySelector('[data-uplot]')).not.toBeNull();
+    // Ao voltar à tela reutiliza o resultado: sem nova consulta e sem esqueleto de carregamento.
+    expect(queryCount()).toBe(1);
+    expect(container.querySelector('.charts-skeleton')).toBeNull();
   });
 
   it('consulta enfileirada de um painel que saiu da tela antes da vez não chega a ser executada', async () => {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ChevronLeft, ChevronRight, Clock3, Copy, GripVertical, Info, Loader2, X } from 'lucide-react';
 import {
   chartLegendText,
@@ -103,12 +103,15 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
     [cacheScope, time.from, time.to, maxDataPoints, tzOffsetMinutes, expanded],
   );
   const queryClient = useQueryClient();
-  // Painel que sai da tela: a consulta em voo ou à espera na fila é cancelada — não fica a ocupar a fila nem a API por um
-  // gráfico que já não está visível. Ao voltar, é refeita se não houver dados válidos em cache.
+  const queryHash = useMemo(() => hashKey(queryKey), [queryKey]);
+  // Painel que sai da tela: a consulta que ainda espera na fila do gate é cancelada (nunca chega a ser enviada); a que já
+  // está em voo é deixada concluir e fica em cache — não se desperdiça uma resposta já a caminho. Ao voltar, reutiliza o
+  // cache ou consulta de novo se não houver dados válidos.
   useEffect(() => {
     if (visible) return;
+    if (chartQueryGate.isRunning(queryHash)) return;
     void queryClient.cancelQueries({ queryKey, exact: true });
-  }, [visible, queryClient, queryKey]);
+  }, [visible, queryClient, queryKey, queryHash]);
 
   const query = useQuery<PanelData>({
     queryKey,
@@ -128,7 +131,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
         signal,
       );
       return { response, fromMs: range.fromMs, toMs: range.toMs };
-    }, signal),
+    }, signal, queryHash),
     refetchInterval: refreshMs ?? false,
     refetchIntervalInBackground: false,
     placeholderData: keepPreviousData,
