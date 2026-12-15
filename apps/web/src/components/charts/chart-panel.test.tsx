@@ -44,7 +44,8 @@ vi.mock('@/lib/charts-api', async (importOriginal) => {
 });
 
 import { queryCharts } from '@/lib/charts-api';
-import { ChartPanel } from './chart-panel';
+import { CHART_PANEL_CACHE } from '@/lib/charts-panel-cache';
+import { ChartPanel, type ChartPanelProps } from './chart-panel';
 
 const queryCount = () => vi.mocked(queryCharts).mock.calls.length;
 
@@ -65,6 +66,7 @@ let observed: Array<{ callback: IntersectionObserverCallback; element: Element }
 
 beforeEach(() => {
   observed = [];
+  vi.mocked(queryCharts).mockClear();
   vi.stubGlobal(
     'IntersectionObserver',
     class {
@@ -139,5 +141,96 @@ describe('virtualização do painel (F3c)', () => {
     await intersect(true);
     expect(container.querySelector('[data-uplot]')).not.toBeNull();
     expect(queryCount()).toBe(inFlight);
+  });
+});
+
+function renderPanel(overrides: Partial<ChartPanelProps> = {}) {
+  return createElement(ChartPanel, {
+    dashboardUid: 'dash',
+    panel,
+    instanceId: 'p1',
+    time: { from: 'now-1h', to: 'now' },
+    values: {},
+    multi: false,
+    refreshMs: null,
+    syncKey: 'charts-dash',
+    onZoom: vi.fn(),
+    ...overrides,
+  });
+}
+
+async function render(children: ReturnType<typeof createElement> | null) {
+  await act(async () => {
+    root.render(children ? createElement(QueryClientProvider, { client }, children) : null);
+  });
+  await flush();
+}
+
+describe('cache das consultas de painel (F3c — P1)', () => {
+  it('painéis duplicados/compatíveis partilham a mesma consulta (a chave não inclui o id do painel nem do dashboard)', async () => {
+    const twin: ChartPanelDefinition = { ...panel, id: 'p2', title: 'Tráfego (cópia)' };
+    await render(
+      createElement(
+        'div',
+        null,
+        renderPanel({ dashboardUid: 'dash', panel, instanceId: 'p1' }),
+        renderPanel({ dashboardUid: 'outro-dashboard', panel: twin, instanceId: 'p2' }),
+      ) as unknown as ReturnType<typeof createElement>,
+    );
+    expect(observed).toHaveLength(2);
+    await act(async () => {
+      for (const item of observed) item.callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-uplot]')).toHaveLength(2);
+    expect(queryCount()).toBe(1);
+  });
+
+  it('remontar dentro da validade não consulta de novo; mudar o período muda a chave e consulta', async () => {
+    await render(renderPanel({ instanceId: 'p1' }));
+    await intersect(true);
+    expect(queryCount()).toBe(1);
+    // desmonta e volta a montar com os mesmos parâmetros (ex.: painel virtualizado que sai e volta à tela)
+    await render(null);
+    await render(renderPanel({ instanceId: 'p1' }));
+    await intersect(true);
+    expect(container.querySelector('[data-uplot]')).not.toBeNull();
+    expect(queryCount()).toBe(1);
+    // período diferente → nova consulta
+    await render(renderPanel({ instanceId: 'p1', time: { from: 'now-24h', to: 'now' } }));
+    await intersect(true);
+    expect(queryCount()).toBe(2);
+  });
+
+  it('dados expirados (validade de 60 s) → nova consulta ao remontar; nunca serve cache vencido silenciosamente', async () => {
+    await render(renderPanel({ instanceId: 'p1' }));
+    await intersect(true);
+    expect(queryCount()).toBe(1);
+    // simula a passagem da validade (60 s): a entrada em cache fica vencida
+    const cached = client.getQueryCache().findAll({ queryKey: ['charts', 'panel'] });
+    expect(cached).toHaveLength(1);
+    cached[0]!.state.dataUpdatedAt = Date.now() - CHART_PANEL_CACHE.defaultStaleMs - 1_000;
+    await render(null);
+    await render(renderPanel({ instanceId: 'p1' }));
+    await intersect(true);
+    expect(queryCount()).toBe(2);
+  });
+
+  it('atualização manual (invalidar) obriga a nova consulta ao remontar; variáveis mudam a chave', async () => {
+    await render(renderPanel({ instanceId: 'p1' }));
+    await intersect(true);
+    expect(queryCount()).toBe(1);
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['charts', 'panel'], refetchType: 'none' });
+    });
+    await render(null);
+    await render(renderPanel({ instanceId: 'p1' }));
+    await intersect(true);
+    expect(queryCount()).toBe(2);
+    // variável selecionada (alvo expandido) → nova chave → nova consulta
+    const variablePanel: ChartPanelDefinition = { ...panel, id: 'pvar', queries: [{ refId: 'A', metric: 'interface.traffic.rx_bps', target: { interfaceId: '$interface' } }] };
+    await render(renderPanel({ instanceId: 'pvar', panel: variablePanel, values: { interface: ['if1'] } }));
+    await intersect(true);
+    expect(queryCount()).toBe(3);
   });
 });

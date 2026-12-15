@@ -14,7 +14,9 @@ import {
   type ChartVariableName,
   type ChartVariableValues,
 } from '@gmj/shared';
+import { useAuth } from '@/app/providers';
 import { ChartsApiError, describeChartsError, queryCharts } from '@/lib/charts-api';
+import { CHART_PANEL_CACHE, chartPanelQueryKey, chartPanelStaleMs, chartsCacheScope } from '@/lib/charts-panel-cache';
 import { CHART_SOURCE_LABEL, describeSeriesStatus, formatChartDuration, formatChartValue, formatResolution } from '@/lib/charts-format';
 import { chartUnitsText, type ChartPanelIdentity } from '@/lib/charts-layout';
 import { chartQueryGate } from '@/lib/charts-query-gate';
@@ -91,9 +93,14 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   const expanded = useMemo(() => expandPanelQueries(panel, values), [panel, values]);
   const maxDataPoints = Math.min(1000, Math.max(120, panel.gridPos.w * 40));
   const legends = useMemo(() => new Map(expanded.queries.map((query) => [query.refId, query.legend])), [expanded]);
+  const { user } = useAuth();
+  // Contexto autorizado + parâmetros do pedido: remontar dentro da validade reutiliza a cache; mudar qualquer
+  // parâmetro (período, variáveis, métricas) ou o utilizador/papel muda a chave e consulta de novo.
+  const cacheScope = chartsCacheScope(user);
+  const tzOffsetMinutes = -new Date().getTimezoneOffset();
 
   const query = useQuery<PanelData>({
-    queryKey: ['charts', 'panel', dashboardUid, panel.id, time.from, time.to, maxDataPoints, expanded.queries.map((item) => `${item.refId}:${item.metric}:${Object.values(item.target)[0]}:${item.reducer ?? ''}`)],
+    queryKey: chartPanelQueryKey({ scope: cacheScope, timeFrom: time.from, timeTo: time.to, maxDataPoints, tzOffsetMinutes, queries: expanded.queries }),
     enabled: visible && expanded.queries.length > 0,
     queryFn: ({ signal }) => chartQueryGate.run(async () => {
       // "now" é resolvido a cada busca: a atualização automática avança a janela relativa.
@@ -104,7 +111,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
           from: range.fromMs,
           to: range.toMs,
           maxDataPoints,
-          tzOffsetMinutes: -new Date().getTimezoneOffset(),
+          tzOffsetMinutes,
           queries: expanded.queries.map(({ refId, metric, target, reducer }) => ({ refId, metric, target, ...(reducer ? { reducer } : {}) })),
         },
         signal,
@@ -114,8 +121,9 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
     refetchInterval: refreshMs ?? false,
     refetchIntervalInBackground: false,
     placeholderData: keepPreviousData,
-    retry: (count, error) => !(error instanceof ChartsApiError && NO_RETRY_STATUS.has(error.status)) && count < 1,
-    staleTime: 15_000,
+    retry: (count, error) => !(error instanceof DOMException && error.name === 'AbortError') && !(error instanceof ChartsApiError && NO_RETRY_STATUS.has(error.status)) && count < 1,
+    staleTime: chartPanelStaleMs(refreshMs),
+    gcTime: CHART_PANEL_CACHE.gcMs,
   });
 
   const results = useMemo(() => query.data?.response.results ?? [], [query.data]);

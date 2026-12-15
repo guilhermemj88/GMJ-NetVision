@@ -7,6 +7,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -67,6 +68,17 @@ export function Providers({ children }: { children: ReactNode }) {
   const [checkedPath, setCheckedPath] = useState<string | null>(null);
   const pathname = usePathname();
   const router = useRouter();
+
+  // Isolamento do cache de gráficos por contexto autorizado: ao sair, entrar com outro utilizador ou mudar o papel,
+  // as consultas de gráficos (dados, variáveis, catálogo) são descartadas — nunca passam de uma sessão para outra.
+  const authScope = user ? `${user.id}:${user.role}` : null;
+  const previousAuthScope = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (previousAuthScope.current !== undefined && previousAuthScope.current !== authScope) {
+      client.removeQueries({ queryKey: ['charts'] });
+    }
+    previousAuthScope.current = authScope;
+  }, [authScope, client]);
 
   useEffect(() => {
     if (isPublicPath(pathname)) {

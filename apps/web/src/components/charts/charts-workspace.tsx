@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BarChart3, Copy, Download, FilePlus2, FileUp, Lock, Pencil, Share2, Sparkles, Trash2, Type, User } from 'lucide-react';
 import {
@@ -83,6 +83,17 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
   const [arranged, setArranged] = useState<ChartDashboardDefinition | null | undefined>(undefined);
 
   const list = useQuery({ queryKey: DASHBOARDS_KEY, queryFn: ({ signal }) => listChartDashboards(signal), retry: false, staleTime: 30_000 });
+  // A operadora é a fronteira do inventário: se a operadora reportada pela API mudar, a cache de gráficos é descartada.
+  const operator = list.data?.operator ?? null;
+  const previousOperator = useRef<string | null>(null);
+  useEffect(() => {
+    if (operator && previousOperator.current && operator !== previousOperator.current) {
+      queryClient.removeQueries({ queryKey: ['charts', 'panel'] });
+      queryClient.removeQueries({ queryKey: ['charts', 'variables'] });
+      queryClient.removeQueries({ queryKey: ['charts', 'catalog'] });
+    }
+    if (operator) previousOperator.current = operator;
+  }, [operator, queryClient]);
   const savedId = selection.kind === 'saved' ? selection.id : null;
   const record = useQuery({
     queryKey: ['charts', 'dashboard', savedId],
