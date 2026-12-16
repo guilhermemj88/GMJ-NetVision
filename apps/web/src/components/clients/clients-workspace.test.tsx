@@ -257,6 +257,8 @@ describe('aba CLIENTES — integração da página', () => {
     expect(queryBodies.some((body) => body.aggregates?.some((item) => item.sources.length === 4 && item.metric === 'interface.traffic.rx_bps'))).toBe(true);
     expect(queryBodies.some((body) => body.aggregates?.some((item) => item.sources.length === 4 && item.metric === 'interface.traffic.tx_bps'))).toBe(true);
     expect(queryBodies.every((body) => (body.queries ?? []).length + (body.aggregates ?? []).reduce((total, item) => total + item.sources.length, 0) <= 60)).toBe(true);
+    // Cards usam janela de 30 min com 10 pontos (5 min por bucket) para alinhar a cadência SNMP real.
+    expect(queryBodies.some((body) => body.maxDataPoints === 10 && Number(body.to) - Number(body.from) <= 31 * 60_000)).toBe(true);
 
     // Limite de três consultas simultâneas do chartQueryGate.
     expect(maxInFlight).toBeLessThanOrEqual(3);

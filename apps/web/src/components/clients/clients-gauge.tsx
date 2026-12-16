@@ -15,7 +15,9 @@ import type { ClientsGaugeSpec } from './clients-catalog';
 
 const NO_RETRY_STATUS = new Set([400, 401, 403, 409]);
 const GAUGE_TIME = { from: 'now-30m', to: 'now' };
-const GAUGE_MAX_POINTS = 30;
+// 30 min / 10 pontos = 5 min por intervalo (mínimo do contrato): a coleta SNMP varia de ~5 a 7 min,
+// então intervalos de 1 min deixavam somas multi-interface sem nenhum bucket completo.
+const GAUGE_MAX_POINTS = 10;
 const STALE_SECONDS = 15 * 60;
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 
