@@ -44,6 +44,23 @@ envolve AION/HERMES.
   Nenhuma rota administrativa (`admin-state`, `advertised-routes`, discovery SSH) é
   chamada pela aba.
 
+## Organização padrão da página
+
+1. **Trânsitos prioritários** (expandidos): TUDDO, COMPUTIZE/CPTZ, CIRION/LEVEL3 e
+   SEABORN.
+2. **IXs e route servers** (expandidos): todas as localidades e peerings bilaterais.
+3. **Demais trânsitos e enlaces externos** (expandidos): TITAM NET (a validar),
+   ELETRONET e CENTURY.
+4. **PNIs e CDNs** (seções recolhíveis, recolhidas por padrão).
+5. **Peerings privados e clientes** (seções recolhíveis, recolhidas por padrão;
+   sessões de clientes disponíveis ao expandir).
+
+O inventário completo continua acessível: grupos recolhidos exibem seus totais no
+cabeçalho e podem ser expandidos individualmente. Sessões internas/iBGP **não ocupam a
+visão principal** de uplinks externos; ficam em uma seção recolhida própria
+(`Inventário interno / iBGP`), preservando os 47 peers internos do snapshot. A relação
+administrativa de qualidade (`ADMIN`) continua disponível no rodapé.
+
 ## Universo classificado (snapshot IMPLANTAR — 313 peers)
 
 | Categoria | Observações |
@@ -100,18 +117,36 @@ envolve AION/HERMES.
 - **Divergências**: `operStatus` da interface DOWN com sessão `ESTABLISHED` gera flag
   `INTERFACE_DOWN_SESSION_UP`; MX204 sem interface gera `NO_INTERFACE` /
   `NO_DESCRIPTION`; ausência de AS remoto gera `NO_REMOTE_AS`.
-- **Prefixos**: a soma usa apenas a **observação canônica por endpoint**
-  (`addressFamily | peerAddress | remoteAs`), escolhendo a mais saudável/estabelecida e
-  com maior quantidade de prefixos, e somente com `lastPollingAt` recente. Observações
-  correlacionadas no outro roteador não são somadas; a tabela mostra todas com
-  marcação explícita. Valores antigos/sem coleta ficam de fora do total atual e
-  aparecem como `N/D`.
+- **Prefixos**: os gráficos históricos têm **uma linha por sessão observada**
+  (roteador × família BGP), inclusive quando duas sessões compartilham endereço/ASN em
+  roteadores diferentes — nenhuma sessão distinta é ocultada por deduplicação. Os
+  totais (resumo e cabeçalho do grupo) usam apenas a **observação canônica por
+  endpoint** (`addressFamily | peerAddress | remoteAs`), escolhendo a mais
+  saudável/estabelecida e com maior quantidade de prefixos, e somente com
+  `lastPollingAt` recente. Observações correlacionadas não são somadas no total;
+  valores antigos/sem coleta ficam fora do total atual e aparecem como `N/D`.
+- **Cobertura × alinhamento**: painéis de agregação distinguem **Cobertura medida**
+  (intervalos em que todos os membros tinham amostra no próprio intervalo, sem contar
+  retenção) de **Alinhados** (intervalos completos em que ao menos um membro usou a
+  última amostra dentro da cadência observada, retenção máxima de 15 min). O rodapé do
+  painel detalha os intervalos alinhados; pontos alinhados não são apresentados como
+  cobertura medida.
+- **SEABORN**: as seis sessões do snapshot são preservadas — F1A `IP-SEABORN`
+  (`Eth-Trunk1.2593`) e `SEABORN-BH` (`Eth-Trunk1.2596`), IPv4 e IPv6, mais as duas
+  observações IPv4/IPv6 do MX204 sem interface. O tráfego físico é somado somente nos
+  LAGs canônicos `SPO Equinix Eth-Trunk11` e `S6750 Eth-Trunk37`; as VLANs da F1A e o
+  MX204 não são somados como enlaces adicionais. O histórico de prefixos é exibido por
+  sessão; sessões F1A IPv6 sem amostra recente aparecem como `NO_DATA`/`UNVERIFIED`,
+  sem inventar valores.
 - **Tráfego**: somado apenas por LAGs canônicos declarados; subinterfaces/VLANs nunca
   somam capacidade e não geram painel de utilização; membros físicos são usados apenas
   para leitura óptica individual.
-- **Limites**: no máximo 60 consultas por painel e 32 membros por agregado, respeitando
-  `CHART_QUERY_LIMITS`; carregamento do uPlot sob demanda e limite de 3 consultas
-  simultâneas do `chartQueryGate`.
+- **Limites e desempenho**: no máximo 60 consultas por painel e 32 membros por
+  agregado, respeitando `CHART_QUERY_LIMITS`; grupos recolhidos não montam painéis até
+  serem expandidos; o uPlot e as consultas carregam sob demanda (`useInView`), com
+  limite de 3 consultas simultâneas do `chartQueryGate`. Se um grupo tiver mais de 60
+  sessões em uma família, o histórico é dividido em painéis "parte N" sem descartar
+  sessões.
 - **Segurança/RBAC**: rota de leitura autenticada; nenhuma ferramenta administrativa
   exposta; pendências administrativas só para `ADMIN`; dados nunca cruzam operadoras.
 

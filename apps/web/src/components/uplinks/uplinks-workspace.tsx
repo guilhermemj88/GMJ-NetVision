@@ -165,6 +165,7 @@ function UplinksContent({ profile, operator }: WorkspaceProps) {
   const [zoomStack, setZoomStack] = useState<ChartDashboardTime[]>([]);
   const [refresh, setRefresh] = useState<ChartRefreshInterval | null>(DEFAULT_REFRESH);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -248,6 +249,10 @@ function UplinksContent({ profile, operator }: WorkspaceProps) {
 
   const summary = useMemo(() => summarizeUplinks(sessions), [sessions]);
   const internalCount = summary.byCategory.INTERNAL;
+  const internalSessions = useMemo(
+    () => sessions.filter((session) => session.classification.category === 'INTERNAL'),
+    [sessions],
+  );
   const latestPollingAt = useMemo(() => {
     const values = sessions
       .map((session) => (session.lastPollingAt ? Date.parse(session.lastPollingAt) : NaN))
@@ -314,6 +319,15 @@ function UplinksContent({ profile, operator }: WorkspaceProps) {
     />
   );
 
+  const isGroupOpen = (group: UplinksResolvedGroup): boolean => {
+    const fallback = group.spec.kind !== 'PNI' && group.spec.kind !== 'PRIVATE';
+    return groupOverrides[group.spec.id] ?? fallback;
+  };
+  const toggleGroup = (group: UplinksResolvedGroup) => {
+    const id = group.spec.id;
+    setGroupOverrides((current) => ({ ...current, [id]: !(current[id] ?? isGroupOpen(group)) }));
+  };
+
   const renderGroup = (group: UplinksResolvedGroup) => {
     const groupPanels: UplinksGroupPanels = panels.byGroup.get(group.spec.id) ?? {
       group,
@@ -330,8 +344,15 @@ function UplinksContent({ profile, operator }: WorkspaceProps) {
           : null;
     const hasLinkSpecs = (group.spec.links?.length ?? 0) > 0;
     const resolving = hasLinkSpecs && resolveQuery.isLoading;
+    const open = isGroupOpen(group);
+    const bodyId = `uplinks-group-body-${group.spec.id}`;
     return (
-      <article key={group.spec.id} className="uplinks-group" data-group-id={group.spec.id}>
+      <article
+        key={group.spec.id}
+        className={`uplinks-group${open ? '' : ' is-collapsed'}`}
+        data-group-id={group.spec.id}
+        data-group-open={open ? 'true' : 'false'}
+      >
         <header className="uplinks-group__header">
           <div>
             <h3>{group.spec.title}</h3>
@@ -354,69 +375,102 @@ function UplinksContent({ profile, operator }: WorkspaceProps) {
             <span className="uplinks-tag">
               Prefixos recentes (sem duplicar): {formatPrefixCount(group.prefixTotal)}
             </span>
+            <button
+              type="button"
+              className="uplinks-group__toggle"
+              aria-expanded={open}
+              aria-controls={bodyId}
+              onClick={() => toggleGroup(group)}
+            >
+              {open ? 'Recolher' : 'Expandir'} {group.spec.title}
+            </button>
           </div>
         </header>
-        {group.spec.note ? <p className="uplinks-group__note">{group.spec.note}</p> : null}
-        {group.links.length > 0 ? (
-          <div className="uplinks-links-grid">
-            {group.links.map((link) => (
-              <LinkCard key={link.spec.id} link={link} resolving={resolving} />
-            ))}
+        {open ? (
+          <div id={bodyId} className="uplinks-group__body">
+            {group.spec.note ? <p className="uplinks-group__note">{group.spec.note}</p> : null}
+            {group.links.length > 0 ? (
+              <div className="uplinks-links-grid">
+                {group.links.map((link) => (
+                  <LinkCard key={link.spec.id} link={link} resolving={resolving} />
+                ))}
+              </div>
+            ) : null}
+            {unavailableSessions ? (
+              <div className="uplinks-unavailable" role="status">
+                <AlertTriangle size={15} />
+                <span>{unavailableSessions}</span>
+              </div>
+            ) : null}
+            {chartPanels.length > 0 ? (
+              <div className="charts-grid charts-grid--flow uplinks-grid">
+                {chartPanels.map((panel) => renderPanel(panel))}
+              </div>
+            ) : group.sessions.length > 0 ? (
+              <div className="uplinks-unavailable" role="status">
+                <AlertTriangle size={15} />
+                <span>Sem enlace canônico com tráfego validado para este grupo; apenas as sessões BGP estão disponíveis.</span>
+              </div>
+            ) : null}
+            {group.sessions.length > 0 ? (
+              <UplinksSessionTable sessions={group.sessions} flapByPeer={flapByPeer} period={historyPeriod} />
+            ) : null}
           </div>
-        ) : null}
-        {unavailableSessions ? (
-          <div className="uplinks-unavailable" role="status">
-            <AlertTriangle size={15} />
-            <span>{unavailableSessions}</span>
-          </div>
-        ) : null}
-        {chartPanels.length > 0 ? (
-          <div className="charts-grid charts-grid--flow uplinks-grid">{chartPanels.map((panel) => renderPanel(panel))}</div>
-        ) : group.sessions.length > 0 ? (
-          <div className="uplinks-unavailable" role="status">
-            <AlertTriangle size={15} />
-            <span>Sem enlace canônico com tráfego validado para este grupo; apenas as sessões BGP estão disponíveis.</span>
-          </div>
-        ) : null}
-        {group.sessions.length > 0 ? (
-          <UplinksSessionTable sessions={group.sessions} flapByPeer={flapByPeer} period={historyPeriod} />
-        ) : null}
+        ) : (
+          <p id={bodyId} className="uplinks-group__collapsed">
+            Seção recolhida por padrão. {group.counts.endpoints} endpoint(s), {group.counts.observations} sessão(ões)
+            observada(s) e {formatPrefixCount(group.prefixTotal)} prefixo(s) recente(s) permanecem disponíveis em
+            “Expandir”.
+          </p>
+        )}
       </article>
     );
   };
 
+  const sortByOrder = (list: UplinksResolvedGroup[]) =>
+    [...list].sort((left, right) => left.spec.order - right.spec.order || left.spec.title.localeCompare(right.spec.title));
   const sections: Array<{ id: string; title: string; hint: string; groups: UplinksResolvedGroup[] }> = [
     {
-      id: 'transit',
-      title: 'Trânsito IP',
-      hint: 'Operadoras de trânsito, enlaces canônicos e sessões BGP reais',
-      groups: groups.filter((group) => group.spec.kind === 'TRANSIT'),
+      id: 'transit-priority',
+      title: 'Trânsitos prioritários',
+      hint: 'TUDDO, COMPUTIZE/CPTZ, CIRION/LEVEL3 e SEABORN — seções expandidas por padrão',
+      groups: sortByOrder(groups.filter((group) => group.spec.kind === 'TRANSIT' && group.spec.featured)),
     },
     {
       id: 'ix',
       title: 'IXs e route servers',
-      hint: 'Localidades, route servers, peerings bilaterais IPv4/IPv6',
-      groups: groups.filter((group) => group.spec.kind === 'IX'),
+      hint: 'Todas as localidades, route servers e peerings bilaterais IPv4/IPv6 — expandidos por padrão',
+      groups: sortByOrder(groups.filter((group) => group.spec.kind === 'IX')),
+    },
+    {
+      id: 'other-transit',
+      title: 'Demais trânsitos e enlaces externos',
+      hint: 'TITAM NET (a validar), ELETRONET e enlace físico CENTURY — sem ocultar trânsitos externos',
+      groups: sortByOrder(
+        groups.filter(
+          (group) => (group.spec.kind === 'TRANSIT' && !group.spec.featured) || group.spec.kind === 'OTHER',
+        ),
+      ),
     },
     {
       id: 'pni',
-      title: 'PNIs',
-      hint: 'Peerings privados de conteúdo e CDN',
-      groups: groups.filter((group) => group.spec.kind === 'PNI'),
+      title: 'PNIs e CDNs',
+      hint: 'Seções recolhíveis por operadora/peer — clique em Expandir para enlaces, gráficos e sessões',
+      groups: sortByOrder(groups.filter((group) => group.spec.kind === 'PNI')),
     },
     {
       id: 'private',
-      title: 'Peerings externos e clientes privados',
-      hint: 'Sessões privadas da F1A/NE8 e enlaces sem sessão BGP',
+      title: 'Peerings privados e clientes',
+      hint: 'Seções recolhíveis; sessões de clientes disponíveis sob demanda, sem ocupar a visão principal',
       groups: groups
-        .filter((group) => group.spec.kind === 'PRIVATE' || group.spec.kind === 'OTHER')
+        .filter((group) => group.spec.kind === 'PRIVATE')
         .sort((left, right) => {
           // Grupos nomeados primeiro; clientes automáticos em ordem alfabética.
           if (left.auto !== right.auto) return left.auto ? 1 : -1;
-          return left.spec.title.localeCompare(right.spec.title);
+          return left.spec.order - right.spec.order || left.spec.title.localeCompare(right.spec.title);
         }),
     },
-  ].map((section) => ({ ...section, groups: section.groups }));
+  ];
 
   const qualityIssues = useMemo(
     () => sessions.filter((session) => session.classification.category !== 'INTERNAL' && session.flags.length > 0),
@@ -549,6 +603,21 @@ function UplinksContent({ profile, operator }: WorkspaceProps) {
                 <div className="uplinks-groups">{section.groups.map((group) => renderGroup(group))}</div>
               </section>
             ))}
+
+          <details className="uplinks-internal">
+            <summary>
+              Inventário interno / iBGP (fora da visão de uplinks externos) — {internalSessions.length} peer(s)
+            </summary>
+            <div className="uplinks-internal__body">
+              <p>
+                Sessões classificadas como internas (AS local, equipamentos/endereços próprios e iBGP) não ocupam a
+                visão principal de uplinks externos, mas permanecem preservadas aqui no inventário.
+              </p>
+              {internalSessions.length > 0 ? (
+                <UplinksSessionTable sessions={internalSessions} flapByPeer={flapByPeer} period={historyPeriod} />
+              ) : null}
+            </div>
+          </details>
 
           {user?.role === 'ADMIN' ? (
             <details className="uplinks-admin">

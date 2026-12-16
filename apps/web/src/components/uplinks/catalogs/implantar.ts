@@ -23,6 +23,7 @@ const groups: UplinksGroupSpec[] = [
     subtitle: 'Trânsito IP · AS268696',
     kind: 'TRANSIT',
     order: 10,
+    featured: true,
     match: { asns: ['268696'] },
     aggregate: true,
     note: 'Três LAGs distintos no inventário (inclui o LAG nomeado "TUDDO TESTE" no S6750). Nenhum membro físico é somado ao LAG.',
@@ -41,6 +42,7 @@ const groups: UplinksGroupSpec[] = [
     subtitle: 'Trânsito IP · AS270735',
     kind: 'TRANSIT',
     order: 20,
+    featured: true,
     match: { asns: ['270735'] },
     note: 'Sessões full-table IPv4 observadas no MX204; sessão de mitigação na F1A. Correlação de interface do trânsito no MX204 está ausente no NetVision.',
     links: [
@@ -57,6 +59,7 @@ const groups: UplinksGroupSpec[] = [
     subtitle: 'Trânsito IP · AS3356',
     kind: 'TRANSIT',
     order: 30,
+    featured: true,
     match: { asns: ['3356'] },
     note: 'LAG CIRION no S6750; sessões IPv4/IPv6 na F1A e full-table no MX204 (correlacionadas por endpoint, sem dupla contagem de prefixos).',
     links: [
@@ -72,9 +75,10 @@ const groups: UplinksGroupSpec[] = [
     subtitle: 'Trânsito IP · AS13786',
     kind: 'TRANSIT',
     order: 40,
+    featured: true,
     match: { asns: ['13786'] },
     aggregate: true,
-    note: 'Todos os enlaces canônicos e sessões SEABORN: IP-SEABORN e SEABORN-BH na F1A, LAG no S6750 e LAG no SPO Equinix. Observações MX204 correlacionadas não são somadas.',
+    note: 'Todos os enlaces e sessões SEABORN: F1A Eth-Trunk1.2593 (IP-SEABORN) e Eth-Trunk1.2596 (SEABORN-BH), IPv4 e IPv6, com redundância; MX204 correlacionado por endpoint. Tráfego físico somado apenas nos LAGs SPO Equinix Eth-Trunk11 (100G) e S6750 Eth-Trunk37 (200G).',
     links: [
       link('seaborn-s6750-37', S6750, 'Eth-Trunk37', 'SEABORN-BH · S6750 Eth-Trunk37 (200G)', {
         role: 'PRIMARY',

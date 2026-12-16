@@ -121,6 +121,8 @@ export interface UplinksGroupSpec {
   kind: UplinksGroupKind;
   locality?: string;
   order: number;
+  /** Grupo prioritário no topo da visão padrão (ex.: trânsitos principais e IXs). */
+  featured?: boolean;
   match?: UplinksGroupMatch;
   links?: UplinksLinkSpec[];
   aggregate?: boolean;

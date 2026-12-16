@@ -99,3 +99,45 @@ export function summarizeQuality(results: readonly ChartSeriesResult[]) {
   const cached = ok.length > 0 && ok.every((result) => result.cached);
   return { coverage, resolution, gaps, sources, cached, plotted: ok.length, total: results.length };
 }
+
+export interface AggregateAlignmentSummary {
+  /** Cobertura medida: somente intervalos com todos os membros amostrados no próprio intervalo. */
+  measuredCoverage: number | null;
+  /** Intervalos completos em que ao menos um membro usou a última amostra dentro da cadência. */
+  heldBuckets: number;
+  completeBuckets: number;
+  expectedBuckets: number;
+}
+
+/**
+ * Separa cobertura medida de pontos alinhados pela última amostra em painéis de
+ * agregação. `coverage.percent` continua sendo a cobertura operacional (com
+ * alinhamento); aqui a cobertura medida desconta os intervalos `heldBuckets`.
+ */
+export function summarizeAggregateAlignment(
+  results: readonly ChartSeriesResult[],
+): AggregateAlignmentSummary | null {
+  const aggregates = results.filter(
+    (result): result is ChartSeriesResult & { aggregate: NonNullable<ChartSeriesResult['aggregate']> } =>
+      result.status === 'OK' && Boolean(result.aggregate) && Boolean(result.coverage),
+  );
+  if (aggregates.length === 0) return null;
+  let measuredCoverage: number | null = null;
+  let heldBuckets = 0;
+  let completeBuckets = 0;
+  let expectedBuckets = 0;
+  for (const result of aggregates) {
+    const aggregate = result.aggregate;
+    const expected = result.coverage?.bucketsExpected ?? 0;
+    const held = aggregate.heldBuckets ?? 0;
+    const measured = Math.max(0, aggregate.completeBuckets - held);
+    if (expected > 0) {
+      const percent = Math.round((measured / expected) * 1000) / 10;
+      measuredCoverage = measuredCoverage === null ? percent : Math.min(measuredCoverage, percent);
+    }
+    heldBuckets = Math.max(heldBuckets, held);
+    completeBuckets = Math.max(completeBuckets, aggregate.completeBuckets);
+    expectedBuckets = Math.max(expectedBuckets, expected);
+  }
+  return { measuredCoverage, heldBuckets, completeBuckets, expectedBuckets };
+}

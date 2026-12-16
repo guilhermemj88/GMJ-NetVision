@@ -227,13 +227,14 @@ describe('aba UPLINKS BGP — integração da página', () => {
     expect(container.textContent).toContain('Endpoints externos');
     expect(container.textContent).toMatch(/194/);
     expect(container.textContent).toContain('Prefixos recebidos');
-    expect($$('[data-group-id]').length).toBeGreaterThan(50);
+    expect($$('[data-group-id]').length).toBe(75);
 
     for (const id of [
       'transit-tuddo',
       'transit-computize',
       'transit-cirion',
       'transit-seaborn',
+      'transit-titam',
       'transit-eletronet',
       'ix-sp',
       'ix-rj',
@@ -243,12 +244,37 @@ describe('aba UPLINKS BGP — integração da página', () => {
       'pni-ggc',
       'pni-netflix',
       'pni-globo',
+      'pni-cdn-une',
       'physical-century',
+      'private-sempre',
+      'auto-customer-itop',
     ]) {
       expect($(`[data-group-id="${id}"]`)).not.toBeNull();
     }
 
-    // Sessões separadas por família e com estado de frescor explícito.
+    // Ordem padrão: trânsitos prioritários, IXs, demais trânsitos, PNIs/CDNs e privados/clientes.
+    const sectionTitles = $$('.uplinks-section__header h2').map((item) => item.textContent);
+    expect(sectionTitles.slice(0, 5)).toEqual([
+      'Trânsitos prioritários',
+      'IXs e route servers',
+      'Demais trânsitos e enlaces externos',
+      'PNIs e CDNs',
+      'Peerings privados e clientes',
+    ]);
+    for (const id of ['transit-tuddo', 'transit-computize', 'transit-cirion', 'transit-seaborn', 'ix-sp', 'ix-rj', 'ix-bh', 'transit-titam', 'transit-eletronet', 'physical-century']) {
+      expect($(`[data-group-id="${id}"]`)?.getAttribute('data-group-open')).toBe('true');
+    }
+    for (const id of ['pni-google', 'pni-meta', 'pni-ggc', 'pni-netflix', 'pni-globo', 'pni-cdn-une', 'private-sempre', 'private-falconnet', 'private-vnt', 'auto-customer-itop']) {
+      expect($(`[data-group-id="${id}"]`)?.getAttribute('data-group-open')).toBe('false');
+    }
+    // Carregamento sob demanda: apenas os grupos expandidos montam painéis por padrão.
+    const initialPanels = $$('[data-panel-id]').length;
+    expect(initialPanels).toBeGreaterThan(20);
+    expect(initialPanels).toBeLessThan(70);
+    expect($('[data-panel-id^="traffic-pni-google"]')).toBeNull();
+    expect($('[data-panel-id^="traffic-auto-customer-itop"]')).toBeNull();
+
+    // Sessões separadas por família e com estado de frescor explícito (grupos prioritários/IX expandidos).
     expect(container.textContent).toContain('Sessões IPv4');
     expect(container.textContent).toContain('Sessões IPv6');
     expect(container.textContent).toContain('ESTABLISHED · sem coleta recente');
@@ -260,11 +286,35 @@ describe('aba UPLINKS BGP — integração da página', () => {
 
     // Painéis de tráfego, agregado e prefixos.
     expect($('[data-panel-id="aggregate-transit-tuddo"]')).not.toBeNull();
-    expect($('[data-panel-id="prefix-transit-seaborn-ipv4"]')).not.toBeNull();
-    expect($('[data-panel-id="prefix-transit-seaborn-ipv6"]')).not.toBeNull();
+    expect($('[data-panel-id="prefix-transit-seaborn-ipv4"]')?.getAttribute('data-queries')).toBe('3');
+    expect($('[data-panel-id="prefix-transit-seaborn-ipv6"]')?.getAttribute('data-queries')).toBe('3');
     expect($('[data-panel-id="util-ix-sp-ixsp-spo-10"]')).not.toBeNull();
     expect($('[data-panel-id="util-ix-sp-ixsp-ne8-3893"]')).toBeNull();
     expect(resolveBodies[0]?.interfaces?.some((item) => item.name === 'Eth-Trunk11')).toBe(true);
+
+    // iBGP/internos não ocupam a visão principal, mas permanecem no inventário recolhido.
+    const internal = $('.uplinks-internal');
+    expect(internal?.textContent).toContain('Inventário interno / iBGP');
+    expect(internal?.textContent).toContain('47 peer(s)');
+    expect(internal?.querySelectorAll('.uplinks-session-row').length).toBeGreaterThan(0);
+
+    // Expandir um PNI recolhido carrega enlaces, gráficos e sessões sob demanda.
+    await act(async () => {
+      ($('[data-group-id="pni-google"] .uplinks-group__toggle') as HTMLButtonElement).click();
+    });
+    expect($('[data-group-id="pni-google"]')?.getAttribute('data-group-open')).toBe('true');
+    expect($('[data-panel-id="traffic-pni-google-google-ne8-4005"]')).not.toBeNull();
+    expect($('[data-group-id="pni-google"]')?.textContent).toContain('142.251.195.224');
+
+    // Expandir um cliente recolhido preserva todas as observações (F1A e MX204 correlacionado).
+    await act(async () => {
+      ($('[data-group-id="auto-customer-itop"] .uplinks-group__toggle') as HTMLButtonElement).click();
+    });
+    expect($('[data-group-id="auto-customer-itop"]')?.getAttribute('data-group-open')).toBe('true');
+    expect($('[data-panel-id^="traffic-auto-customer-itop"]')).not.toBeNull();
+    expect($('[data-group-id="auto-customer-itop"]')?.textContent).toContain('VTA-MX204-BGP-01');
+    expect($('[data-group-id="auto-customer-itop"]')?.textContent).toContain('Sessão canônica');
+    expect($('[data-group-id="auto-customer-itop"]')?.textContent).toContain('Observação correlacionada');
 
     // Nenhuma ferramenta administrativa é chamada ou exibida.
     expect(fetchCalls.some((call) => /admin-state|advertised-routes|\/discover/.test(call.url))).toBe(false);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChartSeriesResult } from '@gmj/shared';
-import { buildPlotModel, mergeGaps, summarizeQuality } from './charts-series';
+import { buildPlotModel, mergeGaps, summarizeAggregateAlignment, summarizeQuality } from './charts-series';
 import { describeSeriesStatus, formatChartAxis, formatChartDuration, formatChartValue } from './charts-format';
 
 const T0 = Date.parse('2026-12-13T00:00:00Z');
@@ -116,5 +116,58 @@ describe('formatação', () => {
     expect(describeSeriesStatus({ status: 'NO_DATA', reason: null, message: null })).toBe('Sem dados coletados no período.');
     expect(describeSeriesStatus({ status: 'UNAVAILABLE', reason: 'PPPOE_HISTORY_DISABLED', message: null })).toContain('desabilitado');
     expect(describeSeriesStatus({ status: 'ERROR', reason: 'TIMEOUT', message: null })).toContain('tempo limite');
+  });
+});
+
+describe('summarizeAggregateAlignment', () => {
+  it('separa cobertura medida de intervalos alinhados pela última amostra', () => {
+    const aggregate = series({
+      refId: 'agg_rx',
+      coverage: { percent: 80, bucketsWithData: 8, bucketsExpected: 10 },
+      aggregate: {
+        operation: 'sum',
+        memberCount: 3,
+        duplicateSourcesRemoved: 0,
+        completeBuckets: 8,
+        incompleteBuckets: 1,
+        emptyBuckets: 1,
+        noDataMembers: 0,
+        heldBuckets: 2,
+      },
+    });
+    expect(summarizeAggregateAlignment([aggregate])).toEqual({
+      measuredCoverage: 60,
+      heldBuckets: 2,
+      completeBuckets: 8,
+      expectedBuckets: 10,
+    });
+    expect(summarizeAggregateAlignment([series({ refId: 'query' })])).toBeNull();
+  });
+
+  it('usa a pior cobertura medida e o maior alinhamento entre séries do painel', () => {
+    const base = {
+      operation: 'sum' as const,
+      memberCount: 2,
+      duplicateSourcesRemoved: 0,
+      incompleteBuckets: 0,
+      emptyBuckets: 0,
+      noDataMembers: 0,
+    };
+    const rx = series({
+      refId: 'agg_rx',
+      coverage: { percent: 90, bucketsWithData: 9, bucketsExpected: 10 },
+      aggregate: { ...base, completeBuckets: 9, heldBuckets: 1 },
+    });
+    const tx = series({
+      refId: 'agg_tx',
+      coverage: { percent: 100, bucketsWithData: 10, bucketsExpected: 10 },
+      aggregate: { ...base, completeBuckets: 10, heldBuckets: 4 },
+    });
+    expect(summarizeAggregateAlignment([rx, tx])).toEqual({
+      measuredCoverage: 60,
+      heldBuckets: 4,
+      completeBuckets: 10,
+      expectedBuckets: 10,
+    });
   });
 });

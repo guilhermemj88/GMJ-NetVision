@@ -79,15 +79,52 @@ describe('UPLINKS BGP — painéis declarativos', () => {
     const panels = buildUplinksGroupPanels(group);
     expect(panels.traffic.filter((panel) => panel.id.startsWith('traffic-'))).toHaveLength(2);
     expect(panels.traffic.find((panel) => panel.id === 'aggregate-transit-seaborn')?.aggregates?.[0]?.sources).toHaveLength(2);
+    expect(panels.traffic.find((panel) => panel.id === 'aggregate-transit-seaborn')?.aggregates?.[0]?.sources.map((source) => source.interfaceId).sort()).toEqual([
+      'BHE-VTA-S6750-MPLS-01::Eth-Trunk37',
+      'SPO-EQUINIX-6750-MPLS-01::Eth-Trunk11',
+    ]);
     expect(panels.utilization).toHaveLength(2);
     expect(panels.prefix).toHaveLength(2);
-    const canonicalIds = new Set(group.endpoints.map((session) => session.peerId));
+    const sessionIds = new Set(group.sessions.map((session) => session.peerId));
     const prefixQueries = panels.prefix.flatMap((panel) => panel.queries);
-    expect(prefixQueries.length).toBe(group.endpoints.length);
+    // Cada sessão observada (F1A e MX204, IPv4 e IPv6) tem sua própria linha; não há deduplicação que oculte sessão.
+    expect(prefixQueries.length).toBe(group.sessions.length);
+    expect(prefixQueries.length).toBeGreaterThan(group.endpoints.length);
     expect(prefixQueries.every((query) => query.metric === 'bgp.peer.received_prefixes')).toBe(true);
-    expect(prefixQueries.every((query) => canonicalIds.has(query.target.bgpPeerId ?? ''))).toBe(true);
+    expect(prefixQueries.every((query) => sessionIds.has(query.target.bgpPeerId ?? ''))).toBe(true);
     expect(new Set(prefixQueries.map((query) => query.target.bgpPeerId)).size).toBe(prefixQueries.length);
+    const ipv4 = panels.prefix.find((panel) => panel.id === 'prefix-transit-seaborn-ipv4')!;
+    const ipv6 = panels.prefix.find((panel) => panel.id === 'prefix-transit-seaborn-ipv6')!;
+    expect(ipv4.queries).toHaveLength(3);
+    expect(ipv6.queries).toHaveLength(3);
     expect(group.prefixTotal).toBe(1_339_828);
+  });
+
+  it('SEABORN preserva redundâncias, localidades, VLANs e IPv4/IPv6 no inventário', () => {
+    const group = byId.get('transit-seaborn')!;
+    const rows = group.sessions.map((session) => ({
+      host: session.hostname,
+      address: session.peerAddress,
+      family: session.addressFamily,
+      iface: session.interfaceName,
+      alias: session.interfaceAlias,
+    }));
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { host: 'BHE-VTA-F1A-BGP-01', address: '198.18.1.152', family: 'IPV4', iface: 'Eth-Trunk1.2593', alias: 'IP-SEABORN' },
+        { host: 'BHE-VTA-F1A-BGP-01', address: '2605:4a40:ff0a::254', family: 'IPV6', iface: 'Eth-Trunk1.2593', alias: 'IP-SEABORN' },
+        { host: 'BHE-VTA-F1A-BGP-01', address: '198.18.36.26', family: 'IPV4', iface: 'Eth-Trunk1.2596', alias: 'SEABORN-BH' },
+        { host: 'BHE-VTA-F1A-BGP-01', address: '2605:4a40:b00::20', family: 'IPV6', iface: 'Eth-Trunk1.2596', alias: 'SEABORN-BH' },
+        { host: 'VTA-MX204-BGP-01', address: '198.18.1.152', family: 'IPV4', iface: null, alias: null },
+        { host: 'VTA-MX204-BGP-01', address: '2605:4a40:ff0a::254', family: 'IPV6', iface: null, alias: null },
+      ]),
+    );
+    expect(group.sessions).toHaveLength(6);
+    expect(group.endpoints).toHaveLength(4);
+    expect(group.links.map((link) => link.spec.label)).toEqual([
+      'SEABORN-BH · S6750 Eth-Trunk37 (200G)',
+      'SEABORN · SPO Equinix Eth-Trunk11 (100G)',
+    ]);
   });
 
   it('IX.SP não cria utilização para subinterfaces com capacidade herdada', () => {

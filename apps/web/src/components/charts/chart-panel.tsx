@@ -20,7 +20,7 @@ import { CHART_PANEL_CACHE, chartPanelQueryKey, chartPanelStaleMs, chartsCacheSc
 import { CHART_SOURCE_LABEL, describeSeriesStatus, formatChartDuration, formatChartValue, formatResolution } from '@/lib/charts-format';
 import { chartUnitsText, type ChartPanelIdentity } from '@/lib/charts-layout';
 import { chartQueryGate } from '@/lib/charts-query-gate';
-import { buildPlotModel, summarizeQuality } from '@/lib/charts-series';
+import { buildPlotModel, summarizeAggregateAlignment, summarizeQuality } from '@/lib/charts-series';
 import { UPlotChart } from './uplot-chart';
 import { useInView } from './use-popover';
 
@@ -167,6 +167,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
 
   const results = useMemo(() => query.data?.response.results ?? [], [query.data]);
   const quality = summarizeQuality(results);
+  const aggregateAlignment = useMemo(() => summarizeAggregateAlignment(results), [results]);
   const aggregateIncomplete = results.some((result) => Boolean(result.aggregate && (result.aggregate.incompleteBuckets > 0 || result.aggregate.noDataMembers > 0)));
   const badgeText = badge ?? (aggregateIncomplete ? 'Parcial' : null);
   const model = useMemo(
@@ -244,12 +245,37 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
               <dt>Resolução</dt>
               <dd>{formatResolution(quality.resolution)}</dd>
             </div>
-            <div title="Pior cobertura entre as séries do painel">
-              <dt>Cobertura</dt>
-              <dd className={quality.coverage !== null && quality.coverage < 90 ? 'is-warn' : ''}>
-                {quality.coverage === null ? '—' : `${quality.coverage.toLocaleString('pt-BR')}%`}
-              </dd>
-            </div>
+            {aggregateAlignment ? (
+              <>
+                <div title="Cobertura medida: somente intervalos em que todos os membros tinham amostra no próprio intervalo; não inclui pontos alinhados pela última amostra.">
+                  <dt>Cobertura medida</dt>
+                  <dd
+                    className={
+                      aggregateAlignment.measuredCoverage !== null && aggregateAlignment.measuredCoverage < 90
+                        ? 'is-warn'
+                        : ''
+                    }
+                  >
+                    {aggregateAlignment.measuredCoverage === null
+                      ? '—'
+                      : `${aggregateAlignment.measuredCoverage.toLocaleString('pt-BR')}%`}
+                  </dd>
+                </div>
+                <div title="Intervalos completos em que ao menos um membro usou a última amostra dentro da cadência observada (retenção máxima de 15 min). Não é cobertura medida.">
+                  <dt>Alinhados</dt>
+                  <dd className={aggregateAlignment.heldBuckets > 0 ? 'is-warn' : ''}>
+                    {aggregateAlignment.heldBuckets}
+                  </dd>
+                </div>
+              </>
+            ) : (
+              <div title="Pior cobertura entre as séries do painel">
+                <dt>Cobertura</dt>
+                <dd className={quality.coverage !== null && quality.coverage < 90 ? 'is-warn' : ''}>
+                  {quality.coverage === null ? '—' : `${quality.coverage.toLocaleString('pt-BR')}%`}
+                </dd>
+              </div>
+            )}
             <div title="Trechos sem coleta (sombreados no gráfico, nunca preenchidos)">
               <dt>Lacunas</dt>
               <dd className={quality.gaps > 0 ? 'is-warn' : ''}>{quality.gaps}</dd>

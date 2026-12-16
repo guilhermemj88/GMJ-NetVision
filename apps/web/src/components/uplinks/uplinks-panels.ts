@@ -130,22 +130,32 @@ function prefixQuery(session: UplinksSession, index: number): ChartPanelQuery {
   };
 }
 
-function buildPrefixPanel(
+function buildPrefixPanels(
   group: UplinksResolvedGroup,
   family: 'IPV4' | 'IPV6',
-): ChartPanelDefinition | null {
-  const sessions = group.endpoints
+): ChartPanelDefinition[] {
+  // Séries por sessão observada (não por endpoint): sessões distintas no mesmo peer
+  // em roteadores diferentes continuam visíveis; os totais é que evitam dupla contagem.
+  const sessions = [...group.sessions]
     .filter((session) => session.addressFamily === family && session.classification.category !== 'INTERNAL')
-    .slice(0, CHART_QUERY_LIMITS.maxQueriesPerRequest);
-  if (sessions.length === 0) return null;
-  return {
-    ...panelBase(
-      `prefix-${group.spec.id}-${family.toLowerCase()}`,
-      `Prefixos recebidos (${family === 'IPV4' ? 'IPv4' : 'IPv6'}) · ${group.spec.title}`,
-      'Série histórica por sessão canônica (uma por endpoint/ASN; observações correlacionadas no MX204/F1A não são somadas). Ausência de amostra é exibida como lacuna, nunca como zero.',
-    ),
-    queries: sessions.map(prefixQuery),
-  };
+    .sort((left, right) => Number(right.canonical) - Number(left.canonical) || left.hostname.localeCompare(right.hostname) || left.peerAddress.localeCompare(right.peerAddress));
+  if (sessions.length === 0) return [];
+  const chunkSize = CHART_QUERY_LIMITS.maxQueriesPerRequest;
+  const chunks: UplinksSession[][] = [];
+  for (let index = 0; index < sessions.length; index += chunkSize) chunks.push(sessions.slice(index, index + chunkSize));
+  const familyLabel = family === 'IPV4' ? 'IPv4' : 'IPv6';
+  return chunks.map((chunk, chunkIndex) => {
+    const suffix = chunks.length > 1 ? ` (parte ${chunkIndex + 1})` : '';
+    const idSuffix = chunks.length > 1 ? `-${chunkIndex + 1}` : '';
+    return {
+      ...panelBase(
+        `prefix-${group.spec.id}-${family.toLowerCase()}${idSuffix}`,
+        `Prefixos recebidos (${familyLabel}) · ${group.spec.title}${suffix}`,
+        'Série histórica por sessão observada (cada roteador e família BGP têm sua própria linha, mesmo quando o peer compartilha endereço/ASN). Ausência de amostra é exibida como lacuna, nunca como zero.',
+      ),
+      queries: chunk.map(prefixQuery),
+    };
+  });
 }
 
 export function buildUplinksGroupPanels(group: UplinksResolvedGroup): UplinksGroupPanels {
@@ -159,9 +169,7 @@ export function buildUplinksGroupPanels(group: UplinksResolvedGroup): UplinksGro
   }
   const aggregate = buildAggregateTrafficPanel(group);
   if (aggregate) traffic.push(aggregate);
-  const prefix = [buildPrefixPanel(group, 'IPV4'), buildPrefixPanel(group, 'IPV6')].filter(
-    (panel): panel is ChartPanelDefinition => panel !== null,
-  );
+  const prefix = [...buildPrefixPanels(group, 'IPV4'), ...buildPrefixPanels(group, 'IPV6')];
   return { group, traffic, utilization, prefix };
 }
 
