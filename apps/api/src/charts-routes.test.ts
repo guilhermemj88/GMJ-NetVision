@@ -44,6 +44,7 @@ async function build(options: { user?: ChartsUser | null; requireAuth?: boolean;
   registerChartsRoutes(app, {
     service,
     inventory: demo,
+    resolver: demo,
     requireAuth: options.requireAuth ?? true,
     currentUser: async () => (options.user === undefined ? { id: 'u1', role: 'VIEWER' } : options.user),
   });

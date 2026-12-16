@@ -12,13 +12,14 @@
 import {
   CHART_METRIC_IDS,
   CHART_QUERY_LIMITS,
+  CHART_SUM_AGGREGATE_METRICS,
   CHART_VARIABLE_LIMITS,
   type ChartVariableOption,
   type ChartVariableResponse,
 } from '@gmj/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { ChartInventory } from './infrastructure/charts/chart-source';
+import type { ChartInventory, ChartResolver } from './infrastructure/charts/chart-source';
 import type { ChartQueryService, NormalizedChartRequest } from './infrastructure/charts/chart-query-service';
 
 export const CHARTS_READ_ROLES = ['ADMIN', 'OPERATOR', 'VIEWER'] as const;
@@ -31,6 +32,7 @@ export interface ChartsUser {
 export interface ChartsRoutesDeps {
   service: ChartQueryService;
   inventory: ChartInventory;
+  resolver: ChartResolver;
   /** `true` em produção: sem usuário autenticado ⇒ 401 (mesmo com o hook global). */
   requireAuth: boolean;
   currentUser: (request: FastifyRequest) => Promise<ChartsUser | null>;
@@ -65,10 +67,52 @@ export const chartQueryBodySchema = z
           })
           .strict(),
       )
-      .min(1)
-      .max(CHART_QUERY_LIMITS.maxQueriesPerRequest),
+      .max(CHART_QUERY_LIMITS.maxQueriesPerRequest)
+      .default([]),
+    aggregates: z
+      .array(
+        z
+          .object({
+            refId: z.string().regex(/^[A-Za-z0-9_-]{1,16}$/),
+            operation: z.literal('sum'),
+            metric: z.enum(CHART_SUM_AGGREGATE_METRICS),
+            sources: z
+              .array(z.object({ interfaceId: ENTITY_ID }).strict())
+              .min(1)
+              .max(CHART_QUERY_LIMITS.maxAggregateMembers),
+            reducer: z.enum(['avg', 'min', 'max', 'sum', 'last']).optional(),
+          })
+          .strict(),
+      )
+      .max(CHART_QUERY_LIMITS.maxAggregatesPerRequest)
+      .optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    const aggregateSources = (value.aggregates ?? []).reduce((total, aggregate) => total + aggregate.sources.length, 0);
+    if (value.queries.length === 0 && (value.aggregates ?? []).length === 0) {
+      ctx.addIssue({ code: 'custom', path: ['queries'], message: 'Informe ao menos uma consulta ou agregação.' });
+      return;
+    }
+    if (value.queries.length + aggregateSources > CHART_QUERY_LIMITS.maxAggregateSourcesPerRequest) {
+      ctx.addIssue({ code: 'custom', path: ['aggregates'], message: 'Consultas e fontes de agregação excedem o limite do pedido.' });
+    }
+  });
+
+const resolveBodySchema = z
+  .object({
+    devices: z.array(z.string().trim().min(1).max(128)).max(CHART_QUERY_LIMITS.maxResolveSelectors).optional(),
+    interfaces: z
+      .array(z.object({ hostname: z.string().trim().min(1).max(128), name: z.string().trim().min(1).max(128) }).strict())
+      .max(CHART_QUERY_LIMITS.maxResolveSelectors)
+      .optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if ((value.devices?.length ?? 0) + (value.interfaces?.length ?? 0) > CHART_QUERY_LIMITS.maxResolveSelectors) {
+      ctx.addIssue({ code: 'custom', path: ['devices'], message: 'Seletores excedem o limite do pedido.' });
+    }
+  });
 
 const variableQuerySchema = z
   .object({
@@ -137,6 +181,18 @@ export function registerChartsRoutes(app: FastifyInstance, deps: ChartsRoutesDep
     return service.catalog();
   });
 
+  app.post('/api/charts/v1/resolve', { bodyLimit: 32 * 1024 }, async (request, reply) => {
+    if (!(await authorize(request, reply))) return reply;
+    const parsed = resolveBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ code: 'CHARTS_QUERY_INVALID', message: 'Seletores inválidos', issues: issuesOf(parsed.error) });
+    const resolved = await deps.resolver.resolve({
+      ...(parsed.data.devices !== undefined ? { devices: parsed.data.devices } : {}),
+      ...(parsed.data.interfaces !== undefined ? { interfaces: parsed.data.interfaces } : {}),
+    });
+    reply.header('cache-control', 'no-store');
+    return { ...resolved, operator: service.operator };
+  });
+
   app.post('/api/charts/v1/query', { bodyLimit: 64 * 1024 }, async (request, reply) => {
     if (!(await authorize(request, reply))) return reply;
     const parsed = chartQueryBodySchema.safeParse(request.body ?? {});
@@ -158,6 +214,17 @@ export function registerChartsRoutes(app: FastifyInstance, deps: ChartsRoutesDep
         },
         ...(query.reducer ? { reducer: query.reducer } : {}),
       })),
+      ...(body.aggregates?.length
+        ? {
+            aggregates: body.aggregates.map((aggregate) => ({
+              refId: aggregate.refId,
+              operation: 'sum' as const,
+              metric: aggregate.metric,
+              sources: aggregate.sources.map((source) => ({ interfaceId: source.interfaceId })),
+              ...(aggregate.reducer ? { reducer: aggregate.reducer } : {}),
+            })),
+          }
+        : {}),
     };
     const issues = service.validate(normalized);
     if (issues.length) return reply.code(400).send({ code: 'CHARTS_QUERY_INVALID', message: 'Consulta inválida', issues });

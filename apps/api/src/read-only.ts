@@ -39,6 +39,8 @@ export const READ_ONLY_WRITE_ALLOWLIST: readonly RegExp[] = [
   /^\/api\/auth\/logout\/?$/,
   // Módulo GRÁFICOS: POST apenas pelo corpo da consulta; a rota só lê (transação read-only, sem executeRaw).
   /^\/api\/charts\/v1\/query\/?$/,
+  // Resolução declarativa de inventário para catálogos de gráficos (POST só pelo corpo; leitura pura).
+  /^\/api\/charts\/v1\/resolve\/?$/,
   // F3b: validação de rascunho de dashboard (nada é gravado).  CRUD de dashboards continua bloqueado no read-only.
   /^\/api\/charts\/v1\/dashboards\/validate\/?$/,
 ];

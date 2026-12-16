@@ -183,6 +183,14 @@ export interface ChartQueryLimits {
   maxRangeMs: number;
   /** Amostras originais de tráfego garantidas pela retenção. */
   rawTrafficWindowMs: number;
+  /** Agregações multi-interface (soma) por pedido. */
+  maxAggregatesPerRequest: number;
+  /** Membros distintos por agregação. */
+  maxAggregateMembers: number;
+  /** Soma de consultas + fontes de agregação por pedido. */
+  maxAggregateSourcesPerRequest: number;
+  /** Seletores por pedido de resolução de inventário. */
+  maxResolveSelectors: number;
 }
 
 export const CHART_QUERY_LIMITS: ChartQueryLimits = {
@@ -192,6 +200,10 @@ export const CHART_QUERY_LIMITS: ChartQueryLimits = {
   minRangeMs: 15 * MINUTE_S * 1000,
   maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS,
   rawTrafficWindowMs: 7 * DAY_MS,
+  maxAggregatesPerRequest: 12,
+  maxAggregateMembers: 32,
+  maxAggregateSourcesPerRequest: 60,
+  maxResolveSelectors: 256,
 };
 
 export const CHART_VARIABLE_LIMITS = { maxLimit: 200, defaultLimit: 50, maxOffset: 10_000, minQueryLength: 1 } as const;
@@ -246,6 +258,31 @@ export interface ChartQueryItem {
   reducer?: ChartReducer;
 }
 
+/** Agregação multi-interface genérica: cada membro é resolvido pelo inventário da operadora. */
+export type ChartAggregateOperation = 'sum';
+
+export interface ChartAggregateSource {
+  interfaceId: string;
+}
+
+/**
+ * Soma séries de várias interfaces com o mesmo alinhamento temporal do pedido.
+ * Um intervalo só recebe valor quando TODOS os membros têm amostra válida; ausência de amostra nunca vira zero.
+ */
+export interface ChartAggregateItem {
+  refId: string;
+  operation: ChartAggregateOperation;
+  metric: ChartMetricId;
+  sources: ChartAggregateSource[];
+  reducer?: ChartReducer;
+}
+
+export const CHART_SUM_AGGREGATE_METRICS = ['interface.traffic.rx_bps', 'interface.traffic.tx_bps'] as const;
+export type ChartSumAggregateMetricId = (typeof CHART_SUM_AGGREGATE_METRICS)[number];
+export function isChartSumAggregateMetric(id: string): id is ChartSumAggregateMetricId {
+  return (CHART_SUM_AGGREGATE_METRICS as readonly string[]).includes(id);
+}
+
 export interface ChartQueryRequest {
   /** ISO com fuso ou epoch em ms. */
   from: string | number;
@@ -255,6 +292,65 @@ export interface ChartQueryRequest {
   maxDataPoints?: number;
   operator?: string;
   queries: ChartQueryItem[];
+  aggregates?: ChartAggregateItem[];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Resolução de inventário (catálogos declarativos por operadora)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ChartResolveDeviceSelector {
+  hostname: string;
+}
+
+export interface ChartResolveInterfaceSelector {
+  hostname: string;
+  name: string;
+}
+
+export interface ChartResolveRequest {
+  devices?: string[];
+  interfaces?: ChartResolveInterfaceSelector[];
+}
+
+export interface ChartResolvedDevice {
+  selector: string;
+  id: string;
+  hostname: string;
+  displayName: string | null;
+  vendor: string | null;
+  model: string | null;
+  site: string | null;
+  status: string;
+  lastPollingAt: string | null;
+  pppSupported: boolean;
+  pppOnline: number | null;
+  pppUpdatedAt: string | null;
+}
+
+export interface ChartResolvedInterface {
+  selector: ChartResolveInterfaceSelector;
+  id: string;
+  deviceId: string;
+  hostname: string;
+  name: string;
+  alias: string | null;
+  speedBps: number | null;
+  operStatus: string;
+  adminStatus: string;
+  rxPowerDbm: number | null;
+  txPowerDbm: number | null;
+  opticalUpdatedAt: string | null;
+}
+
+export interface ChartResolveResponse {
+  operator: string;
+  devices: ChartResolvedDevice[];
+  interfaces: ChartResolvedInterface[];
+  missing: {
+    devices: string[];
+    interfaces: ChartResolveInterfaceSelector[];
+  };
 }
 
 export type ChartSeriesSource = 'RAW' | 'HOURLY' | 'BUCKETED' | 'CURRENT';
@@ -282,6 +378,22 @@ export interface ChartCoverage {
 
 export type ChartResultStatus = 'OK' | 'NO_DATA' | 'UNAVAILABLE' | 'ERROR';
 
+/** Metadados de uma agregação multi-interface; sempre explícitos para o operador. */
+export interface ChartAggregateInfo {
+  operation: ChartAggregateOperation;
+  /** Membros distintos considerados (fontes duplicadas removidas). */
+  memberCount: number;
+  duplicateSourcesRemoved: number;
+  /** Intervalos em que todos os membros tinham amostra válida. */
+  completeBuckets: number;
+  /** Intervalos com pelo menos um membro com dado e outro sem dado: não foram somados. */
+  incompleteBuckets: number;
+  /** Intervalos do período sem nenhum membro com dado. */
+  emptyBuckets: number;
+  /** Membros sem nenhuma amostra válida no período. */
+  noDataMembers: number;
+}
+
 export interface ChartSeriesResult {
   refId: string;
   metric: ChartMetricId;
@@ -307,6 +419,8 @@ export interface ChartSeriesResult {
   skipped: ChartGap[];
   notes: string[];
   cached: boolean;
+  /** Presente apenas em resultados de agregação multi-interface. */
+  aggregate?: ChartAggregateInfo | null;
 }
 
 export interface ChartQueryResponse {
@@ -393,6 +507,125 @@ export function assembleChartSeries(
       bucketsExpected: expected,
     },
     resolutionSeconds: Math.round(resolutionMs / 1000),
+  };
+}
+
+/** Remove fontes repetidas da agregação sem alterar a ordem; devolve a contagem descartada. */
+export function dedupeAggregateSources<T extends { interfaceId: string }>(sources: readonly T[]): { unique: T[]; duplicatesRemoved: number } {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const source of sources) {
+    if (!source.interfaceId || seen.has(source.interfaceId)) continue;
+    seen.add(source.interfaceId);
+    unique.push(source);
+  }
+  return { unique, duplicatesRemoved: sources.length - unique.length };
+}
+
+export interface AssembledAggregateSeries extends AssembledChartSeries {
+  completeBuckets: number;
+  incompleteBuckets: number;
+  emptyBuckets: number;
+  noDataMembers: number;
+}
+
+/**
+ * Soma multi-interface com alinhamento temporal estrito:
+ * - todos os membros usam o mesmo intervalo/origem do pedido (o serviço já garante o mesmo plano);
+ * - só há ponto onde TODOS os membros têm amostra válida; ausência não vira zero;
+ * - intervalos incompletos viram lacuna explícita (não são preenchidos nem escondidos);
+ * - amostras com valor 0 são válidas e contribuem como zero.
+ */
+export function assembleSumAggregateSeries(
+  members: readonly (readonly ChartBucketValue[])[],
+  window: { fromMs: number; toMs: number; bucketMs: number; originMs: number; minResolutionMs?: number },
+): AssembledAggregateSeries {
+  const span = Math.max(1, window.toMs - window.fromMs);
+  const bucketMs = Math.max(1, window.bucketMs);
+  const resolutionMs = Math.max(bucketMs, window.minResolutionMs ?? 0);
+  const gaps: Array<{ fromMs: number; toMs: number }> = [];
+  const points: Array<[number, number]> = [];
+  const memberMaps: Array<Map<number, ChartBucketValue>> = [];
+  let noDataMembers = 0;
+
+  for (const buckets of members) {
+    const map = new Map<number, ChartBucketValue>();
+    for (const bucket of buckets) {
+      if (!Number.isFinite(bucket.value) || bucket.samples <= 0) continue;
+      if (bucket.t < window.fromMs - bucketMs || bucket.t >= window.toMs) continue;
+      map.set(bucket.t, bucket);
+    }
+    if (map.size === 0) noDataMembers += 1;
+    memberMaps.push(map);
+  }
+
+  const firstBucket = alignChartBucket(window.fromMs, bucketMs, window.originMs);
+  const lastBucket = window.toMs;
+  let completeBuckets = 0;
+  let incompleteBuckets = 0;
+  let emptyBuckets = 0;
+  let completeMs = 0;
+  const addGap = (fromMs: number, toMs: number) => {
+    const from = Math.max(fromMs, window.fromMs);
+    const to = Math.min(toMs, window.toMs);
+    if (to <= from) return;
+    const last = gaps[gaps.length - 1];
+    if (last && from <= last.toMs) last.toMs = Math.max(last.toMs, to);
+    else gaps.push({ fromMs: from, toMs: to });
+  };
+
+  if (memberMaps.length === 0) {
+    return {
+      points: [],
+      gaps: [{ fromMs: window.fromMs, toMs: window.toMs }],
+      coverage: { percent: 0, bucketsWithData: 0, bucketsExpected: 0 },
+      resolutionSeconds: Math.round(resolutionMs / 1000),
+      completeBuckets: 0,
+      incompleteBuckets: 0,
+      emptyBuckets: 0,
+      noDataMembers: 0,
+    };
+  }
+
+  let expectedBuckets = 0;
+  for (let t = firstBucket; t < lastBucket; t += bucketMs) {
+    expectedBuckets += 1;
+    let present = 0;
+    let sum = 0;
+    let samples = 0;
+    for (const map of memberMaps) {
+      const bucket = map.get(t);
+      if (!bucket) continue;
+      present += 1;
+      sum += bucket.value;
+      samples += bucket.samples;
+    }
+    const slotStart = Math.max(t, window.fromMs);
+    const slotEnd = Math.min(t + bucketMs, window.toMs);
+    if (present === memberMaps.length) {
+      completeBuckets += 1;
+      completeMs += Math.max(0, slotEnd - slotStart);
+      points.push([t, sum]);
+    } else {
+      if (present > 0) incompleteBuckets += 1;
+      else emptyBuckets += 1;
+      addGap(t, t + bucketMs);
+    }
+  }
+
+  return {
+    points,
+    gaps,
+    coverage: {
+      percent: Math.round(Math.max(0, Math.min(1, completeMs / span)) * 1000) / 10,
+      bucketsWithData: points.length,
+      bucketsExpected: expectedBuckets,
+    },
+    resolutionSeconds: Math.round(resolutionMs / 1000),
+    completeBuckets,
+    incompleteBuckets,
+    emptyBuckets,
+    noDataMembers,
   };
 }
 

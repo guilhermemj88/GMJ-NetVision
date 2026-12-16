@@ -3,11 +3,19 @@
  * Simula a cadência da coleta e uma janela diária SEM coleta (02:10–02:40 UTC), para que a interface mostre lacunas reais.
  * Nunca é usada com banco de produção.
  */
-import type { HostRecord } from '@gmj/shared';
+import type {
+  ChartResolveRequest,
+  ChartResolveResponse,
+  ChartResolvedDevice,
+  ChartResolvedInterface,
+  ChartResolveInterfaceSelector,
+  HostRecord,
+} from '@gmj/shared';
 import type {
   BgpBucket,
   BgpPeerTarget,
   ChartInventory,
+  ChartResolver,
   ChartSeriesSource,
   ChartSourceCapabilities,
   ChartWindow,
@@ -59,7 +67,7 @@ function daily(t: number, phase: number): number {
 
 const DEFAULT_SPEED = 10_000_000_000;
 
-export class DemoChartSource implements ChartSeriesSource, ChartInventory {
+export class DemoChartSource implements ChartSeriesSource, ChartInventory, ChartResolver {
   constructor(private readonly listHostsFn: () => Promise<HostRecord[]>) {}
 
   private async hosts(): Promise<HostRecord[]> {
@@ -228,5 +236,71 @@ export class DemoChartSource implements ChartSeriesSource, ChartInventory {
 
   async listBgpPeers(): Promise<Page<BgpPeerTarget>> {
     return { items: [], total: 0 };
+  }
+
+  async resolve(request: ChartResolveRequest): Promise<ChartResolveResponse> {
+    const hosts = await this.hosts();
+    const byHostname = new Map(hosts.map((host) => [host.hostname, host]));
+    const requestedDevices = [...new Set((request.devices ?? []).filter(Boolean))];
+    const devices: ChartResolvedDevice[] = [];
+    for (const selector of requestedDevices) {
+      const host = byHostname.get(selector);
+      if (!host) continue;
+      devices.push({
+        selector,
+        id: host.id,
+        hostname: host.hostname,
+        displayName: host.displayName || null,
+        vendor: host.vendor || null,
+        model: host.model || null,
+        site: host.site || null,
+        status: host.status,
+        lastPollingAt: host.lastPollingAt,
+        pppSupported: host.pppSupported,
+        pppOnline: host.pppSupported ? host.pppOnline : null,
+        pppUpdatedAt: host.pppUpdatedAt,
+      });
+    }
+    const seenInterfaces = new Set<string>();
+    const selectors: ChartResolveInterfaceSelector[] = [];
+    for (const selector of request.interfaces ?? []) {
+      const key = `${selector.hostname}\u0000${selector.name}`;
+      if (seenInterfaces.has(key)) continue;
+      seenInterfaces.add(key);
+      selectors.push({ hostname: selector.hostname, name: selector.name });
+    }
+    const interfaces: ChartResolvedInterface[] = [];
+    const missingInterfaces: ChartResolveInterfaceSelector[] = [];
+    for (const selector of selectors) {
+      const host = byHostname.get(selector.hostname);
+      const iface = host?.interfaces.find((item) => item.name === selector.name);
+      if (!host || !iface) {
+        missingInterfaces.push(selector);
+        continue;
+      }
+      interfaces.push({
+        selector,
+        id: iface.id,
+        deviceId: host.id,
+        hostname: host.hostname,
+        name: iface.name,
+        alias: iface.alias || null,
+        speedBps: iface.speedBps > 0 ? iface.speedBps : null,
+        operStatus: iface.operStatus,
+        adminStatus: iface.adminStatus,
+        rxPowerDbm: iface.rxPowerDbm ?? null,
+        txPowerDbm: iface.txPowerDbm ?? null,
+        opticalUpdatedAt: iface.opticalUpdatedAt ?? null,
+      });
+    }
+    return {
+      operator: '',
+      devices,
+      interfaces,
+      missing: {
+        devices: requestedDevices.filter((hostname) => !byHostname.has(hostname)),
+        interfaces: missingInterfaces,
+      },
+    };
   }
 }

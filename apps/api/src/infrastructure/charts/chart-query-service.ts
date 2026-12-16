@@ -11,10 +11,14 @@ import {
   HISTORY_RANGE_ERROR_MESSAGES,
   alignChartBucket,
   assembleChartSeries,
+  assembleSumAggregateSeries,
   chartMetricDefinition,
   chooseChartBucketSeconds,
+  dedupeAggregateSources,
   historyBucketOrigin,
+  isChartSumAggregateMetric,
   validateHistoryRange,
+  type ChartAggregateItem,
   type ChartBucketValue,
   type ChartCatalogEntry,
   type ChartCatalogResponse,
@@ -99,6 +103,7 @@ export interface NormalizedChartRequest {
   tzOffsetMinutes: number;
   maxDataPoints: number;
   queries: ChartQueryItem[];
+  aggregates?: ChartAggregateItem[];
 }
 
 export interface ChartRequestIssue {
@@ -212,6 +217,46 @@ export class ChartQueryService {
         issues.push({ path: `queries.${index}.target`, message: `A métrica ${definition.id} exige exatamente o alvo ${expected}.` });
       }
     });
+    const aggregates = request.aggregates ?? [];
+    if (request.queries.length === 0 && aggregates.length === 0) {
+      issues.push({ path: 'queries', message: 'Informe ao menos uma consulta ou agregação.' });
+    }
+    if (aggregates.length > CHART_QUERY_LIMITS.maxAggregatesPerRequest) {
+      issues.push({ path: 'aggregates', message: `No máximo ${CHART_QUERY_LIMITS.maxAggregatesPerRequest} agregações por pedido.` });
+    }
+    let aggregateSourceCount = 0;
+    aggregates.forEach((aggregate, index) => {
+      const definition = chartMetricDefinition(aggregate.metric);
+      if (!definition) {
+        issues.push({ path: `aggregates.${index}.metric`, message: 'Métrica desconhecida.' });
+        return;
+      }
+      if (!isChartSumAggregateMetric(aggregate.metric)) {
+        issues.push({ path: `aggregates.${index}.metric`, message: 'Só tráfego RX/TX pode ser somado entre interfaces.' });
+      }
+      if (definition.entity !== 'INTERFACE') {
+        issues.push({ path: `aggregates.${index}.metric`, message: 'A agregação exige uma métrica de interface.' });
+      }
+      if (aggregate.operation !== 'sum') {
+        issues.push({ path: `aggregates.${index}.operation`, message: 'Operação de agregação não permitida.' });
+      }
+      if (refIds.has(aggregate.refId)) issues.push({ path: `aggregates.${index}.refId`, message: 'refId repetido.' });
+      refIds.add(aggregate.refId);
+      const reducer = aggregate.reducer ?? definition.defaultReducer;
+      if (!definition.reducers.includes(reducer)) {
+        issues.push({ path: `aggregates.${index}.reducer`, message: `Agregação inválida para ${definition.id}: use ${definition.reducers.join(', ')}.` });
+      }
+      if (!Array.isArray(aggregate.sources) || aggregate.sources.length < 1 || aggregate.sources.length > CHART_QUERY_LIMITS.maxAggregateMembers) {
+        issues.push({ path: `aggregates.${index}.sources`, message: `De 1 a ${CHART_QUERY_LIMITS.maxAggregateMembers} interfaces por agregação.` });
+        return;
+      }
+      aggregateSourceCount += aggregate.sources.length;
+      const unique = new Set(aggregate.sources.map((source) => source.interfaceId).filter((id) => typeof id === 'string' && id.length > 0));
+      if (unique.size === 0) issues.push({ path: `aggregates.${index}.sources`, message: 'Informe ao menos uma interface válida.' });
+    });
+    if (request.queries.length + aggregateSourceCount > CHART_QUERY_LIMITS.maxAggregateSourcesPerRequest) {
+      issues.push({ path: 'aggregates', message: `Consultas e fontes de agregação somam no máximo ${CHART_QUERY_LIMITS.maxAggregateSourcesPerRequest} por pedido.` });
+    }
     return issues;
   }
 
@@ -221,34 +266,43 @@ export class ChartQueryService {
     const nowMs = this.now();
     const toMs = Math.min(request.toMs, nowMs);
     const caps = await this.options.source.capabilities();
-    const targets = await this.resolveTargets(request.queries);
+    const aggregates = request.aggregates ?? [];
+    const targets = await this.resolveTargets(request.queries, aggregates);
     const inflight = new Map<string, Promise<FetchOutcome<unknown>>>();
 
-    const results = await Promise.all(
-      request.queries.map((query) => this.runOne(query, { ...request, toMs }, nowMs, caps, targets, inflight)),
-    );
+    const [queryResults, aggregateResults] = await Promise.all([
+      Promise.all(request.queries.map((query) => this.runOne(query, { ...request, toMs }, nowMs, caps, targets, inflight))),
+      Promise.all(aggregates.map((aggregate) => this.runAggregate(aggregate, { ...request, toMs }, nowMs, caps, targets, inflight))),
+    ]);
     return {
       operator: this.options.operator,
       generatedAt: new Date(nowMs).toISOString(),
       from: new Date(request.fromMs).toISOString(),
       to: new Date(toMs).toISOString(),
       maxDataPoints: request.maxDataPoints,
-      results,
+      results: [...queryResults, ...aggregateResults],
     };
   }
 
-  private async resolveTargets(queries: ChartQueryItem[]): Promise<Map<string, TargetBundle>> {
+  private async resolveTargets(queries: ChartQueryItem[], aggregates: ChartAggregateItem[] = []): Promise<Map<string, TargetBundle>> {
     const out = new Map<string, TargetBundle>();
     const pending: Array<Promise<void>> = [];
-    for (const query of queries) {
-      const { interfaceId, deviceId, bgpPeerId } = query.target;
-      const key = interfaceId ? `i:${interfaceId}` : deviceId ? `d:${deviceId}` : bgpPeerId ? `p:${bgpPeerId}` : null;
-      if (!key || out.has(key)) continue;
+    const add = (key: string | null, load: ((bundle: TargetBundle) => Promise<void>) | null) => {
+      if (!key || out.has(key) || !load) return;
       const bundle: TargetBundle = {};
       out.set(key, bundle);
-      if (interfaceId) pending.push(this.options.inventory.getInterface(interfaceId).then((value) => void (bundle.iface = value)));
-      if (deviceId) pending.push(this.options.inventory.getDevice(deviceId).then((value) => void (bundle.device = value)));
-      if (bgpPeerId) pending.push(this.options.inventory.getBgpPeer(bgpPeerId).then((value) => void (bundle.peer = value)));
+      pending.push(load(bundle));
+    };
+    for (const query of queries) {
+      const { interfaceId, deviceId, bgpPeerId } = query.target;
+      if (interfaceId) add(`i:${interfaceId}`, async (bundle) => { bundle.iface = await this.options.inventory.getInterface(interfaceId); });
+      if (deviceId) add(`d:${deviceId}`, async (bundle) => { bundle.device = await this.options.inventory.getDevice(deviceId); });
+      if (bgpPeerId) add(`p:${bgpPeerId}`, async (bundle) => { bundle.peer = await this.options.inventory.getBgpPeer(bgpPeerId); });
+    }
+    for (const aggregate of aggregates) {
+      for (const source of aggregate.sources) {
+        add(`i:${source.interfaceId}`, async (bundle) => { bundle.iface = await this.options.inventory.getInterface(source.interfaceId); });
+      }
     }
     await Promise.all(pending);
     return out;
@@ -355,6 +409,118 @@ export class ChartQueryService {
       skipped: skipped.map((range) => ({ from: new Date(range.fromMs).toISOString(), to: new Date(range.toMs).toISOString() })),
       notes,
       cached: outcome.cached,
+    };
+  }
+
+  /** Soma multi-interface com o mesmo plano temporal dos membros e sem transformar ausência em zero. */
+  private async runAggregate(
+    aggregate: ChartAggregateItem,
+    request: NormalizedChartRequest,
+    nowMs: number,
+    caps: ChartSourceCapabilities,
+    targets: Map<string, TargetBundle>,
+    inflight: Map<string, Promise<FetchOutcome<unknown>>>,
+  ): Promise<ChartSeriesResult> {
+    const definition = chartMetricDefinition(aggregate.metric)!;
+    const reducer = aggregate.reducer ?? definition.defaultReducer;
+    const deduped = dedupeAggregateSources(aggregate.sources);
+    const memberCount = deduped.unique.length;
+    const aggregateMeta = {
+      operation: aggregate.operation,
+      memberCount,
+      duplicateSourcesRemoved: deduped.duplicatesRemoved,
+      completeBuckets: 0,
+      incompleteBuckets: 0,
+      emptyBuckets: 0,
+      noDataMembers: 0,
+    } as const;
+    const base: ChartSeriesResult = {
+      refId: aggregate.refId,
+      metric: definition.id,
+      status: 'OK',
+      reason: null,
+      message: null,
+      unit: definition.unit,
+      reducer,
+      target: null,
+      source: null,
+      bucketSeconds: null,
+      resolutionSeconds: null,
+      points: [],
+      gaps: [],
+      coverage: null,
+      current: null,
+      skipped: [],
+      notes: [...(definition.note ? [definition.note] : []), ...(caps.demo ? ['Dados sintéticos do modo de demonstração.'] : [])],
+      cached: false,
+      aggregate: { ...aggregateMeta },
+    };
+    const unavailable = (reason: ChartUnavailableReason, status: 'UNAVAILABLE' | 'ERROR' = 'UNAVAILABLE'): ChartSeriesResult => ({
+      ...base,
+      status,
+      reason,
+      message: REASON_MESSAGES[reason],
+    });
+    if (memberCount === 0) return unavailable('TARGET_NOT_FOUND');
+    for (const source of deduped.unique) {
+      if (!targets.get(`i:${source.interfaceId}`)?.iface) return unavailable('TARGET_NOT_FOUND');
+    }
+    const spanMs = request.toMs - request.fromMs;
+    if (spanMs > definition.maxRangeMs) return unavailable('RANGE_EXCEEDS_METRIC_LIMIT');
+    const family = FAMILY[definition.id];
+    const plan = this.plan(family, request, nowMs);
+    if (plan.source === 'HOURLY') {
+      if (!this.options.longHistoryEnabled) return unavailable('LONG_HISTORY_DISABLED');
+      if (!caps.hourlyTraffic) return unavailable('HISTORY_STRUCTURE_MISSING');
+    }
+    const window: ChartWindow = { fromMs: plan.fromAlignedMs, toMs: request.toMs, bucketMs: plan.bucketMs, originMs: plan.originMs };
+    const memberBuckets: ChartBucketValue[][] = [];
+    const skippedRanges: Array<{ fromMs: number; toMs: number }> = [];
+    let allCached = true;
+    for (const source of deduped.unique) {
+      const outcome = await this.fetch(plan, source.interfaceId, window, inflight);
+      if (!outcome.ok) return unavailable(outcome.reason, outcome.error ? 'ERROR' : 'UNAVAILABLE');
+      if (!outcome.cached) allCached = false;
+      const iface = targets.get(`i:${source.interfaceId}`)!.iface ?? null;
+      const extracted = extract(definition.id, reducer, outcome.value, iface);
+      memberBuckets.push(extracted.buckets);
+      skippedRanges.push(...extracted.skipped);
+    }
+    const assembled = assembleSumAggregateSeries(memberBuckets, {
+      fromMs: request.fromMs,
+      toMs: request.toMs,
+      bucketMs: plan.bucketMs,
+      originMs: plan.originMs,
+      minResolutionMs: plan.minResolutionMs,
+    });
+    const notes = [...base.notes];
+    if (plan.source === 'HOURLY') notes.push('Período além de 7 dias: agregados horários (média ponderada, mínimo e máximo por hora).');
+    notes.push(`Soma de ${memberCount} interface(s) com alinhamento temporal: só há valor quando todos os membros têm amostra no intervalo; ausência de amostra vira lacuna, nunca zero.`);
+    if (deduped.duplicatesRemoved > 0) notes.push(`${deduped.duplicatesRemoved} fonte(s) duplicada(s) ignorada(s) para evitar dupla contagem.`);
+    if (assembled.noDataMembers > 0) notes.push(`${assembled.noDataMembers} membro(s) sem amostra no período.`);
+    if (assembled.incompleteBuckets > 0) notes.push(`${assembled.incompleteBuckets} intervalo(s) com amostragem parcial não foram somados.`);
+    return {
+      ...base,
+      status: assembled.points.length ? 'OK' : 'NO_DATA',
+      message: assembled.points.length ? null : 'Nenhum intervalo com todos os membros amostrados no período.',
+      source: plan.source,
+      bucketSeconds: plan.bucketMs / 1000,
+      resolutionSeconds: assembled.resolutionSeconds,
+      points: assembled.points,
+      gaps: assembled.gaps.map((gap) => ({ from: new Date(gap.fromMs).toISOString(), to: new Date(gap.toMs).toISOString() })),
+      coverage: assembled.coverage,
+      skipped: mergeRanges(skippedRanges).map((range) => ({ from: new Date(range.fromMs).toISOString(), to: new Date(range.toMs).toISOString() })),
+      notes,
+      cached: allCached,
+      aggregate: {
+        operation: aggregate.operation,
+        memberCount,
+        duplicateSourcesRemoved: deduped.duplicatesRemoved,
+        completeBuckets: assembled.completeBuckets,
+        incompleteBuckets: assembled.incompleteBuckets,
+        emptyBuckets: assembled.emptyBuckets,
+        noDataMembers: assembled.noDataMembers,
+      },
     };
   }
 
@@ -517,4 +683,15 @@ function gaugeValue(bucket: GaugeBucket, reducer: ChartReducer): ChartBucketValu
 }
 
 const isBucket = (value: ChartBucketValue | null): value is ChartBucketValue => value !== null;
+
+function mergeRanges(ranges: ReadonlyArray<{ fromMs: number; toMs: number }>): Array<{ fromMs: number; toMs: number }> {
+  const sorted = [...ranges].sort((left, right) => left.fromMs - right.fromMs);
+  const merged: Array<{ fromMs: number; toMs: number }> = [];
+  for (const range of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && range.fromMs <= last.toMs) last.toMs = Math.max(last.toMs, range.toMs);
+    else merged.push({ ...range });
+  }
+  return merged;
+}
 

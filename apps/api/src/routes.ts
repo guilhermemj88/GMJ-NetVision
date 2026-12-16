@@ -240,6 +240,7 @@ import { ChartQueryService } from './infrastructure/charts/chart-query-service';
 import { PrismaChartDb } from './infrastructure/charts/chart-db';
 import { PrismaChartSeriesSource } from './infrastructure/charts/prisma-chart-series-source';
 import { PrismaChartInventory } from './infrastructure/charts/prisma-chart-inventory';
+import { PrismaChartResolver } from './infrastructure/charts/prisma-chart-resolver';
 import { DemoChartSource } from './infrastructure/charts/demo-chart-source';
 import { MitigationCommandService } from './infrastructure/bgp/mitigation/mitigation-command-service';
 import { manualProfilePolicyFromEnv } from './infrastructure/bgp/mitigation/mitigation-manual-policy';
@@ -3450,6 +3451,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     registerChartsRoutes(app, {
       service: chartService,
       inventory: chartInventory,
+      resolver: demoCharts ?? new PrismaChartResolver(prismaClient),
       requireAuth: options.requireAuth ?? !config.DEMO_MODE,
       currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
     });

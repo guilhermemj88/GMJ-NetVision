@@ -2,6 +2,7 @@
  * Portas do módulo GRÁFICOS: de onde vêm as séries (`ChartSeriesSource`) e os alvos/variáveis (`ChartInventory`).
  * Cada método de série devolve intervalos já agregados no banco (no máximo alguns milhares de linhas) e SÓ intervalos com dado.
  */
+import type { ChartResolveRequest, ChartResolveResponse } from '@gmj/shared';
 
 export interface ChartWindow {
   /** Início (inclusive), alinhado ao intervalo. */
@@ -129,4 +130,12 @@ export interface ChartInventory {
   listHosts(page: PageRequest & { site?: string }): Promise<Page<DeviceTarget>>;
   listInterfaces(page: PageRequest & { deviceIds: string[] }): Promise<Page<InterfaceTarget>>;
   listBgpPeers(page: PageRequest & { deviceIds: string[] }): Promise<Page<BgpPeerTarget>>;
+}
+
+/**
+ * Resolve seletores declarativos (hostname/interface) para IDs reais do inventário da operadora autenticada.
+ * Usado por catálogos declarativos (ex.: aba CLIENTES); nunca aceita SQL nem identificadores de outra instalação.
+ */
+export interface ChartResolver {
+  resolve(request: ChartResolveRequest): Promise<ChartResolveResponse>;
 }
