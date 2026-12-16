@@ -376,6 +376,21 @@ describe('AION_CHARTS — limites, falhas e retenção', () => {
     expect(b.audits.at(-1)!.outcome).toBe('LIMIT_TOKENS');
   });
 
+  it('limites por chamada de entrada e saída param o ciclo com LIMIT_TOKENS', async () => {
+    const inputHeavy = new ScriptedProvider([() => ({ calls: [call('charts_get_draft', {})], inputTokens: 20, outputTokens: 1 })]);
+    const a = setup({ provider: inputHeavy, limits: { maxInputTokensPerCall: 10 } });
+    const c1 = await a.service.createConversation(ADMIN);
+    await a.service.sendMessage(ADMIN, c1.id, { text: 'Cria um dashboard de tráfego' });
+    expect(a.audits.at(-1)!.outcome).toBe('LIMIT_TOKENS');
+    expect(lastAssistant(a.service.getConversation(ADMIN, c1.id)).warnings).toContain('Limite de tokens de entrada por chamada atingido (10).');
+    const outputHeavy = new ScriptedProvider([() => ({ calls: [call('charts_get_draft', {})], inputTokens: 1, outputTokens: 20 })]);
+    const b = setup({ provider: outputHeavy, limits: { maxOutputTokensPerCall: 10 } });
+    const c2 = await b.service.createConversation(ADMIN);
+    await b.service.sendMessage(ADMIN, c2.id, { text: 'Cria um dashboard de tráfego' });
+    expect(b.audits.at(-1)!.outcome).toBe('LIMIT_TOKENS');
+    expect(lastAssistant(b.service.getConversation(ADMIN, c2.id)).warnings).toContain('Limite de tokens de saída por chamada atingido (10).');
+  });
+
   it('provedor pago sem custo conhecido é interrompido; limite de custo por mensagem', async () => {
     const unknown = new ScriptedProvider([() => ({ text: 'ok', costUsd: null })], true);
     const a = setup({ provider: unknown });

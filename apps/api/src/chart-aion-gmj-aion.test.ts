@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { HostRecord } from '@gmj/shared';
+import { AION_CHARTS_GMJ_AION_LIMITS, type HostRecord } from '@gmj/shared';
 import { createChartAionSetup, readChartAionHmacKey, type ChartAionSetup, type ChartAionSetupConfig } from './chart-aion-setup';
 import type { FileChartAionGovernor } from './chart-aion-governor';
 import { ChartAionService, type ChartAionAuditEvent, type ChartAionLimits } from './infrastructure/chart-aion/chart-aion-service';
@@ -98,7 +98,7 @@ function serviceOf(setup: ChartAionSetup, audits: ChartAionAuditEvent[], limits:
     guard: setup.governor,
     allowedUsers: setup.allowedUsers,
     adminOnly: setup.adminOnly,
-    limits: { messagesPerMinute: 50, ...limits },
+    limits: { messagesPerMinute: 50, ...setup.limits, ...limits },
     audit: (event) => audits.push(event),
   });
 }
@@ -153,6 +153,101 @@ const CREATE_CALLS = [
   { operationId: 'op-2', name: 'charts_set_variable_values', arguments: { interface: ['if-up1'] } },
 ];
 
+describe('gmj-aion — limites operacionais G07-C', () => {
+  it('aplica os limites do worker HERMES por omissão e comunica-os no envelope e no status', async () => {
+    const simulator = track(await startGmjAionSimulator({ bearer: BEARER, hmacKey: HMAC, steps: [{ status: 'final_draft', text: 'Pronto' }] }));
+    const setup = setupOf(labConfig(simulator));
+    const audits: ChartAionAuditEvent[] = [];
+    const aion = serviceOf(setup, audits);
+    expect(setup.limits).toEqual({ ...AION_CHARTS_GMJ_AION_LIMITS });
+    expect(aion.status(ADMIN).limits).toMatchObject({
+      maxInputTokensPerCall: 128_000,
+      maxOutputTokensPerCall: 32_768,
+      maxModelRoundsPerTurn: 16,
+      maxTokensPerTurn: 2_572_288,
+      maxTokensPerUserDay: 51_445_760,
+      messagesPerDay: 20,
+      turnTimeoutMs: 300_000,
+      modelCallTimeoutMs: 285_000,
+    });
+    const conversation = await aion.createConversation(ADMIN);
+    await aion.sendMessage(ADMIN, conversation.id, { text: 'Cria um dashboard de tráfego' });
+    expect(simulator.requests[0]!.envelope!.limits.maxOutputTokens).toBe(32_768);
+    expect(simulator.requests[0]!.envelope!.limits.maxRoundsPerMessage).toBe(16);
+  });
+
+  it('preserva issues, version e alvos no feedback ao AION sem violar o contrato 0.2.0', () => {
+    const assistant = {
+      type: 'assistant' as const,
+      turn: {
+        calls: [
+          { id: 'c1', name: 'charts_apply_operations', args: {} },
+          { id: 'c2', name: 'charts_validate_draft', args: {} },
+        ],
+        text: '',
+        raw: [{
+          kind: 'gmj-aion', protocolVersion: '0.2.0', requestId: 'req-0', turnId: 'turn-0', round: 1, status: 'proposes_operations',
+          calls: [{ id: 'c1', name: 'charts_apply_operations' }, { id: 'c2', name: 'charts_validate_draft' }],
+        }],
+        inputTokens: 1,
+        outputTokens: 1,
+        costUsd: null,
+      },
+    };
+    const envelope = buildGmjAionEnvelope(
+      {
+        instructions: 'regras',
+        items: [
+          { type: 'user', text: 'Pedido atual' },
+          assistant,
+          {
+            type: 'tool', callId: 'c1', name: 'charts_apply_operations',
+            output: {
+              ok: false,
+              error: 'INVALID_DASHBOARD',
+              message: 'O resultado não é um dashboard válido; nada foi aplicado.',
+              issues: [{ path: '$.panels[0].queries[0]', message: 'Métrica sem histórico: use um painel de valor atual (stat).' }],
+              version: 3,
+              queries: ['p1.A'],
+            },
+          },
+          {
+            type: 'tool', callId: 'c2', name: 'charts_validate_draft',
+            output: { ok: false, issues: [{ path: '$.panels[0]', message: 'Sem consultas.' }] },
+          },
+        ],
+        tools: [...CHART_AION_TOOL_SPECS],
+        maxOutputTokens: 32_768,
+        signal: new AbortController().signal,
+        context: { conversationId: 'conv-1', operator: 'IMPLANTAR', userId: 'u-admin', draftRevision: 0, draft: null, selections: {}, turnId: 'turn-1', round: 1 },
+      },
+      { now: Date.now(), requestId: 'req-1', nonce: 'nonce-1' },
+    );
+    expect(envelope.limits.maxOutputTokens).toBe(32_768);
+    const [applyError, validateIssue] = envelope.toolResults;
+    expect(applyError).toMatchObject({ requestId: 'req-0', operationId: 'c1', name: 'charts_apply_operations', status: 'error', error: 'INVALID_DASHBOARD' });
+    expect(applyError!.output).toBeUndefined();
+    expect(applyError!.message).toContain('Versão atual: 3');
+    expect(applyError!.message).toContain('Problemas: $.panels[0].queries[0]: Métrica sem histórico');
+    expect(applyError!.message).toContain('Alvos: p1.A');
+    expect(applyError!.message!.length).toBeLessThanOrEqual(400);
+    expect(validateIssue).toMatchObject({ operationId: 'c2', name: 'charts_validate_draft', status: 'ok', output: { ok: false, issues: [{ path: '$.panels[0]', message: 'Sem consultas.' }] } });
+  });
+
+  it('erro VERSION_CONFLICT chega ao simulador com a versão atual para autocorreção', async () => {
+    const { simulator, aion } = await lab([
+      { status: 'proposes_operations', calls: [{ operationId: 'op-v', name: 'charts_apply_operations', arguments: { baseVersion: 99, operations: [{ op: 'set_title', title: 'X' }] } }] },
+      { status: 'needs_input', question: 'Corrijo a versão?' },
+    ]);
+    const conversation = await aion.createConversation(ADMIN);
+    await aion.sendMessage(ADMIN, conversation.id, { text: 'Cria um dashboard' });
+    const feedback = simulator.requests[1]!.envelope!.toolResults[0]!;
+    expect(feedback).toMatchObject({ status: 'error', error: 'VERSION_CONFLICT' });
+    expect(feedback.output).toBeUndefined();
+    expect(feedback.message).toContain('Versão atual: 0');
+  });
+});
+
 describe('gmj-aion — ciclo completo com o executor local charts_*', () => {
   it('proposta → execução local → resultado devolvido → rascunho final confirmado pelo digest', async () => {
     const { simulator, aion, audits } = await lab([
@@ -190,7 +285,7 @@ describe('gmj-aion — ciclo completo com o executor local charts_*', () => {
     expect(env1.round).toBe(1);
     expect(env1.limits).toMatchObject({
       profile: 'F3c',
-      maxOutputTokens: 1500,
+      maxOutputTokens: 32768,
       maxRoundsPerMessage: 16,
       maxToolCallsPerMessage: 12,
       maxToolCallsPerRound: 12,

@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CHART_DASHBOARD_TEMPLATES, type HostRecord } from '@gmj/shared';
+import { envSchema } from './config';
 import { CHART_AION_LEDGER_FILE, FileChartAionGovernor } from './chart-aion-governor';
 import { registerChartAionRoutes } from './chart-aion-routes';
 import { CHART_AION_SIM_KEY, chartAionKeyPathProblem, createChartAionSetup, readChartAionApiKey } from './chart-aion-setup';
@@ -361,6 +362,16 @@ describe('F5 — setup: simulador e chave', () => {
   it('limites configuráveis chegam ao serviço', () => {
     const setup = createChartAionSetup({ DEMO_MODE: true, AION_CHARTS_ALLOW_PAID_AI: false, AION_CHARTS_MAX_OUTPUT_TOKENS: 3000, AION_CHARTS_MODEL_TIMEOUT_MS: 60000, AION_CHARTS_TURN_TIMEOUT_MS: 90000 });
     expect(setup.limits).toEqual({ maxOutputTokensPerCall: 3000, modelCallTimeoutMs: 60000, turnTimeoutMs: 90000 });
+  });
+
+  it('schema Zod aceita os tetos operacionais do worker HERMES (saída 32768; chamada 285000; turno 300000)', () => {
+    const parsed = envSchema.parse({ AION_CHARTS_MAX_OUTPUT_TOKENS: '32768', AION_CHARTS_MODEL_TIMEOUT_MS: '285000', AION_CHARTS_TURN_TIMEOUT_MS: '300000' });
+    expect(parsed.AION_CHARTS_MAX_OUTPUT_TOKENS).toBe(32_768);
+    expect(parsed.AION_CHARTS_MODEL_TIMEOUT_MS).toBe(285_000);
+    expect(parsed.AION_CHARTS_TURN_TIMEOUT_MS).toBe(300_000);
+    expect(() => envSchema.parse({ AION_CHARTS_MAX_OUTPUT_TOKENS: '32769' })).toThrow();
+    expect(() => envSchema.parse({ AION_CHARTS_MODEL_TIMEOUT_MS: '285001' })).toThrow();
+    expect(() => envSchema.parse({ AION_CHARTS_TURN_TIMEOUT_MS: '300001' })).toThrow();
   });
 
   it('caminho da chave: recusa pastas de outros agentes, .env e o próprio repositório', () => {

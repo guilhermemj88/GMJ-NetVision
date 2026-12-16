@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const envSchema = z.object({
+export const envSchema = z.object({
   DEMO_MODE: z
     .string()
     .default('true')
@@ -71,15 +71,16 @@ const envSchema = z.object({
   /** Teto TOTAL do piloto e teto diário da instalação, em USD (obrigatórios para openai). */
   AION_CHARTS_PILOT_BUDGET_USD: z.coerce.number().positive().max(100).optional(),
   AION_CHARTS_MAX_COST_USD_PER_DAY: z.coerce.number().positive().max(50).optional(),
-  AION_CHARTS_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(256).max(8000).optional(),
+  AION_CHARTS_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(256).max(32768).optional(),
   AION_CHARTS_REASONING_EFFORT: z.enum(['none', 'minimal', 'low', 'medium']).optional(),
   /** Structured Outputs nas ferramentas (padrão true); false só como recurso se o modelo rejeitar `strict`. */
   AION_CHARTS_STRICT_TOOLS: z
     .string()
     .default('true')
     .transform((value) => value !== 'false'),
-  AION_CHARTS_MODEL_TIMEOUT_MS: z.coerce.number().int().min(5000).max(120000).optional(),
-  AION_CHARTS_TURN_TIMEOUT_MS: z.coerce.number().int().min(5000).max(180000).optional(),
+  // G07-C: tetos alinhados ao worker operacional (chamada 285 s; mensagem 300 s).
+  AION_CHARTS_MODEL_TIMEOUT_MS: z.coerce.number().int().min(5000).max(285000).optional(),
+  AION_CHARTS_TURN_TIMEOUT_MS: z.coerce.number().int().min(5000).max(300000).optional(),
   /** Só openai-sim/opencode-go-sim: URL do simulador local (nunca o fornecedor real; nunca recebe a chave real). */
   AION_CHARTS_SIM_URL: z.string().trim().url().optional(),
   /**

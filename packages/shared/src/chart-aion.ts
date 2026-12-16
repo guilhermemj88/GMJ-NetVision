@@ -31,6 +31,8 @@ export const AION_CHARTS_LIMITS = {
   turnTimeoutMs: 300_000,
   /** Tempo de uma chamada ao modelo (worker 280 s / broker 278 s ficam abaixo deste limite de 285 s). */
   modelCallTimeoutMs: 285_000,
+  /** Limite de tokens de entrada por chamada ao modelo (contexto enviado na volta). */
+  maxInputTokensPerCall: 128_000,
   maxOutputTokensPerCall: 1_500,
   maxTokensPerTurn: 60_000,
   maxTokensPerUserDay: 400_000,
@@ -50,6 +52,23 @@ export const AION_CHARTS_LIMITS = {
 
 /** Perfil de limites da release que compila estes valores (F3b: 24 painéis/8 voltas; F3c: 64 painéis/16 voltas). */
 export const AION_CHARTS_LIMITS_PROFILE = 'F3c' as const;
+
+/**
+ * Limites operacionais do provider gmj-aion, alinhados ao worker HERMES v0.2.0:
+ * entrada 128 000 tokens/chamada, saída 32 768 tokens/chamada (inclui reasoning), 16 voltas/mensagem,
+ * 20 pedidos/dia e orçamentos de pior caso (16 × (128 000 + 32 768) por mensagem e 20 × esse valor por dia).
+ * As proteções de consumo continuam ativas no serviço e no governador.
+ */
+export const AION_CHARTS_GMJ_AION_LIMITS = {
+  maxInputTokensPerCall: 128_000,
+  maxOutputTokensPerCall: 32_768,
+  maxModelRoundsPerTurn: 16,
+  maxTokensPerTurn: 16 * (128_000 + 32_768),
+  maxTokensPerUserDay: 20 * 16 * (128_000 + 32_768),
+  messagesPerDay: 20,
+  turnTimeoutMs: 300_000,
+  modelCallTimeoutMs: 285_000,
+} as const;
 
 /** Operações por chamada `charts_apply_operations` (igual ao Zod da ferramenta). */
 export const AION_CHARTS_MAX_OPERATIONS_PER_APPLY = 20;
@@ -127,6 +146,8 @@ export function isAionChartsToolName(name: unknown): name is AionChartsToolName 
 
 export type AionChartsProviderName = 'disabled' | 'lab' | 'gmj-aion' | 'openai' | 'openai-sim' | 'opencode-go' | 'opencode-go-sim';
 
+export type AionChartsLimits = { -readonly [K in keyof typeof AION_CHARTS_LIMITS]: number };
+
 export interface AionChartsStatus {
   context: typeof AION_CHARTS_CONTEXT;
   enabled: boolean;
@@ -135,7 +156,8 @@ export interface AionChartsStatus {
   /** Motivo quando desligado (sem segredos). */
   reason: string | null;
   notice: string;
-  limits: typeof AION_CHARTS_LIMITS;
+  /** Tetos efetivos aplicados nesta instalação (inclui os limites operacionais do provider ativo). */
+  limits: AionChartsLimits;
   usageToday: { messages: number; tokens: number; costUsd: number };
   /** F5, só para ADMIN: kill switch, tetos do piloto e consumo acumulado (sem conteúdo). */
   governance?: {

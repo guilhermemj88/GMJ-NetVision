@@ -13,7 +13,7 @@
  * em `final_draft` são rejeitadas sem executar nada.
  */
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { AION_CHARTS_LIMITS, aionChartsTurnLimits, type AionChartsTurnLimits } from '@gmj/shared';
+import { AION_CHARTS_LIMITS, aionChartsTurnLimits, maskSensitiveText, type AionChartsTurnLimits } from '@gmj/shared';
 import { USER_CLOSE, USER_OPEN } from './lab-provider';
 import {
   ChartsProviderError,
@@ -173,6 +173,39 @@ function sanitizeCode(value: unknown): string {
   return typeof value === 'string' ? value.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40) || 'ERROR' : 'ERROR';
 }
 
+/**
+ * O contrato 0.2.0 (tool-result.schema.json, additionalProperties:false) só aceita `error` + `message` (até 400)
+ * quando status='error'. Para o AION conseguir autocorrigir, `version`, `issues` e `queries` do executor local
+ * seguem compactados em `message` (mascarados e truncados a 400). `charts_validate_draft` com `ok:false` é uma
+ * validação concluída (não uma falha de execução): segue como status='ok' com output {ok:false, issues} e o worker
+ * projeta `issues` ao modelo.
+ */
+function toolErrorMessage(output: Record<string, unknown>): string | undefined {
+  const parts: string[] = [];
+  if (typeof output.message === 'string' && output.message.trim()) parts.push(output.message.trim());
+  if (typeof output.version === 'number' && Number.isInteger(output.version) && output.version >= 0) parts.push(`Versão atual: ${output.version}.`);
+  if (Array.isArray(output.issues) && output.issues.length > 0) {
+    const issues = output.issues
+      .slice(0, 10)
+      .map((raw) => {
+        if (!raw || typeof raw !== 'object') return typeof raw === 'string' ? raw.trim() : '';
+        const issue = raw as { path?: unknown; message?: unknown };
+        const path = typeof issue.path === 'string' && issue.path.trim() ? issue.path.trim() : '$';
+        const message = typeof issue.message === 'string' ? issue.message.trim() : '';
+        return message ? `${path}: ${message}` : '';
+      })
+      .filter(Boolean);
+    if (issues.length) parts.push(`Problemas: ${issues.join('; ')}.`);
+  }
+  if (Array.isArray(output.queries) && output.queries.length > 0) {
+    const queries = output.queries.filter((value): value is string => typeof value === 'string' && value.trim().length > 0).slice(0, 10);
+    if (queries.length) parts.push(`Alvos: ${queries.join(', ')}.`);
+  }
+  if (!parts.length) return undefined;
+  const packed = maskSensitiveText(parts.join(' '), 400);
+  return packed || undefined;
+}
+
 function normalizeToolResults(items: readonly ChartsModelItem[], afterIndex: number): { calls: Map<string, { name: string; requestId: string; stepId: string }>; results: GmjAionToolResult[] } {
   const calls = new Map<string, { name: string; requestId: string; stepId: string }>();
   const results: GmjAionToolResult[] = [];
@@ -191,7 +224,8 @@ function normalizeToolResults(items: readonly ChartsModelItem[], afterIndex: num
     if (item.type !== 'tool') continue;
     const meta = calls.get(item.callId);
     const output = (item.output ?? {}) as Record<string, unknown>;
-    const ok = output.ok === true;
+    const validationWithIssues = item.name === 'charts_validate_draft' && output.ok === false && output.error === undefined && Array.isArray(output.issues);
+    const ok = output.ok === true || validationWithIssues;
     const base: GmjAionToolResult = {
       requestId: meta?.requestId ?? '',
       stepId: meta?.stepId ?? '',
@@ -203,7 +237,8 @@ function normalizeToolResults(items: readonly ChartsModelItem[], afterIndex: num
       base.output = output;
     } else {
       base.error = typeof output.error === 'string' ? output.error.slice(0, 64) : 'ERROR';
-      if (typeof output.message === 'string') base.message = output.message.slice(0, 400);
+      const message = toolErrorMessage(output);
+      if (message) base.message = message;
     }
     results.push(base);
   }

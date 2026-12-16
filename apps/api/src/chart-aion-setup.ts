@@ -27,7 +27,7 @@
  */
 import { open } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
-import type { AionChartsProviderName } from '@gmj/shared';
+import { AION_CHARTS_GMJ_AION_LIMITS, type AionChartsProviderName } from '@gmj/shared';
 import { FileChartAionGovernor, type ChartAionGovernorOptions } from './chart-aion-governor';
 import type { ChartAionLimits } from './infrastructure/chart-aion/chart-aion-service';
 import { LabChartsProvider } from './infrastructure/chart-aion/lab-provider';
@@ -295,6 +295,9 @@ function gmjAionSetup(
   const readHmac = deps.readHmacKey ?? ((path: string) => readChartAionHmacKey(path));
   return {
     ...base,
+    // G07-C: alinhado ao worker HERMES operacional (128k entrada / 32768 saída / 16 voltas / 20 pedidos/dia).
+    // Overrides explícitos de AION_CHARTS_MAX_OUTPUT_TOKENS/_TIMEOUT_MS continuam a aplicar-se.
+    limits: { ...AION_CHARTS_GMJ_AION_LIMITS, ...base.limits },
     provider: new GmjAionChartsProvider({
       url: parsed.toString().replace(/\/+$/, ''),
       bearer: () => readKey(file),

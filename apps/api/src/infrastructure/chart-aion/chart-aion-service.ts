@@ -283,7 +283,7 @@ export class ChartAionService {
             ? 'Acesso ao AION GRÁFICOS restrito a administradores autorizados.'
             : this.options.disabledReason ?? 'AION GRÁFICOS desligado nesta instalação.',
       notice: AION_CHARTS_SCOPE_NOTICE,
-      limits: AION_CHARTS_LIMITS,
+      limits: { ...this.limits },
       usageToday: { messages: usage.messages, tokens: usage.tokens, costUsd: Math.round(usage.costUsd * 10_000) / 10_000 },
       ...(user.role === 'ADMIN' && accessible && this.options.guard ? { governance: this.options.guard.snapshot() } : {}),
     };
@@ -660,8 +660,10 @@ export class ChartAionService {
         guard?.recordCall(callEvent);
         this.options.auditModelCall?.(callEvent);
       }
-      audit.inputTokens += Math.max(0, turn.inputTokens);
-      audit.outputTokens += Math.max(0, turn.outputTokens);
+      const callInputTokens = Math.max(0, turn.inputTokens);
+      const callOutputTokens = Math.max(0, turn.outputTokens);
+      audit.inputTokens += callInputTokens;
+      audit.outputTokens += callOutputTokens;
       if (provider.paid) {
         if (turn.costUsd === null) {
           audit.costUsd = null;
@@ -671,6 +673,8 @@ export class ChartAionService {
         audit.costUsd = (audit.costUsd ?? 0) + turn.costUsd;
       }
       items.push({ type: 'assistant', turn });
+      if (callInputTokens > this.limits.maxInputTokensPerCall) return stop('LIMIT_TOKENS', `Limite de tokens de entrada por chamada atingido (${this.limits.maxInputTokensPerCall}).`);
+      if (callOutputTokens > this.limits.maxOutputTokensPerCall) return stop('LIMIT_TOKENS', `Limite de tokens de saída por chamada atingido (${this.limits.maxOutputTokensPerCall}).`);
       if (audit.inputTokens + audit.outputTokens > this.limits.maxTokensPerTurn) return stop('LIMIT_TOKENS', 'Limite de tokens por mensagem atingido.');
       if ((audit.costUsd ?? 0) > this.limits.maxCostUsdPerTurn) return stop('LIMIT_COST', 'Limite de custo por mensagem atingido.');
       if (!turn.calls.length) {
