@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2, X } from 'lucide-react';
 import {
   CHART_DASHBOARD_LIMITS,
   CHART_DISPLAY_UNITS,
@@ -38,6 +38,7 @@ import {
 } from '@gmj/shared';
 import { fetchChartVariables, type ChartVariableKind } from '@/lib/charts-api';
 import { ChartTimePicker } from './chart-time-picker';
+import { SearchableSelect, useDebouncedValue, type SearchableOption } from './chart-search-select';
 import { REFRESH_LABEL } from './dashboard-viewer';
 
 export const ENTITY_TARGET: Record<ChartEntityKind, { key: keyof ChartPanelTarget; variable: ChartVariableName; label: string }> = {
@@ -419,6 +420,46 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
           </select>
         </label>
       )}
+      <div className="charts-field">
+        <span>Período do painel</span>
+        <div className="charts-query__row charts-panel-time__row">
+          <select
+            aria-label="Período do painel"
+            value={panel.time ? 'custom' : 'inherit'}
+            onChange={(event) => apply({ op: 'update_panel', panelId: panel.id, time: event.target.value === 'custom' ? { ...draft.time } : null })}
+          >
+            <option value="inherit">Herdar do dashboard</option>
+            <option value="custom">Personalizado</option>
+          </select>
+          {panel.time && (
+            <>
+              <ChartTimePicker time={panel.time} onChange={(time) => apply({ op: 'update_panel', panelId: panel.id, time })} />
+              <button type="button" className="charts-button" onClick={() => apply({ op: 'update_panel', panelId: panel.id, time: null })}>Usar dashboard</button>
+            </>
+          )}
+        </div>
+      </div>
+      <label className="charts-field">
+        <span>Atualização do painel</span>
+        <select
+          aria-label="Atualização do painel"
+          value={panel.refresh === undefined ? 'inherit' : panel.refresh === null ? 'off' : panel.refresh}
+          onChange={(event) => {
+            const value = event.target.value;
+            apply({
+              op: 'update_panel',
+              panelId: panel.id,
+              refresh: value === 'inherit' ? 'inherit' : value === 'off' ? null : (value as ChartRefreshInterval),
+            });
+          }}
+        >
+          <option value="inherit">Herdar do dashboard</option>
+          <option value="off">Desligada</option>
+          {(Object.keys(CHART_REFRESH_INTERVALS) as ChartRefreshInterval[]).map((interval) => (
+            <option key={interval} value={interval}>{REFRESH_LABEL[interval]}</option>
+          ))}
+        </select>
+      </label>
       {(() => {
         // Repetição por variável (F3c): só variáveis múltiplas usadas por todas as consultas do painel.
         const eligible = CHART_REPEAT_VARIABLES.filter(
@@ -478,24 +519,24 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
           const entity = metric ? ENTITY_TARGET[metric.entity] : null;
           const targetValue = entity ? query.target[entity.key] ?? '' : '';
           const usesVariable = targetValue.startsWith('$');
-          const groups = [...new Set(metricsForPanelType(panel.type).map((item) => item.group))];
+          const metricOptions: SearchableOption[] = metricsForPanelType(panel.type).map((item) => ({
+            value: item.id,
+            text: item.label,
+            group: GROUP_LABELS[item.group] ?? item.group,
+            ...(available.get(item.id)?.available === false ? { detail: 'indisponível nesta instalação' } : {}),
+          }));
           return (
             <div className="charts-query" key={`${query.refId}-${index}`} data-query={query.refId}>
               <div className="charts-query__row">
                 <code className="charts-query__ref">{query.refId}</code>
-                <select aria-label={`Métrica ${query.refId}`} value={query.metric} onChange={(event) => changeMetric(index, event.target.value)}>
-                  {groups.map((group) => (
-                    <optgroup key={group} label={GROUP_LABELS[group] ?? group}>
-                      {metricsForPanelType(panel.type)
-                        .filter((item) => item.group === group)
-                        .map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.label}{available.get(item.id)?.available === false ? ' (indisponível nesta instalação)' : ''}
-                          </option>
-                        ))}
-                    </optgroup>
-                  ))}
-                </select>
+                <SearchableSelect
+                  label={`Métrica ${query.refId}`}
+                  value={query.metric}
+                  options={metricOptions}
+                  selectedText={metric?.label}
+                  onChange={(metricId) => changeMetric(index, metricId)}
+                  className="charts-query__metric"
+                />
                 <button type="button" className="charts-icon-button" aria-label={`Remover consulta ${query.refId}`} disabled={panel.queries.length <= 1} onClick={() => setQueries(panel.queries.filter((_, position) => position !== index))}>
                   <Trash2 size={12} />
                 </button>
@@ -573,17 +614,19 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
           <div className="charts-query" key={`${aggregate.refId}-${index}`} data-aggregate={aggregate.refId}>
             <div className="charts-query__row">
               <code className="charts-query__ref">{aggregate.refId}</code>
-              <select
-                aria-label={`Métrica da agregação ${aggregate.refId}`}
+              <SearchableSelect
+                label={`Métrica da agregação ${aggregate.refId}`}
                 value={aggregate.metric}
-                onChange={(event) =>
-                  setAggregates(aggregates.map((item, position) => (position === index ? { ...item, metric: event.target.value as ChartPanelAggregate['metric'] } : item)))
+                options={CHART_METRICS.filter((metric) => isChartSumAggregateMetric(metric.id)).map((metric) => ({
+                  value: metric.id,
+                  text: metric.label,
+                  group: GROUP_LABELS[metric.group] ?? metric.group,
+                }))}
+                onChange={(metricId) =>
+                  setAggregates(aggregates.map((item, position) => (position === index ? { ...item, metric: metricId as ChartPanelAggregate['metric'] } : item)))
                 }
-              >
-                {CHART_METRICS.filter((metric) => isChartSumAggregateMetric(metric.id)).map((metric) => (
-                  <option key={metric.id} value={metric.id}>{metric.label}</option>
-                ))}
-              </select>
+                className="charts-query__metric"
+              />
               <button
                 type="button"
                 className="charts-icon-button"
@@ -602,22 +645,10 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
                 setAggregates(aggregates.map((item, position) => (position === index ? (legend.trim() ? { ...rest, legend: legend.trim() } : rest) : item)));
               }}
             />
-            <label className="charts-field">
-              <span>Interfaces somadas (IDs, um por linha ou separados por vírgula)</span>
-              <textarea
-                aria-label={`Interfaces da agregação ${aggregate.refId}`}
-                rows={2}
-                value={aggregate.sources.map((source) => source.interfaceId).join('\n')}
-                onChange={(event) => {
-                  const sources = event.target.value
-                    .split(/[\s,]+/)
-                    .map((item) => item.trim())
-                    .filter(Boolean)
-                    .map((interfaceId) => ({ interfaceId }));
-                  setAggregates(aggregates.map((item, position) => (position === index ? { ...item, sources } : item)));
-                }}
-              />
-            </label>
+            <InterfaceSourcesPicker
+              aggregate={aggregate}
+              onChange={(sources) => setAggregates(aggregates.map((item, position) => (position === index ? { ...item, sources } : item)))}
+            />
           </div>
         ))}
       </div>
@@ -637,12 +668,23 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
               ))}
             </select>
           </label>
-          {(['groupId', 'scope', 'deviceId', 'hostName'] as const).map((key) => (
+          {panel.widget.kind === 'clients-pppoe' && (
+            <div className="charts-field">
+              <span>Equipamento do widget</span>
+              <WidgetDevicePicker
+                value={panel.widget.deviceId ?? ''}
+                hostName={panel.widget.hostName}
+                onChange={(deviceId, hostName) => updateWidget({ deviceId: deviceId || undefined, hostName })}
+              />
+            </div>
+          )}
+          {panel.widget.kind.startsWith('uplinks-') && (['groupId', 'scope'] as const).map((key) => (
             <CommitInput
               key={key}
-              label={{ groupId: 'Grupo BGP', scope: 'Escopo', deviceId: 'Equipamento (ID)', hostName: 'Equipamento (nome)' }[key]}
+              label={{ groupId: 'Grupo BGP', scope: 'Escopo' }[key]}
               value={panel.widget?.[key] ?? ''}
               maxLength={128}
+              placeholder={key === 'groupId' ? 'ex.: transit-tuddo' : 'ex.: internal'}
               onCommit={(value) => updateWidget({ [key]: value.trim() || undefined } as Partial<NonNullable<ChartPanelDefinition['widget']>>)}
             />
           ))}
@@ -825,49 +867,240 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
 
 const ENTITY_KIND: Record<ChartEntityKind, ChartVariableKind> = { INTERFACE: 'interfaces', DEVICE: 'hosts', BGP_PEER: 'bgp-peers' };
 
-/** Escolha de um alvo fixo pela API de variáveis (equipamento → interface/peer). Só IDs vão para a definição. */
+function hostOptions(options: readonly { value: string; text: string; meta?: Record<string, string | number | boolean | null> }[] | undefined): SearchableOption[] {
+  return (options ?? []).map((option) => ({
+    value: option.value,
+    text: String(option.text),
+    ...(typeof option.meta?.site === 'string' ? { group: option.meta.site } : {}),
+    ...(typeof option.meta?.hostname === 'string' ? { detail: option.meta.hostname } : {}),
+  }));
+}
+
+function entityOptions(
+  options: readonly { value: string; text: string; meta?: Record<string, string | number | boolean | null> }[] | undefined,
+): SearchableOption[] {
+  return (options ?? []).map((option) => ({
+    value: option.value,
+    text: String(option.text),
+    ...(typeof option.meta?.hostname === 'string' ? { group: option.meta.hostname } : {}),
+  }));
+}
+
+function mergeOptions(primary: readonly SearchableOption[], extra: readonly SearchableOption[]): SearchableOption[] {
+  const seen = new Set(primary.map((option) => option.value));
+  return [...primary, ...extra.filter((option) => !seen.has(option.value))];
+}
+
+/** Escolha pesquisável de alvo fixo (equipamento → interface/peer). Só IDs vão para a definição. */
 function EntityPicker({ entity, value, onChange }: { entity: ChartEntityKind; value: string; onChange: (id: string) => void }) {
   const [device, setDevice] = useState('');
+  const [deviceSearch, setDeviceSearch] = useState('');
+  const [targetSearch, setTargetSearch] = useState('');
+  const debouncedDeviceSearch = useDebouncedValue(deviceSearch, 250);
+  const debouncedTargetSearch = useDebouncedValue(targetSearch, 250);
   const needsDevice = entity !== 'DEVICE';
+
   const hosts = useQuery({
-    queryKey: ['charts', 'variables', 'device', '', '', ''],
-    queryFn: ({ signal }) => fetchChartVariables('hosts', {}, signal),
+    queryKey: ['charts', 'variables', 'hosts', debouncedDeviceSearch],
+    queryFn: ({ signal }) => fetchChartVariables('hosts', { ...(debouncedDeviceSearch ? { q: debouncedDeviceSearch } : {}), limit: 50 }, signal),
     staleTime: 60_000,
     retry: false,
   });
+  const selectedHost = useQuery({
+    queryKey: ['charts', 'variables', 'hosts', 'id', value],
+    enabled: !needsDevice && Boolean(value) && !(hosts.data?.options ?? []).some((option) => option.value === value),
+    queryFn: ({ signal }) => fetchChartVariables('hosts', { ids: [value], limit: 1 }, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const selectedDevice = useQuery({
+    queryKey: ['charts', 'variables', 'hosts', 'id', device],
+    enabled: needsDevice && Boolean(device) && !(hosts.data?.options ?? []).some((option) => option.value === device),
+    queryFn: ({ signal }) => fetchChartVariables('hosts', { ids: [device], limit: 1 }, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const selectedTarget = useQuery({
+    queryKey: ['charts', 'variables', entity, 'id', value],
+    enabled: needsDevice && Boolean(value),
+    queryFn: ({ signal }) => fetchChartVariables(ENTITY_KIND[entity], { ids: [value], limit: 1 }, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  useEffect(() => {
+    if (!needsDevice || device) return;
+    const found = selectedTarget.data?.options?.[0]?.meta?.deviceId;
+    if (typeof found === 'string' && found) setDevice(found);
+  }, [needsDevice, device, selectedTarget.data]);
   const children = useQuery({
-    queryKey: ['charts', 'variables', entity, device],
+    queryKey: ['charts', 'variables', entity, device, debouncedTargetSearch],
     enabled: needsDevice && Boolean(device),
-    queryFn: ({ signal }) => fetchChartVariables(ENTITY_KIND[entity], { deviceId: [device] }, signal),
+    queryFn: ({ signal }) => fetchChartVariables(ENTITY_KIND[entity], { deviceId: [device], ...(debouncedTargetSearch ? { q: debouncedTargetSearch } : {}), limit: 50 }, signal),
     staleTime: 60_000,
     retry: false,
   });
+
+  const baseDeviceOptions = hostOptions(hosts.data?.options);
   if (!needsDevice) {
+    const options = mergeOptions(baseDeviceOptions, hostOptions(selectedHost.data?.options));
     return (
-      <select aria-label="Equipamento fixo" value={value} onChange={(event) => onChange(event.target.value)}>
-        <option value="">Escolha o equipamento…</option>
-        {(hosts.data?.options ?? []).map((option) => (
-          <option key={option.value} value={option.value}>{option.text}</option>
-        ))}
-        {value && !hosts.data?.options.some((option) => option.value === value) && <option value={value}>{value}</option>}
-      </select>
+      <SearchableSelect
+        label="Equipamento fixo"
+        value={value}
+        options={options}
+        selectedText={selectedHost.data?.options?.[0]?.text}
+        onChange={onChange}
+        onSearch={setDeviceSearch}
+        loading={hosts.isFetching || selectedHost.isFetching}
+        placeholder="Pesquisar equipamento…"
+      />
     );
   }
+
+  const deviceOptions = mergeOptions(baseDeviceOptions, hostOptions(selectedDevice.data?.options));
+  const baseTargetOptions = entityOptions(children.data?.options);
+  const targetOptions = mergeOptions(baseTargetOptions, entityOptions(selectedTarget.data?.options));
+  const targetLabel = entity === 'INTERFACE' ? 'Interface fixa' : 'Peer BGP fixo';
+  const deviceFallback = device ? (selectedDevice.isFetching ? 'Carregando…' : 'Equipamento indisponível') : undefined;
+  const targetFallback = value ? (selectedTarget.isFetching ? 'Carregando…' : 'Seleção indisponível') : undefined;
   return (
     <>
-      <select aria-label="Equipamento do alvo" value={device} onChange={(event) => setDevice(event.target.value)}>
-        <option value="">Equipamento…</option>
-        {(hosts.data?.options ?? []).map((option) => (
-          <option key={option.value} value={option.value}>{option.text}</option>
-        ))}
-      </select>
-      <select aria-label={entity === 'INTERFACE' ? 'Interface fixa' : 'Peer BGP fixo'} value={value} disabled={!device && !value} onChange={(event) => onChange(event.target.value)}>
-        <option value="">{entity === 'INTERFACE' ? 'Interface…' : 'Peer…'}</option>
-        {(children.data?.options ?? []).map((option) => (
-          <option key={option.value} value={option.value}>{option.text}</option>
-        ))}
-        {value && !children.data?.options.some((option) => option.value === value) && <option value={value}>{value}</option>}
-      </select>
+      <SearchableSelect
+        label="Equipamento do alvo"
+        value={device}
+        options={deviceOptions}
+        selectedText={selectedDevice.data?.options?.[0]?.text ?? deviceFallback}
+        onChange={(next) => {
+          setDevice(next);
+          if (value) onChange('');
+        }}
+        onSearch={setDeviceSearch}
+        loading={hosts.isFetching || selectedDevice.isFetching}
+        placeholder="Pesquisar equipamento…"
+      />
+      <SearchableSelect
+        label={targetLabel}
+        value={value}
+        options={targetOptions}
+        selectedText={selectedTarget.data?.options?.[0]?.text ?? targetFallback}
+        disabled={!device && !value}
+        onChange={onChange}
+        onSearch={setTargetSearch}
+        loading={children.isFetching || selectedTarget.isFetching}
+        placeholder={entity === 'INTERFACE' ? 'Pesquisar interface…' : 'Pesquisar peer…'}
+      />
     </>
+  );
+}
+
+/** Equipamento de widget (ex.: cartão PPPoE): pesquisa no inventário e guarda ID + hostname, sem o utilizador ver IDs. */
+function WidgetDevicePicker({ value, hostName, onChange }: { value: string; hostName?: string | undefined; onChange: (deviceId: string, hostName: string | undefined) => void }) {
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 250);
+  const hosts = useQuery({
+    queryKey: ['charts', 'variables', 'hosts', debouncedSearch],
+    queryFn: ({ signal }) => fetchChartVariables('hosts', { ...(debouncedSearch ? { q: debouncedSearch } : {}), limit: 50 }, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const selected = useQuery({
+    queryKey: ['charts', 'variables', 'hosts', 'id', value],
+    enabled: Boolean(value) && !(hosts.data?.options ?? []).some((option) => option.value === value),
+    queryFn: ({ signal }) => fetchChartVariables('hosts', { ids: [value], limit: 1 }, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const options = mergeOptions(hostOptions(hosts.data?.options), hostOptions(selected.data?.options));
+  const selectedOption = options.find((option) => option.value === value);
+  const resolvedHost = selectedOption?.detail ?? hostName;
+  return (
+    <SearchableSelect
+      label="Equipamento do widget"
+      value={value}
+      options={options}
+      selectedText={selectedOption?.text ?? resolvedHost ?? (value ? (selected.isFetching ? 'Carregando…' : 'Equipamento indisponível') : undefined)}
+      onChange={(deviceId) => {
+        if (!deviceId) {
+          onChange('', undefined);
+          return;
+        }
+        const found = [...(hosts.data?.options ?? []), ...(selected.data?.options ?? [])].find((option) => option.value === deviceId);
+        const hostname = typeof found?.meta?.hostname === 'string' ? found.meta.hostname : found?.text;
+        onChange(deviceId, hostname ? String(hostname) : undefined);
+      }}
+      onSearch={setSearch}
+      loading={hosts.isFetching || selected.isFetching}
+      clearable
+      placeholder="Pesquisar equipamento…"
+    />
+  );
+}
+
+/** Multi-seleção pesquisável de interfaces somadas; os IDs existentes são resolvidos em nomes legíveis. */
+function InterfaceSourcesPicker({ aggregate, onChange }: { aggregate: ChartPanelAggregate; onChange: (sources: ChartPanelAggregate['sources']) => void }) {
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const selectedIds = aggregate.sources.map((source) => source.interfaceId);
+  const labelsQuery = useQuery({
+    queryKey: ['charts', 'variables', 'interfaces', 'ids', selectedIds.join(',')],
+    enabled: selectedIds.length > 0,
+    queryFn: ({ signal }) => fetchChartVariables('interfaces', { ids: selectedIds, limit: 200 }, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const searchQuery = useQuery({
+    queryKey: ['charts', 'variables', 'interfaces', 'search', debouncedSearch],
+    queryFn: ({ signal }) => fetchChartVariables('interfaces', { ...(debouncedSearch ? { q: debouncedSearch } : {}), limit: 50 }, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const byId = new Map<string, { value: string; text: string; meta?: Record<string, string | number | boolean | null> }>();
+  for (const option of [...(labelsQuery.data?.options ?? []), ...(searchQuery.data?.options ?? [])]) byId.set(option.value, option);
+  const labelOf = (id: string) => {
+    const option = byId.get(id);
+    if (!option) return labelsQuery.isFetching ? 'Carregando interface…' : 'Interface indisponível';
+    const host = typeof option.meta?.hostname === 'string' ? option.meta.hostname : null;
+    return host ? `${host} · ${option.text}` : String(option.text);
+  };
+  const options: SearchableOption[] = (searchQuery.data?.options ?? [])
+    .filter((option) => !selectedIds.includes(option.value))
+    .map((option) => ({
+      value: option.value,
+      text: String(option.text),
+      ...(typeof option.meta?.hostname === 'string' ? { group: option.meta.hostname } : {}),
+    }));
+  return (
+    <div className="charts-field charts-aggregate-sources">
+      <span>Interfaces somadas ({selectedIds.length})</span>
+      {aggregate.sources.length > 0 && (
+        <ul className="charts-source-chips" aria-label={`Interfaces selecionadas na agregação ${aggregate.refId}`}>
+          {aggregate.sources.map((source) => (
+            <li key={source.interfaceId} className="charts-source-chip">
+              <span>{labelOf(source.interfaceId)}</span>
+              <button
+                type="button"
+                aria-label={`Remover interface ${labelOf(source.interfaceId)} da agregação ${aggregate.refId}`}
+                title="Remover interface"
+                onClick={() => onChange(aggregate.sources.filter((item) => item.interfaceId !== source.interfaceId))}
+              >
+                <X size={11} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <SearchableSelect
+        label={`Interfaces da agregação ${aggregate.refId}`}
+        value=""
+        options={options}
+        onChange={(id) => {
+          if (id && !selectedIds.includes(id)) onChange([...aggregate.sources, { interfaceId: id }]);
+        }}
+        onSearch={setSearch}
+        loading={searchQuery.isFetching || labelsQuery.isFetching}
+        placeholder="Pesquisar interface por nome, descrição ou equipamento…"
+        emptyText="Nenhuma interface encontrada."
+      />
+    </div>
   );
 }

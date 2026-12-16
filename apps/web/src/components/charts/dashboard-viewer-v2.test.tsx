@@ -162,7 +162,7 @@ async function flush() {
   });
 }
 
-async function render(def: ChartDashboardDefinition) {
+async function render(def: ChartDashboardDefinition, extra: Partial<Parameters<typeof DashboardViewer>[0]> = {}) {
   await act(async () => {
     root.render(
       createElement(
@@ -173,6 +173,7 @@ async function render(def: ChartDashboardDefinition) {
           values: {},
           labels: {},
           onChangeVariable: vi.fn(),
+          ...extra,
         }),
       ),
     );
@@ -235,5 +236,83 @@ describe('DashboardViewer V2 — seções, comparação global e administração
     // Mesmo com a comparação global ligada, o painel com compare='off' faz apenas a consulta atual.
     expect(queryCharts).toHaveBeenCalledTimes(1);
     expect(state.plot!.model.series.map((item) => item.comparison)).toEqual(['current']);
+  });
+
+  it('menu do painel: editar, duplicar, copiar, ampliar e remover; ações sem permissão ficam desativadas', async () => {
+    window.localStorage.clear();
+    const onEditPanel = vi.fn();
+    const onDuplicatePanel = vi.fn();
+    const onRemovePanel = vi.fn();
+    await render(dashboard(), { onEditPanel, onDuplicatePanel, onRemovePanel });
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Ações do painel: Tráfego"]')!;
+    await act(async () => trigger.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    const labels = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map((item) => item.textContent?.trim());
+    expect(labels).toEqual(['Editar painel', 'Duplicar painel', 'Copiar painel', 'Ampliar painel', 'Remover painel']);
+    const item = (text: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent?.trim() === text)!;
+    await act(async () => item('Editar painel').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await flush();
+    expect(onEditPanel).toHaveBeenCalledWith('p1');
+
+    await act(async () => trigger.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => item('Duplicar painel').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(onDuplicatePanel).toHaveBeenCalledWith('p1');
+
+    await act(async () => trigger.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => item('Copiar painel').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    const stored = JSON.parse(window.localStorage.getItem('netvision.charts.panelClipboard')!);
+    expect(stored.panels[0]).toMatchObject({ id: 'p1', title: 'Tráfego' });
+
+    await act(async () => trigger.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => item('Ampliar painel').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await flush();
+    const modal = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Painel ampliado: Tráfego"]');
+    expect(modal).not.toBeNull();
+    expect(modal!.textContent).toContain('Tráfego');
+    await act(async () => modal!.querySelector<HTMLButtonElement>('button[aria-label="Fechar painel ampliado"]')!.click());
+    await flush();
+    expect(container.querySelector('[role="dialog"][aria-label="Painel ampliado: Tráfego"]')).toBeNull();
+
+    await act(async () => trigger.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => item('Remover painel').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(onRemovePanel).toHaveBeenCalledWith('p1');
+  });
+
+  it('sem permissão de edição o menu explica o motivo e mantém cópia e ampliação disponíveis', async () => {
+    await render(dashboard(), { readOnlyReason: 'Template protegido' });
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Ações do painel: Tráfego"]')!;
+    await act(async () => trigger.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    const item = (text: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent?.trim() === text)!;
+    expect(item('Editar painel').disabled).toBe(true);
+    expect(item('Editar painel').title).toBe('Template protegido');
+    expect(item('Duplicar painel').disabled).toBe(true);
+    expect(item('Remover painel').disabled).toBe(true);
+    expect(item('Copiar painel').disabled).toBe(false);
+    expect(item('Ampliar painel').disabled).toBe(false);
+
+    // Também num dashboard sem seções (onde a montagem temporária existe), o menu não finge edição permanente.
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    client.clear();
+    const unsectioned = dashboard();
+    delete unsectioned.sections;
+    for (const panel of unsectioned.panels) delete panel.sectionId;
+    await render(unsectioned, { readOnlyReason: 'Dashboard partilhado só de leitura' });
+    const plainTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Ações do painel: Tráfego"]')!;
+    await act(async () => plainTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    const plainItem = (text: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent?.trim() === text)!;
+    expect(plainItem('Duplicar painel').disabled).toBe(true);
+    expect(plainItem('Remover painel').disabled).toBe(true);
+    expect(plainItem('Remover painel').title).toBe('Dashboard partilhado só de leitura');
+  });
+
+  it('período próprio do painel substitui o período do dashboard nas consultas reais', async () => {
+    const def = dashboard();
+    def.panels[0]!.time = { from: 'now-6h', to: 'now' };
+    await render(def);
+    await intersectAll();
+    // Comparação desligada para medir apenas a consulta atual do painel.
+    const calls = vi.mocked(queryCharts).mock.calls.map(([request]) => request);
+    const own = calls.find((request) => request.queries[0]?.refId === 'RX')!;
+    expect(Number(own.to) - Number(own.from)).toBe(6 * 60 * 60 * 1000);
   });
 });

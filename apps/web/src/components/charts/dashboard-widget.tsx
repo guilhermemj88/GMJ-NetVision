@@ -59,6 +59,7 @@ export interface DashboardWidgetProps {
   time: ChartDashboardTime;
   refreshMs: number | null;
   flow?: { span: number; newRow: boolean } | null;
+  menu?: ReactNode;
 }
 
 interface UplinksLive {
@@ -412,7 +413,7 @@ function UplinksQualityWidget({ live }: { live: UplinksLive }) {
   );
 }
 
-export function DashboardWidget({ panel, time, refreshMs, flow = null }: DashboardWidgetProps) {
+export function DashboardWidget({ panel, time, refreshMs, flow = null, menu = null }: DashboardWidgetProps) {
   const widget = panel.widget;
   const live = useContext(UplinksLiveContext) ?? EMPTY_UPLINKS_LIVE;
   const variables: Record<string, number> = flow
@@ -431,6 +432,7 @@ export function DashboardWidget({ panel, time, refreshMs, flow = null }: Dashboa
           <h3>{panel.title}</h3>
           {panel.description ? <p className="charts-panel__identity" title={panel.description}>{panel.description}</p> : null}
         </div>
+        {menu && <div className="charts-panel__menu-slot">{menu}</div>}
       </header>
       <div className="charts-panel__body charts-widget__body">
         {widget.kind === 'clients-pppoe' ? (

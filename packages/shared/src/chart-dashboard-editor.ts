@@ -183,6 +183,8 @@ export type ChartDraftOperation =
       repeat?: ChartPanelRepeat | null;
       sectionId?: string | null;
       compare?: ChartCompareMode | null;
+      time?: ChartDashboardTime | null;
+      refresh?: ChartRefreshInterval | null | 'inherit';
       fieldConfig?: ChartPanelFieldConfig | null;
       gauge?: ChartGaugeConfig | null;
       widget?: ChartWidgetConfig | null;
@@ -330,6 +332,14 @@ export function applyChartDraftOperation(draft: ChartDashboardDefinition, operat
       if (operation.compare !== undefined) {
         if (operation.compare) next.compare = operation.compare;
         else delete next.compare;
+      }
+      if (operation.time !== undefined) {
+        if (operation.time) next.time = { from: operation.time.from, to: operation.time.to };
+        else delete next.time;
+      }
+      if (operation.refresh !== undefined) {
+        if (operation.refresh === 'inherit') delete next.refresh;
+        else next.refresh = operation.refresh;
       }
       if (operation.fieldConfig !== undefined) {
         if (operation.fieldConfig) next.fieldConfig = JSON.parse(JSON.stringify(operation.fieldConfig)) as ChartPanelFieldConfig;

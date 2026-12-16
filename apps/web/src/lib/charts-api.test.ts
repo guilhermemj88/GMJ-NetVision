@@ -29,11 +29,12 @@ describe('charts-api', () => {
 
   it('monta os parâmetros das variáveis com limites', async () => {
     fetchMock.mockResolvedValueOnce(reply(200, { options: [] }));
-    await fetchChartVariables('interfaces', { q: `  ${'x'.repeat(100)} `, deviceId: Array.from({ length: 25 }, (_, index) => `d${index}`) });
+    await fetchChartVariables('interfaces', { q: `  ${'x'.repeat(100)} `, deviceId: Array.from({ length: 25 }, (_, index) => `d${index}`), ids: ['if1', ' if2 '] });
     const url = new URL(fetchMock.mock.calls[0]![0] as string, 'http://local');
     expect(url.pathname).toBe('/api/charts/v1/variables/interfaces');
     expect(url.searchParams.get('q')).toHaveLength(64);
     expect(url.searchParams.get('deviceId')!.split(',')).toHaveLength(20);
+    expect(url.searchParams.get('ids')).toBe('if1,if2');
     expect(url.searchParams.get('limit')).toBe('200');
   });
 

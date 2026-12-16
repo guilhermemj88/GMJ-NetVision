@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BarChart3, Copy, Download, FilePlus2, FileUp, Lock, Pencil, RotateCcw, Share2, Sparkles, Trash2, Type, User } from 'lucide-react';
 import {
   CHART_DASHBOARD_TEMPLATES,
+  applyChartDraftOperation,
   createBlankChartDashboard,
   validateChartDashboard,
   type AionChartsConversation,
@@ -111,6 +112,7 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard, au
   const bootstrapInFlight = useRef(false);
   const [restoreOpen, setRestoreOpen] = useState<ChartDashboardRecord | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [panelRemoveTarget, setPanelRemoveTarget] = useState<{ record: ChartDashboardRecord; panelId: string; title: string } | null>(null);
   const [editor, setEditor] = useState<ChartEditorSession | null>(initialEditor);
   const [importOpen, setImportOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState<ChartDashboardRecord | null>(null);
@@ -231,6 +233,59 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard, au
     void queryClient.invalidateQueries({ queryKey: DASHBOARDS_KEY });
     setEditor(null);
     select({ kind: 'saved', id: stored.id }, stored.definition);
+  };
+
+  const editCurrentPanel = (panelId: string) => {
+    if (!currentRecord) return;
+    setEditor({
+      initial: currentRecord.definition,
+      id: currentRecord.id,
+      version: currentRecord.version,
+      visibility: currentRecord.visibility,
+      origin: 'saved',
+      initialPanelId: panelId,
+    });
+  };
+
+  const duplicateCurrentPanel = (panelId: string) => {
+    if (!currentRecord) return;
+    const result = applyChartDraftOperation(currentRecord.definition, { op: 'duplicate_panel', panelId });
+    if (!result.ok) {
+      setActionError(result.message);
+      return;
+    }
+    const record = currentRecord;
+    void run(async () => {
+      const updated = await updateChartDashboard(record.id, { version: record.version, definition: result.dashboard });
+      afterSave(updated);
+    });
+  };
+
+  const requestRemoveCurrentPanel = (panelId: string) => {
+    if (!currentRecord) return;
+    const panel = currentRecord.definition.panels.find((item) => item.id === panelId);
+    setPanelRemoveTarget({ record: currentRecord, panelId, title: panel?.title ?? panelId });
+  };
+
+  const confirmRemoveCurrentPanel = async () => {
+    const target = panelRemoveTarget;
+    if (!target) return;
+    const result = applyChartDraftOperation(target.record.definition, { op: 'remove_panel', panelId: target.panelId });
+    if (!result.ok) {
+      setActionError(result.message);
+      setPanelRemoveTarget(null);
+      return;
+    }
+    try {
+      setActionError(null);
+      const updated = await updateChartDashboard(target.record.id, { version: target.record.version, definition: result.dashboard });
+      setPanelRemoveTarget(null);
+      afterSave(updated);
+    } catch (error) {
+      const described = describeChartsError(error);
+      setActionError(`${described.title}: ${described.detail}`);
+      setPanelRemoveTarget(null);
+    }
   };
 
   const applyAionDraft = (result: AionChartsResult) => {
@@ -512,6 +567,18 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard, au
             {...(aionSelected ? { initialColumns: Math.min(3, Math.max(1, Math.round(CHART_GRID_UNITS / (current.panels[0]?.gridPos.w ?? CHART_GRID_UNITS)))) } : {})}
             {...(viewerSave ? { save: viewerSave } : {})}
             {...(aionSelected ? { onArrangement: setArranged } : {})}
+            {...(currentRecord?.permissions.canEdit
+              ? { onEditPanel: editCurrentPanel, onDuplicatePanel: duplicateCurrentPanel, onRemovePanel: requestRemoveCurrentPanel }
+              : {})}
+            readOnlyReason={
+              template
+                ? 'Template protegido: use «Duplicar para editar» para criar um dashboard editável.'
+                : aionSelected
+                  ? 'Rascunho do AION não guardado: use «Guardar como dashboard» para abrir no editor.'
+                  : currentRecord && !currentRecord.permissions.canEdit
+                    ? 'Seu papel não permite alterar este dashboard.'
+                    : undefined
+            }
             badge={
               aionSelected ? (
                 <span className="charts-badge">rascunho do AION · não guardado</span>
@@ -661,6 +728,26 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard, au
             Esta ação incrementa a versão do dashboard e é registrada no histórico de auditoria.
           </p>
           <p className="charts-dialog__hint">Nenhuma outra operadora é afetada. A restauração exige permissão de edição no dashboard.</p>
+        </ChartsDialog>
+      )}
+      {panelRemoveTarget && (
+        <ChartsDialog
+          title="Remover painel?"
+          onClose={() => setPanelRemoveTarget(null)}
+          footer={
+            <>
+              <button type="button" className="charts-button" onClick={() => setPanelRemoveTarget(null)}>Cancelar</button>
+              <button type="button" className="charts-button charts-button--danger" onClick={() => void confirmRemoveCurrentPanel()}>
+                <Trash2 size={14} /> Remover painel
+              </button>
+            </>
+          }
+        >
+          <p>
+            O painel «{panelRemoveTarget.title}» será removido de «{panelRemoveTarget.record.title}». A alteração é gravada
+            imediatamente com controle de versão e não altera os restantes painéis.
+          </p>
+          {actionError && <p className="charts-notice charts-notice--warn" role="alert">{actionError}</p>}
         </ChartsDialog>
       )}
     </div>

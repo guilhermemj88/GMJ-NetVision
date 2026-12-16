@@ -60,6 +60,8 @@ export interface ChartPanelProps {
   badge?: string | null;
   /** Comparação com exatamente 24 h antes (efetiva para este painel). */
   compare?: boolean;
+  /** Menu de ações do painel (editar, duplicar, copiar, ampliar, remover). */
+  menu?: React.ReactNode;
 }
 
 export const CHART_COMPARE_SHIFT_MS = 24 * 60 * 60 * 1000;
@@ -97,7 +99,7 @@ function panelStyle(panel: ChartPanelDefinition, flow: ChartPanelProps['flow'], 
   return { ...(variables as React.CSSProperties), minHeight };
 }
 
-export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, onExpand, heightPx, badge = null, compare = false, instanceId = panel.id }: ChartPanelProps) {
+export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, onExpand, heightPx, badge = null, compare = false, menu = null, instanceId = panel.id }: ChartPanelProps) {
   const ref = useRef<HTMLElement | null>(null);
   // Fora da tela não consulta nem atualiza: o carregamento acompanha a rolagem.
   const visible = useInView(ref);
@@ -335,6 +337,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
             )}
           </div>
         )}
+        {menu && <div className="charts-panel__menu-slot">{menu}</div>}
         {panel.type === 'timeseries' && quality.plotted > 0 && (
           <dl className="charts-quality" aria-label="Qualidade dos dados">
             <div title="Maior entre o intervalo de agrupamento e a cadência real da coleta">

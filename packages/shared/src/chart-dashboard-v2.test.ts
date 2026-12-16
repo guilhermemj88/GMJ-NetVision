@@ -56,6 +56,31 @@ const apply = (draft: ChartDashboardDefinition, operation: ChartDraftOperation):
 };
 
 describe('dashboard V2 — seções, estilos, widgets e comparação', () => {
+  it('valida período e atualização próprios do painel e preserva na normalização', () => {
+    const dashboard = base();
+    dashboard.panels[0] = {
+      ...dashboard.panels[0]!,
+      time: { from: 'now-6h', to: 'now' },
+      refresh: '5m',
+    };
+    const valid = validateChartDashboard(dashboard);
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.dashboard.panels[0]!.time).toEqual({ from: 'now-6h', to: 'now' });
+      expect(valid.dashboard.panels[0]!.refresh).toBe('5m');
+    }
+    const disabled = validateChartDashboard({ ...dashboard, panels: [{ ...dashboard.panels[0]!, refresh: null }] });
+    expect(disabled.ok).toBe(true);
+    if (disabled.ok) expect(disabled.dashboard.panels[0]!.refresh).toBeNull();
+
+    const badRefresh = validateChartDashboard({ ...dashboard, panels: [{ ...dashboard.panels[0]!, refresh: '2m' }] });
+    expect(badRefresh.ok).toBe(false);
+    if (!badRefresh.ok) expect(badRefresh.issues.some((issue) => issue.path === '$.panels[0].refresh')).toBe(true);
+    const badTime = validateChartDashboard({ ...dashboard, panels: [{ ...dashboard.panels[0]!, time: { from: 'now-1h', to: 'now-2h' } }] });
+    expect(badTime.ok).toBe(false);
+    if (!badTime.ok) expect(badTime.issues.some((issue) => issue.path === '$.panels[0].time')).toBe(true);
+  });
+
   it('aceita V1 e normaliza para schemaVersion 2', () => {
     const legacy = { ...base(), schemaVersion: 1 } as unknown as Record<string, unknown>;
     delete legacy.sections;

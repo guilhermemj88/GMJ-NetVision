@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Copy, GripVertical, MoveDiagonal2, Trash2 } from 'lucide-react';
+import { Clipboard, Copy, GripVertical, MoveDiagonal2, Trash2 } from 'lucide-react';
 import {
   CHART_GRID_COLUMNS,
   clampChartGridPos,
@@ -54,6 +54,7 @@ export interface ChartEditorCanvasProps {
   onSelect: (id: string) => void;
   onPlace: (id: string, gridPos: ChartGridPos) => void;
   onDuplicate: (id: string) => void;
+  onCopy: (id: string) => void;
   onRemove: (id: string) => void;
   /** Painéis com problemas de validação (destacados). */
   invalidIds: ReadonlySet<string>;
@@ -84,6 +85,7 @@ export function ChartEditorCanvas({
   onSelect,
   onPlace,
   onDuplicate,
+  onCopy,
   onRemove,
   invalidIds,
 }: ChartEditorCanvasProps) {
@@ -220,6 +222,15 @@ export function ChartEditorCanvas({
               <button
                 type="button"
                 className="charts-icon-button"
+                aria-label={`Copiar ${panel.title}`}
+                title="Copiar painel"
+                onClick={() => onCopy(panel.id)}
+              >
+                <Clipboard size={12} />
+              </button>
+              <button
+                type="button"
+                className="charts-icon-button"
                 aria-label={`Duplicar ${panel.title}`}
                 title="Duplicar painel"
                 onClick={() => onDuplicate(panel.id)}
@@ -243,12 +254,12 @@ export function ChartEditorCanvas({
                   definição ser válida.
                 </p>
               ) : panel.type === 'widget' ? (
-                <DashboardWidget panel={panel} time={dashboard.time} refreshMs={null} flow={null} />
+                <DashboardWidget panel={panel} time={panel.time ?? dashboard.time} refreshMs={null} flow={null} />
               ) : (
                 <ChartPanel
                   dashboardUid={cacheKey}
                   panel={panel}
-                  time={dashboard.time}
+                  time={panel.time ?? dashboard.time}
                   values={values}
                   multi={dashboard.variables.some((variable) => variable.multi)}
                   refreshMs={null}

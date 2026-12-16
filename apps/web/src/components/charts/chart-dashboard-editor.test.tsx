@@ -8,6 +8,7 @@ import {
   CHART_DASHBOARD_TEMPLATES,
   CHART_METRICS,
   CHART_QUERY_LIMITS,
+  createBlankChartDashboard,
   exportChartDashboard,
   validateChartDashboard,
   type ChartDashboardDefinition,
@@ -157,6 +158,25 @@ async function blur(element: HTMLElement) {
   });
   await flush(10);
 }
+function searchInput(label: string) {
+  return container.querySelector<HTMLInputElement>(`input[role="combobox"][aria-label="${label}"]`)!;
+}
+async function searchOptions(label: string): Promise<string[]> {
+  const input = searchInput(label);
+  await act(async () => {
+    input.focus();
+  });
+  await flush(10);
+  const list = container.querySelector(`[role="listbox"][aria-label="Opções de ${label}"]`)!;
+  return [...list.querySelectorAll('[role="option"]')].map((option) => option.textContent?.trim() ?? '');
+}
+async function chooseSearchOption(label: string, text: string) {
+  await searchOptions(label);
+  const list = container.querySelector(`[role="listbox"][aria-label="Opções de ${label}"]`)!;
+  const option = [...list.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.includes(text));
+  if (!option) throw new Error(`opção não encontrada em ${label}: ${text}`);
+  await click(option);
+}
 async function pointer(element: Element, type: string, x: number, y: number) {
   await act(async () => {
     element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
@@ -169,6 +189,7 @@ const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]');
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   vi.setSystemTime(NOW);
+  window.localStorage.clear();
   auth.user = { id: 'u-op', role: 'OPERATOR', name: 'Operador' };
   server = {
     records: [
@@ -263,6 +284,14 @@ describe('editor', () => {
     const initial = editPanels().length;
     await click(button(/^Série$/));
     expect(editPanels()).toHaveLength(initial + 1);
+    await click(button('Gauge'));
+    expect(editPanels()).toHaveLength(initial + 2);
+    await click(button('Widget'));
+    expect(editPanels()).toHaveLength(initial + 3);
+    expect(container.querySelector('.charts-issues')!.textContent).toContain('Definição válida');
+    await click(button('Desfazer'));
+    await click(button('Desfazer'));
+    expect(editPanels()).toHaveLength(initial + 1);
     await click(button(/Remover Tráfego RX \/ TX/));
     expect(editPanels()).toHaveLength(initial);
     await click(button('Desfazer'));
@@ -334,25 +363,28 @@ describe('editor', () => {
       (container.querySelector('[data-edit-panel="trafego"]') as HTMLElement).focus();
     });
     await flush(10);
-    const metricSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Métrica RX"]')!;
-    const ids = [...metricSelect.querySelectorAll('option')].map((option) => option.value);
-    expect(ids).not.toContain('device.cpu.percent');
-    expect(ids).not.toContain('device.ppp.online');
-    expect(ids).toContain('interface.traffic.rx_bps');
+    const metricTexts = await searchOptions('Métrica RX');
+    expect(metricTexts.join(' ')).not.toContain('CPU (valor atual)');
+    expect(metricTexts.join(' ')).not.toContain('PPP online (valor atual)');
+    expect(metricTexts.join(' ')).toContain('Tráfego RX');
+    await chooseSearchOption('Métrica RX', 'Tráfego RX');
 
     await setValue(container.querySelector<HTMLSelectElement>('select[aria-label="Alvo RX"]')!, 'fixed');
     expect(container.querySelector('.charts-issues')!.textContent).toMatch(/problema\(s\) impedem guardar/);
     expect(button(/Guardar…/).disabled).toBe(true);
     expect(container.querySelector('[data-edit-panel="trafego"]')!.classList.contains('is-invalid')).toBe(true);
-    await setValue(container.querySelector<HTMLSelectElement>('select[aria-label="Equipamento do alvo"]')!, 'cmdev1');
-    await setValue(container.querySelector<HTMLSelectElement>('select[aria-label="Interface fixa"]')!, 'cmif1');
+    await chooseSearchOption('Equipamento do alvo', 'PE-VTA-01');
+    await flush(10);
+    await chooseSearchOption('Interface fixa', '100GE0/0/1');
     // TX continua na variável; RX fixo na interface escolhida.
     expect(container.querySelector('.charts-issues')!.textContent).toContain('Definição válida');
 
     await setValue(container.querySelector<HTMLSelectElement>('select[aria-label="Tipo do painel"]')!, 'stat');
-    const statIds = [...container.querySelectorAll<HTMLOptionElement>('select[aria-label="Métrica A"] option')].map((option) => option.value);
-    expect(statIds.length).toBeGreaterThan(0);
-    expect(statIds.every((id) => CHART_METRICS.find((metric) => metric.id === id)?.history === 'CURRENT_ONLY')).toBe(true);
+    const statTexts = await searchOptions('Métrica A');
+    const statLabels = metricsForPanelType('stat').map((metric) => metric.label);
+    expect(statTexts.length).toBeGreaterThan(0);
+    expect(statTexts.every((text) => statLabels.some((label) => text.includes(label)))).toBe(true);
+    expect(statTexts.join(' ')).not.toMatch(/Tráfego RX/);
     expect(container.querySelector('.charts-issues')!.textContent).toContain('Definição válida');
   });
 
@@ -591,6 +623,164 @@ describe('guardar a montagem da tela e reabrir', () => {
     await reload();
     await click(button(/Interface — visão geral \(cópia\)/));
     expect(titles()).toEqual(moved);
+  });
+
+  it('menu do painel no visualizador: editar abre o painel, duplicar e remover guardam com controle de versão', async () => {
+    await render();
+    await click(button(/Meus uplinks/));
+    const panelTitle = 'Tráfego RX / TX';
+    const menuButton = () => container.querySelector<HTMLButtonElement>(`button[aria-label="Ações do painel: ${panelTitle}"]`)!;
+    const menuItem = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.trim() === label)!;
+
+    await click(menuButton());
+    await click(menuItem('Editar painel'));
+    expect(container.querySelector('.charts-editor')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Configurações do painel Tráfego RX / TX"]')).toBeTruthy();
+    await click(button('Fechar'));
+    expect(container.querySelector('.charts-editor')).toBeNull();
+
+    const before = server.records.find((record) => record.id === 'd1')!.definition.panels.length;
+    await click(menuButton());
+    await click(menuItem('Duplicar painel'));
+    const afterDuplicate = server.records.find((record) => record.id === 'd1')!;
+    expect(afterDuplicate.definition.panels).toHaveLength(before + 1);
+    expect(afterDuplicate.version).toBe(2);
+    expect(afterDuplicate.definition.panels.some((panel) => panel.title === `${panelTitle} (cópia)`)).toBe(true);
+    expect(shownPanels()).toHaveLength(before + 1);
+
+    const copyTitle = `${panelTitle} (cópia)`;
+    await click(container.querySelector<HTMLButtonElement>(`button[aria-label="Ações do painel: ${copyTitle}"]`)!);
+    await click(menuItem('Remover painel'));
+    expect(dialog()!.textContent).toContain('Remover painel?');
+    await click(button('Remover painel', dialog()!));
+    const afterRemove = server.records.find((record) => record.id === 'd1')!;
+    expect(afterRemove.definition.panels).toHaveLength(before);
+    expect(afterRemove.version).toBe(3);
+  });
+
+  it('copiar painel e colar noutro dashboard: cria ID novo, garante variáveis e guarda na seção do painel selecionado', async () => {
+    const target = createBlankChartDashboard('Destino editável', 'destino-editavel');
+    target.variables = [];
+    target.panels = [{
+      id: 'local',
+      type: 'timeseries',
+      title: 'Painel local',
+      gridPos: { x: 0, y: 0, w: 24, h: 8 },
+      queries: [{ refId: 'A', metric: 'interface.traffic.rx_bps', target: { interfaceId: 'cmif1' } }],
+    }];
+    server.records.push(makeRecord({ id: 'd3', title: 'Destino editável', visibility: 'PRIVATE', ownerId: 'u-op', ownerName: 'Operador', definition: target, canEdit: true }));
+
+    await render();
+    await click(button(/Meus uplinks/));
+    await click(button('Editar'));
+    await click(container.querySelector<HTMLButtonElement>('button[aria-label="Copiar Tráfego RX / TX"]')!);
+    await click(button('Fechar'));
+
+    await click(button(/Destino editável/));
+    await click(button('Editar'));
+    const paste = button('Colar painel');
+    expect(paste.disabled).toBe(false);
+    const before = editPanels().length;
+    await click(paste);
+    expect(editPanels()).toHaveLength(before + 1);
+    expect(editPanels().some((panel) => panel.dataset.editPanel === 'colado-1')).toBe(true);
+    expect(container.querySelector('[aria-label="Configurações do painel Tráfego RX / TX"]')).toBeTruthy();
+    await click(button(/Guardar…/));
+    await click(button(/Confirmar e guardar/));
+    const saved = server.records.find((record) => record.id === 'd3')!;
+    expect(saved.definition.panels.map((panel) => panel.id)).toContain('colado-1');
+    expect(saved.definition.panels.find((panel) => panel.id === 'colado-1')!.queries[0]!.target.interfaceId).toBe('$interface');
+    expect(saved.definition.variables.map((variable) => variable.name)).toEqual(expect.arrayContaining(['device', 'interface']));
+  });
+
+  it('agregação multi-interface usa seletor pesquisável, resolve nomes sem expor IDs e guarda apenas IDs', async () => {
+    await render();
+    await click(button(/Duplicar para editar/));
+    await act(async () => {
+      (container.querySelector('[data-edit-panel="trafego"]') as HTMLElement).focus();
+    });
+    await flush(10);
+    await click(button('Agregação'));
+    const aggregateRef = container.querySelector('[data-aggregate]')!.getAttribute('data-aggregate')!;
+    const label = `Interfaces da agregação ${aggregateRef}`;
+    const input = searchInput(label);
+    await act(async () => {
+      input.focus();
+    });
+    await flush(10);
+    await setValue(input, '100GE');
+    await flush(300);
+    const urls = fetchMock.mock.calls.map(([argument]) => String(argument));
+    expect(urls.some((url) => url.includes('/api/charts/v1/variables/interfaces?') && url.includes('q=100GE'))).toBe(true);
+    await chooseSearchOption(label, '100GE0/0/1');
+    const selected = container.querySelector(`[aria-label="Interfaces selecionadas na agregação ${aggregateRef}"]`)!;
+    expect(selected.textContent).toContain('100GE0/0/1');
+    expect(selected.textContent).not.toContain('cmif1');
+    const resolved = fetchMock.mock.calls.map(([argument]) => String(argument)).find((url) => url.includes('/api/charts/v1/variables/interfaces?') && url.includes('ids=cmif1'));
+    expect(resolved).toBeTruthy();
+    expect(container.textContent).not.toContain('cmif1');
+
+    await click(button(/Guardar…/));
+    await click(button(/Confirmar e guardar/));
+    const definition = (server.calls.find((call) => call.method === 'POST' && call.path === '/api/charts/v1/dashboards')!.body as { definition: ChartDashboardDefinition }).definition;
+    const aggregate = definition.panels[0]!.aggregates!.find((item) => item.refId === aggregateRef)!;
+    expect(aggregate.sources).toEqual([{ interfaceId: 'cmif1' }]);
+  });
+
+  it('widget PPPoE escolhe equipamento por seletor pesquisável e guarda deviceId + hostName sem pedir ID', async () => {
+    const def = createBlankChartDashboard('Widget PPPoE', 'widget-pppoe');
+    def.panels = [{
+      id: 'pppoe',
+      type: 'widget',
+      title: 'PPPoE online',
+      gridPos: { x: 0, y: 0, w: 12, h: 6 },
+      queries: [],
+      widget: { kind: 'clients-pppoe' },
+    }];
+    server.records.push(makeRecord({ id: 'd4', title: 'Widget PPPoE', visibility: 'PRIVATE', ownerId: 'u-op', ownerName: 'Operador', definition: def, canEdit: true }));
+    await render();
+    await click(button(/Widget PPPoE/));
+    await click(button('Editar'));
+    await act(async () => {
+      (container.querySelector('[data-edit-panel="pppoe"]') as HTMLElement).focus();
+    });
+    await flush(10);
+    expect(container.textContent).not.toContain('Equipamento (ID)');
+    await chooseSearchOption('Equipamento do widget', 'PE-VTA-01');
+    await click(button(/Guardar…/));
+    await click(button(/Confirmar e guardar/));
+    const saved = server.records.find((record) => record.id === 'd4')!;
+    expect(saved.definition.panels[0]!.widget).toMatchObject({ kind: 'clients-pppoe', deviceId: 'cmdev1', hostName: 'PE-VTA-01' });
+  });
+
+  it('inspetor persiste período e atualização próprios do painel e permite voltar a herdar do dashboard', async () => {
+    await render();
+    await click(button(/Meus uplinks/));
+    await click(button('Editar'));
+    const timeSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Período do painel"]')!;
+    expect(timeSelect.value).toBe('inherit');
+    await setValue(timeSelect, 'custom');
+    expect(container.querySelector('.charts-editor .charts-time button')).toBeTruthy();
+    const refreshSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Atualização do painel"]')!;
+    expect(refreshSelect.value).toBe('inherit');
+    await setValue(refreshSelect, '5m');
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="Atualização do painel"]')!.value).toBe('5m');
+    await click(button(/Guardar…/));
+    await click(button(/Confirmar e guardar/));
+    const saved = server.records.find((record) => record.id === 'd1')!;
+    expect(saved.definition.panels[0]!.refresh).toBe('5m');
+    expect(saved.definition.panels[0]!.time).toBeTruthy();
+
+    await click(button('Editar'));
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="Período do painel"]')!.value).toBe('custom');
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="Atualização do painel"]')!.value).toBe('5m');
+    await click(button('Usar dashboard'));
+    await setValue(container.querySelector<HTMLSelectElement>('select[aria-label="Atualização do painel"]')!, 'inherit');
+    await click(button(/Guardar…/));
+    await click(button(/Confirmar e guardar/));
+    const inherited = server.records.find((record) => record.id === 'd1')!;
+    expect(inherited.definition.panels[0]!.time).toBeUndefined();
+    expect(inherited.definition.panels[0]!.refresh).toBeUndefined();
   });
 
   it('partilhado de outro dono: os ajustes só podem virar um dashboard próprio', async () => {

@@ -61,6 +61,7 @@ export interface ChartVariableParams {
   q?: string;
   site?: string;
   deviceId?: string[];
+  ids?: string[];
   limit?: number;
 }
 
@@ -69,6 +70,10 @@ export function fetchChartVariables(kind: ChartVariableKind, params: ChartVariab
   if (params.q?.trim()) search.set('q', params.q.trim().slice(0, 64));
   if (params.site) search.set('site', params.site);
   if (params.deviceId?.length) search.set('deviceId', params.deviceId.slice(0, 20).join(','));
+  if (params.ids?.length) {
+    const ids = params.ids.map((id) => id.trim()).filter(Boolean).slice(0, 200);
+    if (ids.length) search.set('ids', ids.join(','));
+  }
   search.set('limit', String(params.limit ?? 200));
   const query = search.toString();
   return chartsRequest(`/api/charts/v1/variables/${kind}${query ? `?${query}` : ''}`, signal ? { signal } : undefined);

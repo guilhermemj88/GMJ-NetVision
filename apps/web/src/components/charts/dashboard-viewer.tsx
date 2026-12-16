@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw, Save, Undo2 } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw, Save, Undo2, X } from 'lucide-react';
 import {
   CHART_DASHBOARD_LIMITS,
   CHART_REFRESH_INTERVALS,
@@ -38,8 +38,10 @@ import {
   type ChartLayoutState,
   type ChartViewMode,
 } from '@/lib/charts-layout';
+import { copyChartPanel } from '@/lib/chart-panel-clipboard';
 import { ChartMetricPicker } from './chart-metric-picker';
 import { ChartPanel } from './chart-panel';
+import { ChartPanelMenu } from './chart-panel-menu';
 import { ChartTimePicker } from './chart-time-picker';
 import { ChartVariableBar, type ChartVariableLabels } from './chart-variable-bar';
 import { DashboardWidget, UplinksLiveProvider } from './dashboard-widget';
@@ -78,13 +80,19 @@ export interface DashboardViewerProps {
   save?: DashboardViewerSave;
   /** O rascunho tal como está na tela, depois de ajustado (`null` = deixou de ser válido). */
   onArrangement?: (draft: ChartDashboardDefinition | null | undefined) => void;
+  /** Ações persistentes do menu do painel (só quando o dashboard guardado pode ser editado). */
+  onEditPanel?: (panelId: string) => void;
+  onDuplicatePanel?: (panelId: string) => void;
+  onRemovePanel?: (panelId: string) => void;
+  /** Motivo mostrado quando editar/duplicar/remover não está disponível (template, leitura, rascunho). */
+  readOnlyReason?: string | undefined;
 }
 
 /**
  * Visualizador: período, zoom, atualização automática, variáveis e painéis, com um painel por interface e métrica e uma
  * montagem temporária que só é gravada por «guardar», no editor. Deve ser remontado (key) ao trocar de dashboard.
  */
-export function DashboardViewer({ dashboard, values, labels, onChangeVariable, badge, actions, cacheKey, arrange = true, initialColumns, save, onArrangement }: DashboardViewerProps) {
+export function DashboardViewer({ dashboard, values, labels, onChangeVariable, badge, actions, cacheKey, arrange = true, initialColumns, save, onArrangement, onEditPanel, onDuplicatePanel, onRemovePanel, readOnlyReason }: DashboardViewerProps) {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
   const [time, setTime] = useState<ChartDashboardTime>(dashboard.time);
@@ -100,6 +108,15 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() =>
     Object.fromEntries((dashboard.sections ?? []).filter((section) => section.collapsedByDefault).map((section) => [section.id, true])),
   );
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!expandedKey) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExpandedKey(null);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [expandedKey]);
   const dragged = useRef<string | null>(null);
   const queryClient = useQueryClient();
   const key = cacheKey ?? dashboard.uid;
@@ -213,16 +230,47 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
       : stacked
         ? { span: CHART_GRID_UNITS, newRow: false }
         : null;
+  const panelTimeFor = (panel: ChartPanelDefinition): ChartDashboardTime => panel.time ?? time;
+  const panelRefreshMsFor = (panel: ChartPanelDefinition): number | null => {
+    const ownTime = panelTimeFor(panel);
+    const interval = panel.refresh !== undefined ? panel.refresh : refresh;
+    return isRelativeChartTime(ownTime.to) && interval ? CHART_REFRESH_INTERVALS[interval] : null;
+  };
+  const panelMenuFor = (item: (typeof panels)[number], controls: ReturnType<typeof controlsFor>) => {
+    const edit = onEditPanel ? () => onEditPanel(item.panel.id) : undefined;
+    const duplicate = onDuplicatePanel ? () => onDuplicatePanel(item.panel.id) : !readOnlyReason && controls ? controls.onDuplicate : undefined;
+    const remove = onRemovePanel ? () => onRemovePanel(item.panel.id) : !readOnlyReason && controls ? controls.onRemove : undefined;
+    return (
+      <ChartPanelMenu
+        panelTitle={item.panel.title}
+        onEdit={edit}
+        editDisabledReason={edit ? undefined : readOnlyReason ?? 'Sem permissão para editar este painel.'}
+        onDuplicate={duplicate}
+        duplicateDisabledReason={duplicate ? undefined : readOnlyReason ?? 'Sem permissão para duplicar este painel.'}
+        onCopy={() => {
+          copyChartPanel(item.panel);
+        }}
+        onExpand={() => setExpandedKey(item.key)}
+        onRemove={remove}
+        removeDisabledReason={remove ? undefined : readOnlyReason ?? 'Sem permissão para remover este painel.'}
+      />
+    );
+  };
   const renderInstance = (item: (typeof panels)[number], index: number, flowOverride?: { span: number; newRow: boolean } | null) => {
     const flow = flowOverride === undefined ? flowFor(item, index) : flowOverride;
+    const controls = controlsFor(item.key);
+    const ownTime = panelTimeFor(item.panel);
+    const ownRefreshMs = panelRefreshMsFor(item.panel);
+    const menu = panelMenuFor(item, controls);
     if (item.panel.type === 'widget') {
       return (
         <DashboardWidget
           key={`${key}:${item.key}`}
           panel={item.panel}
-          time={time}
-          refreshMs={refreshMs}
+          time={ownTime}
+          refreshMs={ownRefreshMs}
           flow={flow}
+          menu={menu}
         />
       );
     }
@@ -232,19 +280,21 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
         dashboardUid={key}
         panel={item.panel}
         instanceId={item.key}
-        time={time}
+        time={ownTime}
         values={values}
         multi={comparable}
-        refreshMs={refreshMs}
+        refreshMs={ownRefreshMs}
         syncKey={`charts-${key}`}
         onZoom={onZoom}
         identity={item.identity}
         flow={flow}
-        controls={controlsFor(item.key)}
+        controls={controls}
         compare={panelCompare(item.panel)}
+        menu={menu}
       />
     );
   };
+  const expandedItem = expandedKey ? panels.find((item) => item.key === expandedKey) ?? null : null;
   const declaredSections = (dashboard.sections ?? []).filter((section) => {
     if (isAdmin) return true;
     const sectionPanels = dashboard.panels.filter((panel) => (panel.sectionId ?? '__default__') === section.id);
@@ -432,6 +482,54 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
         </div>
       )}
       <p className="charts-footnote">Arraste sobre um gráfico para ampliar o período. Trechos sombreados são lacunas reais de coleta: nunca são preenchidos.</p>
+      {expandedItem && (
+        <div
+          className="charts-panel-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Painel ampliado: ${expandedItem.panel.title}`}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setExpandedKey(null);
+          }}
+        >
+          <div className="charts-panel-modal__card">
+            <header className="charts-panel-modal__header">
+              <h2>{expandedItem.panel.title}</h2>
+              <button type="button" className="charts-icon-button" aria-label="Fechar painel ampliado" title="Fechar" onClick={() => setExpandedKey(null)}>
+                <X size={16} />
+              </button>
+            </header>
+            <div className="charts-panel-modal__body">
+              {expandedItem.panel.type === 'widget' ? (
+                <DashboardWidget
+                  key={`modal:${expandedItem.key}`}
+                  panel={expandedItem.panel}
+                  time={panelTimeFor(expandedItem.panel)}
+                  refreshMs={panelRefreshMsFor(expandedItem.panel)}
+                  flow={null}
+                />
+              ) : (
+                <ChartPanel
+                  key={`modal:${expandedItem.key}`}
+                  dashboardUid={key}
+                  panel={expandedItem.panel}
+                  instanceId={`modal-${expandedItem.key}`}
+                  time={panelTimeFor(expandedItem.panel)}
+                  values={values}
+                  multi={comparable}
+                  refreshMs={panelRefreshMsFor(expandedItem.panel)}
+                  syncKey={`charts-${key}`}
+                  onZoom={onZoom}
+                  identity={expandedItem.identity}
+                  flow={null}
+                  compare={panelCompare(expandedItem.panel)}
+                  heightPx={560}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </>
     </UplinksLiveProvider>
   );

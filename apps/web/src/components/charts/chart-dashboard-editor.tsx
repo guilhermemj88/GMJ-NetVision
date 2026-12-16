@@ -2,11 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, BarChart3, Eye, Gauge, Pencil, Redo2, Save, Undo2, X } from 'lucide-react';
+import { Activity, AlertTriangle, BarChart3, Clipboard, Eye, Gauge, LayoutDashboard, Pencil, Redo2, Save, Undo2, X } from 'lucide-react';
 import {
+  CHART_VARIABLE_NAMES,
   applyChartDraftOperation,
   createChartEditHistory,
   createChartPanel,
+  nextChartPanelId,
   pushChartEdit,
   redoChartEdit,
   undoChartEdit,
@@ -17,11 +19,13 @@ import {
   type ChartDashboardVisibility,
   type ChartDraftOperation,
   type ChartEditHistory,
+  type ChartPanelDefinition,
   type ChartPanelType,
   type ChartVariableName,
   type ChartVariableValues,
 } from '@gmj/shared';
 import { describeChartsError, fetchChartCatalog } from '@/lib/charts-api';
+import { copyChartPanel, usePanelClipboard } from '@/lib/chart-panel-clipboard';
 import {
   ChartDashboardConflictError,
   ChartDashboardInvalidError,
@@ -47,6 +51,8 @@ export interface ChartEditorSession {
   origin: ChartEditorOrigin;
   /** O que está guardado, quando o rascunho já chega alterado (arrumação feita no visualizador). */
   original?: ChartDashboardDefinition;
+  /** Painel aberto diretamente (menu «Editar painel» no visualizador). */
+  initialPanelId?: string;
 }
 
 export interface ChartDashboardEditorProps {
@@ -98,8 +104,13 @@ export function ChartDashboardEditor({ session, canShare, onSaved, onClose, onRe
   const [history, setHistory] = useState<ChartEditHistory<ChartDashboardDefinition>>(() => createChartEditHistory(session.initial));
   const [baseline, setBaseline] = useState(() => ({ json: JSON.stringify(session.original ?? session.initial), visibility: session.visibility }));
   const [visibility, setVisibility] = useState<ChartDashboardVisibility>(session.visibility);
-  const [selectedId, setSelectedId] = useState<string | null>(session.initial.panels[0]?.id ?? null);
-  const [tab, setTab] = useState<'panel' | 'dashboard'>(session.origin === 'saved' ? 'panel' : 'dashboard');
+  const [selectedId, setSelectedId] = useState<string | null>(
+    session.initialPanelId && session.initial.panels.some((panel) => panel.id === session.initialPanelId)
+      ? session.initialPanelId
+      : session.initial.panels[0]?.id ?? null,
+  );
+  const [tab, setTab] = useState<'panel' | 'dashboard'>(session.origin === 'saved' || session.initialPanelId ? 'panel' : 'dashboard');
+  const clipboard = usePanelClipboard();
   const [mode, setMode] = useState<'edit' | 'preview'>('edit');
   const [message, setMessage] = useState<string | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
@@ -177,10 +188,64 @@ export function ChartDashboardEditor({ session, canShare, onSaved, onClose, onRe
     const sectionId = selectedPanel?.sectionId;
     const scope = sectionId ? draft.panels.filter((item) => item.sectionId === sectionId) : draft.panels.filter((item) => !item.sectionId);
     const base = createChartPanel(type, scope);
+    if (type === 'gauge') {
+      base.title = 'Novo gauge';
+      base.gauge = {};
+    }
+    if (type === 'widget') {
+      base.title = 'Novo widget';
+      base.queries = [];
+      base.widget = { kind: 'clients-status', targets: [] };
+    }
     const panel = sectionId ? { ...base, sectionId } : base;
-    const variable: ChartVariableName = type === 'stat' ? 'device' : 'interface';
-    applyMany([{ op: 'set_variables', variables: ensureVariables(draft.variables, variable) }, { op: 'add_panel', panel }]);
+    const variable: ChartVariableName | null = type === 'stat' ? 'device' : type === 'widget' ? null : 'interface';
+    applyMany([
+      ...(variable ? [{ op: 'set_variables', variables: ensureVariables(draft.variables, variable) } as ChartDraftOperation] : []),
+      { op: 'add_panel', panel },
+    ]);
     setSelectedId(panel.id);
+    setTab('panel');
+  };
+
+  const pasteClipboardPanels = () => {
+    if (clipboard.length === 0) return;
+    const selectedPanel = draft.panels.find((panel) => panel.id === selectedId);
+    const targetSection = selectedPanel?.sectionId ?? (draft.sections && draft.sections.length > 0 ? draft.sections[0]!.id : undefined);
+    let variables = draft.variables;
+    const operations: ChartDraftOperation[] = [];
+    for (const source of clipboard) {
+      const variableNames = new Set<ChartVariableName>();
+      for (const query of source.queries) {
+        for (const value of Object.values(query.target)) {
+          if (typeof value === 'string' && value.startsWith('$')) {
+            const name = value.slice(1) as ChartVariableName;
+            if (CHART_VARIABLE_NAMES.includes(name)) variableNames.add(name);
+          }
+        }
+      }
+      if (source.repeat && CHART_VARIABLE_NAMES.includes(source.repeat.variable)) variableNames.add(source.repeat.variable);
+      for (const name of variableNames) variables = ensureVariables(variables, name);
+    }
+    if (JSON.stringify(variables) !== JSON.stringify(draft.variables)) operations.push({ op: 'set_variables', variables });
+    let tempPanels = draft.panels;
+    const pastedIds: string[] = [];
+    for (const source of clipboard) {
+      const id = nextChartPanelId(tempPanels, 'colado');
+      const clone = JSON.parse(JSON.stringify(source)) as ChartPanelDefinition;
+      delete clone.sectionId;
+      const panel: ChartPanelDefinition = { ...clone, id, ...(targetSection ? { sectionId: targetSection } : {}) };
+      const operation: ChartDraftOperation = { op: 'add_panel', panel };
+      const applied = applyChartDraftOperation({ ...draft, panels: tempPanels }, operation);
+      if (!applied.ok) {
+        setMessage(`Não foi possível colar o painel: ${applied.message}`);
+        return;
+      }
+      tempPanels = applied.dashboard.panels;
+      operations.push(operation);
+      pastedIds.push(id);
+    }
+    applyMany(operations);
+    setSelectedId(pastedIds[pastedIds.length - 1] ?? null);
     setTab('panel');
   };
 
@@ -264,6 +329,21 @@ export function ChartDashboardEditor({ session, canShare, onSaved, onClose, onRe
               <button type="button" className="charts-button" onClick={() => addPanel('stat')}>
                 <Gauge size={14} /> <span>Valor atual</span>
               </button>
+              <button type="button" className="charts-button" onClick={() => addPanel('gauge')}>
+                <Activity size={14} /> <span>Gauge</span>
+              </button>
+              <button type="button" className="charts-button" onClick={() => addPanel('widget')}>
+                <LayoutDashboard size={14} /> <span>Widget</span>
+              </button>
+              <button
+                type="button"
+                className="charts-button"
+                disabled={clipboard.length === 0}
+                title={clipboard.length === 0 ? 'Copie um painel pelo menu do painel para colar aqui' : `Colar painel copiado (${clipboard.length})`}
+                onClick={pasteClipboardPanels}
+              >
+                <Clipboard size={14} /> <span>Colar painel{clipboard.length > 1 ? ` (${clipboard.length})` : ''}</span>
+              </button>
             </>
           )}
           <button type="button" className="charts-button" onClick={requestClose}>
@@ -309,6 +389,10 @@ export function ChartDashboardEditor({ session, canShare, onSaved, onClose, onRe
               }}
               onPlace={(id, gridPos) => apply({ op: 'move_panel', panelId: id, gridPos })}
               onDuplicate={(id) => apply({ op: 'duplicate_panel', panelId: id })}
+              onCopy={(id) => {
+                const panel = draft.panels.find((item) => item.id === id);
+                if (panel) copyChartPanel(panel);
+              }}
               onRemove={(id) => apply({ op: 'remove_panel', panelId: id })}
             />
             <p className="charts-footnote">Arraste pela alça para mover e pelo canto para redimensionar. Com o painel focado: setas movem, Shift+setas redimensionam. Ctrl+Z desfaz.</p>
