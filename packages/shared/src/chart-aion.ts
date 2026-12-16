@@ -23,10 +23,13 @@ export const AION_CHARTS_LIMITS = {
   maxToolCallsPerTurn: 12,
   /** Voltas ao modelo por mensagem (F3c: até 12 ferramentas + resposta final). */
   maxModelRoundsPerTurn: 16,
-  /** Tempo total de uma mensagem (todas as voltas). */
-  turnTimeoutMs: 45_000,
-  /** Tempo de uma chamada ao modelo. */
-  modelCallTimeoutMs: 30_000,
+  /**
+   * Tempo total de uma mensagem (todas as voltas). Dimensionado para o worker G06/HERMES: até 16 voltas, ~11–17 s por
+   * chamada (≈ 272 s no pior caso real observado) e broker interno de 278 s.
+   */
+  turnTimeoutMs: 300_000,
+  /** Tempo de uma chamada ao modelo (worker 280 s / broker 278 s ficam abaixo deste limite de 285 s). */
+  modelCallTimeoutMs: 285_000,
   maxOutputTokensPerCall: 1_500,
   maxTokensPerTurn: 60_000,
   maxTokensPerUserDay: 400_000,

@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Bot, ExternalLink, ListChecks, RotateCcw, Send, ShieldCheck, Sparkles, User, X } from 'lucide-react';
+import { AlertTriangle, Bot, ExternalLink, ListChecks, RotateCcw, Send, ShieldCheck, Sparkles, Square, User, X } from 'lucide-react';
 import {
   AION_CHARTS_LIMITS,
   AION_CHARTS_SCOPE_NOTICE,
+  CHART_DASHBOARD_LIMITS,
   type AionChartsConversation,
   type AionChartsMessage,
   type ChartDashboardDefinition,
@@ -53,6 +54,8 @@ const EXAMPLES = [
 /** Provedores que não usam IA: a tela tem de o dizer sem ambiguidade. */
 const SIMULATED = new Set(['lab', 'openai-sim', 'opencode-go-sim']);
 
+const PROVIDER_LABEL: Partial<Record<string, string>> = { 'gmj-aion': 'GMJ AION (HERMES)' };
+
 const TIME_TEXT: Record<string, string> = { 'now-1h': 'última hora', 'now-6h': 'últimas 6 h', 'now-24h': 'últimas 24 h', 'now-7d': 'últimos 7 dias', 'now-30d': 'últimos 30 dias' };
 
 type LocalError = { id: string; text: string };
@@ -97,12 +100,31 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
   const [text, setText] = useState('');
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<LocalError[]>([]);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [lastResult, setLastResult] = useState<{ rounds: number; toolCalls: number; seconds: number; draftVersion: number } | null>(null);
   const listRef = useRef<HTMLOListElement | null>(null);
+  const controllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const list = listRef.current;
     if (list && typeof list.scrollTo === 'function') list.scrollTo({ top: list.scrollHeight });
   }, [conversation?.messages.length, errors.length, pending]);
+
+  // Tempo decorrido visível durante o pedido (o worker pode levar até ~16 voltas).
+  useEffect(() => {
+    if (startedAt === null) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const tick = () => setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+
+  // Fechar/desmontar o painel a meio de um pedido aborta a chamada (o servidor não grava nada).
+  useEffect(() => () => controllerRef.current?.abort(), []);
 
   const enabled = status.data?.enabled ?? false;
   const blockedByDraft = currentDraft === null;
@@ -111,16 +133,32 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
 
   const send = async (message: string) => {
     const content = message.trim();
-    if (!content || pending) return;
+    if (!content || pending || !enabled) return;
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    const started = Date.now();
     setPending(true);
+    setStartedAt(started);
+    setLastResult(null);
     try {
-      const base = conversation ?? (await createAionChartsConversation(null));
+      const base = conversation ?? (await createAionChartsConversation(null, controller.signal));
       if (!conversation) setConversation(base);
-      const { conversation: next } = await sendAionChartsMessage(base.id, content, currentDraft ?? null);
+      const { conversation: next, usage } = await sendAionChartsMessage(base.id, content, currentDraft ?? null, controller.signal);
       setConversation(next);
       setText('');
+      if (usage) {
+        setLastResult({
+          rounds: usage.rounds,
+          toolCalls: usage.toolCalls,
+          seconds: Math.max(0, Math.round((Date.now() - started) / 1000)),
+          draftVersion: next.draftVersion,
+        });
+      }
     } catch (error) {
-      if (conversation && error instanceof AionChartsApiError && error.code === 'AION_CHARTS_NOT_FOUND') {
+      if (controller.signal.aborted) {
+        // Cancelado pelo utilizador (ou painel fechado): não é erro do modelo e nada foi gravado.
+        setErrors((current) => [...current, { id: `${Date.now()}`, text: 'Pedido cancelado. O rascunho não foi alterado e nada foi guardado.' }]);
+      } else if (conversation && error instanceof AionChartsApiError && error.code === 'AION_CHARTS_NOT_FOUND') {
         // A API reiniciou (as conversas só vivem em memória) ou a conversa expirou: recomeça sem reenviar sozinho.
         setConversation(null);
         setErrors([{ id: `${Date.now()}`, text: 'A conversa deixou de existir no servidor (reinício ou expiração). O pedido não foi reenviado e continua no campo de texto.' }]);
@@ -128,14 +166,27 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
         setErrors((current) => [...current, { id: `${Date.now()}`, text: describeAionError(error) }]);
       }
     } finally {
+      if (controllerRef.current === controller) controllerRef.current = null;
       setPending(false);
+      setStartedAt(null);
     }
   };
 
+  const cancel = () => {
+    controllerRef.current?.abort();
+  };
+
+  const close = () => {
+    controllerRef.current?.abort();
+    onClose();
+  };
+
   const restart = () => {
+    controllerRef.current?.abort();
     if (conversation) void deleteAionChartsConversation(conversation.id).catch(() => undefined);
     setConversation(null);
     setErrors([]);
+    setLastResult(null);
   };
 
   const draft = conversation?.draft ?? null;
@@ -154,7 +205,11 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
         <div className="charts-aion__header-actions">
           {provider && (
             <span className="charts-badge" title={status.data?.model ?? undefined}>
-              {simulated ? 'demonstração simulada · sem IA' : provider === 'disabled' || !enabled ? 'IA desativada' : `${provider}${status.data?.model ? ` · ${status.data.model}` : ''}`}
+              {simulated
+                ? 'demonstração simulada · sem IA'
+                : provider === 'disabled' || !enabled
+                  ? 'IA desativada'
+                  : `${PROVIDER_LABEL[provider] ?? provider}${status.data?.model && status.data.model !== provider ? ` · ${status.data.model}` : ''}`}
             </span>
           )}
           {conversation && (
@@ -162,7 +217,7 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
               <RotateCcw size={13} /> <span>Nova conversa</span>
             </button>
           )}
-          <button type="button" className="charts-button" onClick={onClose} aria-label="Fechar AION">
+          <button type="button" className="charts-button" onClick={close} aria-label="Fechar AION">
             <X size={13} />
           </button>
         </div>
@@ -181,8 +236,7 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
       )}
       {status.data && !status.data.enabled && (
         <p className="charts-notice charts-notice--warn" role="alert">
-          <AlertTriangle size={12} /> {status.data.reason ?? 'AION GRÁFICOS desligado.'} Chamadas a IA real desativadas até haver autorização do
-          OpenCode (provedor previsto: OpenCode Go, modelo deepseek-v4.1-flash, sem substituição).
+          <AlertTriangle size={12} /> {status.data.reason ?? 'AION GRÁFICOS desligado nesta instalação.'}
         </p>
       )}
 
@@ -206,9 +260,14 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
                 <div className="charts-aion__bubble"><p>{error.text}</p></div>
               </li>
             ))}
-            {pending && <li className="charts-aion__pending" role="status">O AION está a preparar a proposta…</li>}
+            {pending && (
+              <li className="charts-aion__pending" role="status">
+                O AION está a preparar a proposta…{elapsedSeconds > 0 ? ` ${elapsedSeconds} s` : ''}
+                <span className="charts-aion__pending-hint"> Até {AION_CHARTS_LIMITS.maxModelRoundsPerTurn} voltas; as ferramentas propostas são executadas localmente pelo NetVision. Pode cancelar a qualquer momento.</span>
+              </li>
+            )}
           </ol>
-          {blockedByDraft && <p className="charts-notice charts-notice--warn" role="status"><AlertTriangle size={12} /> O rascunho na tela está vazio ou passa de 24 painéis: ajuste-o antes de pedir ao AION.</p>}
+          {blockedByDraft && <p className="charts-notice charts-notice--warn" role="status"><AlertTriangle size={12} /> O rascunho na tela está vazio ou passa de {CHART_DASHBOARD_LIMITS.maxPanels} painéis: ajuste-o antes de pedir ao AION.</p>}
           <form
             className="charts-aion__composer"
             onSubmit={(event) => {
@@ -232,11 +291,18 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
                 }
               }}
             />
+            {pending ? (
+              <button type="button" className="charts-button" onClick={cancel}>
+                <Square size={12} /> Cancelar
+              </button>
+            ) : null}
             <button type="submit" className="charts-button charts-button--primary" disabled={!canSend}>
               <Send size={13} /> Enviar
             </button>
           </form>
-          <p className="charts-footnote">O AION só propõe rascunhos: para gravar, use «Guardar como dashboard» e confirme no editor. Conversas apagadas após {AION_CHARTS_LIMITS.retentionDays} dias.</p>
+          <p className="charts-footnote">
+            O AION só propõe rascunhos: «Usar como rascunho temporário» não grava; para gravar, use «Guardar como dashboard» e confirme no editor («Confirmar e guardar»). Conversas apagadas após {AION_CHARTS_LIMITS.retentionDays} dias.
+          </p>
         </div>
 
           <aside className="charts-aion__preview" aria-label="Pré-visualização da proposta">
@@ -244,6 +310,11 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
             {draft ? (
               <>
                 <strong className="charts-aion__title">{draft.title}</strong>
+                {lastResult && lastResult.draftVersion === conversation?.draftVersion && (
+                  <p className="charts-aion__result" role="status">
+                    Proposta pronta em {lastResult.seconds} s · {lastResult.rounds} volta(s) · {lastResult.toolCalls} ferramenta(s) · revisão {lastResult.draftVersion}
+                  </p>
+                )}
                 <dl className="charts-save-summary">
                   <div><dt>Painéis</dt><dd>{draft.panels.length}</dd></div>
                   <div><dt>Período</dt><dd>{TIME_TEXT[draft.time.from] ?? `${draft.time.from} → ${draft.time.to}`}</dd></div>

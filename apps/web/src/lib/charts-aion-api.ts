@@ -45,12 +45,16 @@ export function fetchAionChartsStatus(signal?: AbortSignal): Promise<AionChartsS
   return request(`${BASE}/status`, signal ? { signal } : undefined);
 }
 
-export function createAionChartsConversation(draft?: ChartDashboardDefinition | null): Promise<AionChartsConversation> {
-  return request(`${BASE}/conversations`, { method: 'POST', body: JSON.stringify(draft ? { draft } : {}) });
+export function createAionChartsConversation(draft?: ChartDashboardDefinition | null, signal?: AbortSignal): Promise<AionChartsConversation> {
+  return request(`${BASE}/conversations`, { method: 'POST', body: JSON.stringify(draft ? { draft } : {}), ...(signal ? { signal } : {}) });
 }
 
-export function sendAionChartsMessage(id: string, text: string, draft?: ChartDashboardDefinition | null): Promise<AionChartsTurnResponse> {
-  return request(`${BASE}/conversations/${encodeURIComponent(id)}/messages`, { method: 'POST', body: JSON.stringify(draft ? { text, draft } : { text }) });
+export function sendAionChartsMessage(id: string, text: string, draft?: ChartDashboardDefinition | null, signal?: AbortSignal): Promise<AionChartsTurnResponse> {
+  return request(`${BASE}/conversations/${encodeURIComponent(id)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify(draft ? { text, draft } : { text }),
+    ...(signal ? { signal } : {}),
+  });
 }
 
 export function deleteAionChartsConversation(id: string): Promise<void> {

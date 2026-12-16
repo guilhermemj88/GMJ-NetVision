@@ -4,9 +4,13 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHART_METRICS, CHART_QUERY_LIMITS, type AionChartsConversation, type ChartDashboardDefinition } from '@gmj/shared';
+import { CHART_METRICS, CHART_QUERY_LIMITS, type AionChartsConversation, type ChartDashboardDefinition, type ChartDashboardRecord } from '@gmj/shared';
 
 vi.mock('./uplot-chart', () => ({ UPlotChart: () => createElement('div', { 'data-testid': 'plot' }) }));
+const authState = vi.hoisted(() => ({
+  user: { id: 'u-admin', username: 'admin', email: 'admin@example.invalid', name: 'Admin', role: 'ADMIN' } as { id: string; username: string; email: string; name: string; role: string },
+}));
+vi.mock('@/app/providers', () => ({ useAuth: () => ({ user: authState.user, loading: false }) }));
 
 import { ChartsWorkspace } from './charts-workspace';
 
@@ -39,7 +43,11 @@ interface Server {
   status: number;
   enabled: boolean;
   provider: string;
+  hang: boolean;
+  aborted: number;
   sent: Array<{ text: string; draft?: ChartDashboardDefinition }>;
+  saved: Array<Record<string, unknown>>;
+  created: ChartDashboardRecord | null;
   other: string[];
 }
 let server: Server;
@@ -75,10 +83,44 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
     if (server.status !== 200) return json(server.status, { message: 'Not Found' });
     return json(200, { context: 'AION_CHARTS', enabled: server.enabled, provider: server.provider, model: null, reason: server.enabled ? null : 'AION GRÁFICOS desligado nesta instalação.' });
   }
+  if (path === '/api/charts/v1/dashboards') {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'GET') return json(200, { operator: 'IMPLANTAR', capabilities: { canCreate: true, canShare: true }, dashboards: [] });
+    const body = JSON.parse(String(init?.body)) as { title: string; description?: string | null; visibility: 'PRIVATE' | 'SHARED'; definition: ChartDashboardDefinition };
+    server.saved.push(body);
+    server.created = {
+      id: 'd-aion-1',
+      uid: 'd-aion-1-uid',
+      title: body.title,
+      description: body.description ?? null,
+      visibility: body.visibility,
+      owner: { id: 'u-admin', name: 'Admin' },
+      version: 1,
+      panelCount: body.definition.panels.length,
+      tags: [],
+      createdAt: '2026-12-14T00:00:00Z',
+      updatedAt: '2026-12-14T00:00:00Z',
+      permissions: { canEdit: true, canDelete: true, canShare: true },
+      definition: { ...body.definition, uid: 'd-aion-1-uid', title: body.title },
+    };
+    return json(201, server.created);
+  }
+  if (path === '/api/charts/v1/dashboards/d-aion-1' && server.created) return json(200, server.created);
   if (path === '/api/charts/v1/aion/conversations') return json(201, conversation(0));
   if (path.endsWith('/messages')) {
     server.sent.push(JSON.parse(String(init?.body)));
-    return json(200, { conversation: conversation(1) });
+    if (server.hang) {
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const abort = () => {
+          server.aborted += 1;
+          reject(Object.assign(new Error('cancelado'), { name: 'AbortError' }));
+        };
+        if (signal?.aborted) abort();
+        else signal?.addEventListener('abort', abort, { once: true });
+      });
+    }
+    return json(200, { conversation: conversation(1), usage: { inputTokens: 120, outputTokens: 60, costUsd: null, rounds: 1, toolCalls: 0 } });
   }
   server.other.push(path);
   return json(404, { message: 'rota inesperada' });
@@ -110,17 +152,23 @@ async function ask(text: string) {
   });
   await click(byText('.charts-aion__composer button', 'Enviar'));
 }
-async function open() {
+async function mount() {
   await act(async () => {
     root.render(createElement(QueryClientProvider, { client }, createElement(ChartsWorkspace)));
   });
   await settle();
+}
+async function open() {
+  await mount();
   await click(byText('.charts-sidebar__aion', 'Criar com AION'));
 }
 
 beforeEach(() => {
+  fetchMock.mockClear();
   vi.stubGlobal('fetch', fetchMock);
-  server = { status: 200, enabled: true, provider: 'lab', sent: [], other: [] };
+  vi.stubEnv('NEXT_PUBLIC_AION_CHARTS_UI', 'true');
+  authState.user = { id: 'u-admin', username: 'admin', email: 'admin@example.invalid', name: 'Admin', role: 'ADMIN' };
+  server = { status: 200, enabled: true, provider: 'lab', hang: false, aborted: 0, sent: [], saved: [], created: null, other: [] };
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -132,6 +180,7 @@ afterEach(async () => {
   container.remove();
   client.clear();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe('entrada «Criar com AION»', () => {
@@ -141,14 +190,80 @@ describe('entrada «Criar com AION»', () => {
     expect($('.charts-aion__header .charts-badge')?.textContent).toContain('sem IA');
   });
 
-  it('com a IA desativada não há como enviar e a tela diz o porquê', async () => {
+  it('com a IA desativada não há como enviar e a tela diz o porquê (sem mensagens do antigo OpenCode)', async () => {
     server.enabled = false;
     server.provider = 'disabled';
     await open();
-    expect($('.charts-aion [role="alert"]')?.textContent).toContain('Chamadas a IA real desativadas');
-    expect($('.charts-aion [role="alert"]')?.textContent).toContain('deepseek-v4.1-flash');
+    const alert = $('.charts-aion [role="alert"]')?.textContent ?? '';
+    expect(alert).toContain('AION GRÁFICOS desligado nesta instalação.');
+    expect(alert).not.toContain('OpenCode');
+    expect(alert).not.toContain('deepseek-v4.1-flash');
+    expect(alert).not.toContain('Chamadas a IA real desativadas');
     expect($<HTMLTextAreaElement>('#aion-input')?.disabled).toBe(true);
     expect($('.charts-aion__simulated')).toBeNull();
+  });
+
+  it('feature flag desligada: a entrada não aparece e o AION não é consultado', async () => {
+    vi.stubEnv('NEXT_PUBLIC_AION_CHARTS_UI', 'false');
+    await mount();
+    expect($('.charts-sidebar__aion')).toBeNull();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/aion/'))).toBe(false);
+    expect($$('.charts-panel').length).toBeGreaterThan(0);
+  });
+
+  it('conta não ADMIN não vê «Criar com AION» mesmo com a flag ligada', async () => {
+    authState.user = { ...authState.user, role: 'OPERATOR' };
+    await mount();
+    expect($('.charts-sidebar__aion')).toBeNull();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/aion/'))).toBe(false);
+  });
+
+  it('cancelar durante o pedido aborta a chamada, mantém o texto e não altera o rascunho', async () => {
+    server.hang = true;
+    await open();
+    const input = $<HTMLTextAreaElement>('#aion-input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'um painel por interface');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(byText('.charts-aion__composer button', 'Enviar'));
+    expect($('.charts-aion__pending')?.textContent).toContain('a preparar a proposta');
+    expect($('.charts-aion__pending-hint')?.textContent).toContain('16 voltas');
+    expect(byText('.charts-aion__composer button', 'Cancelar')).toBeTruthy();
+    await click(byText('.charts-aion__composer button', 'Cancelar'));
+    expect(server.aborted).toBe(1);
+    expect($('.charts-aion__pending')).toBeNull();
+    expect(byText('.charts-aion__message--error', 'cancelado')).toBeTruthy();
+    expect($<HTMLTextAreaElement>('#aion-input')?.value).toBe('um painel por interface');
+    expect($('.charts-aion__preview .charts-aion__title')).toBeNull();
+    expect(server.saved).toHaveLength(0);
+  });
+
+  it('mostra o resultado do rascunho (voltas, ferramentas e revisão) após a proposta', async () => {
+    await open();
+    await ask('um painel por interface');
+    expect($('.charts-aion__result')?.textContent).toContain('1 volta(s)');
+    expect($('.charts-aion__result')?.textContent).toContain('0 ferramenta(s)');
+    expect($('.charts-aion__result')?.textContent).toContain('revisão 1');
+    expect($('.charts-aion__preview .charts-aion__title')?.textContent).toBe('BHE: tráfego por interface');
+  });
+
+  it('o rascunho do AION só é gravado após confirmação humana no editor', async () => {
+    await open();
+    await ask('um painel por interface');
+    await click(byText('.charts-aion__preview button', 'Usar como rascunho temporário'));
+    expect($('.charts-editor')).toBeNull();
+    expect(server.saved).toHaveLength(0);
+    await click(byText('button', 'Guardar como dashboard'));
+    expect($('.charts-editor')).toBeTruthy();
+    expect(server.saved).toHaveLength(0);
+    await click(byText('.charts-editor button', 'Guardar…'));
+    expect($('[role="dialog"]')?.textContent ?? '').toContain('Guardar dashboard');
+    expect(server.saved).toHaveLength(0);
+    await click(byText('[role="dialog"] button', 'Confirmar e guardar'));
+    expect(server.saved).toHaveLength(1);
+    expect(server.saved[0]).toMatchObject({ title: 'BHE: tráfego por interface', definition: { panels: expect.any(Array) } });
+    expect($('.charts-editor')).toBeNull();
   });
 
   it('API sem o módulo: aviso claro, sem derrubar os gráficos', async () => {

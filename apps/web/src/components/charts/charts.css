@@ -1545,6 +1545,16 @@
   font-style: italic;
   padding-left: 32px;
 }
+.charts-aion__pending-hint {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+}
+.charts-aion__result {
+  margin: 4px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
 .charts-aion__composer {
   display: flex;
   gap: 8px;

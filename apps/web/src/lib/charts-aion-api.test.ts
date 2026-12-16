@@ -23,6 +23,20 @@ describe('cliente do AION GRÁFICOS', () => {
     expect(client.describeAionError(error)).toBe('O rascunho enviado não é um dashboard válido.');
   });
 
+  it('encaminha o AbortSignal (cancelamento) e propaga AbortError sem o transformar em erro de rede', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.signal).toBe(controller.signal);
+      return json(200, { conversation: { id: 'c' }, usage: { inputTokens: 0, outputTokens: 0, costUsd: null, rounds: 1, toolCalls: 0 } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await client.sendAionChartsMessage('c', 'olá', null, controller.signal);
+    await client.createAionChartsConversation(null, controller.signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    vi.stubGlobal('fetch', vi.fn(async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); }));
+    await expect(client.sendAionChartsMessage('c', 'olá', null, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('mensagens legíveis para conversa expirada, sessão e rede', async () => {
     expect(client.describeAionError(new client.AionChartsApiError(404, 'AION_CHARTS_NOT_FOUND', 'x'))).toContain('expirou');
     expect(client.describeAionError(new client.AionChartsApiError(401, null, 'x'))).toContain('Sessão expirada');

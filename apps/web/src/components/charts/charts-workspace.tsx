@@ -15,6 +15,7 @@ import {
   type ChartVariableValues,
 } from '@gmj/shared';
 import { useAuth } from '@/app/providers';
+import { canUseAionCharts } from '@/lib/aion-feature';
 import { describeChartsError } from '@/lib/charts-api';
 import {
   deleteChartDashboard,
@@ -110,7 +111,9 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
   const listError = list.error ? describeChartsError(list.error) : null;
 
   const template = selection.kind === 'template' ? templates.find((item) => item.uid === selection.uid) ?? templates[0] ?? null : null;
-  const aionSelected = selection.kind === 'aion' && aionDraft !== null;
+  // G07-A: «Criar com AION» só com a feature flag de build ligada e conta ADMIN (o servidor valida de novo).
+  const aionEnabled = canUseAionCharts(user);
+  const aionSelected = selection.kind === 'aion' && aionDraft !== null && aionEnabled;
   const current: ChartDashboardDefinition | null = aionSelected ? aionDraft.dashboard : template ?? record.data?.definition ?? null;
   const currentRecord = selection.kind === 'saved' ? record.data ?? null : null;
 
@@ -225,9 +228,11 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
         <h2>
           <BarChart3 size={15} /> Gráficos
         </h2>
-        <button type="button" className="charts-button charts-button--primary charts-sidebar__aion" onClick={() => setAionOpen(true)}>
-          <Sparkles size={14} /> <span>Criar com AION</span>
-        </button>
+        {aionEnabled && (
+          <button type="button" className="charts-button charts-button--primary charts-sidebar__aion" onClick={() => setAionOpen(true)}>
+            <Sparkles size={14} /> <span>Criar com AION</span>
+          </button>
+        )}
         <div className="charts-sidebar__actions">
           <button
             type="button"
@@ -257,14 +262,14 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
               } else select({ kind: 'saved', id: value });
             }}
           >
-            {aionDraft && <option value="a:">{aionDraft.dashboard.title} (rascunho do AION)</option>}
+            {aionDraft && aionEnabled && <option value="a:">{aionDraft.dashboard.title} (rascunho do AION)</option>}
             {mine.length > 0 && <optgroup label="Meus dashboards">{mine.map((item) => <option key={item.id} value={`s:${item.id}`}>{item.title}</option>)}</optgroup>}
             {shared.length > 0 && <optgroup label="Partilhados">{shared.map((item) => <option key={item.id} value={`s:${item.id}`}>{item.title}</option>)}</optgroup>}
             <optgroup label="Templates">{templates.map((item) => <option key={item.uid} value={`t:${item.uid}`}>{item.title}</option>)}</optgroup>
           </select>
         </label>
 
-        {aionDraft && (
+        {aionDraft && aionEnabled && (
           <section className="charts-sidebar__section" aria-label="Rascunho do AION">
             <h3>Rascunho do AION</h3>
             <ul className="charts-dashboards">
@@ -322,7 +327,7 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
 
       <main className="charts-main">
         {actionError && <p className="charts-notice charts-notice--warn" role="alert">{actionError}</p>}
-        {aionOpen && (
+        {aionOpen && aionEnabled && (
           <AionChartsPanel
             conversation={conversation}
             onConversation={setConversation}
