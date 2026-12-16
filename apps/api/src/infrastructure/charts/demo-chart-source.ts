@@ -214,21 +214,23 @@ export class DemoChartSource implements ChartSeriesSource, ChartInventory, Chart
     return { items: all.slice(page.offset, page.offset + page.limit), total: all.length };
   }
 
-  async listHosts(page: PageRequest & { site?: string }): Promise<Page<DeviceTarget>> {
+  async listHosts(page: PageRequest & { site?: string; ids?: string[] }): Promise<Page<DeviceTarget>> {
     const q = page.q?.toLowerCase();
     const all = (await this.hosts())
       .filter((host) => !page.site || host.site === page.site)
+      .filter((host) => !page.ids?.length || page.ids.includes(host.id))
       .filter((host) => !q || host.hostname.toLowerCase().includes(q) || (host.displayName ?? '').toLowerCase().includes(q))
       .sort((left, right) => left.hostname.localeCompare(right.hostname))
       .map((host) => this.toDevice(host));
     return { items: all.slice(page.offset, page.offset + page.limit), total: all.length };
   }
 
-  async listInterfaces(page: PageRequest & { deviceIds: string[] }): Promise<Page<InterfaceTarget>> {
+  async listInterfaces(page: PageRequest & { deviceIds: string[]; ids?: string[] }): Promise<Page<InterfaceTarget>> {
     const q = page.q?.toLowerCase();
     const all = (await this.hosts())
       .filter((host) => !page.deviceIds.length || page.deviceIds.includes(host.id))
       .flatMap((host) => host.interfaces.map((iface) => ({ host, iface })))
+      .filter(({ iface }) => !page.ids?.length || page.ids.includes(iface.id))
       .filter(({ iface }) => !q || iface.name.toLowerCase().includes(q) || (iface.alias ?? '').toLowerCase().includes(q))
       .map(({ host, iface }) => this.toInterface(host, iface));
     return { items: all.slice(page.offset, page.offset + page.limit), total: all.length };

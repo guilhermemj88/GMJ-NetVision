@@ -200,6 +200,23 @@ describe('variáveis', () => {
     expect((await get('/api/charts/v1/variables/users')).statusCode).toBe(404);
     expect((await get('/api/charts/v1/variables/hosts?sql=1')).statusCode).toBe(400);
   });
+
+  it('ids resolvem rótulos sem pesquisa e recusam identificadores inválidos ou em excesso', async () => {
+    const instance = await build();
+    const get = (url: string) => instance.inject({ method: 'GET', url });
+    const all = (await get('/api/charts/v1/variables/interfaces?deviceId=dev-bras&limit=10')).json();
+    const ids = all.options.map((option: { value: string }) => option.value);
+    expect(ids.length).toBeGreaterThan(0);
+    const resolved = (await get(`/api/charts/v1/variables/interfaces?ids=${ids.join(',')}&limit=200`)).json();
+    expect(resolved.options.map((option: { value: string }) => option.value).sort()).toEqual([...ids].sort());
+    const none = (await get('/api/charts/v1/variables/interfaces?ids=nao-existe')).json();
+    expect(none.options).toEqual([]);
+    const hosts = (await get('/api/charts/v1/variables/hosts?ids=dev-bras')).json();
+    expect(hosts.options).toEqual([expect.objectContaining({ value: 'dev-bras', text: 'BRAS VTA' })]);
+    expect((await get('/api/charts/v1/variables/interfaces?ids=invalido%20com%20espaco')).statusCode).toBe(400);
+    const tooMany = Array.from({ length: 201 }, (_, index) => `id${index}`).join(',');
+    expect((await get(`/api/charts/v1/variables/interfaces?ids=${tooMany}`)).statusCode).toBe(400);
+  });
 });
 
 describe('modo somente leitura da instância', () => {

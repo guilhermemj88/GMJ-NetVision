@@ -129,9 +129,10 @@ export class PrismaChartInventory implements ChartInventory {
     return { items: all.slice(page.offset, page.offset + page.limit), total: all.length };
   }
 
-  async listHosts(page: PageRequest & { site?: string }): Promise<Page<DeviceTarget>> {
+  async listHosts(page: PageRequest & { site?: string; ids?: string[] }): Promise<Page<DeviceTarget>> {
     const where = {
       ...(page.site ? { site: page.site } : {}),
+      ...(page.ids?.length ? { id: { in: page.ids } } : {}),
       ...(page.q ? { OR: [{ hostname: insensitive(page.q) }, { displayName: insensitive(page.q) }] } : {}),
     };
     const [rows, total] = await Promise.all([
@@ -141,9 +142,10 @@ export class PrismaChartInventory implements ChartInventory {
     return { items: (rows as DeviceRow[]).map(toDevice), total };
   }
 
-  async listInterfaces(page: PageRequest & { deviceIds: string[] }): Promise<Page<InterfaceTarget>> {
+  async listInterfaces(page: PageRequest & { deviceIds: string[]; ids?: string[] }): Promise<Page<InterfaceTarget>> {
     const where = {
       ...(page.deviceIds.length ? { deviceId: { in: page.deviceIds } } : {}),
+      ...(page.ids?.length ? { id: { in: page.ids } } : {}),
       ...(page.q ? { OR: [{ name: insensitive(page.q) }, { alias: insensitive(page.q) }, { description: insensitive(page.q) }] } : {}),
     };
     const [rows, total] = await Promise.all([
@@ -153,9 +155,10 @@ export class PrismaChartInventory implements ChartInventory {
     return { items: (rows as InterfaceRow[]).map(toInterface), total };
   }
 
-  async listBgpPeers(page: PageRequest & { deviceIds: string[] }): Promise<Page<BgpPeerTarget>> {
+  async listBgpPeers(page: PageRequest & { deviceIds: string[]; ids?: string[] }): Promise<Page<BgpPeerTarget>> {
     const where = {
       ...(page.deviceIds.length ? { deviceId: { in: page.deviceIds } } : {}),
+      ...(page.ids?.length ? { id: { in: page.ids } } : {}),
       ...(page.q ? { OR: [{ peerAddress: insensitive(page.q) }, { peerDescription: insensitive(page.q) }] } : {}),
     };
     const [rows, total] = await Promise.all([

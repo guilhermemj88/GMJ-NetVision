@@ -127,9 +127,9 @@ export interface ChartInventory {
   getDevice(id: string): Promise<DeviceTarget | null>;
   getBgpPeer(id: string): Promise<BgpPeerTarget | null>;
   listSites(page: PageRequest): Promise<Page<{ site: string; devices: number }>>;
-  listHosts(page: PageRequest & { site?: string }): Promise<Page<DeviceTarget>>;
-  listInterfaces(page: PageRequest & { deviceIds: string[] }): Promise<Page<InterfaceTarget>>;
-  listBgpPeers(page: PageRequest & { deviceIds: string[] }): Promise<Page<BgpPeerTarget>>;
+  listHosts(page: PageRequest & { site?: string; ids?: string[] }): Promise<Page<DeviceTarget>>;
+  listInterfaces(page: PageRequest & { deviceIds: string[]; ids?: string[] }): Promise<Page<InterfaceTarget>>;
+  listBgpPeers(page: PageRequest & { deviceIds: string[]; ids?: string[] }): Promise<Page<BgpPeerTarget>>;
 }
 
 /**

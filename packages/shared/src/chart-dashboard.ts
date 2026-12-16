@@ -186,6 +186,10 @@ export interface ChartPanelDefinition {
   /** Seção do painel (quando o dashboard declara seções). Ausente = seção implícita «Geral». */
   sectionId?: string;
   compare?: ChartCompareMode;
+  /** Período próprio do painel; ausente herda o período do dashboard. */
+  time?: ChartDashboardTime;
+  /** Atualização própria do painel; ausente herda do dashboard; `null` desliga neste painel. */
+  refresh?: ChartRefreshInterval | null;
   fieldConfig?: ChartPanelFieldConfig;
   gauge?: ChartGaugeConfig;
   widget?: ChartWidgetConfig;
@@ -500,7 +504,7 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
     input.panels.forEach((panel, index) => {
       const path = `$.panels[${index}]`;
       if (!isRecord(panel)) return issues.push({ path, message: 'Painel inválido.' });
-      checkKeys(panel, ['id', 'type', 'title', 'description', 'gridPos', 'queries', 'aggregates', 'repeat', 'sectionId', 'compare', 'fieldConfig', 'gauge', 'widget'], path, issues);
+      checkKeys(panel, ['id', 'type', 'title', 'description', 'gridPos', 'queries', 'aggregates', 'repeat', 'sectionId', 'compare', 'time', 'refresh', 'fieldConfig', 'gauge', 'widget'], path, issues);
       if (typeof panel.id !== 'string' || !PANEL_ID.test(panel.id)) issues.push({ path: `${path}.id`, message: 'Identificador de painel inválido.' });
       else if (panelIds.has(panel.id)) issues.push({ path: `${path}.id`, message: 'Identificador de painel repetido.' });
       else panelIds.add(panel.id);
@@ -517,6 +521,22 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
       }
       if (panel.compare !== undefined && (typeof panel.compare !== 'string' || !CHART_COMPARE_MODES.includes(panel.compare as ChartCompareMode))) {
         issues.push({ path: `${path}.compare`, message: 'Modo de comparação inválido.' });
+      }
+      if (panel.time !== undefined) {
+        if (!isRecord(panel.time)) {
+          issues.push({ path: `${path}.time`, message: 'Período inválido.' });
+        } else {
+          checkKeys(panel.time, ['from', 'to'], `${path}.time`, issues);
+          if (typeof panel.time.from !== 'string' || typeof panel.time.to !== 'string') {
+            issues.push({ path: `${path}.time`, message: 'Início e fim são obrigatórios.' });
+          } else {
+            const range = resolveChartTimeRange({ from: panel.time.from, to: panel.time.to }, options.nowMs ?? Date.now());
+            if (!range.ok) issues.push({ path: `${path}.time`, message: range.message });
+          }
+        }
+      }
+      if (panel.refresh !== undefined && panel.refresh !== null && !(typeof panel.refresh === 'string' && panel.refresh in CHART_REFRESH_INTERVALS)) {
+        issues.push({ path: `${path}.refresh`, message: 'Atualização automática inválida.' });
       }
 
       const pos = validateGridPos(panel.gridPos, `${path}.gridPos`, issues);
@@ -867,6 +887,8 @@ function rebuild(input: Record<string, unknown>): ChartDashboardDefinition {
       gridPos: { x: panel.gridPos.x, y: panel.gridPos.y, w: panel.gridPos.w, h: panel.gridPos.h },
       ...(panel.sectionId !== undefined ? { sectionId: panel.sectionId } : {}),
       ...(panel.compare !== undefined ? { compare: panel.compare } : {}),
+      ...(panel.time !== undefined ? { time: { from: panel.time.from, to: panel.time.to } } : {}),
+      ...(panel.refresh !== undefined ? { refresh: panel.refresh } : {}),
       ...(panel.repeat ? { repeat: { variable: panel.repeat.variable } } : {}),
       queries: panel.queries.map((query) => ({
         refId: query.refId,

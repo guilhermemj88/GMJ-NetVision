@@ -120,6 +120,8 @@ const variableQuerySchema = z
     site: z.string().trim().max(128).optional(),
     /** Lista separada por vírgula (até 20 equipamentos). */
     deviceId: z.string().max(20 * 129).optional(),
+    /** IDs exatos já escolhidos (até 200), para reexibir rótulos sem obrigar o utilizador a conhecer IDs. */
+    ids: z.string().max(200 * 129).optional(),
     limit: z.coerce.number().int().min(1).max(CHART_VARIABLE_LIMITS.maxLimit).default(CHART_VARIABLE_LIMITS.defaultLimit),
     offset: z.coerce.number().int().min(0).max(CHART_VARIABLE_LIMITS.maxOffset).default(0),
     operator: OPERATOR,
@@ -247,7 +249,14 @@ export function registerChartsRoutes(app: FastifyInstance, deps: ChartsRoutesDep
     if (deviceIds.length > 20 || deviceIds.some((id) => !ENTITY_ID.safeParse(id).success)) {
       return reply.code(400).send({ code: 'CHARTS_QUERY_INVALID', message: 'Parâmetros inválidos', issues: [{ path: 'deviceId', message: 'Até 20 equipamentos válidos.' }] });
     }
-    const page = { limit: query.limit, offset: query.offset, ...(query.q ? { q: query.q } : {}) };
+    const ids = (query.ids ?? '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    if (ids.length > 200 || ids.some((id) => !ENTITY_ID.safeParse(id).success)) {
+      return reply.code(400).send({ code: 'CHARTS_QUERY_INVALID', message: 'Parâmetros inválidos', issues: [{ path: 'ids', message: 'Até 200 identificadores válidos.' }] });
+    }
+    const page = { limit: query.limit, offset: query.offset, ...(query.q ? { q: query.q } : {}), ...(ids.length ? { ids } : {}) };
     const kind = kindParsed.data.kind;
     let options: ChartVariableOption[];
     let total: number;

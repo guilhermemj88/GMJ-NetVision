@@ -261,6 +261,37 @@ describe('repetição por variável nas operações (F3c)', () => {
     if (cleared.ok) expect(cleared.dashboard.panels[0]!.repeat).toBeUndefined();
   });
 
+  it('período e atualização próprios do painel: define, herda, desliga e a cópia conserva', () => {
+    const blank = createBlankChartDashboard('Por painel', 'por-painel');
+    const set = applyChartDraftOperation(blank, {
+      op: 'update_panel',
+      panelId: 'trafego',
+      time: { from: 'now-6h', to: 'now' },
+      refresh: '5m',
+    });
+    expect(set.ok).toBe(true);
+    if (!set.ok) return;
+    expect(set.dashboard.panels[0]!.time).toEqual({ from: 'now-6h', to: 'now' });
+    expect(set.dashboard.panels[0]!.refresh).toBe('5m');
+    expect(validateChartDashboard(set.dashboard, { nowMs: NOW }).ok).toBe(true);
+    const copy = applyChartDraftOperation(set.dashboard, { op: 'duplicate_panel', panelId: 'trafego' });
+    expect(copy.ok).toBe(true);
+    if (copy.ok) {
+      const duplicated = copy.dashboard.panels.find((panel) => panel.id !== 'trafego')!;
+      expect(duplicated.time).toEqual({ from: 'now-6h', to: 'now' });
+      expect(duplicated.refresh).toBe('5m');
+    }
+    const disabled = applyChartDraftOperation(set.dashboard, { op: 'update_panel', panelId: 'trafego', refresh: null });
+    expect(disabled.ok).toBe(true);
+    if (disabled.ok) expect(disabled.dashboard.panels[0]!.refresh).toBeNull();
+    const inherit = applyChartDraftOperation(set.dashboard, { op: 'update_panel', panelId: 'trafego', time: null, refresh: 'inherit' });
+    expect(inherit.ok).toBe(true);
+    if (inherit.ok) {
+      expect(inherit.dashboard.panels[0]!.time).toBeUndefined();
+      expect(inherit.dashboard.panels[0]!.refresh).toBeUndefined();
+    }
+  });
+
   it('recusa painéis além do limite de 512 sem alterar o rascunho', () => {
     const draft = createBlankChartDashboard('Muitos', 'muitos');
     const full = {
