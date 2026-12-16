@@ -28,6 +28,7 @@ vi.mock('@/app/providers', async (importOriginal) => {
 });
 
 import { ClientsWorkspace } from './clients-workspace';
+import { softGaugeColor } from './clients-gauge';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -82,6 +83,7 @@ function defaultResolution(request: ChartResolveRequest): ChartResolveResponse {
 function makeResult(item: ChartQueryRequest['queries'][number] | NonNullable<ChartQueryRequest['aggregates']>[number], from: number): ChartSeriesResult {
   const metric = chartMetricDefinition(item.metric)!;
   const aggregate = 'sources' in item;
+  const seriesBase = metric.unit === 'bps' ? 50_000_000_000 : 1_000_000_000;
   const base: ChartSeriesResult = {
     refId: item.refId,
     metric: item.metric,
@@ -94,7 +96,7 @@ function makeResult(item: ChartQueryRequest['queries'][number] | NonNullable<Cha
     source: metric.history === 'CURRENT_ONLY' ? 'CURRENT' : 'RAW',
     bucketSeconds: metric.history === 'CURRENT_ONLY' ? null : 60,
     resolutionSeconds: metric.history === 'CURRENT_ONLY' ? null : 60,
-    points: metric.history === 'CURRENT_ONLY' ? [] : [[from, aggregate ? 2e9 : 1e9], [from + 60_000, aggregate ? 2.1e9 : 1.1e9]],
+    points: metric.history === 'CURRENT_ONLY' ? [] : [[from, seriesBase], [from + 60_000, seriesBase + 500_000_000]],
     gaps: [],
     coverage: metric.history === 'CURRENT_ONLY' ? null : { percent: 100, bucketsWithData: 2, bucketsExpected: 2 },
     current: metric.history === 'CURRENT_ONLY' ? { value: metric.id === 'device.ppp.online' ? 22_920 : 10, at: new Date(NOW - 120_000).toISOString(), ageSeconds: 120 } : null,
@@ -199,6 +201,7 @@ beforeEach(() => {
   maxInFlight = 0;
   aggregateIncomplete = false;
   mockUser = { id: 'u-viewer', role: 'VIEWER' };
+  window.localStorage.clear();
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal('IntersectionObserver', undefined);
   fetchMock.mockClear();
@@ -328,6 +331,56 @@ describe('aba CLIENTES — integração da página', () => {
     expect(queryBodies).toHaveLength(0);
     expect($$('.charts-panel')).toHaveLength(0);
     expect($$('.clients-gauge')).toHaveLength(0);
+  });
+
+  it('usa paleta suave por padrão e permite escolher/restaurar a cor de cada indicador', async () => {
+    expect(softGaugeColor('blue')).toBe('#7896b8');
+    expect(softGaugeColor('red')).toBe('#c08080');
+    expect(softGaugeColor('yellow')).toBe('#c2ad75');
+    expect(softGaugeColor('#EAB839')).toBe('#c2a56b');
+    expect(softGaugeColor('#6ED0E0')).toBe('#79aeb8');
+
+    await renderWorkspace();
+    await waitFor(() =>
+      container.querySelector('[data-panel-id="217"] .clients-gauge__value') !== null
+      && container.querySelector('[data-panel-id="132"] .clients-gauge__value') !== null
+      && container.querySelector('[data-panel-id="185"] .clients-gauge__value') !== null,
+    );
+    const input = container.querySelector<HTMLInputElement>('input[type="color"][aria-label="Cor de SEMPRE TOTAL"]');
+    expect(input).toBeTruthy();
+    expect(input!.value).toBe('#7896b8');
+    expect(container.querySelector<HTMLInputElement>('input[type="color"][aria-label="Cor de Tuddo Telecom"]')!.value).toBe('#c08080');
+    expect(container.querySelector<HTMLInputElement>('input[type="color"][aria-label="Cor de PNI GOOGLE"]')!.value).toBe('#c2a56b');
+    expect(container.querySelector('button[aria-label="Restaurar cor padrão de SEMPRE TOTAL"]')).toBeNull();
+
+    // A barra e o valor deixam de usar o azul puro e passam a usar a paleta suave.
+    const valueEl = container.querySelector<HTMLElement>('[data-panel-id="217"] .clients-gauge__value')!;
+    const barEl = container.querySelector<HTMLElement>('[data-panel-id="217"] .clients-gauge__track > span')!;
+    expect(valueEl.style.color).toMatch(/#7896b8|rgb\(120,\s*150,\s*184\)/i);
+    expect(barEl.style.background).toMatch(/#7896b8|rgb\(120,\s*150,\s*184\)/i);
+
+    // Escolha manual da cor, persistida apenas como preferência visual local.
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(input, '#8fb7a8');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+      input!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    expect(input!.value).toBe('#8fb7a8');
+    expect(window.localStorage.getItem('netvision.clients.gaugeColor.IMPLANTAR.217')).toBe('#8fb7a8');
+    expect(valueEl.style.color).toMatch(/#8fb7a8|rgb\(143,\s*183,\s*168\)/i);
+    expect(barEl.style.background).toMatch(/#8fb7a8|rgb\(143,\s*183,\s*168\)/i);
+    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Restaurar cor padrão de SEMPRE TOTAL"]');
+    expect(reset).toBeTruthy();
+
+    await act(async () => {
+      reset!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await flush();
+    expect(input!.value).toBe('#7896b8');
+    expect(window.localStorage.getItem('netvision.clients.gaugeColor.IMPLANTAR.217')).toBeNull();
+    expect(container.querySelector('button[aria-label="Restaurar cor padrão de SEMPRE TOTAL"]')).toBeNull();
   });
 
   it('seletor ausente vira indisponibilidade explícita, sem inventar ID ou consulta', async () => {

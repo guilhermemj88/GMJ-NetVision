@@ -196,6 +196,7 @@ export function ClientsWorkspace() {
         <ClientsGauge
           key={item.spec.id}
           id={item.spec.id}
+          {...(operator ? { operator } : {})}
           title={item.spec.title}
           panel={item.gauge.panel}
           gauge={item.gauge}
