@@ -433,6 +433,7 @@ export class ChartQueryService {
       incompleteBuckets: 0,
       emptyBuckets: 0,
       noDataMembers: 0,
+      heldBuckets: 0,
     } as const;
     const base: ChartSeriesResult = {
       refId: aggregate.refId,
@@ -495,10 +496,11 @@ export class ChartQueryService {
     });
     const notes = [...base.notes];
     if (plan.source === 'HOURLY') notes.push('Período além de 7 dias: agregados horários (média ponderada, mínimo e máximo por hora).');
-    notes.push(`Soma de ${memberCount} interface(s) com alinhamento temporal: só há valor quando todos os membros têm amostra no intervalo; ausência de amostra vira lacuna, nunca zero.`);
+    notes.push(`Soma de ${memberCount} interface(s) com alinhamento temporal: cada membro usa a amostra do intervalo ou a última amostra dentro da cadência observada; ausência real vira lacuna, nunca zero.`);
     if (deduped.duplicatesRemoved > 0) notes.push(`${deduped.duplicatesRemoved} fonte(s) duplicada(s) ignorada(s) para evitar dupla contagem.`);
     if (assembled.noDataMembers > 0) notes.push(`${assembled.noDataMembers} membro(s) sem amostra no período.`);
-    if (assembled.incompleteBuckets > 0) notes.push(`${assembled.incompleteBuckets} intervalo(s) com amostragem parcial não foram somados.`);
+    if (assembled.heldBuckets > 0) notes.push(`${assembled.heldBuckets} intervalo(s) alinhados pela última amostra dentro da cadência observada.`);
+    if (assembled.incompleteBuckets > 0) notes.push(`${assembled.incompleteBuckets} intervalo(s) sem todos os membros amostrados não foram somados.`);
     return {
       ...base,
       status: assembled.points.length ? 'OK' : 'NO_DATA',
@@ -520,6 +522,7 @@ export class ChartQueryService {
         incompleteBuckets: assembled.incompleteBuckets,
         emptyBuckets: assembled.emptyBuckets,
         noDataMembers: assembled.noDataMembers,
+        heldBuckets: assembled.heldBuckets,
       },
     };
   }

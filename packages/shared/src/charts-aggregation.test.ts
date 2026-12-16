@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHART_AGGREGATE_MAX_HOLD_MS,
   assembleSumAggregateSeries,
   dedupeAggregateSources,
   type ChartBucketValue,
@@ -11,27 +12,53 @@ const bucket = (t: number, value: number): ChartBucketValue => ({ t, value, samp
 describe('agregação multi-interface — helpers puros', () => {
   const window = { fromMs: 0, toMs: 4 * 60_000, bucketMs: 60_000, originMs: 0, minResolutionMs: 60_000 };
 
-  it('soma somente intervalos com todos os membros e registra lacunas sem confundir ausência com zero', () => {
+  it('soma com zero válido e alinha ausência de um único intervalo pela cadência observada', () => {
     const a = [bucket(0, 10), bucket(60_000, 10), bucket(120_000, 10), bucket(180_000, 10)];
-    const b = [bucket(0, 5), bucket(60_000, 0), bucket(120_000, 5)]; // falta 180s; 0 em 60s é amostra válida
+    const b = [bucket(0, 5), bucket(60_000, 0), bucket(120_000, 5)]; // 0 em 60s é amostra válida; 180s fica dentro da cadência de 60s
     const result = assembleSumAggregateSeries([a, b], window);
-    expect(result.points).toEqual([[0, 15], [60_000, 10], [120_000, 15]]);
-    expect(result.completeBuckets).toBe(3);
-    expect(result.incompleteBuckets).toBe(1);
+    expect(result.points).toEqual([[0, 15], [60_000, 10], [120_000, 15], [180_000, 15]]);
+    expect(result.completeBuckets).toBe(4);
+    expect(result.incompleteBuckets).toBe(0);
     expect(result.emptyBuckets).toBe(0);
-    expect(result.gaps).toEqual([{ fromMs: 180_000, toMs: 240_000 }]);
-    expect(result.coverage.bucketsWithData).toBe(3);
+    expect(result.heldBuckets).toBe(1);
+    expect(result.gaps).toEqual([]);
+    expect(result.coverage.bucketsWithData).toBe(4);
     expect(result.coverage.bucketsExpected).toBe(4);
   });
 
-  it('intervalo em que um membro tem dado e outro não tem vira lacuna explícita (nunca soma parcial)', () => {
-    const a = [bucket(0, 10), bucket(60_000, 10), bucket(120_000, 10)];
-    const b = [bucket(0, 5), bucket(120_000, 5)];
-    const result = assembleSumAggregateSeries([a, b], window);
-    expect(result.points).toEqual([[0, 15], [120_000, 15]]);
-    expect(result.incompleteBuckets).toBe(1);
-    expect(result.emptyBuckets).toBe(1);
-    expect(result.gaps).toEqual([{ fromMs: 60_000, toMs: 120_000 }, { fromMs: 180_000, toMs: 240_000 }]);
+  it('cadência assíncrona: preenche lacunas de offset dentro da cadência observada sem deixar faixas falsas', () => {
+    const a = [bucket(0, 10), bucket(60_000, 10), bucket(120_000, 10), bucket(180_000, 10), bucket(240_000, 10)];
+    const b = [bucket(0, 5), bucket(120_000, 5), bucket(240_000, 5)]; // cadência de 120s
+    const result = assembleSumAggregateSeries([a, b], { ...window, toMs: 300_000 });
+    expect(result.points).toEqual([[0, 15], [60_000, 15], [120_000, 15], [180_000, 15], [240_000, 15]]);
+    expect(result.completeBuckets).toBe(5);
+    expect(result.incompleteBuckets).toBe(0);
+    expect(result.heldBuckets).toBe(2);
+    expect(result.gaps).toEqual([]);
+  });
+
+  it('lacuna real além da tolerância vira lacuna explícita (nunca soma parcial nem zero)', () => {
+    const a = [bucket(0, 10), bucket(60_000, 10), bucket(120_000, 10), bucket(180_000, 10), bucket(240_000, 10)];
+    const b = [bucket(0, 5)]; // sem cadência observada: tolerância de apenas 1 intervalo
+    const result = assembleSumAggregateSeries([a, b], { ...window, toMs: 300_000 });
+    expect(result.points).toEqual([[0, 15], [60_000, 15]]);
+    expect(result.incompleteBuckets).toBe(3);
+    expect(result.heldBuckets).toBe(1);
+    expect(result.gaps).toEqual([{ fromMs: 120_000, toMs: 300_000 }]);
+    expect(result.coverage.percent).toBe(40);
+  });
+
+  it('limita a retenção da última amostra a 15 minutos para não esconder parada prolongada', () => {
+    const longWindow = { ...window, fromMs: 0, toMs: 20 * 60_000, bucketMs: 60_000 };
+    const a = Array.from({ length: 20 }, (_, index) => bucket(index * 60_000, 10));
+    const b = [bucket(0, 5), bucket(19 * 60_000, 5)];
+    const result = assembleSumAggregateSeries([a, b], longWindow);
+    expect(CHART_AGGREGATE_MAX_HOLD_MS).toBe(15 * 60_000);
+    expect(result.points[0]).toEqual([0, 15]);
+    expect(result.points.some(([t]) => t === 15 * 60_000)).toBe(true);
+    expect(result.points.some(([t]) => t === 16 * 60_000)).toBe(false);
+    expect(result.incompleteBuckets).toBeGreaterThan(0);
+    expect(result.gaps.length).toBeGreaterThan(0);
   });
 
   it('membro sem nenhuma amostra não vira zero e zera os pontos', () => {
@@ -40,6 +67,7 @@ describe('agregação multi-interface — helpers puros', () => {
     expect(result.points).toEqual([]);
     expect(result.noDataMembers).toBe(1);
     expect(result.completeBuckets).toBe(0);
+    expect(result.heldBuckets).toBe(0);
     expect(result.gaps).toEqual([{ fromMs: 0, toMs: 240_000 }]);
     expect(result.coverage.percent).toBe(0);
   });

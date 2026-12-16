@@ -392,6 +392,8 @@ export interface ChartAggregateInfo {
   emptyBuckets: number;
   /** Membros sem nenhuma amostra válida no período. */
   noDataMembers: number;
+  /** Intervalos completos alinhados pela última amostra dentro da cadência observada. */
+  heldBuckets?: number;
 }
 
 export interface ChartSeriesResult {
@@ -527,13 +529,22 @@ export interface AssembledAggregateSeries extends AssembledChartSeries {
   incompleteBuckets: number;
   emptyBuckets: number;
   noDataMembers: number;
+  /** Intervalos completos em que ao menos um membro usou a última amostra dentro da cadência observada. */
+  heldBuckets: number;
 }
 
 /**
- * Soma multi-interface com alinhamento temporal estrito:
+ * Limite superior de retenção da última amostra para alinhar membros com cadências/offsets diferentes.
+ * Evita transformar uma parada real (sem coleta por período prolongado) em série contínua.
+ */
+export const CHART_AGGREGATE_MAX_HOLD_MS = 15 * 60_000;
+
+/**
+ * Soma multi-interface com alinhamento temporal:
  * - todos os membros usam o mesmo intervalo/origem do pedido (o serviço já garante o mesmo plano);
- * - só há ponto onde TODOS os membros têm amostra válida; ausência não vira zero;
- * - intervalos incompletos viram lacuna explícita (não são preenchidos nem escondidos);
+ * - o valor do intervalo é a amostra do próprio intervalo ou, quando o membro tem cadência maior/offset
+ *   diferente, a última amostra anterior dentro da cadência observada (limitada a 15 min);
+ * - ausência real de amostra (além da tolerância) nunca vira zero: o intervalo fica incompleto e vira lacuna explícita;
  * - amostras com valor 0 são válidas e contribuem como zero.
  */
 export function assembleSumAggregateSeries(
@@ -545,18 +556,21 @@ export function assembleSumAggregateSeries(
   const resolutionMs = Math.max(bucketMs, window.minResolutionMs ?? 0);
   const gaps: Array<{ fromMs: number; toMs: number }> = [];
   const points: Array<[number, number]> = [];
-  const memberMaps: Array<Map<number, ChartBucketValue>> = [];
+  const baseToleranceMs = Math.max(bucketMs, window.minResolutionMs ?? 0);
+  const maxHoldMs = Math.max(bucketMs, CHART_AGGREGATE_MAX_HOLD_MS);
+  const memberSeries: Array<{ buckets: ChartBucketValue[]; toleranceMs: number }> = [];
   let noDataMembers = 0;
 
   for (const buckets of members) {
-    const map = new Map<number, ChartBucketValue>();
-    for (const bucket of buckets) {
-      if (!Number.isFinite(bucket.value) || bucket.samples <= 0) continue;
-      if (bucket.t < window.fromMs - bucketMs || bucket.t >= window.toMs) continue;
-      map.set(bucket.t, bucket);
-    }
-    if (map.size === 0) noDataMembers += 1;
-    memberMaps.push(map);
+    const valid = buckets
+      .filter((bucket) => Number.isFinite(bucket.value) && bucket.samples > 0 && bucket.t >= window.fromMs - bucketMs && bucket.t < window.toMs)
+      .sort((left, right) => left.t - right.t);
+    if (valid.length === 0) noDataMembers += 1;
+    const spacing = observedSpacingMs(valid.map((bucket) => bucket.t));
+    const toleranceMs = spacing === null
+      ? baseToleranceMs
+      : Math.max(baseToleranceMs, Math.min(spacing, maxHoldMs));
+    memberSeries.push({ buckets: valid, toleranceMs });
   }
 
   const firstBucket = alignChartBucket(window.fromMs, bucketMs, window.originMs);
@@ -564,6 +578,7 @@ export function assembleSumAggregateSeries(
   let completeBuckets = 0;
   let incompleteBuckets = 0;
   let emptyBuckets = 0;
+  let heldBuckets = 0;
   let completeMs = 0;
   const addGap = (fromMs: number, toMs: number) => {
     const from = Math.max(fromMs, window.fromMs);
@@ -574,7 +589,7 @@ export function assembleSumAggregateSeries(
     else gaps.push({ fromMs: from, toMs: to });
   };
 
-  if (memberMaps.length === 0) {
+  if (memberSeries.length === 0) {
     return {
       points: [],
       gaps: [{ fromMs: window.fromMs, toMs: window.toMs }],
@@ -584,26 +599,38 @@ export function assembleSumAggregateSeries(
       incompleteBuckets: 0,
       emptyBuckets: 0,
       noDataMembers: 0,
+      heldBuckets: 0,
     };
   }
 
+  const pointers = memberSeries.map(() => -1);
   let expectedBuckets = 0;
   for (let t = firstBucket; t < lastBucket; t += bucketMs) {
     expectedBuckets += 1;
     let present = 0;
     let sum = 0;
-    let samples = 0;
-    for (const map of memberMaps) {
-      const bucket = map.get(t);
+    let heldInSlot = 0;
+    for (let index = 0; index < memberSeries.length; index += 1) {
+      const member = memberSeries[index]!;
+      let pointer = pointers[index]!;
+      while (pointer + 1 < member.buckets.length && member.buckets[pointer + 1]!.t <= t) pointer += 1;
+      pointers[index] = pointer;
+      const bucket = pointer >= 0 ? member.buckets[pointer]! : null;
       if (!bucket) continue;
-      present += 1;
-      sum += bucket.value;
-      samples += bucket.samples;
+      if (bucket.t === t) {
+        present += 1;
+        sum += bucket.value;
+      } else if (t - bucket.t <= member.toleranceMs) {
+        present += 1;
+        heldInSlot += 1;
+        sum += bucket.value;
+      }
     }
     const slotStart = Math.max(t, window.fromMs);
     const slotEnd = Math.min(t + bucketMs, window.toMs);
-    if (present === memberMaps.length) {
+    if (present === memberSeries.length) {
       completeBuckets += 1;
+      if (heldInSlot > 0) heldBuckets += 1;
       completeMs += Math.max(0, slotEnd - slotStart);
       points.push([t, sum]);
     } else {
@@ -626,6 +653,7 @@ export function assembleSumAggregateSeries(
     incompleteBuckets,
     emptyBuckets,
     noDataMembers,
+    heldBuckets,
   };
 }
 

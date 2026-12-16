@@ -38,7 +38,7 @@ function fixture(mode: 'normal' | 'missing-b' | 'zero-b' | 'no-c' = 'normal') {
     let index = 0;
     for (let t = window.fromMs; t < window.toMs; t += window.bucketMs, index += 1) {
       if (id === 'c' && mode === 'no-c') continue;
-      if (id === 'b' && mode === 'missing-b' && index === 7) continue;
+      if (id === 'b' && mode === 'missing-b' && (index === 7 || index === 8 || index === 9)) continue;
       const value = id === 'a' ? 10 : id === 'b' ? (mode === 'zero-b' ? 0 : 5) : 100;
       out.push(bucket(t, value, id === 'a' ? 1 : id === 'b' ? 2 : 9));
     }
@@ -113,10 +113,11 @@ describe('agregação multi-interface (soma real)', () => {
     const response = await missing.service.query(missing.request([aggregate(['a', 'b'])]));
     const result = response.results[0]!;
     expect(result.status).toBe('OK');
-    expect(result.aggregate).toMatchObject({ memberCount: 2, incompleteBuckets: 1, emptyBuckets: 0, noDataMembers: 0 });
+    expect(result.aggregate).toMatchObject({ memberCount: 2, incompleteBuckets: 2, emptyBuckets: 0, noDataMembers: 0, heldBuckets: 1 });
     expect(result.points.every(([, value]) => value === 15)).toBe(true);
     expect(result.gaps.length).toBeGreaterThanOrEqual(1);
     expect(result.coverage!.percent).toBeLessThan(100);
+    expect(result.notes.join(' ')).toMatch(/cadência observada/);
 
     const zero = fixture('zero-b');
     const zeroResponse = await zero.service.query(zero.request([aggregate(['a', 'b'])]));
