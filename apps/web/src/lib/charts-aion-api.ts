@@ -81,6 +81,9 @@ export function describeAionError(error: unknown): string {
       default:
         if (error.status === 401) return 'Sessão expirada: entre novamente.';
         if (error.status === 403) return 'O seu perfil não tem acesso ao AION GRÁFICOS.';
+        if (!error.code && error.status === 504) return 'O tempo limite da solicitação foi excedido (900 s). O rascunho não foi alterado.';
+        if (!error.code && error.status === 502) return 'O adaptador AION não respondeu corretamente. O rascunho não foi alterado.';
+        if (!error.code && error.status === 413) return 'O pedido excedeu o limite de tamanho aceite pela API.';
         return error.message;
     }
   }

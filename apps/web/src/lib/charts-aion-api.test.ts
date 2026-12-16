@@ -37,9 +37,12 @@ describe('cliente do AION GRÁFICOS', () => {
     await expect(client.sendAionChartsMessage('c', 'olá', null, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('mensagens legíveis para conversa expirada, sessão e rede', async () => {
+  it('mensagens legíveis para conversa expirada, sessão, timeout do proxy e rede', async () => {
     expect(client.describeAionError(new client.AionChartsApiError(404, 'AION_CHARTS_NOT_FOUND', 'x'))).toContain('expirou');
     expect(client.describeAionError(new client.AionChartsApiError(401, null, 'x'))).toContain('Sessão expirada');
+    expect(client.describeAionError(new client.AionChartsApiError(504, null, 'API 504'))).toContain('900 s');
+    expect(client.describeAionError(new client.AionChartsApiError(502, null, 'API 502'))).toContain('adaptador AION');
+    expect(client.describeAionError(new client.AionChartsApiError(504, 'AION_CHARTS_TIMEOUT', 'O modelo não respondeu a tempo (300 s por chamada).'))).toContain('300 s');
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('down'); }));
     await expect(client.fetchAionChartsStatus()).rejects.toMatchObject({ status: 0, code: 'NETWORK' });
   });

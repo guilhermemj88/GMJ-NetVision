@@ -91,6 +91,11 @@ function MessageView({ message }: { message: AionChartsMessage }) {
   );
 }
 
+function formatElapsed(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  return total < 60 ? `${total} s` : `${Math.floor(total / 60)} min ${String(total % 60).padStart(2, '0')} s`;
+}
+
 /**
  * Chat do AION no modo GRÁFICOS. Mostra o pedido, a resposta, as alterações propostas, avisos e a pré-visualização do
  * layout. NUNCA grava: esta versão não tem persistência de dashboards (F3b).
@@ -262,7 +267,8 @@ export function AionChartsPanel({ currentDraft, onUseDraft, onClose, conversatio
             ))}
             {pending && (
               <li className="charts-aion__pending" role="status">
-                O AION está a preparar a proposta…{elapsedSeconds > 0 ? ` ${elapsedSeconds} s` : ''}
+                <span>O AION está a preparar a proposta…</span>
+                <span className="charts-aion__elapsed" role="timer" aria-label="Tempo decorrido"> Tempo decorrido: {formatElapsed(elapsedSeconds)}</span>
                 <span className="charts-aion__pending-hint"> Até {AION_CHARTS_LIMITS.maxModelRoundsPerTurn} voltas; as ferramentas propostas são executadas localmente pelo NetVision. Pode cancelar a qualquer momento.</span>
               </li>
             )}

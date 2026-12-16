@@ -39,7 +39,8 @@ const nextConfig: NextConfig = {
   experimental: {
     // O discovery (BGP/mitigacao) e sincrono e faz SSH por peer; o proxy
     // padrao de 30s derrubava a conexao e a UI mostrava "API 500".
-    proxyTimeout: 15 * 60 * 1000,
+    // AION: o pedido total pode durar ate 900 s (16 voltas de ate 300 s); margem de 960 s.
+    proxyTimeout: 16 * 60 * 1000,
   },
   async rewrites() {
     return [

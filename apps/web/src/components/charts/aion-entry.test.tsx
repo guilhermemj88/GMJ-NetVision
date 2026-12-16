@@ -228,6 +228,7 @@ describe('entrada «Criar com AION»', () => {
     });
     await click(byText('.charts-aion__composer button', 'Enviar'));
     expect($('.charts-aion__pending')?.textContent).toContain('a preparar a proposta');
+    expect($('.charts-aion__pending')?.textContent).toContain('Tempo decorrido: 0 s');
     expect($('.charts-aion__pending-hint')?.textContent).toContain('16 voltas');
     expect(byText('.charts-aion__composer button', 'Cancelar')).toBeTruthy();
     await click(byText('.charts-aion__composer button', 'Cancelar'));
