@@ -164,6 +164,7 @@ const REASON_TEXT: Record<ChartUnavailableReason, string> = {
   BUSY: 'Muitas consultas simultâneas: tente novamente em instantes.',
   TIMEOUT: 'A consulta excedeu o tempo limite.',
   READ_FAILED: 'Falha ao ler o histórico.',
+  VIRTUAL_INTERFACE_UNAVAILABLE: 'Interface virtual indisponível nesta instalação ou arquivada/desativada.',
 };
 
 export function describeUnavailableReason(reason: ChartUnavailableReason): string {

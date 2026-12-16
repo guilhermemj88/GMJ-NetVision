@@ -522,6 +522,7 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
                   onZoom={onZoom}
                   identity={expandedItem.identity}
                   flow={null}
+                  showDetails
                   compare={panelCompare(expandedItem.panel)}
                   heightPx={560}
                 />

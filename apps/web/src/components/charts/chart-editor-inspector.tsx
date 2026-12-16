@@ -41,14 +41,15 @@ import { ChartTimePicker } from './chart-time-picker';
 import { SearchableSelect, useDebouncedValue, type SearchableOption } from './chart-search-select';
 import { REFRESH_LABEL } from './dashboard-viewer';
 
-export const ENTITY_TARGET: Record<ChartEntityKind, { key: keyof ChartPanelTarget; variable: ChartVariableName; label: string }> = {
+export const ENTITY_TARGET: Record<ChartEntityKind, { key: keyof ChartPanelTarget; variable: ChartVariableName | null; label: string }> = {
   INTERFACE: { key: 'interfaceId', variable: 'interface', label: 'interface' },
   DEVICE: { key: 'deviceId', variable: 'device', label: 'equipamento' },
   BGP_PEER: { key: 'bgpPeerId', variable: 'bgpPeer', label: 'peer BGP' },
+  VIRTUAL_INTERFACE: { key: 'virtualInterfaceId', variable: null, label: 'interface virtual' },
 };
 
 const VARIABLE_LABELS: Record<ChartVariableName, string> = { site: 'POP', device: 'Equipamento', interface: 'Interface', bgpPeer: 'Peer BGP' };
-const GROUP_LABELS: Record<string, string> = { INTERFACE: 'Interface', OPTICAL: 'Óptica', BGP: 'BGP', DEVICE: 'Equipamento', PPPOE: 'PPPoE' };
+const GROUP_LABELS: Record<string, string> = { INTERFACE: 'Interface', OPTICAL: 'Óptica', BGP: 'BGP', DEVICE: 'Equipamento', PPPOE: 'PPPoE', VIRTUAL_INTERFACE: 'Interface virtual' };
 const REDUCER_LABELS: Record<ChartReducer, string> = { avg: 'média', min: 'mínimo', max: 'máximo', sum: 'soma', last: 'último' };
 
 /** Métricas permitidas para o tipo de painel: série/gauge só com histórico; valor atual só sem histórico (nada é inventado). */
@@ -57,9 +58,10 @@ export function metricsForPanelType(type: ChartPanelType): ChartMetricDefinition
   return CHART_METRICS.filter((metric) => (type === 'stat' ? metric.history === 'CURRENT_ONLY' : metric.history === 'SERIES'));
 }
 
-/** Consulta padrão para uma métrica: alvo na variável do tipo certo. */
+/** Consulta padrão para uma métrica: alvo na variável do tipo certo (interface virtual não usa variável). */
 export function defaultQueryFor(metric: ChartMetricDefinition, refId: string): ChartPanelQuery {
   const target = ENTITY_TARGET[metric.entity];
+  if (!target.variable) return { refId, metric: metric.id, target: { [target.key]: '' } };
   return { refId, metric: metric.id, target: { [target.key]: `$${target.variable}` } };
 }
 
@@ -295,7 +297,7 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
     const variable = ENTITY_TARGET[first.entity].variable;
     applyMany([
       { op: 'update_panel', panelId: panel.id, type, ...(type === 'gauge' && !panel.gauge ? { gauge: {} } : {}) },
-      ...(kept.length ? [] : [{ op: 'set_variables', variables: ensureVariables(draft.variables, variable) } as ChartDraftOperation]),
+      ...(kept.length || !variable ? [] : [{ op: 'set_variables', variables: ensureVariables(draft.variables, variable) } as ChartDraftOperation]),
       { op: 'set_panel_queries', panelId: panel.id, queries },
     ]);
   };
@@ -354,7 +356,8 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
     const next: ChartPanelQuery = { ...(sameEntity ? current : defaultQueryFor(metric, current.refId)), metric: metric.id };
     if (next.reducer && !metric.reducers.includes(next.reducer)) delete next.reducer;
     if (current.legend) next.legend = current.legend;
-    const extra: ChartDraftOperation[] = sameEntity ? [] : [{ op: 'set_variables', variables: ensureVariables(draft.variables, ENTITY_TARGET[metric.entity].variable) }];
+    const variable = ENTITY_TARGET[metric.entity].variable;
+    const extra: ChartDraftOperation[] = sameEntity || !variable ? [] : [{ op: 'set_variables', variables: ensureVariables(draft.variables, variable) }];
     setQueries(panel.queries.map((query, position) => (position === index ? next : query)), extra);
   };
 
@@ -541,13 +544,18 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
                   <Trash2 size={12} />
                 </button>
               </div>
-              {entity && (
+              {entity && metric?.entity === 'VIRTUAL_INTERFACE' && (
+                <div className="charts-query__row">
+                  <EntityPicker entity="VIRTUAL_INTERFACE" value={targetValue} onChange={(id) => updateQuery(index, { ...query, target: { virtualInterfaceId: id } })} />
+                </div>
+              )}
+              {entity && metric?.entity !== 'VIRTUAL_INTERFACE' && (
                 <div className="charts-query__row">
                   <select
                     aria-label={`Alvo ${query.refId}`}
                     value={usesVariable ? 'variable' : 'fixed'}
                     onChange={(event) => {
-                      if (event.target.value === 'variable') {
+                      if (event.target.value === 'variable' && entity.variable) {
                         updateQuery(index, { ...query, target: { [entity.key]: `$${entity.variable}` } });
                         if (!draft.variables.some((variable) => variable.name === entity.variable)) apply({ op: 'set_variables', variables: ensureVariables(draft.variables, entity.variable) });
                       } else {
@@ -555,7 +563,7 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
                       }
                     }}
                   >
-                    <option value="variable">Variável ${entity.variable}</option>
+                    {entity.variable && <option value="variable">Variável ${entity.variable}</option>}
                     <option value="fixed">{entity.label} fixo</option>
                   </select>
                   {!usesVariable && <EntityPicker entity={metric!.entity} value={targetValue} onChange={(id) => updateQuery(index, { ...query, target: { [entity.key]: id } })} />}
@@ -865,7 +873,7 @@ export function PanelSettings({ draft, panel, catalog, apply, applyMany }: Panel
   );
 }
 
-const ENTITY_KIND: Record<ChartEntityKind, ChartVariableKind> = { INTERFACE: 'interfaces', DEVICE: 'hosts', BGP_PEER: 'bgp-peers' };
+const ENTITY_KIND: Record<ChartEntityKind, ChartVariableKind> = { INTERFACE: 'interfaces', DEVICE: 'hosts', BGP_PEER: 'bgp-peers', VIRTUAL_INTERFACE: 'virtual-interfaces' };
 
 function hostOptions(options: readonly { value: string; text: string; meta?: Record<string, string | number | boolean | null> }[] | undefined): SearchableOption[] {
   return (options ?? []).map((option) => ({
@@ -891,8 +899,59 @@ function mergeOptions(primary: readonly SearchableOption[], extra: readonly Sear
   return [...primary, ...extra.filter((option) => !seen.has(option.value))];
 }
 
+/** Escolha pesquisável de interface virtual fixa (sem variável de dashboard). */
+function VirtualInterfacePicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 250);
+  const list = useQuery({
+    queryKey: ['charts', 'variables', 'virtual-interfaces', debouncedSearch],
+    queryFn: ({ signal }) => fetchChartVariables('virtual-interfaces', { ...(debouncedSearch ? { q: debouncedSearch } : {}), limit: 50 }, signal),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const selected = useQuery({
+    queryKey: ['charts', 'variables', 'virtual-interfaces', 'id', value],
+    enabled: Boolean(value) && !(list.data?.options ?? []).some((option) => option.value === value),
+    queryFn: ({ signal }) => fetchChartVariables('virtual-interfaces', { ids: [value], limit: 1 }, signal),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const toOptions = (options: readonly { value: string; text: string; meta?: Record<string, string | number | boolean | null> }[] | undefined): SearchableOption[] =>
+    (options ?? []).map((option) => {
+      const description = typeof option.meta?.description === 'string' ? option.meta.description : '';
+      const state = typeof option.meta?.state === 'string' ? option.meta.state : '';
+      const fresh = option.meta?.fresh === true ? 'fresco' : option.meta?.fresh === false ? 'desatualizado' : '';
+      return {
+        value: option.value,
+        text: String(option.text),
+        ...(state ? { group: `Estado: ${state}` } : {}),
+        ...([description, fresh].filter(Boolean).length ? { detail: [description, fresh].filter(Boolean).join(' · ') } : {}),
+      };
+    });
+  const options = mergeOptions(toOptions(list.data?.options), toOptions(selected.data?.options));
+  const selectedText = selected.data?.options?.[0]?.text ?? (value ? (selected.isFetching ? 'Carregando…' : list.isError ? 'Interface virtual indisponível' : undefined) : undefined);
+  return (
+    <SearchableSelect
+      label="Interface virtual fixa"
+      value={value}
+      options={options}
+      selectedText={selectedText}
+      onChange={onChange}
+      onSearch={setSearch}
+      loading={list.isFetching || selected.isFetching}
+      emptyText={list.isError ? 'Interfaces virtuais indisponíveis nesta instalação.' : 'Nenhuma interface virtual encontrada.'}
+      placeholder="Pesquisar interface virtual…"
+    />
+  );
+}
+
 /** Escolha pesquisável de alvo fixo (equipamento → interface/peer). Só IDs vão para a definição. */
 function EntityPicker({ entity, value, onChange }: { entity: ChartEntityKind; value: string; onChange: (id: string) => void }) {
+  if (entity === 'VIRTUAL_INTERFACE') return <VirtualInterfacePicker value={value} onChange={onChange} />;
+  return <FixedEntityPicker entity={entity} value={value} onChange={onChange} />;
+}
+
+function FixedEntityPicker({ entity, value, onChange }: { entity: Exclude<ChartEntityKind, 'VIRTUAL_INTERFACE'>; value: string; onChange: (id: string) => void }) {
   const [device, setDevice] = useState('');
   const [deviceSearch, setDeviceSearch] = useState('');
   const [targetSearch, setTargetSearch] = useState('');

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, Copy, Download, FilePlus2, FileUp, Lock, Pencil, RotateCcw, Share2, Sparkles, Trash2, Type, User } from 'lucide-react';
+import { BarChart3, Copy, Download, FilePlus2, FileUp, Layers, Lock, Pencil, RotateCcw, Share2, Sparkles, Trash2, Type, User } from 'lucide-react';
 import {
   CHART_DASHBOARD_TEMPLATES,
   applyChartDraftOperation,
@@ -42,6 +42,7 @@ import { ChartImportDialog } from './chart-import-dialog';
 import { dependentsOf, type ChartVariableLabels } from './chart-variable-bar';
 import { ChartsDialog } from './charts-dialog';
 import { DashboardViewer } from './dashboard-viewer';
+import { VirtualInterfacesManager } from './virtual-interfaces-manager';
 import './charts.css';
 
 /** Só dashboards válidos chegam à tela: templates embutidos também passam pelo validador. */
@@ -122,6 +123,7 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard, au
   const [labels, setLabels] = useState<ChartVariableLabels>({});
   const [aionDraft, setAionDraft] = useState<{ dashboard: ChartDashboardDefinition; version: number; values: ChartVariableValues; labels: ChartVariableLabels } | null>(null);
   const [aionOpen, setAionOpen] = useState(false);
+  const [virtualOpen, setVirtualOpen] = useState(false);
   const [conversation, setConversation] = useState<AionChartsConversation | null>(null);
   const [arranged, setArranged] = useState<ChartDashboardDefinition | null | undefined>(undefined);
 
@@ -402,6 +404,9 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard, au
             <Sparkles size={14} /> <span>Criar com AION</span>
           </button>
         )}
+        <button type="button" className="charts-button charts-sidebar__virtual" onClick={() => setVirtualOpen(true)}>
+          <Layers size={14} /> <span>Interfaces virtuais</span>
+        </button>
         <div className="charts-sidebar__actions">
           <button
             type="button"
@@ -749,6 +754,15 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard, au
           </p>
           {actionError && <p className="charts-notice charts-notice--warn" role="alert">{actionError}</p>}
         </ChartsDialog>
+      )}
+      {virtualOpen && (
+        <VirtualInterfacesManager
+          canManage={user?.role === 'ADMIN'}
+          onClose={() => setVirtualOpen(false)}
+          onChanged={() => {
+            void queryClient.invalidateQueries({ queryKey: ['charts', 'dashboard'] });
+          }}
+        />
       )}
     </div>
   );

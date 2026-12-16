@@ -62,6 +62,8 @@ export interface ChartPanelProps {
   compare?: boolean;
   /** Menu de ações do painel (editar, duplicar, copiar, ampliar, remover). */
   menu?: React.ReactNode;
+  /** Mostra detalhes técnicos/qualidade (somente no painel ampliado ou em detalhes). */
+  showDetails?: boolean;
 }
 
 export const CHART_COMPARE_SHIFT_MS = 24 * 60 * 60 * 1000;
@@ -99,12 +101,13 @@ function panelStyle(panel: ChartPanelDefinition, flow: ChartPanelProps['flow'], 
   return { ...(variables as React.CSSProperties), minHeight };
 }
 
-export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, onExpand, heightPx, badge = null, compare = false, menu = null, instanceId = panel.id }: ChartPanelProps) {
+export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, onExpand, heightPx, badge = null, compare = false, menu = null, showDetails = false, instanceId = panel.id }: ChartPanelProps) {
   const ref = useRef<HTMLElement | null>(null);
   // Fora da tela não consulta nem atualiza: o carregamento acompanha a rolagem.
   const visible = useInView(ref);
   const expanded = useMemo(() => expandPanelQueries(panel, values), [panel, values]);
   const aggregates = useMemo(() => panel.aggregates ?? [], [panel.aggregates]);
+  const missingVirtualTarget = expanded.queries.some((query) => query.metric.startsWith('virtual_interface.') && !query.target.virtualInterfaceId?.trim());
   const maxDataPoints = Math.min(1000, Math.max(120, panel.gridPos.w * 40));
   const legends = useMemo(
     () =>
@@ -123,7 +126,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   // parâmetro (período, variáveis, métricas) ou o utilizador/papel muda a chave e consulta de novo.
   const cacheScope = chartsCacheScope(user);
   const tzOffsetMinutes = -new Date().getTimezoneOffset();
-  const compareActive = Boolean(compare && panel.type === 'timeseries' && expanded.missing.length === 0 && (expanded.queries.length > 0 || aggregates.length > 0));
+  const compareActive = Boolean(compare && panel.type === 'timeseries' && expanded.missing.length === 0 && !missingVirtualTarget && (expanded.queries.length > 0 || aggregates.length > 0));
   const queryKey = useMemo(
     () => chartPanelQueryKey({ scope: cacheScope, timeFrom: time.from, timeTo: time.to, maxDataPoints, tzOffsetMinutes, queries: expanded.queries, aggregates }),
     [cacheScope, time.from, time.to, maxDataPoints, tzOffsetMinutes, expanded, aggregates],
@@ -146,7 +149,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
 
   const query = useQuery<PanelData>({
     queryKey,
-    enabled: visible && (expanded.queries.length > 0 || aggregates.length > 0),
+    enabled: visible && !missingVirtualTarget && (expanded.queries.length > 0 || aggregates.length > 0),
     queryFn: ({ signal }) => chartQueryGate.run(async () => {
       // "now" é resolvido a cada busca: a atualização automática avança a janela relativa.
       const range = resolveChartTimeRange(time, Date.now());
@@ -223,6 +226,8 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
 
   const results = useMemo(() => query.data?.response.results ?? [], [query.data]);
   const previousResults = useMemo(() => (compareActive ? previousQuery.data?.response.results ?? [] : []), [compareActive, previousQuery.data]);
+  const isVirtualPanel = panel.queries.some((query) => query.metric.startsWith('virtual_interface.')) || results.some((result) => result.target?.kind === 'VIRTUAL_INTERFACE');
+  const virtualInfo = results.find((result) => result.virtual)?.virtual ?? null;
   const quality = summarizeQuality(results);
   const aggregateAlignment = useMemo(() => summarizeAggregateAlignment(results), [results]);
   const aggregateIncomplete = results.some((result) => Boolean(result.aggregate && (result.aggregate.incompleteBuckets > 0 || result.aggregate.noDataMembers > 0)));
@@ -252,7 +257,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   const notices = results
     .map((result) => ({ result, text: describeSeriesStatus(result) }))
     .filter((item): item is { result: (typeof results)[number]; text: string } => Boolean(item.text));
-  const notes = [...new Set(results.flatMap((result) => result.notes))];
+  const notes = isVirtualPanel ? [] : [...new Set(results.flatMap((result) => result.notes))];
   const previousError = compareActive && previousQuery.error ? describeChartsError(previousQuery.error) : null;
   const displayUnit = panel.fieldConfig?.unit;
   const decimals = panel.fieldConfig?.decimals;
@@ -285,7 +290,9 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
   const deviceName = identity?.device ?? (target && target.label !== target.hostname ? target.hostname : null);
   // Painéis com alvo fixo (dashboards guardados a partir da tela, rascunhos do AION) levam o nome da interface na descrição.
   const literal = panel.queries.every((query) => Object.values(query.target).every((value) => !String(value).startsWith('$')));
-  const subtitle = [deviceName, targetName, identity?.description ?? (literal ? panel.description : null), chartUnitsText(panel)].filter(Boolean).join(' · ');
+  const subtitle = isVirtualPanel
+    ? [targetName, chartUnitsText(panel)].filter(Boolean).join(' · ')
+    : [deviceName, targetName, identity?.description ?? (literal ? panel.description : null), chartUnitsText(panel)].filter(Boolean).join(' · ');
   const name = [panel.title, targetName].filter(Boolean).join(' — ');
 
   return (
@@ -300,7 +307,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
     >
       <header className="charts-panel__header">
         <div className="charts-panel__titles">
-          <h3 id={`panel-${dashboardUid}-${instanceId}`} title={panel.description ?? undefined}>
+          <h3 id={`panel-${dashboardUid}-${instanceId}`} title={isVirtualPanel ? undefined : panel.description ?? undefined}>
             {panel.title}
             {query.isFetching && <Loader2 size={12} className="charts-spin" aria-label="Atualizando" />}
           </h3>
@@ -338,7 +345,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
           </div>
         )}
         {menu && <div className="charts-panel__menu-slot">{menu}</div>}
-        {panel.type === 'timeseries' && quality.plotted > 0 && (
+        {panel.type === 'timeseries' && quality.plotted > 0 && (!isVirtualPanel || showDetails) && (
           <dl className="charts-quality" aria-label="Qualidade dos dados">
             <div title="Maior entre o intervalo de agrupamento e a cadência real da coleta">
               <dt>Resolução</dt>
@@ -392,6 +399,8 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
           <p className="charts-empty">
             Selecione {expanded.missing.map((name) => VARIABLE_LABEL[name]).join(' e ')} para ver este painel.
           </p>
+        ) : missingVirtualTarget ? (
+          <p className="charts-empty">Selecione a interface virtual para ver este painel.</p>
         ) : error && !query.data ? (
           <div className="charts-error" role="alert" data-status={error.status ?? ''}>
             <AlertTriangle size={14} />
@@ -480,9 +489,29 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
             Comparação 24 h indisponível ({previousError.title}); a série atual continua sendo exibida sem valores históricos estimados.
           </p>
         )}
+        {isVirtualPanel && showDetails && (
+          <dl className="charts-virtual-details" aria-label="Detalhes da interface virtual">
+            {virtualInfo ? (
+              <>
+                <div><dt>Interface virtual</dt><dd>{virtualInfo.name}</dd></div>
+                {virtualInfo.description && <div><dt>Descrição</dt><dd>{virtualInfo.description}</dd></div>}
+                <div><dt>Estado</dt><dd>{virtualInfo.state}</dd></div>
+                <div><dt>Fresco</dt><dd>{virtualInfo.fresh ? 'sim' : 'não'}</dd></div>
+                <div><dt>Cadência</dt><dd>{formatChartDuration(virtualInfo.cadenceSeconds)}</dd></div>
+                <div><dt>Última amostra</dt><dd>{virtualInfo.lastSampleAt ? new Date(virtualInfo.lastSampleAt).toLocaleString('pt-BR') : '—'}</dd></div>
+                <div><dt>Membros</dt><dd>{virtualInfo.membersPresent ?? '—'} / {virtualInfo.membersExpected}</dd></div>
+                <div><dt>Alinhados</dt><dd>{virtualInfo.alignedMembers ?? '—'}</dd></div>
+                <div><dt>Qualidade da origem</dt><dd>{virtualInfo.sourceQuality ?? '—'}</dd></div>
+                <div><dt>Revisão</dt><dd>{virtualInfo.revisionVersion}</dd></div>
+              </>
+            ) : (
+              <div><dt>Detalhes</dt><dd>Sem dados da interface virtual no período.</dd></div>
+            )}
+          </dl>
+        )}
       </div>
 
-      {(notices.length > 0 || notes.length > 0 || expanded.truncated || compareActive) && (
+      {(notices.length > 0 || expanded.truncated || (!isVirtualPanel && (notes.length > 0 || compareActive))) && (
         <footer className="charts-panel__footer">
           {notices.map(({ result, text }) => (
             <p key={result.refId} className={`charts-notice charts-notice--${result.status === 'NO_DATA' ? 'muted' : 'warn'}`} data-reason={result.reason ?? ''}>
@@ -493,7 +522,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
             </p>
           ))}
           {expanded.truncated && <p className="charts-notice charts-notice--warn">Seleção acima do limite de comparação: só as primeiras foram consultadas.</p>}
-          {compareActive && (
+          {!isVirtualPanel && compareActive && (
             <p className="charts-notice charts-notice--muted">
               <Info size={11} />
               <span>

@@ -87,6 +87,7 @@ export interface ChartPanelTarget {
   interfaceId?: string;
   deviceId?: string;
   bgpPeerId?: string;
+  virtualInterfaceId?: string;
 }
 
 export interface ChartPanelQuery {
@@ -349,8 +350,9 @@ const TARGET_KEY_BY_ENTITY: Record<ChartEntityKind, keyof ChartPanelTarget> = {
   INTERFACE: 'interfaceId',
   DEVICE: 'deviceId',
   BGP_PEER: 'bgpPeerId',
+  VIRTUAL_INTERFACE: 'virtualInterfaceId',
 };
-const VARIABLE_BY_TARGET_KEY: Record<keyof ChartPanelTarget, ChartVariableName> = {
+const VARIABLE_BY_TARGET_KEY: Partial<Record<keyof ChartPanelTarget, ChartVariableName>> = {
   interfaceId: 'interface',
   deviceId: 'device',
   bgpPeerId: 'bgpPeer',
@@ -607,7 +609,8 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
         const reference = VARIABLE_REF.exec(value);
         if (reference) {
           const variable = reference[1] as ChartVariableName;
-          if (variable !== VARIABLE_BY_TARGET_KEY[expectedKey]) {
+          const expectedVariable = VARIABLE_BY_TARGET_KEY[expectedKey];
+          if (!expectedVariable || variable !== expectedVariable) {
             issues.push({ path: `${queryPath}.target`, message: 'A variável não corresponde ao tipo do alvo.' });
           } else if (!declared.has(variable)) {
             issues.push({ path: `${queryPath}.target`, message: 'Variável não declarada no dashboard.' });

@@ -41,6 +41,7 @@ const FAMILY_LABEL: Record<string, string> = {
   'interface.errors': 'Erros RX / TX',
   'interface.discards': 'Descartes RX / TX',
   'interface.optical': 'Potência óptica RX / TX',
+  'virtual_interface.traffic': 'Tráfego RX / TX',
 };
 
 export function chartFamilyLabel(family: string): string {
