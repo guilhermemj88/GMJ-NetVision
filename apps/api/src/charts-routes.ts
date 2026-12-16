@@ -10,7 +10,7 @@
  * limites de séries, pontos e período; respostas sem IP de gerência ou credenciais; `Cache-Control: no-store`.
  */
 import {
-  CHART_METRIC_IDS,
+  CHART_ALL_METRIC_IDS,
   CHART_QUERY_LIMITS,
   CHART_SUM_AGGREGATE_METRICS,
   CHART_VARIABLE_LIMITS,
@@ -36,6 +36,11 @@ export interface ChartsRoutesDeps {
   /** `true` em produção: sem usuário autenticado ⇒ 401 (mesmo com o hook global). */
   requireAuth: boolean;
   currentUser: (request: FastifyRequest) => Promise<ChartsUser | null>;
+  /** Seletor de interfaces virtuais (presente apenas quando a instalação suporta o recurso). */
+  virtualInterfaces?: {
+    variableOptions(options: { q?: string; ids?: string[]; limit?: number; offset?: number }): Promise<ChartVariableResponse>;
+  };
+  virtualInterfacesAvailable?: () => Promise<boolean>;
 }
 
 /** Data/hora ISO COM fuso (`Z` ou `±hh:mm`) ou epoch em ms. */
@@ -46,7 +51,12 @@ const ENTITY_ID = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/);
 const OPERATOR = z.string().trim().min(1).max(40).optional();
 
 const targetSchema = z
-  .object({ interfaceId: ENTITY_ID.optional(), deviceId: ENTITY_ID.optional(), bgpPeerId: ENTITY_ID.optional() })
+  .object({
+    interfaceId: ENTITY_ID.optional(),
+    deviceId: ENTITY_ID.optional(),
+    bgpPeerId: ENTITY_ID.optional(),
+    virtualInterfaceId: ENTITY_ID.optional(),
+  })
   .strict();
 
 export const chartQueryBodySchema = z
@@ -61,7 +71,7 @@ export const chartQueryBodySchema = z
         z
           .object({
             refId: z.string().regex(/^[A-Za-z0-9_-]{1,16}$/),
-            metric: z.enum(CHART_METRIC_IDS),
+            metric: z.enum(CHART_ALL_METRIC_IDS),
             target: targetSchema,
             reducer: z.enum(['avg', 'min', 'max', 'sum', 'last']).optional(),
           })
@@ -128,7 +138,7 @@ const variableQuerySchema = z
   })
   .strict();
 
-const VARIABLE_KINDS = ['sites', 'hosts', 'interfaces', 'bgp-peers'] as const;
+const VARIABLE_KINDS = ['sites', 'hosts', 'interfaces', 'bgp-peers', 'virtual-interfaces'] as const;
 
 const ISSUE_MESSAGES: Record<string, string> = {
   invalid_type: 'Tipo inválido.',
@@ -213,6 +223,7 @@ export function registerChartsRoutes(app: FastifyInstance, deps: ChartsRoutesDep
           ...(query.target.interfaceId ? { interfaceId: query.target.interfaceId } : {}),
           ...(query.target.deviceId ? { deviceId: query.target.deviceId } : {}),
           ...(query.target.bgpPeerId ? { bgpPeerId: query.target.bgpPeerId } : {}),
+          ...(query.target.virtualInterfaceId ? { virtualInterfaceId: query.target.virtualInterfaceId } : {}),
         },
         ...(query.reducer ? { reducer: query.reducer } : {}),
       })),
@@ -277,9 +288,28 @@ export function registerChartsRoutes(app: FastifyInstance, deps: ChartsRoutesDep
       options = result.items.map((item) => ({
         value: item.id,
         text: item.alias ? `${item.name} (${item.alias})` : item.name,
-        meta: { deviceId: item.deviceId, hostname: item.hostname, speedBps: item.speedBps },
+        meta: {
+          deviceId: item.deviceId,
+          hostname: item.hostname,
+          deviceDisplayName: item.deviceDisplayName ?? null,
+          alias: item.alias,
+          description: item.description ?? null,
+          speedBps: item.speedBps,
+        },
       }));
       total = result.total;
+    } else if (kind === 'virtual-interfaces') {
+      if (!deps.virtualInterfaces || (deps.virtualInterfacesAvailable && !(await deps.virtualInterfacesAvailable()))) {
+        return reply.code(503).send({ code: 'VIRTUAL_INTERFACE_UNAVAILABLE', message: 'Interfaces virtuais não estão disponíveis nesta instalação.' });
+      }
+      const result = await deps.virtualInterfaces.variableOptions({
+        limit: query.limit,
+        offset: query.offset,
+        ...(query.q ? { q: query.q } : {}),
+        ...(ids.length ? { ids } : {}),
+      });
+      reply.header('cache-control', 'no-store');
+      return result;
     } else {
       const result = await inventory.listBgpPeers({ ...page, deviceIds });
       options = result.items.map((item) => ({

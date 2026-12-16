@@ -230,6 +230,12 @@ import { registerN8nRoutes } from './n8n-routes';
 import { registerHistoryRangeRoute } from './history-range-route';
 import { registerChartsRoutes } from './charts-routes';
 import { registerChartDashboardsRoutes } from './chart-dashboards-routes';
+import { registerVirtualInterfaceRoutes } from './virtual-interface-routes';
+import { VirtualInterfaceService } from './infrastructure/virtual-interfaces/virtual-interface-service';
+import { PrismaVirtualInterfaceRepository } from './infrastructure/virtual-interfaces/prisma-virtual-interface-repository';
+import { PrismaVirtualInterfaceDataSource } from './infrastructure/virtual-interfaces/virtual-interface-data-source';
+import { VirtualInterfaceScheduler } from './infrastructure/virtual-interfaces/virtual-interface-scheduler';
+import { VirtualInterfaceConversionService } from './infrastructure/virtual-interfaces/virtual-interface-conversion-service';
 import { ChartDashboardService } from './infrastructure/chart-dashboards/chart-dashboard-service';
 import { InMemoryChartDashboardRepository } from './infrastructure/chart-dashboards/chart-dashboard-repository';
 import { PrismaChartDashboardRepository } from './infrastructure/chart-dashboards/prisma-chart-dashboard-repository';
@@ -3437,6 +3443,24 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     const demoCharts = config.DEMO_MODE ? new DemoChartSource(() => hosts.listHosts()) : null;
     const chartSource = demoCharts ?? new PrismaChartSeriesSource(new PrismaChartDb(prismaClient as never));
     const chartInventory = demoCharts ?? new PrismaChartInventory(prismaClient);
+    const virtualInterfaceService = config.DEMO_MODE
+      ? null
+      : new VirtualInterfaceService({
+          repository: new PrismaVirtualInterfaceRepository(prismaClient as never),
+          source: new PrismaVirtualInterfaceDataSource(prismaClient as never),
+          inventory: chartInventory,
+          operator: config.NETVISION_OPERATOR,
+          pollIntervalSeconds: config.SNMP_POLL_INTERVAL_SECONDS,
+          audit: (event) => app.log.info({ virtualInterfaceAudit: event }, 'virtual interface ' + event.action),
+          log: (message, context) => app.log.warn(context, message),
+        });
+    const virtualInterfacesAvailable = async (): Promise<boolean> => {
+      try {
+        return Boolean((await chartSource.capabilities()).virtualInterfaces);
+      } catch {
+        return false;
+      }
+    };
     const chartService = new ChartQueryService({
       source: chartSource,
       inventory: chartInventory,
@@ -3446,6 +3470,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       pppoeHistoryEnabled: false,
       pollIntervalSeconds: config.SNMP_POLL_INTERVAL_SECONDS,
       opticalIntervalSeconds: config.OPTICAL_POLL_INTERVAL_SECONDS,
+      ...(virtualInterfaceService ? { virtualInterfaces: virtualInterfaceService } : {}),
       log: (message, context) => app.log.warn(context, message),
     });
     registerChartsRoutes(app, {
@@ -3454,6 +3479,12 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       resolver: demoCharts ?? new PrismaChartResolver(prismaClient),
       requireAuth: options.requireAuth ?? !config.DEMO_MODE,
       currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
+      ...(virtualInterfaceService
+        ? {
+            virtualInterfaces: { variableOptions: (opts) => virtualInterfaceService.variableOptions(opts) },
+            virtualInterfacesAvailable,
+          }
+        : {}),
     });
     // F3b: dashboards guardados (pessoais e partilhados). Em DEMO_MODE ficam em memória.
     const chartDashboards = new ChartDashboardService({
@@ -3461,6 +3492,46 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       operator: config.NETVISION_OPERATOR,
       audit: (event) => app.log.info({ chartDashboardAudit: event }, 'chart dashboard ' + event.action),
     });
+    const virtualConversion = virtualInterfaceService
+      ? new VirtualInterfaceConversionService({
+          operator: config.NETVISION_OPERATOR,
+          dashboards: chartDashboards,
+          virtualInterfaces: virtualInterfaceService,
+          inventory: chartInventory,
+          query: chartService,
+          log: (message, context) => app.log.warn(context, message),
+        })
+      : null;
+    registerVirtualInterfaceRoutes(app, {
+      service: virtualInterfaceService,
+      conversion: virtualConversion,
+      currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
+      ...(virtualInterfaceService ? { available: virtualInterfacesAvailable } : {}),
+    });
+    if (virtualInterfaceService) {
+      const virtualScheduler = new VirtualInterfaceScheduler({
+        service: virtualInterfaceService,
+        intervalMs: Math.max(5_000, Math.min(60_000, config.SNMP_POLL_INTERVAL_SECONDS * 1_000)),
+        withLock: async (work) => {
+          await prismaClient.$transaction(
+            async (tx) => {
+              const rows = await tx.$queryRawUnsafe<Array<{ locked: boolean }>>(
+                'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS "locked"',
+                `virtual-interfaces:${config.NETVISION_OPERATOR}`,
+              );
+              if (!rows[0]?.locked) return;
+              await work();
+            },
+            { timeout: 120_000, maxWait: 5_000 },
+          );
+        },
+        log: (message, context) => app.log.warn(context, message),
+      });
+      virtualScheduler.start();
+      app.addHook('onClose', async () => {
+        virtualScheduler.stop();
+      });
+    }
     registerChartDashboardsRoutes(app, {
       service: chartDashboards,
       currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),

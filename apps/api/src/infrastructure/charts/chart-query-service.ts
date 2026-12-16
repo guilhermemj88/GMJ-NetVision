@@ -31,6 +31,7 @@ import {
   type ChartSeriesSource as ChartSeriesSourceKind,
   type ChartTargetInfo,
   type ChartUnavailableReason,
+  type ChartVirtualInfo,
   CHART_METRICS,
 } from '@gmj/shared';
 import { HistoryBusyError, createHistoryQueryLimiter, isHistoryTimeoutError, type HistoryQueryLimiter } from '../metrics-retention/history-query-guard';
@@ -42,12 +43,16 @@ import type {
   ChartInventory,
   ChartSeriesSource,
   ChartSourceCapabilities,
+  ChartVirtualInterfaceLookup,
   ChartWindow,
   DeviceTarget,
   GaugeBucket,
   InterfaceTarget,
   OpticalBucket,
   TrafficBucket,
+  VirtualInterfaceTarget,
+  VirtualTrafficBucket,
+  VirtualTrafficResult,
 } from './chart-source';
 
 const HOUR_MS = 3_600_000;
@@ -58,7 +63,7 @@ export const CHART_MAX_CONCURRENT = 3;
 export const CHART_MAX_QUEUED = 48;
 export const CHART_QUEUE_TIMEOUT_MS = 5_000;
 
-type Family = 'traffic' | 'optical' | 'bgp' | 'uptime' | 'ppp-history' | 'current';
+type Family = 'traffic' | 'virtual-traffic' | 'optical' | 'bgp' | 'uptime' | 'ppp-history' | 'current';
 
 const FAMILY: Record<ChartMetricId, Family> = {
   'interface.traffic.rx_bps': 'traffic',
@@ -77,6 +82,8 @@ const FAMILY: Record<ChartMetricId, Family> = {
   'device.cpu.percent': 'current',
   'device.ppp.online': 'current',
   'device.ppp.online_history': 'ppp-history',
+  'virtual_interface.traffic.rx_bps': 'virtual-traffic',
+  'virtual_interface.traffic.tx_bps': 'virtual-traffic',
 };
 
 export interface ChartQueryServiceOptions {
@@ -91,6 +98,8 @@ export interface ChartQueryServiceOptions {
   pollIntervalSeconds: number;
   /** Cadência da óptica (s). */
   opticalIntervalSeconds: number;
+  /** Alvos de interfaces virtuais da operadora (somente leitura). */
+  virtualInterfaces?: ChartVirtualInterfaceLookup;
   limiter?: HistoryQueryLimiter;
   cache?: ChartCache;
   now?: () => number;
@@ -126,6 +135,7 @@ const REASON_MESSAGES: Record<ChartUnavailableReason, string> = {
   BUSY: 'Muitas consultas de gráficos em andamento. Tente novamente em instantes.',
   TIMEOUT: 'A consulta excedeu o tempo limite. Reduza o período ou o número de séries.',
   READ_FAILED: 'Falha ao ler a série. Tente novamente; se persistir, verifique o log da API.',
+  VIRTUAL_INTERFACE_UNAVAILABLE: 'A interface virtual não está disponível nesta instalação ou foi arquivada/desativada.',
 };
 
 interface Plan {
@@ -141,6 +151,7 @@ interface TargetBundle {
   iface?: InterfaceTarget | null;
   device?: DeviceTarget | null;
   peer?: BgpPeerTarget | null;
+  virtual?: VirtualInterfaceTarget | null;
 }
 
 type FetchOutcome<T> = { ok: true; value: T; cached: boolean } | { ok: false; reason: ChartUnavailableReason; error: boolean };
@@ -184,6 +195,13 @@ export class ChartQueryService {
       const long = this.options.longHistoryEnabled && caps.hourlyTraffic;
       return entry(true, null, long ? metric.maxRangeMs : CHART_QUERY_LIMITS.rawTrafficWindowMs);
     }
+    if (family === 'virtual-traffic') {
+      if (caps.demo) return entry(false, 'DEMO_MODE_UNSUPPORTED', 0);
+      if (!caps.virtualInterfaces || !this.options.source.virtualTrafficRaw || !this.options.source.virtualTrafficHourly) {
+        return entry(false, 'VIRTUAL_INTERFACE_UNAVAILABLE', 0);
+      }
+      return entry(true, null, this.options.longHistoryEnabled ? metric.maxRangeMs : CHART_QUERY_LIMITS.rawTrafficWindowMs);
+    }
     if (family === 'ppp-history') {
       if (!this.options.pppoeHistoryEnabled) return entry(false, 'PPPOE_HISTORY_DISABLED', 0);
       if (!caps.pppoeHistoryTable) return entry(false, 'PPPOE_HISTORY_MIGRATION_PENDING', 0);
@@ -211,7 +229,14 @@ export class ChartQueryService {
       if (!definition.reducers.includes(reducer)) {
         issues.push({ path: `queries.${index}.reducer`, message: `Agregação inválida para ${definition.id}: use ${definition.reducers.join(', ')}.` });
       }
-      const expected = definition.entity === 'INTERFACE' ? 'interfaceId' : definition.entity === 'DEVICE' ? 'deviceId' : 'bgpPeerId';
+      const expected =
+        definition.entity === 'INTERFACE'
+          ? 'interfaceId'
+          : definition.entity === 'DEVICE'
+            ? 'deviceId'
+            : definition.entity === 'VIRTUAL_INTERFACE'
+              ? 'virtualInterfaceId'
+              : 'bgpPeerId';
       const given = Object.entries(query.target).filter(([, value]) => typeof value === 'string' && value.length > 0).map(([key]) => key);
       if (given.length !== 1 || given[0] !== expected) {
         issues.push({ path: `queries.${index}.target`, message: `A métrica ${definition.id} exige exatamente o alvo ${expected}.` });
@@ -294,10 +319,15 @@ export class ChartQueryService {
       pending.push(load(bundle));
     };
     for (const query of queries) {
-      const { interfaceId, deviceId, bgpPeerId } = query.target;
+      const { interfaceId, deviceId, bgpPeerId, virtualInterfaceId } = query.target;
       if (interfaceId) add(`i:${interfaceId}`, async (bundle) => { bundle.iface = await this.options.inventory.getInterface(interfaceId); });
       if (deviceId) add(`d:${deviceId}`, async (bundle) => { bundle.device = await this.options.inventory.getDevice(deviceId); });
       if (bgpPeerId) add(`p:${bgpPeerId}`, async (bundle) => { bundle.peer = await this.options.inventory.getBgpPeer(bgpPeerId); });
+      if (virtualInterfaceId) {
+        add(`v:${virtualInterfaceId}`, async (bundle) => {
+          bundle.virtual = this.options.virtualInterfaces ? await this.options.virtualInterfaces.getQueryTarget(virtualInterfaceId) : null;
+        });
+      }
     }
     for (const aggregate of aggregates) {
       for (const source of aggregate.sources) {
@@ -319,8 +349,17 @@ export class ChartQueryService {
     const definition = chartMetricDefinition(query.metric)!;
     const reducer: ChartReducer = query.reducer ?? definition.defaultReducer;
     const family = FAMILY[definition.id];
-    const { interfaceId, deviceId, bgpPeerId } = query.target;
-    const bundle = targets.get(interfaceId ? `i:${interfaceId}` : deviceId ? `d:${deviceId}` : `p:${bgpPeerId}`) ?? {};
+    const { interfaceId, deviceId, bgpPeerId, virtualInterfaceId } = query.target;
+    const bundle =
+      targets.get(
+        interfaceId
+          ? `i:${interfaceId}`
+          : deviceId
+            ? `d:${deviceId}`
+            : bgpPeerId
+              ? `p:${bgpPeerId}`
+              : `v:${virtualInterfaceId}`,
+      ) ?? {};
     const target = describeTarget(bundle);
     const base: ChartSeriesResult = {
       refId: query.refId,
@@ -339,8 +378,9 @@ export class ChartQueryService {
       coverage: null,
       current: null,
       skipped: [],
-      notes: [...(definition.note ? [definition.note] : []), ...(caps.demo ? ['Dados sintéticos do modo de demonstração.'] : [])],
+      notes: family === 'virtual-traffic' ? [] : [...(definition.note ? [definition.note] : []), ...(caps.demo ? ['Dados sintéticos do modo de demonstração.'] : [])],
       cached: false,
+      ...(bundle.virtual ? { virtual: virtualInfo(bundle.virtual) } : {}),
     };
     const unavailable = (reason: ChartUnavailableReason, status: 'UNAVAILABLE' | 'ERROR' = 'UNAVAILABLE'): ChartSeriesResult => ({
       ...base,
@@ -376,14 +416,21 @@ export class ChartQueryService {
     if ((definition.id === 'interface.utilization.rx_percent' || definition.id === 'interface.utilization.tx_percent') && !(bundle.iface!.speedBps! > 0)) {
       return unavailable('NO_INTERFACE_SPEED');
     }
+    if (family === 'virtual-traffic') {
+      if (caps.demo) return unavailable('DEMO_MODE_UNSUPPORTED');
+      if (!caps.virtualInterfaces || !this.options.source.virtualTrafficRaw || !this.options.source.virtualTrafficHourly) {
+        return unavailable('VIRTUAL_INTERFACE_UNAVAILABLE');
+      }
+      if (!bundle.virtual || !bundle.virtual.enabled || bundle.virtual.archived) return unavailable('VIRTUAL_INTERFACE_UNAVAILABLE');
+    }
 
-    const plan = this.plan(family, request, nowMs);
+    const plan = this.plan(family, request, nowMs, bundle.virtual?.cadenceSeconds);
     if (plan.source === 'HOURLY') {
       if (!this.options.longHistoryEnabled) return unavailable('LONG_HISTORY_DISABLED');
-      if (!caps.hourlyTraffic) return unavailable('HISTORY_STRUCTURE_MISSING');
+      if (family === 'virtual-traffic' ? !caps.virtualInterfaces : !caps.hourlyTraffic) return unavailable('HISTORY_STRUCTURE_MISSING');
     }
     const window: ChartWindow = { fromMs: plan.fromAlignedMs, toMs: request.toMs, bucketMs: plan.bucketMs, originMs: plan.originMs };
-    const targetId = (interfaceId ?? deviceId ?? bgpPeerId)!;
+    const targetId = (interfaceId ?? deviceId ?? bgpPeerId ?? virtualInterfaceId)!;
     const outcome = await this.fetch(plan, targetId, window, inflight);
     if (!outcome.ok) return unavailable(outcome.reason, outcome.error ? 'ERROR' : 'UNAVAILABLE');
 
@@ -395,11 +442,11 @@ export class ChartQueryService {
       minResolutionMs: plan.minResolutionMs,
     });
     const notes = [...base.notes];
-    if (plan.source === 'HOURLY') notes.push('Período além de 7 dias: agregados horários (média ponderada, mínimo e máximo por hora).');
+    if (plan.source === 'HOURLY' && family !== 'virtual-traffic') notes.push('Período além de 7 dias: agregados horários (média ponderada, mínimo e máximo por hora).');
     return {
       ...base,
       status: assembled.points.length ? 'OK' : 'NO_DATA',
-      message: assembled.points.length ? null : 'Nenhuma amostra válida no período.',
+      message: assembled.points.length ? null : family === 'virtual-traffic' ? 'Nenhuma amostra válida da interface virtual no período.' : 'Nenhuma amostra válida no período.',
       source: plan.source,
       bucketSeconds: plan.bucketMs / 1000,
       resolutionSeconds: assembled.resolutionSeconds,
@@ -529,14 +576,25 @@ export class ChartQueryService {
     };
   }
 
-  private plan(family: Family, request: NormalizedChartRequest, nowMs: number): Plan {
+  private plan(family: Family, request: NormalizedChartRequest, nowMs: number, virtualCadenceSeconds?: number): Plan {
     const spanMs = request.toMs - request.fromMs;
     const originMs = historyBucketOrigin(request.tzOffsetMinutes);
     const poll = Math.max(1, this.options.pollIntervalSeconds);
     let source: Plan['source'] = 'BUCKETED';
     let bucketSeconds: number;
     let minResolutionMs = poll * 1000;
-    if (family === 'traffic') {
+    if (family === 'virtual-traffic') {
+      const cadence = Math.max(poll, virtualCadenceSeconds ?? poll);
+      minResolutionMs = cadence * 1000;
+      if (request.fromMs >= nowMs - RAW_TRAFFIC_WINDOW_MS) {
+        source = 'RAW';
+        bucketSeconds = chooseChartBucketSeconds(spanMs, request.maxDataPoints, { minBucketSeconds: cadence });
+      } else {
+        source = 'HOURLY';
+        bucketSeconds = chooseChartBucketSeconds(spanMs, request.maxDataPoints, { ladder: CHART_HOURLY_BUCKET_LADDER_SECONDS });
+        minResolutionMs = Math.max(HOUR_MS, cadence * 1000);
+      }
+    } else if (family === 'traffic') {
       if (request.fromMs >= nowMs - RAW_TRAFFIC_WINDOW_MS) {
         source = 'RAW';
         bucketSeconds = chooseChartBucketSeconds(spanMs, request.maxDataPoints, { minBucketSeconds: poll });
@@ -576,6 +634,8 @@ export class ChartQueryService {
       switch (plan.family) {
         case 'traffic':
           return plan.source === 'HOURLY' ? source.trafficHourly(targetId, window) : source.trafficRaw(targetId, window).then((buckets) => ({ buckets, skipped: [] }));
+        case 'virtual-traffic':
+          return plan.source === 'HOURLY' ? source.virtualTrafficHourly!(targetId, window) : source.virtualTrafficRaw!(targetId, window);
         case 'optical':
           return source.optical(targetId, window);
         case 'bgp':
@@ -625,7 +685,29 @@ function describeTarget(bundle: TargetBundle): ChartTargetInfo | null {
       site: peer.site,
     };
   }
+  if (bundle.virtual) {
+    const virtual = bundle.virtual;
+    return { kind: 'VIRTUAL_INTERFACE', id: virtual.id, label: virtual.name, deviceId: null, hostname: null, site: null };
+  }
   return null;
+}
+
+function virtualInfo(target: VirtualInterfaceTarget): ChartVirtualInfo {
+  return {
+    virtualInterfaceId: target.id,
+    name: target.name,
+    description: target.description,
+    cadenceSeconds: target.cadenceSeconds,
+    revisionVersion: target.revisionVersion,
+    state: target.state,
+    fresh: target.fresh,
+    lastSampleAt: target.lastSampleAt,
+    lastCompleteBucketStart: target.lastCompleteBucketStart,
+    membersExpected: target.membersExpected,
+    membersPresent: target.membersPresent,
+    alignedMembers: target.alignedMembers,
+    sourceQuality: target.sourceQuality,
+  };
 }
 
 const pick = (bucket: GaugeBucket, reducer: ChartReducer): number | null =>
@@ -654,6 +736,15 @@ function trafficValue(metric: ChartMetricId, reducer: ChartReducer, bucket: Traf
   }
 }
 
+function virtualTrafficValue(bucket: VirtualTrafficBucket, rx: boolean, reducer: ChartReducer): number | null {
+  if (bucket.samples <= 0) return null;
+  const avg = rx ? bucket.rxAvg : bucket.txAvg;
+  const min = rx ? bucket.rxMin : bucket.txMin;
+  const max = rx ? bucket.rxMax : bucket.txMax;
+  const value = reducer === 'min' ? min : reducer === 'max' ? max : avg;
+  return value === null || !Number.isFinite(value) ? null : value;
+}
+
 function extract(
   metric: ChartMetricId,
   reducer: ChartReducer,
@@ -667,6 +758,16 @@ function extract(
       skipped: traffic.skipped,
       buckets: traffic.buckets.map((bucket) => ({ t: bucket.t, samples: bucket.samples, value: trafficValue(metric, reducer, bucket, iface?.speedBps ?? null) })),
     };
+  }
+  if (family === 'virtual-traffic') {
+    const result = value as VirtualTrafficResult;
+    const rx = metric === 'virtual_interface.traffic.rx_bps';
+    const buckets: ChartBucketValue[] = [];
+    for (const bucket of result.buckets) {
+      const value = virtualTrafficValue(bucket, rx, reducer);
+      if (value !== null) buckets.push({ t: bucket.t, samples: bucket.samples, value });
+    }
+    return { skipped: result.skipped, buckets };
   }
   if (family === 'optical') {
     const side = metric === 'interface.optical.rx_dbm' ? 'rx' : 'tx';

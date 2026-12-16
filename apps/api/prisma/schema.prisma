@@ -2143,3 +2143,128 @@ model ChartDashboardSection {
   @@unique([dashboardId, sectionKey])
   @@index([dashboardId, position])
 }
+
+/// Interfaces virtuais (métricas calculadas): entidade separada do inventário físico.
+/// Não possui relação com Interface/Device/topologia; membros são apenas snapshots em VirtualInterfaceRevision.
+model VirtualInterface {
+  id                           String                        @id @default(cuid())
+  operator                     String
+  uid                          String
+  name                         String
+  description                  String?
+  calculation                  String                        @default("SUM_TRAFFIC")
+  cadenceMode                  String                        @default("AUTO")
+  cadenceSeconds               Int
+  enabled                      Boolean                       @default(true)
+  archivedAt                   DateTime?
+  version                      Int                           @default(1)
+  currentRevisionVersion       Int                           @default(1)
+  membersKey                   String
+  searchText                   String                        @default("")
+  createdById                  String?
+  lastAttemptAt                DateTime?
+  lastSuccessAt                DateTime?
+  lastComputedBucketStart      DateTime?
+  lastCompleteBucketStart      DateTime?
+  lastStatus                   String                        @default("PENDING")
+  lastErrorCode                String?
+  lastQuality                  Json?
+  backfillStatus               String                        @default("IDLE")
+  backfillFrom                 DateTime?
+  backfillTo                   DateTime?
+  backfillProcessed            Int                           @default(0)
+  backfillInserted             Int                           @default(0)
+  backfillSkipped              Int                           @default(0)
+  backfillMessage              String?
+  backfillStartedAt            DateTime?
+  backfillFinishedAt           DateTime?
+  createdAt                    DateTime                      @default(now())
+  updatedAt                    DateTime                      @updatedAt
+  revisions                    VirtualInterfaceRevision[]
+  samples                      VirtualInterfaceSample[]
+  hourly                       VirtualInterfaceHourly[]
+  backfillJobs                 VirtualInterfaceBackfillJob[]
+
+  @@unique([operator, uid])
+  @@index([operator, archivedAt, enabled])
+  @@index([operator, membersKey])
+  @@index([operator, name])
+}
+
+/// Revisão versionada da composição de membros. O histórico referencia a versão; editar membros não reescreve o passado.
+model VirtualInterfaceRevision {
+  id                 String                  @id @default(cuid())
+  virtualInterfaceId String
+  virtualInterface   VirtualInterface        @relation(fields: [virtualInterfaceId], references: [id], onDelete: Cascade)
+  version            Int
+  effectiveFrom      DateTime
+  members            Json
+  alignmentMode      String                  @default("HOLD_WITHIN_CADENCE")
+  createdById        String?
+  createdAt          DateTime                @default(now())
+
+  @@unique([virtualInterfaceId, version])
+  @@index([virtualInterfaceId, effectiveFrom])
+}
+
+/// Histórico próprio da interface virtual em resolução de cálculo. Partições/retenção equivalente ficam na operação.
+model VirtualInterfaceSample {
+  virtualInterfaceId String
+  timestamp          DateTime
+  revisionVersion    Int
+  rxBps              Float
+  txBps              Float
+  memberCount        Int
+  membersPresent     Int
+  alignedMembers     Int                    @default(0)
+  quality            String                 @default("COMPLETE")
+  source             String                 @default("SCHEDULER")
+  computedAt         DateTime               @default(now())
+  virtualInterface   VirtualInterface       @relation(fields: [virtualInterfaceId], references: [id], onDelete: Cascade)
+
+  @@id([virtualInterfaceId, timestamp])
+  @@index([timestamp])
+}
+
+/// Agregado horário da interface virtual para histórico longo; mins/maxs ficam nulos quando o backfill usou só médias horárias.
+model VirtualInterfaceHourly {
+  virtualInterfaceId String
+  bucketStart        DateTime
+  sampleCount        Int
+  rxBpsAvg           Float?
+  rxBpsMin           Float?
+  rxBpsMax           Float?
+  txBpsAvg           Float?
+  txBpsMin           Float?
+  txBpsMax           Float?
+  quality            String           @default("COMPLETE")
+  source             String           @default("SCHEDULER")
+  firstSampleAt      DateTime?
+  lastSampleAt       DateTime?
+  aggregatedAt       DateTime         @default(now())
+  virtualInterface   VirtualInterface @relation(fields: [virtualInterfaceId], references: [id], onDelete: Cascade)
+
+  @@id([virtualInterfaceId, bucketStart])
+  @@index([bucketStart])
+}
+
+/// Execuções de backfill (automático de 48 h ou manual em lotes), auditáveis e retomáveis.
+model VirtualInterfaceBackfillJob {
+  id                 String           @id @default(cuid())
+  virtualInterfaceId String
+  virtualInterface   VirtualInterface @relation(fields: [virtualInterfaceId], references: [id], onDelete: Cascade)
+  mode               String
+  fromAt             DateTime
+  toAt               DateTime
+  status             String           @default("PENDING")
+  processedBuckets   Int              @default(0)
+  insertedBuckets    Int              @default(0)
+  skippedBuckets     Int              @default(0)
+  message            String?
+  createdById        String?
+  startedAt          DateTime?
+  finishedAt         DateTime?
+  createdAt          DateTime         @default(now())
+
+  @@index([virtualInterfaceId, createdAt])
+}

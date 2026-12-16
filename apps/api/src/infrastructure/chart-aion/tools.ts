@@ -397,6 +397,7 @@ export async function executeChartAionTool(name: string, rawArgs: unknown, ctx: 
       const { group } = args as { group?: string };
       const catalog = await ctx.query.catalog();
       const metrics = catalog.metrics
+        .filter((metric) => metric.entity !== 'VIRTUAL_INTERFACE')
         .filter((metric) => !group || metric.group === group)
         .map((metric) => ({ id: metric.id, label: metric.label, entity: metric.entity, unit: metric.unit, history: metric.history, available: metric.available, reason: metric.reason, note: metric.note ?? null }));
       return { ok: true, output: { ok: true, metrics } };

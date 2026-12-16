@@ -8,6 +8,7 @@ export * from './chart-dashboard-templates';
 export * from './chart-dashboard-records';
 export * from './chart-dashboard-editor';
 export * from './charts';
+export * from './virtual-interfaces';
 export * from './demo';
 export * from './diagnostics-cli';
 export * from './format';

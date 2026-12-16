@@ -19,6 +19,8 @@ import type {
   OpticalBucket,
   TrafficBucket,
   TrafficHourlyResult,
+  VirtualTrafficBucket,
+  VirtualTrafficResult,
 } from './chart-source';
 
 /** $1 = id, $2 = início, $3 = fim (exclusivo), $4 = intervalo em segundos, $5 = origem. */
@@ -58,8 +60,26 @@ GROUP BY 1 ORDER BY 1`,
 FROM "PppoeOnlineSample" m
 WHERE m."deviceId" = $1 AND m."bucketStart" >= $2::timestamp AND m."bucketStart" < $3::timestamp AND m."validSamples" > 0
 GROUP BY 1 ORDER BY 1`,
+  virtualRaw: `SELECT date_bin($4::int * interval '1 second', s."timestamp", $5::timestamp) AS "t", count(*)::int AS "samples",
+  avg(s."rxBps")::float8 AS "rxAvg", min(s."rxBps")::float8 AS "rxMin", max(s."rxBps")::float8 AS "rxMax",
+  avg(s."txBps")::float8 AS "txAvg", min(s."txBps")::float8 AS "txMin", max(s."txBps")::float8 AS "txMax"
+FROM "VirtualInterfaceSample" s
+WHERE s."virtualInterfaceId" = $1 AND s."timestamp" >= $2::timestamp AND s."timestamp" < $3::timestamp
+GROUP BY 1 ORDER BY 1`,
+  virtualHourly: `SELECT date_bin($4::int * interval '1 second', h."bucketStart", $5::timestamp) AS "t", sum(h."sampleCount")::int AS "samples",
+  (sum(h."rxBpsAvg" * h."sampleCount") / NULLIF(sum(CASE WHEN h."rxBpsAvg" IS NOT NULL THEN h."sampleCount" ELSE 0 END), 0))::float8 AS "rxAvg",
+  min(h."rxBpsMin")::float8 AS "rxMin", max(h."rxBpsMax")::float8 AS "rxMax",
+  (sum(h."txBpsAvg" * h."sampleCount") / NULLIF(sum(CASE WHEN h."txBpsAvg" IS NOT NULL THEN h."sampleCount" ELSE 0 END), 0))::float8 AS "txAvg",
+  min(h."txBpsMin")::float8 AS "txMin", max(h."txBpsMax")::float8 AS "txMax"
+FROM "VirtualInterfaceHourly" h
+WHERE h."virtualInterfaceId" = $1 AND h."bucketStart" >= $2::timestamp AND h."bucketStart" < $3::timestamp AND h."sampleCount" > 0
+GROUP BY 1
+HAVING sum(CASE WHEN h."rxBpsAvg" IS NOT NULL THEN h."sampleCount" ELSE 0 END) > 0
+    OR sum(CASE WHEN h."txBpsAvg" IS NOT NULL THEN h."sampleCount" ELSE 0 END) > 0
+ORDER BY 1`,
   capabilities: `SELECT (to_regclass('"InterfaceMetricHourly"') IS NOT NULL AND to_regclass('"InterfaceMetricRetentionDay"') IS NOT NULL) AS "hourly",
-  to_regclass('"PppoeOnlineSample"') IS NOT NULL AS "pppoe"`,
+  to_regclass('"PppoeOnlineSample"') IS NOT NULL AS "pppoe",
+  (to_regclass('"VirtualInterfaceSample"') IS NOT NULL AND to_regclass('"VirtualInterfaceHourly"') IS NOT NULL) AS "virtualInterfaces"`,
 } as const;
 
 type Row = Record<string, unknown>;
@@ -157,11 +177,39 @@ export class PrismaChartSeriesSource implements ChartSeriesSource {
     return rows.map((row) => gauge(row, '', 'samples'));
   }
 
+  async virtualTrafficRaw(virtualInterfaceId: string, window: ChartWindow): Promise<VirtualTrafficResult> {
+    const rows = await this.db.read((reader) => reader.query<Row>(CHART_SQL.virtualRaw, params(virtualInterfaceId, window)));
+    return { skipped: [], buckets: rows.map((row) => this.virtualBucket(row)) };
+  }
+
+  async virtualTrafficHourly(virtualInterfaceId: string, window: ChartWindow): Promise<VirtualTrafficResult> {
+    const rows = await this.db.read((reader) => reader.query<Row>(CHART_SQL.virtualHourly, params(virtualInterfaceId, window)));
+    return { skipped: [], buckets: rows.map((row) => this.virtualBucket(row)) };
+  }
+
+  private virtualBucket(row: Row): VirtualTrafficBucket {
+    return {
+      t: time(row.t),
+      samples: n(row.samples),
+      rxAvg: nullable(row.rxAvg),
+      rxMin: nullable(row.rxMin),
+      rxMax: nullable(row.rxMax),
+      txAvg: nullable(row.txAvg),
+      txMin: nullable(row.txMin),
+      txMax: nullable(row.txMax),
+    };
+  }
+
   async capabilities(): Promise<ChartSourceCapabilities> {
     const cached = this.capabilityCache;
     if (cached && this.now() - cached.at < CAPABILITY_TTL_MS) return cached.value;
-    const row = (await this.db.read((reader) => reader.query<{ hourly: boolean; pppoe: boolean }>(CHART_SQL.capabilities)))[0];
-    const value: ChartSourceCapabilities = { hourlyTraffic: Boolean(row?.hourly), pppoeHistoryTable: Boolean(row?.pppoe), demo: false };
+    const row = (await this.db.read((reader) => reader.query<{ hourly: boolean; pppoe: boolean; virtualInterfaces: boolean }>(CHART_SQL.capabilities)))[0];
+    const value: ChartSourceCapabilities = {
+      hourlyTraffic: Boolean(row?.hourly),
+      pppoeHistoryTable: Boolean(row?.pppoe),
+      demo: false,
+      virtualInterfaces: Boolean(row?.virtualInterfaces),
+    };
     this.capabilityCache = { at: this.now(), value };
     return value;
   }

@@ -23,9 +23,10 @@ const INTERFACE_SELECT = {
   id: true,
   name: true,
   alias: true,
+  description: true,
   speedBps: true,
   deviceId: true,
-  device: { select: { hostname: true, site: true } },
+  device: { select: { hostname: true, displayName: true, site: true } },
 } as const;
 
 const PEER_SELECT = {
@@ -54,9 +55,10 @@ type InterfaceRow = {
   id: string;
   name: string;
   alias: string | null;
+  description: string | null;
   speedBps: bigint | null;
   deviceId: string;
-  device: { hostname: string; site: string | null };
+  device: { hostname: string; displayName: string | null; site: string | null };
 };
 
 type PeerRow = {
@@ -85,6 +87,8 @@ const toInterface = (row: InterfaceRow): InterfaceTarget => ({
   id: row.id,
   name: row.name,
   alias: row.alias,
+  description: row.description,
+  deviceDisplayName: row.device.displayName,
   speedBps: row.speedBps === null ? null : Number(row.speedBps),
   deviceId: row.deviceId,
   hostname: row.device.hostname,
@@ -146,7 +150,17 @@ export class PrismaChartInventory implements ChartInventory {
     const where = {
       ...(page.deviceIds.length ? { deviceId: { in: page.deviceIds } } : {}),
       ...(page.ids?.length ? { id: { in: page.ids } } : {}),
-      ...(page.q ? { OR: [{ name: insensitive(page.q) }, { alias: insensitive(page.q) }, { description: insensitive(page.q) }] } : {}),
+      ...(page.q
+        ? {
+            OR: [
+              { name: insensitive(page.q) },
+              { alias: insensitive(page.q) },
+              { description: insensitive(page.q) },
+              { device: { hostname: insensitive(page.q) } },
+              { device: { displayName: insensitive(page.q) } },
+            ],
+          }
+        : {}),
     };
     const [rows, total] = await Promise.all([
       this.prisma.interface.findMany({ where, select: INTERFACE_SELECT, orderBy: [{ deviceId: 'asc' }, { ifIndex: 'asc' }], skip: page.offset, take: page.limit }),

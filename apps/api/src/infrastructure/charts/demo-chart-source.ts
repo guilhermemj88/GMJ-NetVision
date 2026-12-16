@@ -154,7 +154,7 @@ export class DemoChartSource implements ChartSeriesSource, ChartInventory, Chart
   }
 
   async capabilities(): Promise<ChartSourceCapabilities> {
-    return { hourlyTraffic: true, pppoeHistoryTable: true, demo: true };
+    return { hourlyTraffic: true, pppoeHistoryTable: true, demo: true, virtualInterfaces: false };
   }
 
   // ---- inventário ----
@@ -180,6 +180,8 @@ export class DemoChartSource implements ChartSeriesSource, ChartInventory, Chart
       id: iface.id,
       name: iface.name,
       alias: iface.alias || null,
+      description: (iface as { description?: string | null }).description ?? null,
+      deviceDisplayName: host.displayName || null,
       speedBps: iface.speedBps > 0 ? iface.speedBps : null,
       deviceId: host.id,
       hostname: host.hostname,
@@ -231,7 +233,17 @@ export class DemoChartSource implements ChartSeriesSource, ChartInventory, Chart
       .filter((host) => !page.deviceIds.length || page.deviceIds.includes(host.id))
       .flatMap((host) => host.interfaces.map((iface) => ({ host, iface })))
       .filter(({ iface }) => !page.ids?.length || page.ids.includes(iface.id))
-      .filter(({ iface }) => !q || iface.name.toLowerCase().includes(q) || (iface.alias ?? '').toLowerCase().includes(q))
+      .filter(({ host, iface }) => {
+        if (!q) return true;
+        const description = String((iface as { description?: string | null }).description ?? '');
+        return (
+          iface.name.toLowerCase().includes(q) ||
+          (iface.alias ?? '').toLowerCase().includes(q) ||
+          description.toLowerCase().includes(q) ||
+          host.hostname.toLowerCase().includes(q) ||
+          (host.displayName ?? '').toLowerCase().includes(q)
+        );
+      })
       .map(({ host, iface }) => this.toInterface(host, iface));
     return { items: all.slice(page.offset, page.offset + page.limit), total: all.length };
   }

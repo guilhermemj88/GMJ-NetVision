@@ -34,6 +34,23 @@ export interface TrafficHourlyResult {
   skipped: Array<{ fromMs: number; toMs: number }>;
 }
 
+/** Série própria de uma interface virtual (RX/TX calculados por amostra/bucket). */
+export interface VirtualTrafficBucket {
+  t: number;
+  samples: number;
+  rxAvg: number | null;
+  rxMin: number | null;
+  rxMax: number | null;
+  txAvg: number | null;
+  txMin: number | null;
+  txMax: number | null;
+}
+
+export interface VirtualTrafficResult {
+  buckets: VirtualTrafficBucket[];
+  skipped: Array<{ fromMs: number; toMs: number }>;
+}
+
 export interface GaugeBucket {
   t: number;
   /** Amostras com valor não nulo desta coluna. */
@@ -66,6 +83,10 @@ export interface ChartSeriesSource {
   bgpPeer(peerId: string, window: ChartWindow): Promise<BgpBucket[]>;
   deviceUptime(deviceId: string, window: ChartWindow): Promise<GaugeBucket[]>;
   pppOnlineHistory(deviceId: string, window: ChartWindow): Promise<GaugeBucket[]>;
+  /** Amostras próprias da interface virtual (histórico bruto persistido). */
+  virtualTrafficRaw?(virtualInterfaceId: string, window: ChartWindow): Promise<VirtualTrafficResult>;
+  /** Agregados horários próprios da interface virtual (histórico antigo aproximado). */
+  virtualTrafficHourly?(virtualInterfaceId: string, window: ChartWindow): Promise<VirtualTrafficResult>;
   capabilities(): Promise<ChartSourceCapabilities>;
 }
 
@@ -76,12 +97,38 @@ export interface ChartSourceCapabilities {
   pppoeHistoryTable: boolean;
   /** Fonte de demonstração (sem banco). */
   demo: boolean;
+  /** Tabelas de interfaces virtuais presentes e consulta disponível. */
+  virtualInterfaces?: boolean;
+}
+
+export interface VirtualInterfaceTarget {
+  id: string;
+  name: string;
+  description: string | null;
+  cadenceSeconds: number;
+  revisionVersion: number;
+  enabled: boolean;
+  archived: boolean;
+  membersExpected: number;
+  state: string;
+  fresh: boolean;
+  lastSampleAt: string | null;
+  lastCompleteBucketStart: string | null;
+  membersPresent: number | null;
+  alignedMembers: number | null;
+  sourceQuality: 'COMPLETE' | 'ALIGNED' | 'HOURLY_APPROX' | null;
+}
+
+export interface ChartVirtualInterfaceLookup {
+  getQueryTarget(id: string): Promise<VirtualInterfaceTarget | null>;
 }
 
 export interface InterfaceTarget {
   id: string;
   name: string;
   alias: string | null;
+  description?: string | null;
+  deviceDisplayName?: string | null;
   speedBps: number | null;
   deviceId: string;
   hostname: string;

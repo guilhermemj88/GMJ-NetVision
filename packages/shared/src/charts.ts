@@ -14,7 +14,7 @@ const DAY_MS = DAY_S * 1000;
 // Catálogo
 // ---------------------------------------------------------------------------------------------------------------------
 
-export type ChartEntityKind = 'INTERFACE' | 'DEVICE' | 'BGP_PEER';
+export type ChartEntityKind = 'INTERFACE' | 'DEVICE' | 'BGP_PEER' | 'VIRTUAL_INTERFACE';
 
 export type ChartUnit = 'bps' | 'percent' | 'dBm' | 'count' | 'seconds' | 'prefixes' | 'sessions';
 
@@ -28,8 +28,12 @@ export type ChartHistoryKind =
 /** Agregação de cada intervalo. `sum` só para contadores de eventos (erros/descartes). `last` só em valores atuais. */
 export type ChartReducer = 'avg' | 'min' | 'max' | 'sum' | 'last';
 
-export type ChartMetricGroup = 'INTERFACE' | 'OPTICAL' | 'BGP' | 'DEVICE' | 'PPPOE';
+export type ChartMetricGroup = 'INTERFACE' | 'OPTICAL' | 'BGP' | 'DEVICE' | 'PPPOE' | 'VIRTUAL_INTERFACE';
 
+/**
+ * IDs físicos/históricos já homologados. Esta lista é também o contrato fechado do AION/HERMES:
+ * não acrescentar métricas virtuais aqui — elas vivem em `CHART_VIRTUAL_METRIC_IDS` e não alteram o digest das tools.
+ */
 export const CHART_METRIC_IDS = [
   'interface.traffic.rx_bps',
   'interface.traffic.tx_bps',
@@ -49,7 +53,15 @@ export const CHART_METRIC_IDS = [
   'device.ppp.online_history',
 ] as const;
 
-export type ChartMetricId = (typeof CHART_METRIC_IDS)[number];
+export const CHART_VIRTUAL_METRIC_IDS = ['virtual_interface.traffic.rx_bps', 'virtual_interface.traffic.tx_bps'] as const;
+export type ChartVirtualMetricId = (typeof CHART_VIRTUAL_METRIC_IDS)[number];
+export const CHART_ALL_METRIC_IDS = [...CHART_METRIC_IDS, ...CHART_VIRTUAL_METRIC_IDS] as const;
+
+export type ChartMetricId = (typeof CHART_METRIC_IDS)[number] | ChartVirtualMetricId;
+
+export function isChartVirtualMetric(id: string): id is ChartVirtualMetricId {
+  return (CHART_VIRTUAL_METRIC_IDS as readonly string[]).includes(id);
+}
 
 export interface ChartMetricDefinition {
   id: ChartMetricId;
@@ -131,6 +143,8 @@ export const CHART_METRICS: readonly ChartMetricDefinition[] = [
     reducers: ['avg', 'min', 'max'], defaultReducer: 'max', maxRangeMs: CHART_RAW_ONLY_MAX_RANGE_MS,
     note: 'Agregados de 5 min do módulo PPPoE; disponível só com a migration e a flag de histórico habilitadas.',
   },
+  { id: 'virtual_interface.traffic.rx_bps', label: 'Tráfego RX', group: 'VIRTUAL_INTERFACE', entity: 'VIRTUAL_INTERFACE', unit: 'bps', history: 'SERIES', reducers: TRAFFIC_REDUCERS, defaultReducer: 'avg', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS },
+  { id: 'virtual_interface.traffic.tx_bps', label: 'Tráfego TX', group: 'VIRTUAL_INTERFACE', entity: 'VIRTUAL_INTERFACE', unit: 'bps', history: 'SERIES', reducers: TRAFFIC_REDUCERS, defaultReducer: 'avg', maxRangeMs: CHART_TRAFFIC_MAX_RANGE_MS },
 ];
 
 const METRIC_INDEX = new Map(CHART_METRICS.map((metric) => [metric.id, metric]));
@@ -152,6 +166,7 @@ export type ChartUnavailableReason =
   | 'NO_INTERFACE_SPEED'
   | 'TARGET_NOT_FOUND'
   | 'DEMO_MODE_UNSUPPORTED'
+  | 'VIRTUAL_INTERFACE_UNAVAILABLE'
   | 'BUSY'
   | 'TIMEOUT'
   | 'READ_FAILED';
@@ -249,6 +264,7 @@ export interface ChartQueryTarget {
   interfaceId?: string;
   deviceId?: string;
   bgpPeerId?: string;
+  virtualInterfaceId?: string;
 }
 
 export interface ChartQueryItem {
@@ -398,6 +414,22 @@ export interface ChartAggregateInfo {
   alignedPoints?: number[];
 }
 
+export interface ChartVirtualInfo {
+  virtualInterfaceId: string;
+  name: string;
+  description: string | null;
+  cadenceSeconds: number;
+  revisionVersion: number;
+  state: string;
+  fresh: boolean;
+  lastSampleAt: string | null;
+  lastCompleteBucketStart: string | null;
+  membersExpected: number;
+  membersPresent: number | null;
+  alignedMembers: number | null;
+  sourceQuality: 'COMPLETE' | 'ALIGNED' | 'HOURLY_APPROX' | null;
+}
+
 export interface ChartSeriesResult {
   refId: string;
   metric: ChartMetricId;
@@ -425,6 +457,8 @@ export interface ChartSeriesResult {
   cached: boolean;
   /** Presente apenas em resultados de agregação multi-interface. */
   aggregate?: ChartAggregateInfo | null;
+  /** Presente apenas em resultados de interface virtual. */
+  virtual?: ChartVirtualInfo | null;
 }
 
 export interface ChartQueryResponse {
@@ -680,7 +714,7 @@ export interface ChartVariableOption {
 
 export interface ChartVariableResponse {
   operator: string;
-  kind: 'sites' | 'hosts' | 'interfaces' | 'bgp-peers';
+  kind: 'sites' | 'hosts' | 'interfaces' | 'bgp-peers' | 'virtual-interfaces';
   options: ChartVariableOption[];
   pagination: { limit: number; offset: number; returned: number; total: number; hasMore: boolean };
 }

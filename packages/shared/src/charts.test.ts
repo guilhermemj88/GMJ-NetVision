@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CHART_BUCKET_LADDER_SECONDS,
   CHART_HOURLY_BUCKET_LADDER_SECONDS,
+  CHART_ALL_METRIC_IDS,
   CHART_METRICS,
   CHART_METRIC_IDS,
   CHART_QUERY_LIMITS,
@@ -20,7 +21,9 @@ const DAY = 86_400_000;
 describe('catálogo de métricas', () => {
   it('tem uma definição para cada id e nenhum id repetido', () => {
     expect(new Set(CHART_METRICS.map((metric) => metric.id)).size).toBe(CHART_METRICS.length);
-    expect(CHART_METRICS.map((metric) => metric.id).sort()).toEqual([...CHART_METRIC_IDS].sort());
+    expect(CHART_METRICS.map((metric) => metric.id).sort()).toEqual([...CHART_ALL_METRIC_IDS].sort());
+    // O contrato físico/AION continua sem as métricas virtuais.
+    expect(CHART_METRIC_IDS).not.toContain('virtual_interface.traffic.rx_bps');
   });
 
   it('agregação padrão é sempre uma das permitidas', () => {
