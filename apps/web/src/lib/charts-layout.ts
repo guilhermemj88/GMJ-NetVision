@@ -128,7 +128,7 @@ export function buildPanelInstancesReport(dashboard: ChartDashboardDefinition, o
   const hidden = options.hiddenFamilies ?? new Set<string>();
   const panels = dashboard.panels
     .map((panel) => ({ ...panel, queries: panel.queries.filter((query) => !hidden.has(chartMetricFamily(query.metric))) }))
-    .filter((panel) => panel.queries.length > 0);
+    .filter((panel) => panel.type === 'widget' || panel.queries.length > 0 || (panel.aggregates?.length ?? 0) > 0);
   const whole = (panel: ChartPanelDefinition): ChartPanelInstance => ({ key: panel.id, panel, targetId: null, split: false, identity: null });
   if (options.mode === 'compare') return { instances: panels.map(whole), truncated: false };
 
@@ -292,6 +292,7 @@ export interface ChartViewSnapshot {
   time: ChartDashboardTime;
   refresh: ChartRefreshInterval | null;
   values: ChartVariableValues;
+  compare24h?: boolean;
   columns: number;
   /** Painéis em fluxo (separados ou ajustados); sem isto conservam a grade do dashboard. */
   flowing: boolean;
@@ -306,7 +307,7 @@ export type ChartViewDefinition = { ok: true; dashboard: ChartDashboardDefinitio
 /**
  * A montagem da tela como definição de dashboard: interfaces escolhidas ficam fixas nas consultas, métricas escondidas e
  * painéis removidos ficam de fora, e posições, período e atualização são os que se veem. O contrato não muda: o resultado
- * passa pelo mesmo validador (64 painéis, 12 consultas por painel) e só é gravado depois de o utilizador confirmar no editor.
+ * passa pelo mesmo validador (512 painéis, 60 consultas por painel) e só é gravado depois de o utilizador confirmar no editor.
  */
 export function dashboardFromView(base: ChartDashboardDefinition, panels: readonly ChartPanelInstance[], view: ChartViewSnapshot): ChartViewDefinition {
   const { maxPanels, maxQueriesPerPanel, maxTitleLength, maxDescriptionLength } = CHART_DASHBOARD_LIMITS;
@@ -322,22 +323,6 @@ export function dashboardFromView(base: ChartDashboardDefinition, panels: readon
   let rowHeight = 0;
   for (const [index, instance] of panels.entries()) {
     const panel = instance.panel;
-    const queries = expandPanelQueries(panel, view.values);
-    // Consultas de variável ainda sem seleção continuam a apontar para a variável.
-    const pending = panel.queries.filter((query) => {
-      const reference = VARIABLE_REF.exec(Object.values(query.target)[0] as string);
-      if (!reference || view.values[reference[1] as ChartVariableName]?.length) return false;
-      referenced.add(reference[1]!);
-      return true;
-    });
-    const resolved: ChartPanelQuery[] = [
-      ...queries.queries.map(({ refId, metric, target, reducer, legend }) => ({ refId, metric, target, ...(reducer ? { reducer } : {}), ...(legend ? { legend } : {}) })),
-      ...pending,
-    ];
-    if (resolved.length > maxQueriesPerPanel) {
-      return { ok: false, reason: `O painel «${panel.title}» tem ${resolved.length} séries e um painel guardado aceita ${maxQueriesPerPanel}. Use o modo Separado ou menos interfaces.` };
-    }
-
     let id = panel.id;
     if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id) || usedIds.has(id)) {
       let serial = index + 1;
@@ -363,20 +348,61 @@ export function dashboardFromView(base: ChartDashboardDefinition, panels: readon
     const target = instance.split ? instance.identity?.target ?? null : null;
     // Num painel separado, o que identifica é o nome do enlace (é o que se via na tela); sem ele, a nota do painel.
     const description = (instance.split ? instance.identity?.description : null) ?? panel.description;
+    const title = (target ? `${target} — ${panel.title}` : panel.title).slice(0, maxTitleLength);
+    if (panel.type === 'widget') {
+      next.push({
+        ...panel,
+        id,
+        title,
+        ...(description ? { description: description.slice(0, maxDescriptionLength) } : {}),
+        gridPos,
+        ...(panel.widget ? { widget: JSON.parse(JSON.stringify(panel.widget)) } : {}),
+      });
+      continue;
+    }
+    const queries = expandPanelQueries(panel, view.values);
+    // Consultas de variável ainda sem seleção continuam a apontar para a variável.
+    const pending = panel.queries.filter((query) => {
+      const reference = VARIABLE_REF.exec(Object.values(query.target)[0] as string);
+      if (!reference || view.values[reference[1] as ChartVariableName]?.length) return false;
+      referenced.add(reference[1]!);
+      return true;
+    });
+    const resolved: ChartPanelQuery[] = [
+      ...queries.queries.map(({ refId, metric, target, reducer, legend }) => ({ refId, metric, target, ...(reducer ? { reducer } : {}), ...(legend ? { legend } : {}) })),
+      ...pending,
+    ];
+    if (resolved.length > maxQueriesPerPanel) {
+      return { ok: false, reason: `O painel «${panel.title}» tem ${resolved.length} séries e um painel guardado aceita ${maxQueriesPerPanel}. Use o modo Separado ou menos interfaces.` };
+    }
     next.push({
       id,
       type: panel.type,
-      title: (target ? `${target} — ${panel.title}` : panel.title).slice(0, maxTitleLength),
+      title,
       ...(description ? { description: description.slice(0, maxDescriptionLength) } : {}),
       gridPos,
       queries: resolved,
+      ...(panel.sectionId ? { sectionId: panel.sectionId } : {}),
+      ...(panel.compare ? { compare: panel.compare } : {}),
+      ...(panel.fieldConfig ? { fieldConfig: JSON.parse(JSON.stringify(panel.fieldConfig)) } : {}),
+      ...(panel.gauge ? { gauge: JSON.parse(JSON.stringify(panel.gauge)) } : {}),
+      ...(!instance.split && panel.aggregates
+        ? { aggregates: panel.aggregates.map((aggregate) => ({ ...aggregate, sources: aggregate.sources.map((source) => ({ ...source })) })) }
+        : {}),
     });
   }
   // Uma variável que continua por escolher mantém os seletores de que depende (POP → equipamento → interfaces/peers).
   if (referenced.has('interface') || referenced.has('bgpPeer')) referenced.add('device');
   if (referenced.has('device')) referenced.add('site');
   const { readOnly: _readOnly, ...rest } = base;
-  const result = validateChartDashboard({ ...rest, time: view.time, refresh: view.refresh, variables: base.variables.filter((variable) => referenced.has(variable.name)), panels: next });
+  const result = validateChartDashboard({
+    ...rest,
+    time: view.time,
+    refresh: view.refresh,
+    ...(view.compare24h !== undefined ? { compare24h: view.compare24h } : {}),
+    variables: base.variables.filter((variable) => referenced.has(variable.name)),
+    panels: next,
+  });
   return result.ok ? { ok: true, dashboard: result.dashboard } : { ok: false, reason: result.issues[0]?.message ?? 'Montagem inválida.' };
 }
 
@@ -384,6 +410,6 @@ export function dashboardFromView(base: ChartDashboardDefinition, panels: readon
 export function viewDiffers(stored: ChartDashboardDefinition, view: ChartDashboardDefinition): boolean {
   const checked = validateChartDashboard(stored);
   // A ordem na lista não conta: o que se vê é a posição na grade.
-  const body = (item: ChartDashboardDefinition) => JSON.stringify([item.time, item.refresh, item.variables, byReadingOrder(item.panels)]);
+  const body = (item: ChartDashboardDefinition) => JSON.stringify([item.time, item.refresh, item.variables, item.compare24h === true, byReadingOrder(item.panels)]);
   return !checked.ok || body(checked.dashboard) !== body(view);
 }

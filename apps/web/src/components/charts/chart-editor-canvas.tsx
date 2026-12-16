@@ -13,10 +13,22 @@ import {
   clampChartGridPos,
   placeChartPanel,
   type ChartDashboardDefinition,
+  type ChartDashboardSection,
   type ChartGridPos,
+  type ChartPanelDefinition,
   type ChartVariableValues,
 } from '@gmj/shared';
 import { ChartPanel, CHART_ROW_HEIGHT } from './chart-panel';
+import { DashboardWidget, UplinksLiveProvider } from './dashboard-widget';
+
+function placeInSection(panels: readonly ChartPanelDefinition[], id: string, target: ChartGridPos): ChartPanelDefinition[] {
+  const moved = panels.find((panel) => panel.id === id);
+  if (!moved) return [...panels];
+  const scope = panels.filter((panel) => (panel.sectionId ?? '') === (moved.sectionId ?? ''));
+  const placed = placeChartPanel(scope, id, target);
+  const byId = new Map(placed.map((panel) => [panel.id, panel]));
+  return panels.map((panel) => byId.get(panel.id) ?? panel);
+}
 
 /** Espaço entre linhas/colunas da grade (px) — igual ao `gap` de `.charts-grid`. */
 export const CHART_GRID_GAP = 8;
@@ -79,7 +91,7 @@ export function ChartEditorCanvas({
   const [drag, setDrag] = useState<DragState | null>(null);
 
   const layout = useMemo(
-    () => (drag ? placeChartPanel(dashboard.panels, drag.id, drag.preview) : dashboard.panels),
+    () => (drag ? placeInSection(dashboard.panels, drag.id, drag.preview) : dashboard.panels),
     [dashboard.panels, drag],
   );
 
@@ -164,19 +176,15 @@ export function ChartEditorCanvas({
       onPlace(id, next);
   };
 
-  const rows = Math.max(...layout.map((panel) => panel.gridPos.y + panel.gridPos.h), 8) + 4;
-
-  return (
-    <div
-      ref={gridRef}
-      className={`charts-grid charts-grid--edit ${drag ? 'is-dragging' : ''}`}
-      style={{ gridTemplateRows: `repeat(${rows}, ${CHART_ROW_HEIGHT}px)` }}
-      aria-label="Grade de edição (24 colunas)"
-      onPointerMove={move}
-      onPointerUp={end}
-      onPointerCancel={() => setDrag(null)}
-    >
-      {layout.map((panel) => {
+  const declaredSections = dashboard.sections ?? [];
+  const hasDefault = layout.some((panel) => !panel.sectionId);
+  const sections: ChartDashboardSection[] = [
+    ...(hasDefault ? [{ id: '__default__', title: 'Geral' } satisfies ChartDashboardSection] : []),
+    ...declaredSections,
+  ];
+  const sectioned = sections.length > 0;
+  const hasUplinksWidgets = dashboard.panels.some((panel) => panel.type === 'widget' && panel.widget?.kind.startsWith('uplinks-'));
+  const renderPanelEditor = (panel: ChartPanelDefinition) => {
         const selected = panel.id === selectedId;
         const dragging = drag?.id === panel.id;
         return (
@@ -234,6 +242,8 @@ export function ChartEditorCanvas({
                   Painel com problemas — corrija no inspetor. Nenhuma consulta é feita até a
                   definição ser válida.
                 </p>
+              ) : panel.type === 'widget' ? (
+                <DashboardWidget panel={panel} time={dashboard.time} refreshMs={null} flow={null} />
               ) : (
                 <ChartPanel
                   dashboardUid={cacheKey}
@@ -257,17 +267,57 @@ export function ChartEditorCanvas({
             </span>
           </div>
         );
-      })}
-      {drag && (
-        <div
-          className="charts-edit-ghost"
-          aria-hidden="true"
-          style={{
-            gridColumn: `${drag.preview.x + 1} / span ${drag.preview.w}`,
-            gridRow: `${drag.preview.y + 1} / span ${drag.preview.h}`,
-          }}
-        />
-      )}
-    </div>
+  };
+
+  const renderGrid = (sectionPanels: readonly ChartPanelDefinition[], sectionId?: string) => {
+    const rows = Math.max(...sectionPanels.map((panel) => panel.gridPos.y + panel.gridPos.h), 8) + 4;
+    return (
+      <div
+        className={`charts-grid charts-grid--edit ${drag ? 'is-dragging' : ''}`}
+        style={{ gridTemplateRows: `repeat(${rows}, ${CHART_ROW_HEIGHT}px)` }}
+        aria-label={sectionId ? `Grade da seção ${sectionId} (24 colunas)` : 'Grade de edição (24 colunas)'}
+      >
+        {sectionPanels.map(renderPanelEditor)}
+        {drag && (drag.id && (dashboard.panels.find((panel) => panel.id === drag.id)?.sectionId ?? '__default__') === (sectionId ?? '__default__')) && (
+          <div
+            className="charts-edit-ghost"
+            aria-hidden="true"
+            style={{
+              gridColumn: `${drag.preview.x + 1} / span ${drag.preview.w}`,
+              gridRow: `${drag.preview.y + 1} / span ${drag.preview.h}`,
+            }}
+          />
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <UplinksLiveProvider enabled={hasUplinksWidgets} time={dashboard.time} refreshMs={null}>
+      <div
+        ref={gridRef}
+        className={`charts-editor-canvas${drag ? ' is-dragging' : ''}`}
+        onPointerMove={move}
+        onPointerUp={end}
+        onPointerCancel={() => setDrag(null)}
+      >
+        {sectioned ? (
+          sections.map((section) => {
+            const filtered = section.id === '__default__' ? layout.filter((panel) => !panel.sectionId) : layout.filter((panel) => panel.sectionId === section.id);
+            return (
+              <section key={section.id} className="charts-editor-section" data-editor-section={section.id}>
+                <header className="charts-editor-section__header">
+                  <h3>{section.title}</h3>
+                  <span>{filtered.length} painel(is)</span>
+                </header>
+                {filtered.length > 0 ? renderGrid(filtered, section.id) : <p className="charts-empty">Seção sem painéis.</p>}
+              </section>
+            );
+          })
+        ) : (
+          renderGrid(layout)
+        )}
+      </div>
+    </UplinksLiveProvider>
   );
 }

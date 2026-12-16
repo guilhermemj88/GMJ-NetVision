@@ -21,6 +21,7 @@ describe('agregação multi-interface — helpers puros', () => {
     expect(result.incompleteBuckets).toBe(0);
     expect(result.emptyBuckets).toBe(0);
     expect(result.heldBuckets).toBe(1);
+    expect(result.alignedPoints).toEqual([180_000]);
     expect(result.gaps).toEqual([]);
     expect(result.coverage.bucketsWithData).toBe(4);
     expect(result.coverage.bucketsExpected).toBe(4);

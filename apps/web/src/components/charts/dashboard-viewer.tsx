@@ -2,17 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, RefreshCw, Save, Undo2 } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw, Save, Undo2 } from 'lucide-react';
 import {
   CHART_DASHBOARD_LIMITS,
   CHART_REFRESH_INTERVALS,
   isRelativeChartTime,
   type ChartDashboardDefinition,
+  type ChartDashboardSection,
   type ChartDashboardTime,
+  type ChartPanelDefinition,
   type ChartRefreshInterval,
   type ChartVariableName,
   type ChartVariableValues,
 } from '@gmj/shared';
+import { useAuth } from '@/app/providers';
 import { describeChartsError, fetchChartCatalog } from '@/lib/charts-api';
 import { describeUnavailableReason } from '@/lib/charts-format';
 import {
@@ -39,8 +42,14 @@ import { ChartMetricPicker } from './chart-metric-picker';
 import { ChartPanel } from './chart-panel';
 import { ChartTimePicker } from './chart-time-picker';
 import { ChartVariableBar, type ChartVariableLabels } from './chart-variable-bar';
+import { DashboardWidget, UplinksLiveProvider } from './dashboard-widget';
 
 export const REFRESH_LABEL: Record<ChartRefreshInterval, string> = { '30s': '30 s', '1m': '1 min', '5m': '5 min', '15m': '15 min' };
+
+const ADMIN_ONLY_WIDGETS = new Set(['clients-pending', 'uplinks-quality']);
+function isAdminOnlyPanel(panel: ChartPanelDefinition): boolean {
+  return panel.type === 'widget' && ADMIN_ONLY_WIDGETS.has(panel.widget?.kind ?? '');
+}
 
 export interface DashboardViewerSave {
   label: string;
@@ -76,6 +85,8 @@ export interface DashboardViewerProps {
  * montagem temporária que só é gravada por «guardar», no editor. Deve ser remontado (key) ao trocar de dashboard.
  */
 export function DashboardViewer({ dashboard, values, labels, onChangeVariable, badge, actions, cacheKey, arrange = true, initialColumns, save, onArrangement }: DashboardViewerProps) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'ADMIN';
   const [time, setTime] = useState<ChartDashboardTime>(dashboard.time);
   const [zoomStack, setZoomStack] = useState<ChartDashboardTime[]>([]);
   const [refresh, setRefresh] = useState<ChartRefreshInterval | null>(dashboard.refresh ?? null);
@@ -85,9 +96,16 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
   const [columnsChosen, setColumnsChosen] = useState(initialColumns !== undefined);
   const [layout, setLayout] = useState<ChartLayoutState>(EMPTY_CHART_LAYOUT);
   const [hidden, setHidden] = useState<string[]>([]);
+  const [compareGlobal, setCompareGlobal] = useState<boolean>(dashboard.compare24h ?? false);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries((dashboard.sections ?? []).filter((section) => section.collapsedByDefault).map((section) => [section.id, true])),
+  );
   const dragged = useRef<string | null>(null);
   const queryClient = useQueryClient();
   const key = cacheKey ?? dashboard.uid;
+  const sectioned = Boolean((dashboard.sections && dashboard.sections.length > 0) || dashboard.panels.some((panel) => panel.sectionId));
+  const effectiveArrange = arrange && !sectioned;
+  const hasUplinksWidgets = dashboard.panels.some((panel) => panel.type === 'widget' && panel.widget?.kind.startsWith('uplinks-'));
 
   const catalog = useQuery({
     queryKey: ['charts', 'catalog'],
@@ -120,7 +138,10 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
   };
 
   const hiddenFamilies = useMemo(() => new Set(hidden), [hidden]);
-  const ordered = useMemo(() => ({ ...dashboard, panels: byReadingOrder(dashboard.panels) }), [dashboard]);
+  const ordered = useMemo(
+    () => ({ ...dashboard, panels: byReadingOrder(dashboard.panels).filter((panel) => isAdmin || !isAdminOnlyPanel(panel)) }),
+    [dashboard, isAdmin],
+  );
   const built = useMemo(() => buildPanelInstancesReport(ordered, { mode, values, labels, hiddenFamilies }), [ordered, mode, values, labels, hiddenFamilies]);
   const instances = built.instances;
   const panels = useMemo(() => (mode === 'separate' ? applyPanelLayout(instances, layout) : instances), [mode, instances, layout]);
@@ -138,8 +159,8 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
   const rowPerTarget = flowing && !layout.order.length && instances.filter((item) => item.targetId === firstTarget && item.split).length > 1;
 
   const view = useMemo(
-    () => (save ? dashboardFromView(dashboard, panels, { time, refresh, values, columns, flowing, stacked, rowPerTarget }) : null),
-    [save, dashboard, panels, time, refresh, values, columns, flowing, stacked, rowPerTarget],
+    () => (save ? dashboardFromView(dashboard, panels, { time, refresh, values, compare24h: compareGlobal, columns, flowing, stacked, rowPerTarget }) : null),
+    [save, dashboard, panels, time, refresh, values, compareGlobal, columns, flowing, stacked, rowPerTarget],
   );
   const canOfferSave = Boolean(save && view && (save.always || !view.ok || viewDiffers(dashboard, view.dashboard)));
 
@@ -152,7 +173,7 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
   }, [arrangement, onArrangement]);
 
   const controlsFor = (panelKey: string) =>
-    arrange && mode === 'separate'
+    effectiveArrange && mode === 'separate'
       ? {
           onMove: (delta: number) => setLayout((current) => movePanel(current, visibleKeys, panelKey, { delta })),
           onDuplicate: () => setLayout((current) => duplicatePanel(current, visibleKeys, panelKey)),
@@ -184,7 +205,67 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
     );
   }
 
+  const panelCompare = (panel: ChartPanelDefinition): boolean =>
+    panel.type === 'timeseries' && (panel.compare === 'on' ? true : panel.compare === 'off' ? false : compareGlobal);
+  const flowFor = (item: (typeof panels)[number], index: number): { span: number; newRow: boolean } | null =>
+    flowing
+      ? { span: CHART_GRID_UNITS / columns, newRow: rowPerTarget && item.split && panels[index - 1]?.targetId !== item.targetId }
+      : stacked
+        ? { span: CHART_GRID_UNITS, newRow: false }
+        : null;
+  const renderInstance = (item: (typeof panels)[number], index: number, flowOverride?: { span: number; newRow: boolean } | null) => {
+    const flow = flowOverride === undefined ? flowFor(item, index) : flowOverride;
+    if (item.panel.type === 'widget') {
+      return (
+        <DashboardWidget
+          key={`${key}:${item.key}`}
+          panel={item.panel}
+          time={time}
+          refreshMs={refreshMs}
+          flow={flow}
+        />
+      );
+    }
+    return (
+      <ChartPanel
+        key={`${key}:${item.key}`}
+        dashboardUid={key}
+        panel={item.panel}
+        instanceId={item.key}
+        time={time}
+        values={values}
+        multi={comparable}
+        refreshMs={refreshMs}
+        syncKey={`charts-${key}`}
+        onZoom={onZoom}
+        identity={item.identity}
+        flow={flow}
+        controls={controlsFor(item.key)}
+        compare={panelCompare(item.panel)}
+      />
+    );
+  };
+  const declaredSections = (dashboard.sections ?? []).filter((section) => {
+    if (isAdmin) return true;
+    const sectionPanels = dashboard.panels.filter((panel) => (panel.sectionId ?? '__default__') === section.id);
+    return !(sectionPanels.length > 0 && sectionPanels.every(isAdminOnlyPanel));
+  });
+  const hasDefaultPanels = panels.some((item) => !item.panel.sectionId);
+  const allSections: ChartDashboardSection[] = [
+    ...(hasDefaultPanels ? [{ id: '__default__', title: 'Geral', collapsible: true } satisfies ChartDashboardSection] : []),
+    ...declaredSections,
+  ];
+  const categorySegments: Array<{ category: string | null; sections: ChartDashboardSection[] }> = [];
+  for (const section of allSections) {
+    const category = section.category ?? null;
+    const last = categorySegments[categorySegments.length - 1];
+    if (category && last && last.category === category) last.sections.push(section);
+    else categorySegments.push({ category, sections: [section] });
+  }
+  const toggleSection = (id: string) => setCollapsedSections((current) => ({ ...current, [id]: !(current[id] ?? false) }));
+
   return (
+    <UplinksLiveProvider enabled={hasUplinksWidgets} time={time} refreshMs={refreshMs}>
     <>
       <div className="charts-toolbar">
         <h1 className="charts-toolbar__title">
@@ -204,6 +285,15 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
             </button>
           )}
           {actions}
+          <label className="charts-compare-toggle" title="Sobrepor a série de exatamente 24 horas antes (laranja pontilhado) nas séries temporais">
+            <input
+              type="checkbox"
+              aria-label="Comparação 24 h"
+              checked={compareGlobal}
+              onChange={(event) => setCompareGlobal(event.target.checked)}
+            />
+            <span>24 h antes</span>
+          </label>
           <ChartTimePicker time={time} onChange={(next) => changeTime(next)} />
           <button type="button" className="charts-button" onClick={zoomOut} disabled={zoomStack.length === 0} title="Voltar ao período anterior">
             <Undo2 size={14} /> <span>Voltar</span>
@@ -233,7 +323,7 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
         maxValues={mode === 'separate' || repeatDeclared ? CHART_SEPARATE_MAX_TARGETS : CHART_DASHBOARD_LIMITS.maxMultiValues}
       />
 
-      {arrange && (
+      {effectiveArrange && (
         <div className="charts-builder" role="group" aria-label="Organização dos painéis">
           {comparable && (
             <div className="charts-segmented" role="group" aria-label="Modo de visualização">
@@ -282,27 +372,67 @@ export function DashboardViewer({ dashboard, values, labels, onChangeVariable, b
         </p>
       )}
 
-      <div className={`charts-grid${flowing || stacked ? ' charts-grid--flow' : ''}`}>
-        {panels.map((item, index) => (
-          <ChartPanel
-            key={`${key}:${item.key}`}
-            dashboardUid={key}
-            panel={item.panel}
-            instanceId={item.key}
-            time={time}
-            values={values}
-            multi={comparable}
-            refreshMs={refreshMs}
-            syncKey={`charts-${key}`}
-            onZoom={onZoom}
-            identity={item.identity}
-            flow={flowing ? { span: CHART_GRID_UNITS / columns, newRow: rowPerTarget && item.split && panels[index - 1]?.targetId !== item.targetId } : stacked ? { span: CHART_GRID_UNITS, newRow: false } : null}
-            controls={controlsFor(item.key)}
-          />
-        ))}
-        {panels.length === 0 && <p className="charts-empty">Todos os painéis foram removidos. Use «Restaurar painéis».</p>}
-      </div>
+      {sectioned ? (
+        <div className="charts-sections">
+          {categorySegments.map((segment, segmentIndex) => {
+            const content = segment.sections.map((section) => {
+              const sectionPanels = panels.filter((item) => (item.panel.sectionId ?? '__default__') === section.id);
+              const collapsible = section.collapsible ?? true;
+              const collapsed = collapsible && Boolean(collapsedSections[section.id]);
+              const bodyId = `charts-section-body-${key}-${section.id}`;
+              return (
+                <section key={section.id} className={`charts-section${collapsed ? ' is-collapsed' : ''}`} data-section-id={section.id}>
+                  <header className="charts-section__header">
+                    {collapsible ? (
+                      <button
+                        type="button"
+                        className="charts-section__toggle"
+                        aria-expanded={!collapsed}
+                        aria-controls={bodyId}
+                        onClick={() => toggleSection(section.id)}
+                      >
+                        {collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                        <h2>{section.title}</h2>
+                      </button>
+                    ) : (
+                      <h2>{section.title}</h2>
+                    )}
+                    <span className="charts-section__meta">{sectionPanels.length} painel(is)</span>
+                    {section.description ? <p className="charts-section__description">{section.description}</p> : null}
+                  </header>
+                  {collapsed ? (
+                    <p id={bodyId} className="charts-section__collapsed">
+                      Seção recolhida: os painéis não são montados nem consultados até expandir.
+                    </p>
+                  ) : (
+                    <div id={bodyId} className="charts-grid">
+                      {sectionPanels.map((item, index) => renderInstance(item, index, null))}
+                      {sectionPanels.length === 0 ? <p className="charts-empty">Seção sem painéis.</p> : null}
+                    </div>
+                  )}
+                </section>
+              );
+            });
+            return segment.category ? (
+              <div key={`${segment.category}-${segmentIndex}`} className="charts-section-category">
+                <h2 className="charts-section-category__title">{segment.category}</h2>
+                {content}
+              </div>
+            ) : (
+              <div key={`segment-${segmentIndex}`} className="charts-section-category charts-section-category--plain">
+                {content}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className={`charts-grid${flowing || stacked ? ' charts-grid--flow' : ''}`}>
+          {panels.map((item, index) => renderInstance(item, index))}
+          {panels.length === 0 && <p className="charts-empty">Todos os painéis foram removidos. Use «Restaurar painéis».</p>}
+        </div>
+      )}
       <p className="charts-footnote">Arraste sobre um gráfico para ampliar o período. Trechos sombreados são lacunas reais de coleta: nunca são preenchidos.</p>
     </>
+    </UplinksLiveProvider>
   );
 }

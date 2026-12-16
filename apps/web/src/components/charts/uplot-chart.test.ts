@@ -80,3 +80,83 @@ describe('buildUplotOptions', () => {
     expect(fillRect).toHaveBeenCalledWith(150, 0, 100, 100);
   });
 });
+
+describe('uPlot — comparação 24 h e estilos', () => {
+  const SHIFT = 86_400_000;
+  const T0 = Date.parse('2026-12-12T12:00:00Z');
+  const previousMs = T0 - SHIFT;
+  const comparisonModel: PlotModel = {
+    data: [[T0 / 1000], [1_000_000_000], [800_000_000]],
+    series: [
+      { refId: 'RX', label: 'RX · atual', unit: 'bps', color: '#45b7d9', comparison: 'current', shiftMs: 0 },
+      {
+        refId: 'RX',
+        label: 'RX · 24 h antes',
+        unit: 'bps',
+        color: '#f59e0b',
+        dash: [2, 4],
+        comparison: 'previous',
+        shiftMs: SHIFT,
+        alignedPoints: [T0],
+      },
+    ],
+    units: ['bps'],
+    gaps: [{ fromMs: T0 + 10_000, toMs: T0 + 20_000 }],
+    previousGaps: [{ fromMs: T0 - 30_000, toMs: T0 - 20_000 }],
+    displayUnit: 'Mbps',
+    decimals: 2,
+    axisMin: 0,
+    axisMax: 2e9,
+  };
+  const comparison = buildUplotOptions(comparisonModel, { fromMs: T0 - 60_000, toMs: T0 + 60_000, height: 200, syncKey: 'charts-cmp', onZoom: vi.fn() }, 600);
+
+  it('mantém o tracejado, a cor laranja e os limites/unidade do eixo', () => {
+    const previous = comparison.series[2]!;
+    expect(previous).toMatchObject({ label: 'RX · 24 h antes', stroke: '#f59e0b', dash: [2, 4] });
+    const range = comparison.scales!['u-bps']!.range as (...args: unknown[]) => [number, number];
+    expect(range({} as uPlot, 100, 900)).toEqual([0, 2e9]);
+    const axisValues = comparison.axes![1]!.values as (u: uPlot, ticks: number[]) => string[];
+    expect(axisValues({} as uPlot, [1e9, 1.5e9])).toEqual(['1.000 Mbps', '1.500 Mbps']);
+  });
+
+  it('o tooltip mostra valor, horário original e marca de amostra alinhada', () => {
+    const valueFn = comparison.series[2]!.value as (u: uPlot, value: number | null, seriesIdx: number, idx: number | null) => string;
+    const fake = { data: [[T0 / 1000], [1_000_000_000], [800_000_000]] } as unknown as uPlot;
+    const text = valueFn(fake, 800_000_000, 2, 0);
+    expect(text).toContain('800 Mbps');
+    expect(text).toContain('original');
+    expect(text).toContain('alinhado pela retenção');
+    expect(text).toMatch(/original \d{2}\/\d{2}/);
+    const current = comparison.series[1]!.value as typeof valueFn;
+    expect(current(fake, 1_000_000_000, 1, 0)).toBe('1.000 Mbps');
+  });
+
+  it('desenha círculos nas amostras alinhadas e sombreia lacunas históricas em laranja', () => {
+    const arc = vi.fn();
+    const strokeStyle: string[] = [];
+    const ctx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      arc,
+      stroke: vi.fn(),
+      fillRect: vi.fn(),
+      set strokeStyle(value: string) {
+        strokeStyle.push(value);
+      },
+      fillStyle: '',
+      lineWidth: 1,
+    };
+    const fake = {
+      ctx,
+      bbox: { top: 0, height: 100 },
+      data: [[T0 / 1000], [1_000_000_000], [800_000_000]],
+      valToPos: (value: number) => value / 100,
+    } as unknown as uPlot;
+    comparison.hooks!.draw![0]!(fake);
+    expect(arc).toHaveBeenCalledWith(T0 / 1000 / 100, 800_000_000 / 100, 3, 0, Math.PI * 2);
+    expect(strokeStyle).toContain('#f59e0b');
+    comparison.hooks!.drawClear![0]!(fake);
+    expect(ctx.fillRect).toHaveBeenCalled();
+  });
+});

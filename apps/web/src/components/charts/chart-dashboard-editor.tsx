@@ -173,7 +173,11 @@ export function ChartDashboardEditor({ session, canShare, onSaved, onClose, onRe
   }, [draft.panels, selectedId]);
 
   const addPanel = (type: ChartPanelType) => {
-    const panel = createChartPanel(type, draft.panels);
+    const selectedPanel = draft.panels.find((item) => item.id === selectedId);
+    const sectionId = selectedPanel?.sectionId;
+    const scope = sectionId ? draft.panels.filter((item) => item.sectionId === sectionId) : draft.panels.filter((item) => !item.sectionId);
+    const base = createChartPanel(type, scope);
+    const panel = sectionId ? { ...base, sectionId } : base;
     const variable: ChartVariableName = type === 'stat' ? 'device' : 'interface';
     applyMany([{ op: 'set_variables', variables: ensureVariables(draft.variables, variable) }, { op: 'add_panel', panel }]);
     setSelectedId(panel.id);
@@ -197,10 +201,17 @@ export function ChartDashboardEditor({ session, canShare, onSaved, onClose, onRe
     setSaveError(null);
     try {
       const title = asCopy ? `${draft.title} (cópia)`.slice(0, 120) : draft.title;
+      const { catalogOrigin: _catalogOrigin, tags: draftTags, ...draftWithoutCatalog } = draft;
+      const keptTags = draftTags?.filter((tag) => !tag.startsWith('catalogo:'));
+      const newDefinition: ChartDashboardDefinition = {
+        ...draftWithoutCatalog,
+        ...(keptTags && keptTags.length > 0 ? { tags: keptTags } : {}),
+        title,
+      };
       const record =
         session.id && session.version !== null && !asCopy
           ? await updateChartDashboard(session.id, { version: session.version, title: draft.title, description: draft.description ?? null, visibility, definition: draft })
-          : await createChartDashboard({ title, description: draft.description ?? null, visibility: asCopy && !canShare ? 'PRIVATE' : visibility, definition: { ...draft, title } });
+          : await createChartDashboard({ title, description: draft.description ?? null, visibility: asCopy && !canShare ? 'PRIVATE' : visibility, definition: newDefinition });
       setBaseline({ json: JSON.stringify(record.definition), visibility: record.visibility });
       setSaveOpen(false);
       setConflict(null);

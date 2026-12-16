@@ -4,7 +4,16 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHART_METRICS, CHART_QUERY_LIMITS, type ChartQueryItem, type ChartQueryRequest, type ChartSeriesResult } from '@gmj/shared';
+import {
+  CHART_DASHBOARD_STORAGE_LIMITS,
+  CHART_METRICS,
+  CHART_QUERY_LIMITS,
+  type ChartDashboardDefinition,
+  type ChartDashboardRecord,
+  type ChartQueryItem,
+  type ChartQueryRequest,
+  type ChartSeriesResult,
+} from '@gmj/shared';
 import type { UPlotChartProps } from './uplot-chart';
 
 // uPlot desenha em canvas (indisponível no jsdom): o gráfico vira um marcador com o que receberia.
@@ -23,13 +32,6 @@ vi.mock('./uplot-chart', () => ({
       createElement('button', { type: 'button', onClick: () => props.onZoom?.(props.fromMs + 3_600_000, props.fromMs + 7_200_000) }, 'simular arraste'),
     ),
 }));
-vi.mock('../clients/clients-workspace', () => ({
-  ClientsWorkspace: () => createElement('div', { id: 'clients-dashboard', className: 'clients-main' }, 'Dashboard CLIENTES'),
-}));
-vi.mock('../uplinks/uplinks-workspace', () => ({
-  UplinksWorkspace: () => createElement('div', { id: 'uplinks-dashboard', className: 'uplinks-main' }, 'Dashboard UPLINKS BGP'),
-}));
-
 import { ChartsWorkspace } from './charts-workspace';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -45,6 +47,46 @@ const interfaces = [
   { value: 'cmif1', text: '100GE0/0/1', meta: { deviceId: 'cmdev1', hostname: 'PE-VTA-01' } },
   { value: 'cmif2', text: '100GE0/0/2', meta: { deviceId: 'cmdev1', hostname: 'PE-VTA-01' } },
 ];
+
+function operatorRecord(key: 'clients' | 'uplinks-bgp'): ChartDashboardRecord {
+  const title = key === 'clients' ? 'CLIENTES' : 'UPLINKS BGP';
+  const uid = `seed-${key}`;
+  const definition: ChartDashboardDefinition = {
+    schemaVersion: 2,
+    uid,
+    title,
+    time: { from: 'now-24h', to: 'now' },
+    refresh: null,
+    variables: [{ name: 'interface', label: 'Interfaces' }],
+    sections: [{ id: 'principal', title: 'Principal', category: title }],
+    panels: [
+      {
+        id: key === 'clients' ? 'cl-main' : 'up-main',
+        type: 'timeseries',
+        title: `${title} — tráfego`,
+        sectionId: 'principal',
+        gridPos: { x: 0, y: 0, w: 24, h: 8 },
+        queries: [{ refId: 'RX', metric: 'interface.traffic.rx_bps', target: { interfaceId: '$interface' }, legend: 'RX' }],
+      },
+    ],
+  };
+  return {
+    id: `seed-${key}`,
+    uid,
+    title,
+    description: null,
+    visibility: 'SHARED',
+    owner: { id: 'u-other', name: 'Admin' },
+    version: 1,
+    panelCount: 1,
+    tags: [key === 'clients' ? 'catalogo:clientes' : 'catalogo:uplinks-bgp'],
+    createdAt: new Date(NOW).toISOString(),
+    updatedAt: new Date(NOW).toISOString(),
+    permissions: { canEdit: true, canDelete: true, canShare: true },
+    definition,
+  };
+}
+const operatorRecords = [operatorRecord('clients'), operatorRecord('uplinks-bgp')];
 
 function result(query: ChartQueryItem, from: number, to: number): ChartSeriesResult {
   const metric = CHART_METRICS.find((item) => item.id === query.metric)!;
@@ -77,6 +119,19 @@ interface Server {
 let server: Server;
 const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), 'http://web.local');
+  if (url.pathname === '/api/charts/v1/dashboards' && (init?.method ?? 'GET') === 'GET') {
+    return json(200, {
+      operator: 'IMPLANTAR',
+      dashboards: operatorRecords.map(({ definition: _definition, ...summary }) => summary),
+      limits: CHART_DASHBOARD_STORAGE_LIMITS,
+      capabilities: { canCreate: true, canShare: true },
+    });
+  }
+  if (url.pathname.startsWith('/api/charts/v1/dashboards/')) {
+    const id = decodeURIComponent(url.pathname.slice('/api/charts/v1/dashboards/'.length));
+    const found = operatorRecords.find((record) => record.id === id);
+    return found ? json(200, found) : json(404, { code: 'CHARTS_DASHBOARD_NOT_FOUND', message: 'não encontrado' });
+  }
   if (url.pathname === '/api/charts/v1/catalog') {
     if (server.catalogStatus !== 200) return json(server.catalogStatus, { code: 'X', message: server.catalogStatus === 409 ? 'Esta instalação atende apenas a operadora IMPLANTAR' : 'negado' });
     return json(200, {
@@ -114,8 +169,7 @@ async function render(props: Record<string, unknown> = {}) {
   await act(async () => {
     root.render(createElement(QueryClientProvider, { client }, createElement(ChartsWorkspace, props)));
   });
-  await flush();
-  await flush();
+  for (let round = 0; round < 4; round += 1) await flush();
 }
 
 const $ = <T extends Element = HTMLElement>(selector: string) => container.querySelector<T>(selector);
@@ -178,34 +232,46 @@ afterEach(async () => {
 });
 
 describe('ChartsWorkspace (F3a)', () => {
-  it('seleciona CLIENTES e UPLINKS BGP dentro do módulo GRÁFICOS', async () => {
+  it('seleciona os dashboards persistidos CLIENTES e UPLINKS BGP dentro do módulo GRÁFICOS', async () => {
     await render();
     await click(byText('.charts-dashboards button', 'CLIENTES'));
-    expect($('#clients-dashboard')).toBeTruthy();
-    expect($('#uplinks-dashboard')).toBeNull();
+    await flush();
+    await flush();
+    expect(panel('cl-main')).toBeTruthy();
+    expect(panelIds()).not.toContain('up-main');
     expect($('.charts-sidebar')).toBeTruthy();
     await click(byText('.charts-dashboards button', 'UPLINKS BGP'));
-    expect($('#uplinks-dashboard')).toBeTruthy();
-    expect($('#clients-dashboard')).toBeNull();
-    await selectValue($<HTMLSelectElement>('.charts-sidebar__select select'), 'o:clients');
-    expect($('#clients-dashboard')).toBeTruthy();
+    await flush();
+    await flush();
+    expect(panel('up-main')).toBeTruthy();
+    expect(panelIds()).not.toContain('cl-main');
+    await selectValue($<HTMLSelectElement>('.charts-sidebar__select select'), 's:seed-clients');
+    await flush();
+    await flush();
+    expect(panel('cl-main')).toBeTruthy();
   });
 
   it('abre CLIENTES ou UPLINKS BGP por prop ou pelos atalhos ?view= e ?dashboard=', async () => {
-    await render({ initialDashboard: 'uplinks' });
-    expect($('#uplinks-dashboard')).toBeTruthy();
+    await render({ initialDashboard: 'uplinks-bgp' });
+    await flush();
+    await flush();
+    expect(panel('up-main')).toBeTruthy();
     await act(async () => root.unmount());
     root = createRoot(container);
     client.clear();
     window.history.replaceState(null, '', '/?view=clientes');
     await render();
-    expect($('#clients-dashboard')).toBeTruthy();
+    await flush();
+    await flush();
+    expect(panel('cl-main')).toBeTruthy();
     await act(async () => root.unmount());
     root = createRoot(container);
     client.clear();
     window.history.replaceState(null, '', '/?dashboard=uplinks-bgp');
     await render();
-    expect($('#uplinks-dashboard')).toBeTruthy();
+    await flush();
+    await flush();
+    expect(panel('up-main')).toBeTruthy();
   });
 
   it('lista os templates somente leitura e abre o primeiro pedindo as variáveis', async () => {

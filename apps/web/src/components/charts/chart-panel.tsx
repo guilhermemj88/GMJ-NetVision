@@ -17,10 +17,11 @@ import {
 import { useAuth } from '@/app/providers';
 import { ChartsApiError, describeChartsError, queryCharts } from '@/lib/charts-api';
 import { CHART_PANEL_CACHE, chartPanelQueryKey, chartPanelStaleMs, chartsCacheScope } from '@/lib/charts-panel-cache';
-import { CHART_SOURCE_LABEL, describeSeriesStatus, formatChartDuration, formatChartValue, formatResolution } from '@/lib/charts-format';
+import { CHART_SOURCE_LABEL, describeSeriesStatus, formatChartDuration, formatChartValueConfigured, formatResolution } from '@/lib/charts-format';
 import { chartUnitsText, type ChartPanelIdentity } from '@/lib/charts-layout';
 import { chartQueryGate } from '@/lib/charts-query-gate';
-import { buildPlotModel, summarizeAggregateAlignment, summarizeQuality } from '@/lib/charts-series';
+import { buildComparisonPlotModel, buildPlotModel, summarizeAggregateAlignment, summarizeQuality } from '@/lib/charts-series';
+import { softGaugeColor } from '../clients/clients-gauge';
 import { UPlotChart } from './uplot-chart';
 import { useInView } from './use-popover';
 
@@ -57,7 +58,11 @@ export interface ChartPanelProps {
   heightPx?: number;
   /** Indicação discreta de limitação do painel (ex.: "Parcial"). */
   badge?: string | null;
+  /** Comparação com exatamente 24 h antes (efetiva para este painel). */
+  compare?: boolean;
 }
+
+export const CHART_COMPARE_SHIFT_MS = 24 * 60 * 60 * 1000;
 
 export interface ChartPanelControls {
   onMove: (delta: number) => void;
@@ -92,7 +97,7 @@ function panelStyle(panel: ChartPanelDefinition, flow: ChartPanelProps['flow'], 
   return { ...(variables as React.CSSProperties), minHeight };
 }
 
-export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, onExpand, heightPx, badge = null, instanceId = panel.id }: ChartPanelProps) {
+export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, onExpand, heightPx, badge = null, compare = false, instanceId = panel.id }: ChartPanelProps) {
   const ref = useRef<HTMLElement | null>(null);
   // Fora da tela não consulta nem atualiza: o carregamento acompanha a rolagem.
   const visible = useInView(ref);
@@ -107,25 +112,35 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
       ]),
     [expanded, aggregates],
   );
+  const sourceRefIds = useMemo(
+    () => new Map(expanded.queries.map((query) => [query.refId, query.sourceRefId] as const)),
+    [expanded],
+  );
   const { user } = useAuth();
   // Contexto autorizado + parâmetros do pedido: remontar dentro da validade reutiliza a cache; mudar qualquer
   // parâmetro (período, variáveis, métricas) ou o utilizador/papel muda a chave e consulta de novo.
   const cacheScope = chartsCacheScope(user);
   const tzOffsetMinutes = -new Date().getTimezoneOffset();
+  const compareActive = Boolean(compare && panel.type === 'timeseries' && expanded.missing.length === 0 && (expanded.queries.length > 0 || aggregates.length > 0));
   const queryKey = useMemo(
     () => chartPanelQueryKey({ scope: cacheScope, timeFrom: time.from, timeTo: time.to, maxDataPoints, tzOffsetMinutes, queries: expanded.queries, aggregates }),
     [cacheScope, time.from, time.to, maxDataPoints, tzOffsetMinutes, expanded, aggregates],
   );
+  const previousQueryKey = useMemo(
+    () => chartPanelQueryKey({ scope: cacheScope, timeFrom: `24h-antes:${time.from}`, timeTo: `24h-antes:${time.to}`, maxDataPoints, tzOffsetMinutes, queries: expanded.queries, aggregates }),
+    [cacheScope, time.from, time.to, maxDataPoints, tzOffsetMinutes, expanded, aggregates],
+  );
   const queryClient = useQueryClient();
   const queryHash = useMemo(() => hashKey(queryKey), [queryKey]);
+  const previousQueryHash = useMemo(() => hashKey(previousQueryKey), [previousQueryKey]);
   // Painel que sai da tela: a consulta que ainda espera na fila do gate é cancelada (nunca chega a ser enviada); a que já
   // está em voo é deixada concluir e fica em cache — não se desperdiça uma resposta já a caminho. Ao voltar, reutiliza o
   // cache ou consulta de novo se não houver dados válidos.
   useEffect(() => {
     if (visible) return;
-    if (chartQueryGate.isRunning(queryHash)) return;
-    void queryClient.cancelQueries({ queryKey, exact: true });
-  }, [visible, queryClient, queryKey, queryHash]);
+    if (!chartQueryGate.isRunning(queryHash)) void queryClient.cancelQueries({ queryKey, exact: true });
+    if (!chartQueryGate.isRunning(previousQueryHash)) void queryClient.cancelQueries({ queryKey: previousQueryKey, exact: true });
+  }, [visible, queryClient, queryKey, queryHash, previousQueryKey, previousQueryHash]);
 
   const query = useQuery<PanelData>({
     queryKey,
@@ -165,19 +180,100 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
     gcTime: CHART_PANEL_CACHE.gcMs,
   });
 
+  const previousQuery = useQuery<PanelData>({
+    queryKey: previousQueryKey,
+    enabled: visible && compareActive,
+    queryFn: ({ signal }) => chartQueryGate.run(async () => {
+      const range = resolveChartTimeRange(time, Date.now());
+      if (!range.ok) throw new ChartsApiError(400, 'CHARTS_RANGE_INVALID', range.message);
+      const fromMs = range.fromMs - CHART_COMPARE_SHIFT_MS;
+      const toMs = range.toMs - CHART_COMPARE_SHIFT_MS;
+      const response = await queryCharts(
+        {
+          from: fromMs,
+          to: toMs,
+          maxDataPoints,
+          tzOffsetMinutes,
+          queries: expanded.queries.map(({ refId, metric, target, reducer }) => ({ refId, metric, target, ...(reducer ? { reducer } : {}) })),
+          ...(aggregates.length > 0
+            ? {
+                aggregates: aggregates.map(({ refId, operation, metric, sources, reducer }) => ({
+                  refId,
+                  operation,
+                  metric,
+                  sources: sources.map((source) => ({ interfaceId: source.interfaceId })),
+                  ...(reducer ? { reducer } : {}),
+                })),
+              }
+            : {}),
+        },
+        signal,
+      );
+      return { response, fromMs, toMs };
+    }, signal, previousQueryHash),
+    refetchInterval: refreshMs ?? false,
+    refetchIntervalInBackground: false,
+    placeholderData: keepPreviousData,
+    retry: (count, error) => !(error instanceof DOMException && error.name === 'AbortError') && !(error instanceof ChartsApiError && NO_RETRY_STATUS.has(error.status)) && count < 1,
+    staleTime: chartPanelStaleMs(refreshMs),
+    gcTime: CHART_PANEL_CACHE.gcMs,
+  });
+
   const results = useMemo(() => query.data?.response.results ?? [], [query.data]);
+  const previousResults = useMemo(() => (compareActive ? previousQuery.data?.response.results ?? [] : []), [compareActive, previousQuery.data]);
   const quality = summarizeQuality(results);
   const aggregateAlignment = useMemo(() => summarizeAggregateAlignment(results), [results]);
   const aggregateIncomplete = results.some((result) => Boolean(result.aggregate && (result.aggregate.incompleteBuckets > 0 || result.aggregate.noDataMembers > 0)));
   const badgeText = badge ?? (aggregateIncomplete ? 'Parcial' : null);
+  const configuredLegend = (result: (typeof results)[number]): string | null => {
+    const sourceRefId = sourceRefIds.get(result.refId) ?? result.refId;
+    const styled = panel.fieldConfig?.series?.find((item) => item.refId === result.refId || item.refId === sourceRefId || item.refId === result.refId.replace(/_\d+$/, ''));
+    return styled?.legend ?? legends.get(result.refId) ?? null;
+  };
+  const plotInputs = (items: typeof results) =>
+    items.map((result) => ({
+      result,
+      legend: configuredLegend(result),
+      multi,
+      sourceRefId: sourceRefIds.get(result.refId) ?? result.refId,
+    }));
   const model = useMemo(
-    () => (panel.type === 'timeseries' ? buildPlotModel(results.map((result) => ({ result, legend: legends.get(result.refId) ?? null, multi }))) : null),
-    [panel.type, results, legends, multi],
+    () =>
+      panel.type === 'timeseries'
+        ? compareActive
+          ? buildComparisonPlotModel(plotInputs(results), plotInputs(previousResults), { shiftMs: CHART_COMPARE_SHIFT_MS, ...(panel.fieldConfig ? { style: panel.fieldConfig } : {}) })
+          : buildPlotModel(plotInputs(results), panel.fieldConfig)
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [panel.type, panel.fieldConfig, compareActive, results, previousResults, legends, sourceRefIds, multi],
   );
   const notices = results
     .map((result) => ({ result, text: describeSeriesStatus(result) }))
     .filter((item): item is { result: (typeof results)[number]; text: string } => Boolean(item.text));
   const notes = [...new Set(results.flatMap((result) => result.notes))];
+  const previousError = compareActive && previousQuery.error ? describeChartsError(previousQuery.error) : null;
+  const displayUnit = panel.fieldConfig?.unit;
+  const decimals = panel.fieldConfig?.decimals;
+  const gaugeResult = panel.type === 'gauge' ? results.find((result) => result.status === 'OK') ?? results[0] ?? null : null;
+  const gaugeValue = (() => {
+    if (!gaugeResult || gaugeResult.status !== 'OK') return null;
+    if (gaugeResult.current) return gaugeResult.current.value;
+    const last = gaugeResult.points[gaugeResult.points.length - 1];
+    return last && Number.isFinite(last[1]) ? last[1] : null;
+  })();
+  const gaugeUnit = gaugeResult?.unit ?? 'bps';
+  const gaugeConfig = panel.gauge ?? {};
+  const gaugeThresholds = [...(gaugeConfig.thresholds ?? [])].sort((a, b) => (a.value ?? -Infinity) - (b.value ?? -Infinity));
+  const gaugeThresholdColor = (() => {
+    let selected = gaugeThresholds[0]?.color;
+    for (const step of gaugeThresholds) {
+      if (step.value === null || step.value === undefined || (gaugeValue !== null && gaugeValue >= step.value)) selected = step.color;
+    }
+    return gaugeConfig.color ?? selected ?? softGaugeColor('blue');
+  })();
+  const gaugeMax = gaugeConfig.max ?? (gaugeValue !== null ? Math.max(gaugeValue * 1.2, 1) : 1);
+  const gaugeMin = gaugeConfig.min ?? 0;
+  const gaugePercent = gaugeValue !== null && gaugeMax > gaugeMin ? Math.max(0, Math.min(100, ((gaugeValue - gaugeMin) / (gaugeMax - gaugeMin)) * 100)) : 0;
   const height = heightPx ?? panel.gridPos.h * CHART_ROW_HEIGHT;
   const plotHeight = Math.max(120, height - PANEL_CHROME - (notices.length ? 22 : 0));
   const error = query.error ? describeChartsError(query.error) : null;
@@ -303,6 +399,27 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
           </div>
         ) : query.isPending ? (
           <div className="charts-skeleton" style={{ height: plotHeight }} aria-label={visible ? 'Carregando' : 'Carrega ao aparecer na tela'} />
+        ) : panel.type === 'gauge' ? (
+          <div className="charts-gauge" data-panel-id={instanceId} data-status={gaugeResult?.status ?? 'NO_DATA'}>
+            {gaugeResult && gaugeResult.status === 'OK' && gaugeValue !== null ? (
+              <>
+                <span className="charts-gauge__value">{formatChartValueConfigured(gaugeValue, gaugeUnit, displayUnit, decimals)}</span>
+                <div className="charts-gauge__bar" role="meter" aria-valuemin={gaugeMin} aria-valuemax={gaugeMax} aria-valuenow={gaugeValue}>
+                  <span style={{ width: `${gaugePercent}%`, background: gaugeThresholdColor }} />
+                </div>
+                <span className="charts-gauge__meta">
+                  {gaugeThresholds.length > 0 ? `Faixa de alerta configurada · ${gaugeThresholds.length} limite(s)` : 'Escala automática'}
+                  {gaugeConfig.max !== undefined && gaugeConfig.max !== null
+                    ? ` · máx. ${formatChartValueConfigured(gaugeConfig.max, gaugeUnit, displayUnit, decimals)}`
+                    : ''}
+                </span>
+              </>
+            ) : (
+              <p className="charts-empty">
+                {gaugeResult ? describeSeriesStatus(gaugeResult) ?? 'Valor indisponível.' : 'Nenhuma série com dados no período.'}
+              </p>
+            )}
+          </div>
         ) : panel.type === 'timeseries' ? (
           model && model.series.length > 0 && query.data ? (
             // Virtualização (F3c): longe da tela o gráfico é desmontado (liberta canvas e uPlot); os dados ficam em cache.
@@ -329,11 +446,13 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
         ) : (
           <div className="charts-stat-list">
             {results.map((result) => {
-              const label = chartLegendText(legends.get(result.refId) ?? null, chartMetricDefinition(result.metric)?.label ?? result.metric, result.target?.label ?? null, multi);
+              const label = chartLegendText(configuredLegend(result), chartMetricDefinition(result.metric)?.label ?? result.metric, result.target?.label ?? null, multi);
               return (
                 <div className="charts-stat" key={result.refId} data-status={result.status}>
                   <span className="charts-stat__value">
-                    {result.status === 'OK' && result.current ? formatChartValue(result.current.value, result.unit) : '—'}
+                    {result.status === 'OK' && result.current
+                      ? formatChartValueConfigured(result.current.value, result.unit, displayUnit, decimals)
+                      : '—'}
                   </span>
                   <span className="charts-stat__label">{label}</span>
                   <span className={`charts-stat__meta ${isStale(result.current?.ageSeconds) ? 'is-stale' : ''}`}>
@@ -353,19 +472,33 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
             Última atualização falhou ({error.title}); exibindo os dados anteriores.
           </p>
         )}
+        {previousError && (
+          <p className="charts-notice charts-notice--warn" role="status">
+            Comparação 24 h indisponível ({previousError.title}); a série atual continua sendo exibida sem valores históricos estimados.
+          </p>
+        )}
       </div>
 
-      {(notices.length > 0 || notes.length > 0 || expanded.truncated) && (
+      {(notices.length > 0 || notes.length > 0 || expanded.truncated || compareActive) && (
         <footer className="charts-panel__footer">
           {notices.map(({ result, text }) => (
             <p key={result.refId} className={`charts-notice charts-notice--${result.status === 'NO_DATA' ? 'muted' : 'warn'}`} data-reason={result.reason ?? ''}>
               <AlertTriangle size={11} />
               <span>
-                <strong>{chartLegendText(legends.get(result.refId) ?? null, chartMetricDefinition(result.metric)?.label ?? result.metric, result.target?.label ?? null, multi)}:</strong> {text}
+                <strong>{chartLegendText(configuredLegend(result), chartMetricDefinition(result.metric)?.label ?? result.metric, result.target?.label ?? null, multi)}:</strong> {text}
               </span>
             </p>
           ))}
           {expanded.truncated && <p className="charts-notice charts-notice--warn">Seleção acima do limite de comparação: só as primeiras foram consultadas.</p>}
+          {compareActive && (
+            <p className="charts-notice charts-notice--muted">
+              <Info size={11} />
+              <span>
+                Comparação: série histórica em laranja pontilhado, deslocada exatamente 24 h antes no eixo atual. Pontos
+                alinhados pela retenção temporal são marcados com círculo; o tooltip mostra o horário original da amostra.
+              </span>
+            </p>
+          )}
           {notes.map((note) => (
             <p key={note} className="charts-notice charts-notice--muted">
               <Info size={11} />

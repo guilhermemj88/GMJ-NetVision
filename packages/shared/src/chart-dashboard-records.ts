@@ -7,17 +7,19 @@ import { validateChartDashboard, type ChartDashboardDefinition, type ChartDashbo
 export type ChartDashboardVisibility = 'PRIVATE' | 'SHARED';
 export const CHART_DASHBOARD_VISIBILITIES: readonly ChartDashboardVisibility[] = ['PRIVATE', 'SHARED'];
 
-export type ChartDashboardStorageLimits = { [K in 'maxPerOwner' | 'maxSharedPerOperator' | 'maxDefinitionBytes' | 'maxImportBytes']: number };
+export type ChartDashboardStorageLimits = { [K in 'maxPerOwner' | 'maxSharedPerOperator' | 'maxDefinitionBytes' | 'maxSectionBytes' | 'maxImportBytes']: number };
 
 export const CHART_DASHBOARD_STORAGE_LIMITS = {
   /** Dashboards por usuário (pessoais + partilhados que ele criou). */
   maxPerOwner: 100,
   /** Dashboards partilhados por operadora. */
   maxSharedPerOperator: 500,
-  /** Tamanho da definição serializada. */
-  maxDefinitionBytes: 128 * 1024,
-  /** Tamanho de um arquivo de importação. */
-  maxImportBytes: 256 * 1024,
+  /** Tamanho total da definição serializada (V2: até 1 MiB, persistida em seções). */
+  maxDefinitionBytes: 1024 * 1024,
+  /** Tamanho máximo do JSON de cada seção persistida. */
+  maxSectionBytes: 64 * 1024,
+  /** Tamanho de um arquivo de importação (definição + envelope). */
+  maxImportBytes: 2 * 1024 * 1024,
 } as const;
 
 export interface ChartDashboardOwner {
@@ -64,6 +66,12 @@ export interface ChartDashboardCreateRequest {
   title: string;
   description?: string | null;
   visibility: ChartDashboardVisibility;
+  definition: unknown;
+}
+
+/** Inicialização idempotente de dashboard de catálogo (somente ADMIN, visibilidade SHARED). */
+export interface ChartDashboardCatalogEnsureRequest {
+  catalogKey: string;
   definition: unknown;
 }
 
@@ -232,6 +240,17 @@ export function chartDashboardDefinitionSizeIssue(definition: unknown, maxBytes:
     return { path: '$', message: 'Definição inválida.' };
   }
   return bytes > maxBytes ? { path: '$', message: `Definição maior que ${maxBytes / 1024} KiB.` } : null;
+}
+
+/** Validação do teto de uma seção persistida (o CHECK da tabela mede o texto jsonb canónico). */
+export function chartDashboardSectionSizeIssue(section: unknown, maxBytes: number = CHART_DASHBOARD_STORAGE_LIMITS.maxSectionBytes): ChartDashboardIssue | null {
+  let bytes: number;
+  try {
+    bytes = jsonbTextByteLength(section);
+  } catch {
+    return { path: '$', message: 'Seção inválida.' };
+  }
+  return bytes > maxBytes ? { path: '$', message: `Seção maior que ${maxBytes / 1024} KiB.` } : null;
 }
 
 export type ChartDashboardImportResult =

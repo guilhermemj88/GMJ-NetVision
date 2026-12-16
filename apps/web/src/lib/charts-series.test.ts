@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { ChartSeriesResult } from '@gmj/shared';
-import { buildPlotModel, mergeGaps, summarizeAggregateAlignment, summarizeQuality } from './charts-series';
+import {
+  buildComparisonPlotModel,
+  buildPlotModel,
+  CHART_COMPARE_COLOR,
+  CHART_PREVIOUS_DASHES,
+  mergeGaps,
+  plotPointOriginalTime,
+  summarizeAggregateAlignment,
+  summarizeQuality,
+} from './charts-series';
 import { describeSeriesStatus, formatChartAxis, formatChartDuration, formatChartValue } from './charts-format';
 
 const T0 = Date.parse('2026-12-13T00:00:00Z');
@@ -82,6 +91,95 @@ describe('buildPlotModel', () => {
       { fromMs: 0, toMs: 20 },
       { fromMs: 30, toMs: 40 },
     ]);
+  });
+});
+
+describe('comparação 24 h e estilos persistidos', () => {
+  const SHIFT = 24 * 60 * MIN;
+
+  it('desloca a série histórica 24 h, usa laranja pontilhado e mantém RX/TX distinguíveis', () => {
+    const currentRx = series({ refId: 'RX', points: [[T0, 100], [T0 + 5 * MIN, 110]] });
+    const currentTx = series({ refId: 'TX', metric: 'interface.traffic.tx_bps', points: [[T0, 50]] });
+    const previousRx = series({ refId: 'RX', points: [[T0 - SHIFT, 90], [T0 + 5 * MIN - SHIFT, 95]], gaps: [{ from: new Date(T0 + 1 * MIN - SHIFT).toISOString(), to: new Date(T0 + 2 * MIN - SHIFT).toISOString() }] });
+    const previousTx = series({ refId: 'TX', metric: 'interface.traffic.tx_bps', points: [[T0 - SHIFT, 40]] });
+    const model = buildComparisonPlotModel(
+      [
+        { result: currentRx, legend: 'RX {{target}}', multi: true },
+        { result: currentTx, legend: 'TX {{target}}', multi: true },
+      ],
+      [
+        { result: previousRx, legend: 'RX {{target}}', multi: true },
+        { result: previousTx, legend: 'TX {{target}}', multi: true },
+      ],
+      { shiftMs: SHIFT },
+    );
+    expect(model.series.map((item) => item.label)).toEqual([
+      'RX GE0/0/1 · atual',
+      'TX GE0/0/1 · atual',
+      'RX GE0/0/1 · 24 h antes',
+      'TX GE0/0/1 · 24 h antes',
+    ]);
+    expect(model.series.map((item) => item.comparison)).toEqual(['current', 'current', 'previous', 'previous']);
+    const previous = model.series.filter((item) => item.comparison === 'previous');
+    expect(previous.every((item) => item.color === CHART_COMPARE_COLOR)).toBe(true);
+    expect(previous.every((item) => Boolean(item.dash) && item.dash!.length === 2)).toBe(true);
+    expect(previous[0]!.dash).not.toEqual(previous[1]!.dash);
+    expect(previous[0]!.dash).toEqual(CHART_PREVIOUS_DASHES[0]);
+    expect(previous[1]!.dash).toEqual(CHART_PREVIOUS_DASHES[1]);
+    // A amostra histórica é desenhada no instante atual correspondente, mas o horário original é recuperável.
+    const shiftedIndex = model.data[0]!.indexOf(T0 / 1000);
+    expect(shiftedIndex).toBeGreaterThanOrEqual(0);
+    expect(model.data[3]![shiftedIndex]).toBe(90);
+    expect(plotPointOriginalTime(model, previous[0]!, T0 / 1000)).toBe(T0 - SHIFT);
+    // Lacuna histórica não vira zero nem se mistura com as lacunas atuais.
+    expect(model.data[3]).not.toContain(0);
+    expect(model.previousGaps?.some((gap) => gap.fromMs === T0 + 1 * MIN)).toBe(true);
+  });
+
+  it('marca pontos históricos alinhados pela retenção e não inventa amostras', () => {
+    const aggregateBase = { operation: 'sum' as const, memberCount: 2, duplicateSourcesRemoved: 0, completeBuckets: 1, incompleteBuckets: 0, emptyBuckets: 0, noDataMembers: 0 };
+    const current = series({ refId: 'S', points: [[T0, 10]], aggregate: { ...aggregateBase, heldBuckets: 0, alignedPoints: [] } });
+    const previous = series({
+      refId: 'S',
+      points: [[T0 - SHIFT, 8]],
+      aggregate: { ...aggregateBase, heldBuckets: 1, alignedPoints: [T0 - SHIFT] },
+    });
+    const model = buildComparisonPlotModel([{ result: current, legend: null, multi: false }], [{ result: previous, legend: null, multi: false }], { shiftMs: SHIFT });
+    const previousMeta = model.series.find((item) => item.comparison === 'previous')!;
+    expect(previousMeta.alignedPoints).toEqual([T0]);
+    // Sem pontos históricos não há série histórica inventada; a atual mantém-se.
+    const empty = buildComparisonPlotModel([{ result: current, legend: null, multi: false }], [{ result: { ...previous, points: [] }, legend: null, multi: false }], { shiftMs: SHIFT });
+    expect(empty.series).toHaveLength(1);
+    expect(empty.series[0]!.label).toContain('· atual');
+  });
+
+  it('aplica cores, legenda, estilo de linha, ocultação e limites/unidades persistidos', () => {
+    const rx = series({ refId: 'RX', points: [[T0, 1e9]] });
+    const tx = series({ refId: 'TX', metric: 'interface.traffic.tx_bps', points: [[T0, 2e9]] });
+    const model = buildPlotModel(
+      [
+        { result: rx, legend: 'RX configurado', multi: false },
+        { result: tx, legend: 'TX não usada', multi: false },
+      ],
+      {
+        unit: 'Mbps',
+        min: 0,
+        max: 1000,
+        decimals: 2,
+        series: [{ refId: 'RX', color: '#38bdf8', legend: 'RX personalizado', lineStyle: 'dashed', lineWidth: 3 }],
+      },
+    );
+    expect(model.series).toHaveLength(2);
+    expect(model.series[0]).toMatchObject({ color: '#38bdf8', label: 'RX personalizado', dash: [6, 4], width: 3 });
+    expect(model.displayUnit).toBe('Mbps');
+    expect(model.decimals).toBe(2);
+    expect(model.axisMin).toBe(0);
+    expect(model.axisMax).toBe(1e9);
+
+    const hidden = buildPlotModel([{ result: rx, legend: null, multi: false }, { result: tx, legend: null, multi: false }], {
+      series: [{ refId: 'TX', hidden: true }],
+    });
+    expect(hidden.series.map((item) => item.refId)).toEqual(['RX']);
   });
 });
 

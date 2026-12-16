@@ -1,8 +1,8 @@
 'use client';
 
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, Copy, Download, FilePlus2, FileUp, Lock, Pencil, Share2, Sparkles, Trash2, Type, User } from 'lucide-react';
+import { BarChart3, Copy, Download, FilePlus2, FileUp, Lock, Pencil, RotateCcw, Share2, Sparkles, Trash2, Type, User } from 'lucide-react';
 import {
   CHART_DASHBOARD_TEMPLATES,
   createBlankChartDashboard,
@@ -21,11 +21,20 @@ import {
   deleteChartDashboard,
   downloadChartDashboard,
   duplicateChartDashboard,
+  ensureCatalogChartDashboard,
   getChartDashboard,
   listChartDashboards,
   updateChartDashboard,
 } from '@/lib/charts-dashboards-api';
 import { CHART_GRID_UNITS } from '@/lib/charts-layout';
+import {
+  OPERATOR_DASHBOARD_TAGS,
+  OPERATOR_DASHBOARD_TITLES,
+  buildOperatorDashboardDefinition,
+  catalogKeyForTags,
+  operatorCatalogKeys,
+  type OperatorDashboardKey,
+} from '../dashboards/operator-dashboard-seed';
 import { AionChartsPanel, type AionChartsResult } from './aion-charts-panel';
 import { ChartDashboardEditor, type ChartEditorSession } from './chart-dashboard-editor';
 import { ChartImportDialog } from './chart-import-dialog';
@@ -33,10 +42,6 @@ import { dependentsOf, type ChartVariableLabels } from './chart-variable-bar';
 import { ChartsDialog } from './charts-dialog';
 import { DashboardViewer } from './dashboard-viewer';
 import './charts.css';
-
-// Dashboards da operadora dentro do módulo GRÁFICOS: carregados só quando selecionados.
-const ClientsWorkspace = lazy(() => import('../clients/clients-workspace').then((module) => ({ default: module.ClientsWorkspace })));
-const UplinksWorkspace = lazy(() => import('../uplinks/uplinks-workspace').then((module) => ({ default: module.UplinksWorkspace })));
 
 /** Só dashboards válidos chegam à tela: templates embutidos também passam pelo validador. */
 function validTemplates(list: readonly ChartDashboardDefinition[]): ChartDashboardDefinition[] {
@@ -46,21 +51,24 @@ function validTemplates(list: readonly ChartDashboardDefinition[]): ChartDashboa
   });
 }
 
-export type OperatorDashboard = 'clients' | 'uplinks';
+export type OperatorDashboard = OperatorDashboardKey;
 
 type Selection =
   | { kind: 'template'; uid: string }
   | { kind: 'saved'; id: string }
-  | { kind: 'aion' }
-  | { kind: 'operator'; dashboard: OperatorDashboard };
+  | { kind: 'aion' };
+
+function normalizeOperatorDashboard(value: string | null | undefined): OperatorDashboard | null {
+  const requested = (value ?? '').trim().toLowerCase();
+  if (requested === 'clientes' || requested === 'clients') return 'clients';
+  if (requested === 'uplinks' || requested === 'uplinks-bgp' || requested === 'uplinks_bgp') return 'uplinks-bgp';
+  return null;
+}
 
 function requestedOperatorDashboard(): OperatorDashboard | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
-  const requested = (params.get('dashboard') ?? params.get('view') ?? '').trim().toLowerCase();
-  if (requested === 'clientes' || requested === 'clients') return 'clients';
-  if (requested === 'uplinks' || requested === 'uplinks-bgp' || requested === 'uplinks_bgp') return 'uplinks';
-  return null;
+  return normalizeOperatorDashboard(params.get('dashboard') ?? params.get('view') ?? '');
 }
 
 /** O rascunho do AION só existe neste navegador, até recarregar a página ou ser guardado pelo utilizador. */
@@ -73,6 +81,8 @@ export interface ChartsWorkspaceProps {
   initialDraft?: unknown;
   /** Dashboard da operadora a abrir diretamente; `null` ignora a query string. */
   initialDashboard?: OperatorDashboard | null;
+  /** Inicializa automaticamente CLIENTES e UPLINKS BGP para ADMIN (idempotente). Desligado só em testes. */
+  autoSeed?: boolean;
 }
 
 const DASHBOARDS_KEY = ['charts', 'dashboards'] as const;
@@ -82,7 +92,7 @@ function editableCopy(definition: ChartDashboardDefinition, title: string): Char
   return { ...rest, title: title.slice(0, 120), uid: 'rascunho' };
 }
 
-export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: ChartsWorkspaceProps = {}) {
+export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard, autoSeed = true }: ChartsWorkspaceProps = {}) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const templates = useMemo(() => validTemplates(dashboards ?? CHART_DASHBOARD_TEMPLATES), [dashboards]);
@@ -91,10 +101,16 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
     const result = validateChartDashboard(initialDraft);
     return result.ok ? { initial: editableCopy(result.dashboard, result.dashboard.title), id: null, version: null, visibility: 'PRIVATE', origin: 'import' } : null;
   }, [initialDraft]);
-  const [selection, setSelection] = useState<Selection>(() => {
-    const requested = initialDashboard !== undefined ? initialDashboard : requestedOperatorDashboard();
-    return requested ? { kind: 'operator', dashboard: requested } : { kind: 'template', uid: templates[0]?.uid ?? '' };
+  const [selection, setSelection] = useState<Selection>(() => ({ kind: 'template', uid: templates[0]?.uid ?? '' }));
+  const [pendingCatalogKey, setPendingCatalogKey] = useState<OperatorDashboard | null>(() => {
+    const requested = initialDashboard !== undefined ? normalizeOperatorDashboard(initialDashboard) : requestedOperatorDashboard();
+    return requested ?? null;
   });
+  const [bootstrapAttempted, setBootstrapAttempted] = useState(false);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const bootstrapInFlight = useRef(false);
+  const [restoreOpen, setRestoreOpen] = useState<ChartDashboardRecord | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const [editor, setEditor] = useState<ChartEditorSession | null>(initialEditor);
   const [importOpen, setImportOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState<ChartDashboardRecord | null>(null);
@@ -128,11 +144,49 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
   });
 
   const saved = list.data?.dashboards ?? [];
-  const mine = saved.filter((item) => item.owner?.id === user?.id);
-  const shared = saved.filter((item) => item.owner?.id !== user?.id);
+  const operatorDashboards = useMemo(() => {
+    const map = new Map<OperatorDashboardKey, ChartDashboardSummary>();
+    for (const item of saved) {
+      const key = catalogKeyForTags(item.tags);
+      if (key && item.visibility === 'SHARED' && !map.has(key)) map.set(key, item);
+    }
+    return map;
+  }, [saved]);
+  const mine = saved.filter((item) => item.owner?.id === user?.id && catalogKeyForTags(item.tags) === null);
+  const shared = saved.filter((item) => item.owner?.id !== user?.id && catalogKeyForTags(item.tags) === null);
   const canShare = list.data?.capabilities.canShare ?? false;
   const canCreate = list.isSuccess && list.data.capabilities.canCreate;
   const listError = list.error ? describeChartsError(list.error) : null;
+
+  useEffect(() => {
+    if (!autoSeed || !list.isSuccess || bootstrapAttempted || bootstrapInFlight.current) return;
+    if (user?.role !== 'ADMIN') return;
+    const operatorName = list.data.operator;
+    const available = operatorCatalogKeys(operatorName);
+    const missing = available.filter((key) => !operatorDashboards.has(key));
+    if (missing.length === 0) {
+      setBootstrapAttempted(true);
+      return;
+    }
+    setBootstrapAttempted(true);
+    bootstrapInFlight.current = true;
+    void (async () => {
+      try {
+        for (const key of missing) {
+          const definition = await buildOperatorDashboardDefinition(key, operatorName);
+          const catalogKey = definition.catalogOrigin?.key;
+          if (!catalogKey) throw new Error(`Dashboard de catálogo sem origem: ${key}`);
+          await ensureCatalogChartDashboard({ catalogKey, definition });
+        }
+        await queryClient.invalidateQueries({ queryKey: DASHBOARDS_KEY });
+      } catch (error) {
+        const described = describeChartsError(error);
+        setBootstrapError(`Inicialização dos dashboards padrão falhou (${described.title}): ${described.detail}`);
+      } finally {
+        bootstrapInFlight.current = false;
+      }
+    })();
+  }, [autoSeed, list.isSuccess, list.data, operatorDashboards, user?.role, bootstrapAttempted, queryClient]);
 
   const template = selection.kind === 'template' ? templates.find((item) => item.uid === selection.uid) ?? templates[0] ?? null : null;
   // G07-A: «Criar com AION» só com a feature flag de build ligada e conta ADMIN (o servidor valida de novo).
@@ -143,8 +197,8 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
 
   const select = (next: Selection, definition?: ChartDashboardDefinition) => {
     setSelection(next);
+    setAionOpen(false);
     setActionError(null);
-    if (next.kind === 'operator') setAionOpen(false);
     // O rascunho do AION volta com as variáveis que o AION escolheu.
     if (next.kind === 'aion' && aionDraft) {
       setValues(aionDraft.values);
@@ -153,6 +207,15 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
     // As seleções compatíveis são mantidas: trocar de dashboard não obriga a escolher de novo o equipamento.
     if (definition) setValues((current) => Object.fromEntries(Object.entries(current).filter(([name]) => definition.variables.some((variable) => variable.name === name))));
   };
+
+  useEffect(() => {
+    if (!pendingCatalogKey || list.isPending) return;
+    const found = saved.find((item) => catalogKeyForTags(item.tags) === pendingCatalogKey);
+    if (found) {
+      setPendingCatalogKey(null);
+      setSelection({ kind: 'saved', id: found.id });
+    }
+  }, [pendingCatalogKey, saved, list.isPending]);
 
   const changeVariable = (name: ChartVariableName, ids: string[], names: Record<string, string>) => {
     setValues((current) => {
@@ -201,6 +264,32 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
     } catch (error) {
       const described = describeChartsError(error);
       setActionError(`${described.title}: ${described.detail}`);
+    }
+  };
+
+  const restoreOriginal = async () => {
+    if (!restoreOpen || !operator) return;
+    const key = restoreOpen.definition.catalogOrigin?.key;
+    if (key !== 'clients' && key !== 'uplinks-bgp') {
+      setActionError('Origem de catálogo desconhecida para restauração.');
+      setRestoreOpen(null);
+      return;
+    }
+    setRestoring(true);
+    setActionError(null);
+    try {
+      const definition = await buildOperatorDashboardDefinition(key, operator);
+      const updated = await updateChartDashboard(restoreOpen.id, { version: restoreOpen.version, definition });
+      queryClient.setQueryData(['charts', 'dashboard', updated.id], updated);
+      await queryClient.invalidateQueries({ queryKey: DASHBOARDS_KEY });
+      setRestoreOpen(null);
+      select({ kind: 'saved', id: updated.id }, updated.definition);
+    } catch (error) {
+      const described = describeChartsError(error);
+      setActionError(`Restauração falhou (${described.title}): ${described.detail}`);
+      setRestoreOpen(null);
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -276,20 +365,11 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
           <span className="sr-only">Dashboard</span>
           <select
             aria-label="Dashboard"
-            value={
-              selection.kind === 'template'
-                ? `t:${template?.uid ?? ''}`
-                : selection.kind === 'saved'
-                  ? `s:${selection.id}`
-                  : selection.kind === 'operator'
-                    ? `o:${selection.dashboard}`
-                    : 'a:'
-            }
+            value={selection.kind === 'template' ? `t:${template?.uid ?? ''}` : selection.kind === 'saved' ? `s:${selection.id}` : 'a:'}
             onChange={(event) => {
               const kind = event.target.value.slice(0, 1);
               if (kind === 'a') return select({ kind: 'aion' });
               const value = event.target.value.slice(2);
-              if (kind === 'o') return select({ kind: 'operator', dashboard: value as OperatorDashboard });
               if (kind === 't') {
                 const next = templates.find((item) => item.uid === value);
                 if (next) select({ kind: 'template', uid: next.uid }, next);
@@ -297,8 +377,13 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
             }}
           >
             <optgroup label="Dashboards">
-              <option value="o:clients">CLIENTES</option>
-              <option value="o:uplinks">UPLINKS BGP</option>
+              {operatorDashboards.size > 0 ? (
+                [...operatorDashboards.entries()].map(([key, item]) => (
+                  <option key={key} value={`s:${item.id}`}>{OPERATOR_DASHBOARD_TITLES[key]}</option>
+                ))
+              ) : (
+                <option value="" disabled>Sem dashboards da operadora</option>
+              )}
             </optgroup>
             {aionDraft && aionEnabled && <option value="a:">{aionDraft.dashboard.title} (rascunho do AION)</option>}
             {mine.length > 0 && <optgroup label="Meus dashboards">{mine.map((item) => <option key={item.id} value={`s:${item.id}`}>{item.title}</option>)}</optgroup>}
@@ -310,31 +395,34 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
         <section className="charts-sidebar__section" aria-label="Dashboards da operadora">
           <h3>Dashboards</h3>
           <ul className="charts-dashboards">
-            <li>
-              <button
-                type="button"
-                className={selection.kind === 'operator' && selection.dashboard === 'clients' ? 'is-active' : ''}
-                aria-current={selection.kind === 'operator' && selection.dashboard === 'clients' ? 'true' : undefined}
-                onClick={() => select({ kind: 'operator', dashboard: 'clients' })}
-              >
-                <strong>CLIENTES</strong>
-                <span>Clientes, enlaces e PPPoE da operadora</span>
-                <small>Dashboard da operadora</small>
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                className={selection.kind === 'operator' && selection.dashboard === 'uplinks' ? 'is-active' : ''}
-                aria-current={selection.kind === 'operator' && selection.dashboard === 'uplinks' ? 'true' : undefined}
-                onClick={() => select({ kind: 'operator', dashboard: 'uplinks' })}
-              >
-                <strong>UPLINKS BGP</strong>
-                <span>Trânsitos, IXs, sessões e prefixos BGP</span>
-                <small>Dashboard da operadora</small>
-              </button>
-            </li>
+            {(['clients', 'uplinks-bgp'] as const).map((key) => {
+              const item = operatorDashboards.get(key);
+              if (!item) {
+                return (
+                  <li key={key}>
+                    <p className="charts-sidebar__hint" data-catalog-key={key}>
+                      {key === 'clients' ? 'CLIENTES' : 'UPLINKS BGP'} — {user?.role === 'ADMIN' ? 'inicializando configuração padrão…' : 'aguardando inicialização por um ADMIN.'}
+                    </p>
+                  </li>
+                );
+              }
+              return (
+                <li key={key}>
+                  <button
+                    type="button"
+                    className={savedId === item.id ? 'is-active' : ''}
+                    aria-current={savedId === item.id ? 'true' : undefined}
+                    onClick={() => select({ kind: 'saved', id: item.id }, record.data?.id === item.id ? record.data.definition : undefined)}
+                  >
+                    <strong>{OPERATOR_DASHBOARD_TITLES[key]}</strong>
+                    <span>{key === 'clients' ? 'Clientes, enlaces, indicadores e PPPoE' : 'Trânsitos, IXs, sessões e prefixos BGP'}</span>
+                    <small><Share2 size={10} /> partilhado · editável · {item.panelCount} painéis</small>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
+          {bootstrapError && <p className="charts-sidebar__hint" role="status">{bootstrapError}</p>}
         </section>
 
         {aionDraft && aionEnabled && (
@@ -393,11 +481,6 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
         </section>
       </aside>
 
-      {selection.kind === 'operator' && !(aionOpen && aionEnabled) ? (
-        <Suspense fallback={<div className="charts-loading">Carregando dashboard…</div>}>
-          {selection.dashboard === 'clients' ? <ClientsWorkspace /> : <UplinksWorkspace />}
-        </Suspense>
-      ) : (
       <main className="charts-main">
         {actionError && <p className="charts-notice charts-notice--warn" role="alert">{actionError}</p>}
         {aionOpen && aionEnabled && (
@@ -417,11 +500,7 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
             <span>{describeChartsError(record.error).detail}</span>
           </div>
         ) : !current ? (
-          <p className="charts-empty">
-            {selection.kind === 'operator'
-              ? 'Escolha um dashboard na barra lateral ou use «Criar com AION» para gerar um rascunho.'
-              : 'Nenhum dashboard disponível.'}
-          </p>
+          <p className="charts-empty">Nenhum dashboard disponível.</p>
         ) : (
           <DashboardViewer
             key={aionSelected ? `a:${aionDraft.version}` : selection.kind === 'template' ? `t:${current.uid}` : `s:${currentRecord?.id}:${currentRecord?.version}`}
@@ -471,6 +550,16 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
                       <Pencil size={14} /> <span>Editar</span>
                     </button>
                   )}
+                  {currentRecord.permissions.canEdit && currentRecord.definition.catalogOrigin && (
+                    <button
+                      type="button"
+                      className="charts-button"
+                      title="Restaurar a configuração original do catálogo (requer confirmação)"
+                      onClick={() => setRestoreOpen(currentRecord)}
+                    >
+                      <RotateCcw size={14} /> <span>Restaurar original</span>
+                    </button>
+                  )}
                   {currentRecord.permissions.canEdit && (
                     <button type="button" className="charts-button" aria-label="Renomear" title="Renomear" onClick={() => setRenameOpen(currentRecord)}>
                       <Type size={14} />
@@ -499,7 +588,6 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
           />
         )}
       </main>
-      )}
 
       {importOpen && (
         <ChartImportDialog
@@ -552,6 +640,27 @@ export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: 
             «{deleteOpen.title}» será eliminado{deleteOpen.visibility === 'SHARED' ? ' para toda a operadora' : ''}. Exporte o JSON antes, se quiser guardar uma cópia.
           </p>
           {actionError && <p className="charts-notice charts-notice--warn" role="alert">{actionError}</p>}
+        </ChartsDialog>
+      )}
+      {restoreOpen && (
+        <ChartsDialog
+          title="Restaurar configuração original?"
+          onClose={() => setRestoreOpen(null)}
+          footer={
+            <>
+              <button type="button" className="charts-button" onClick={() => setRestoreOpen(null)}>Cancelar</button>
+              <button type="button" className="charts-button charts-button--primary" onClick={() => void restoreOriginal()} disabled={restoring}>
+                <RotateCcw size={14} /> {restoring ? 'Restaurando…' : 'Restaurar e substituir'}
+              </button>
+            </>
+          }
+        >
+          <p>
+            A configuração atual de «{restoreOpen.title}» será substituída pela configuração padrão gerada a partir do
+            catálogo e do inventário atual desta operadora. Cores, seções, painéis e ajustes personalizados serão perdidos.
+            Esta ação incrementa a versão do dashboard e é registrada no histórico de auditoria.
+          </p>
+          <p className="charts-dialog__hint">Nenhuma outra operadora é afetada. A restauração exige permissão de edição no dashboard.</p>
         </ChartsDialog>
       )}
     </div>

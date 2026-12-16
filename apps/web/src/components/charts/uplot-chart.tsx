@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import uPlot, { type AlignedData, type Options } from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import type { ChartUnit } from '@gmj/shared';
-import { formatChartAxis, formatChartValue } from '@/lib/charts-format';
+import { formatChartAxis, formatChartValue, formatChartAxisConfigured, formatChartValueConfigured } from '@/lib/charts-format';
 import type { PlotModel } from '@/lib/charts-series';
 
 export interface UPlotChartProps {
@@ -50,7 +50,12 @@ export function buildUplotOptions(
 ): Options {
   const [primary, secondary] = model.units;
   const scales: Options['scales'] = { x: { time: true, range: () => [props.fromMs / 1000, props.toMs / 1000] } };
-  for (const unit of model.units) scales[scaleKey(unit)] = { auto: true };
+  for (const unit of model.units) {
+    const axisRange = unit === primary && (model.axisMin !== undefined || model.axisMax !== undefined)
+      ? { range: (_u: uPlot, min: number, max: number): [number, number] => [model.axisMin ?? min, model.axisMax ?? max] }
+      : {};
+    scales[scaleKey(unit)] = { auto: true, ...axisRange };
+  }
 
   const axes: Options['axes'] = [
     {
@@ -62,7 +67,13 @@ export function buildUplotOptions(
     },
   ];
   if (primary) {
-    axes.push({ scale: scaleKey(primary), stroke: AXIS_STROKE, grid: { stroke: GRID_STROKE, width: 1 }, size: 72, values: (_u, ticks) => ticks.map((tick) => formatChartAxis(tick, primary)) });
+    axes.push({
+      scale: scaleKey(primary),
+      stroke: AXIS_STROKE,
+      grid: { stroke: GRID_STROKE, width: 1 },
+      size: 72,
+      values: (_u, ticks) => ticks.map((tick) => (model.displayUnit ? formatChartAxisConfigured(tick, primary, model.displayUnit, model.decimals) : formatChartAxis(tick, primary))),
+    });
   }
   if (secondary) {
     axes.push({ scale: scaleKey(secondary), side: 1, stroke: AXIS_STROKE, grid: { show: false }, size: 72, values: (_u, ticks) => ticks.map((tick) => formatChartAxis(tick, secondary)) });
@@ -85,10 +96,23 @@ export function buildUplotOptions(
         label: series.label,
         scale: scaleKey(series.unit),
         stroke: series.color,
-        width: 1.5,
+        width: series.width ?? 1.5,
+        ...(series.dash ? { dash: series.dash } : {}),
         spanGaps: false,
         points: { show: false },
-        value: (_u: uPlot, value: number | null) => formatChartValue(value, series.unit),
+        value: (u: uPlot, value: number | null, _seriesIdx: number, idx: number | null) => {
+          const plotTs = idx !== null && idx !== undefined ? Number(u.data[0]?.[idx]) : NaN;
+          const display = model.displayUnit && series.unit === primary ? model.displayUnit : undefined;
+          let text = formatChartValueConfigured(value, series.unit, display, model.decimals);
+          if (!Number.isFinite(plotTs)) return text;
+          const shifted = series.shiftMs ?? 0;
+          const originalMs = plotTs * 1000 - shifted;
+          if (shifted !== 0) {
+            text += ` · original ${new Date(originalMs).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
+          }
+          if (series.alignedPoints?.includes(plotTs * 1000)) text += ' · alinhado pela retenção';
+          return text;
+        },
       })),
     ],
     hooks: {
@@ -106,6 +130,16 @@ export function buildUplotOptions(
           // Lacunas declaradas pela API: sombreadas, nunca preenchidas.
           const { ctx } = u;
           ctx.save();
+          for (const gap of model.previousGaps ?? []) {
+            const left = u.valToPos(Math.max(gap.fromMs, props.fromMs) / 1000, 'x', true);
+            const right = u.valToPos(Math.min(gap.toMs, props.toMs) / 1000, 'x', true);
+            if (!(right > left)) continue;
+            ctx.fillStyle = 'rgba(245, 158, 11, 0.06)';
+            ctx.fillRect(left, u.bbox.top, right - left, u.bbox.height);
+            ctx.fillStyle = 'rgba(245, 158, 11, 0.3)';
+            ctx.fillRect(left, u.bbox.top, 1, u.bbox.height);
+            ctx.fillRect(right - 1, u.bbox.top, 1, u.bbox.height);
+          }
           for (const gap of model.gaps) {
             const left = u.valToPos(Math.max(gap.fromMs, props.fromMs) / 1000, 'x', true);
             const right = u.valToPos(Math.min(gap.toMs, props.toMs) / 1000, 'x', true);
@@ -116,6 +150,36 @@ export function buildUplotOptions(
             ctx.fillRect(left, u.bbox.top, 1, u.bbox.height);
             ctx.fillRect(right - 1, u.bbox.top, 1, u.bbox.height);
           }
+          ctx.restore();
+        },
+      ],
+      draw: [
+        (u) => {
+          const withAligned = model.series.filter((series) => (series.alignedPoints?.length ?? 0) > 0);
+          if (withAligned.length === 0) return;
+          const { ctx } = u;
+          ctx.save();
+          model.series.forEach((series, seriesIndex) => {
+            if (!series.alignedPoints?.length) return;
+            const aligned = new Set(series.alignedPoints);
+            const values = u.data[seriesIndex + 1];
+            if (!values) return;
+            const safeValues = values;
+            ctx.strokeStyle = series.color;
+            ctx.lineWidth = 1.5;
+            for (let index = 0; index < u.data[0].length; index += 1) {
+              const xValue = Number(u.data[0][index]);
+              const tMs = xValue * 1000;
+              if (!aligned.has(tMs)) continue;
+              const y = safeValues[index];
+              if (y === null || y === undefined || !Number.isFinite(Number(y))) continue;
+              const x = u.valToPos(xValue, 'x', true);
+              const py = u.valToPos(Number(y), scaleKey(series.unit), true);
+              ctx.beginPath();
+              ctx.arc(x, py, 3, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          });
           ctx.restore();
         },
       ],

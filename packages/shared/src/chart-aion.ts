@@ -19,17 +19,21 @@ export const AION_CHARTS_CONTEXT = 'AION_CHARTS' as const;
 
 export const AION_CHARTS_LIMITS = {
   maxMessageChars: 2000,
-  /** Chamadas de ferramenta por mensagem do utilizador. */
-  maxToolCallsPerTurn: 12,
-  /** Voltas ao modelo por mensagem (F3c: até 12 ferramentas + resposta final). */
+  /** Chamadas de ferramenta por mensagem do utilizador (até 64, 12 por volta). */
+  maxToolCallsPerTurn: 64,
+  /** Máximo de chamadas de ferramenta numa única volta (resposta do modelo). */
+  maxToolCallsPerRound: 12,
+  /** Voltas ao modelo por mensagem (F3c: até 64 ferramentas + resposta final). */
   maxModelRoundsPerTurn: 16,
   /**
-   * Tempo total de uma mensagem (todas as voltas). Dimensionado para o worker G06/HERMES: até 16 voltas, ~11–17 s por
-   * chamada (≈ 272 s no pior caso real observado) e broker interno de 278 s.
+   * Tempo total de uma mensagem (todas as voltas): 900 s. Nginx/Next ficam acima (960 s); cada volta tem o seu
+   * próprio limite de 300 s e o worker/broker/relay/proxy ficam alinhados abaixo desse valor por chamada.
    */
-  turnTimeoutMs: 300_000,
-  /** Tempo de uma chamada ao modelo (worker 280 s / broker 278 s ficam abaixo deste limite de 285 s). */
-  modelCallTimeoutMs: 285_000,
+  turnTimeoutMs: 900_000,
+  /** Tempo de uma chamada ao modelo (worker 300 s / broker 298 s / envelope 310 s; relay/proxy cobrem o total). */
+  modelCallTimeoutMs: 300_000,
+  /** Limite de tokens de entrada por chamada ao modelo (contexto enviado na volta). */
+  maxInputTokensPerCall: 128_000,
   maxOutputTokensPerCall: 1_500,
   maxTokensPerTurn: 60_000,
   maxTokensPerUserDay: 400_000,
@@ -46,6 +50,98 @@ export const AION_CHARTS_LIMITS = {
   contextMessages: 10,
   maxReplyChars: 1_500,
 } as const;
+
+/** Perfil de limites da release que compila estes valores (F3b: 24 painéis/8 voltas; F3c: 64 painéis/16 voltas). */
+export const AION_CHARTS_LIMITS_PROFILE = 'F3c' as const;
+
+/**
+ * Limites operacionais do provider gmj-aion, alinhados ao worker HERMES v0.2.0:
+ * entrada 128 000 tokens/chamada, saída 32 768 tokens/chamada (inclui reasoning), 16 voltas/mensagem,
+ * 64 chamadas de ferramenta por mensagem (12 por volta), 20 pedidos/dia e orçamentos de pior caso
+ * (16 × (128 000 + 32 768) por mensagem e 20 × esse valor por dia). Cada chamada ao modelo tem 300 s e o pedido
+ * total 900 s. As proteções de consumo continuam ativas no serviço e no governador.
+ */
+export const AION_CHARTS_GMJ_AION_LIMITS = {
+  maxInputTokensPerCall: 128_000,
+  maxOutputTokensPerCall: 32_768,
+  maxModelRoundsPerTurn: 16,
+  maxToolCallsPerTurn: 64,
+  maxToolCallsPerRound: 12,
+  maxTokensPerTurn: 16 * (128_000 + 32_768),
+  maxTokensPerUserDay: 20 * 16 * (128_000 + 32_768),
+  messagesPerDay: 20,
+  turnTimeoutMs: 900_000,
+  modelCallTimeoutMs: 300_000,
+} as const;
+
+/**
+ * Limites operacionais homologados do AION (independentes do editor manual).
+ * O editor manual aceita dashboards maiores (ex.: 512 painéis), mas o AION mantém o contrato
+ * operacional e os limites comunicados ao HERMES sem aumento automático.
+ */
+export const AION_CHARTS_OPERATIONAL_LIMITS = {
+  maxPanels: 64,
+  maxQueriesPerPanel: 12,
+  maxVariables: 4,
+  maxMultiValues: 8,
+  maxRepeatValues: 64,
+  maxExpandedPanels: 320,
+} as const;
+
+/** Operações por chamada `charts_apply_operations` (igual ao Zod da ferramenta). */
+export const AION_CHARTS_MAX_OPERATIONS_PER_APPLY = 20;
+/** Teto de operações por mensagem: um dashboard inteiro (64 painéis) mais variáveis e período. */
+export const AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE = AION_CHARTS_OPERATIONAL_LIMITS.maxPanels + 2 * AION_CHARTS_OPERATIONAL_LIMITS.maxVariables + 4;
+
+/**
+ * Tetos efetivos comunicados ao adaptador AION (envelope `limits`). São informativos para o HERMES dimensionar a
+ * proposta; a execução e a autoridade continuam no NetVision (que valida de novo antes de executar).
+ */
+export interface AionChartsTurnLimits {
+  profile: string;
+  maxOutputTokens: number;
+  maxRoundsPerMessage: number;
+  maxToolCallsPerMessage: number;
+  maxToolCallsPerRound: number;
+  maxOperationsPerApply: number;
+  maxOperationsPerMessage: number;
+  maxPanels: number;
+  maxQueriesPerPanel: number;
+  maxVariables: number;
+  maxMultiValues: number;
+  maxRepeatValues: number;
+  maxExpandedPanels: number;
+  remainingRounds: number;
+  remainingToolCalls: number;
+}
+
+export function aionChartsTurnLimits(input: {
+  maxOutputTokens: number;
+  maxRoundsPerMessage?: number;
+  maxToolCallsPerMessage?: number;
+  roundsDone: number;
+  toolCallsDone: number;
+}): AionChartsTurnLimits {
+  const maxRoundsPerMessage = input.maxRoundsPerMessage ?? AION_CHARTS_LIMITS.maxModelRoundsPerTurn;
+  const maxToolCallsPerMessage = input.maxToolCallsPerMessage ?? AION_CHARTS_LIMITS.maxToolCallsPerTurn;
+  return {
+    profile: AION_CHARTS_LIMITS_PROFILE,
+    maxOutputTokens: input.maxOutputTokens,
+    maxRoundsPerMessage,
+    maxToolCallsPerMessage,
+    maxToolCallsPerRound: AION_CHARTS_LIMITS.maxToolCallsPerRound,
+    maxOperationsPerApply: AION_CHARTS_MAX_OPERATIONS_PER_APPLY,
+    maxOperationsPerMessage: AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE,
+    maxPanels: AION_CHARTS_OPERATIONAL_LIMITS.maxPanels,
+    maxQueriesPerPanel: AION_CHARTS_OPERATIONAL_LIMITS.maxQueriesPerPanel,
+    maxVariables: AION_CHARTS_OPERATIONAL_LIMITS.maxVariables,
+    maxMultiValues: AION_CHARTS_OPERATIONAL_LIMITS.maxMultiValues,
+    maxRepeatValues: AION_CHARTS_OPERATIONAL_LIMITS.maxRepeatValues,
+    maxExpandedPanels: AION_CHARTS_OPERATIONAL_LIMITS.maxExpandedPanels,
+    remainingRounds: Math.max(0, maxRoundsPerMessage - input.roundsDone),
+    remainingToolCalls: Math.max(0, maxToolCallsPerMessage - input.toolCallsDone),
+  };
+}
 
 /** Allowlist fechada (nomes compatíveis com function calling: sem pontos). Qualquer outro nome é recusado e auditado. */
 export const AION_CHARTS_TOOL_NAMES = [
@@ -66,7 +162,9 @@ export function isAionChartsToolName(name: unknown): name is AionChartsToolName 
   return typeof name === 'string' && (AION_CHARTS_TOOL_NAMES as readonly string[]).includes(name);
 }
 
-export type AionChartsProviderName = 'disabled' | 'lab' | 'openai' | 'openai-sim' | 'opencode-go' | 'opencode-go-sim';
+export type AionChartsProviderName = 'disabled' | 'lab' | 'gmj-aion' | 'openai' | 'openai-sim' | 'opencode-go' | 'opencode-go-sim';
+
+export type AionChartsLimits = { -readonly [K in keyof typeof AION_CHARTS_LIMITS]: number };
 
 export interface AionChartsStatus {
   context: typeof AION_CHARTS_CONTEXT;
@@ -76,7 +174,8 @@ export interface AionChartsStatus {
   /** Motivo quando desligado (sem segredos). */
   reason: string | null;
   notice: string;
-  limits: typeof AION_CHARTS_LIMITS;
+  /** Tetos efetivos aplicados nesta instalação (inclui os limites operacionais do provider ativo). */
+  limits: AionChartsLimits;
   usageToday: { messages: number; tokens: number; costUsd: number };
   /** F5, só para ADMIN: kill switch, tetos do piloto e consumo acumulado (sem conteúdo). */
   governance?: {

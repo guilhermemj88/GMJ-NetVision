@@ -45,6 +45,36 @@ const draft: ChartDashboardDefinition = {
   panels: [panel(1, 0, 0), panel(2, 12, 0)],
 };
 
+function seededRecord(key: 'clients' | 'uplinks-bgp'): ChartDashboardRecord {
+  const title = key === 'clients' ? 'CLIENTES' : 'UPLINKS BGP';
+  const uid = `seed-${key}`;
+  const definition: ChartDashboardDefinition = {
+    schemaVersion: 2,
+    uid,
+    title,
+    time: { from: 'now-24h', to: 'now' },
+    refresh: null,
+    variables: [],
+    sections: [{ id: 'principal', title: 'Principal' }],
+    panels: [{ ...panel(1, 0, 0), id: `${key}-panel`, title: `${title} — tráfego`, sectionId: 'principal' }],
+  };
+  return {
+    id: `d-${key}`,
+    uid,
+    title,
+    description: null,
+    visibility: 'SHARED',
+    owner: { id: 'u-admin', name: 'Admin' },
+    version: 1,
+    panelCount: definition.panels.length,
+    tags: [key === 'clients' ? 'catalogo:clientes' : 'catalogo:uplinks-bgp'],
+    createdAt: '2026-12-14T00:00:00Z',
+    updatedAt: '2026-12-14T00:00:00Z',
+    permissions: { canEdit: true, canDelete: true, canShare: true },
+    definition,
+  };
+}
+
 interface Server {
   status: number;
   enabled: boolean;
@@ -91,7 +121,10 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   }
   if (path === '/api/charts/v1/dashboards') {
     const method = (init?.method ?? 'GET').toUpperCase();
-    if (method === 'GET') return json(200, { operator: 'IMPLANTAR', capabilities: { canCreate: true, canShare: true }, dashboards: [] });
+    if (method === 'GET') {
+      const records = [seededRecord('clients'), seededRecord('uplinks-bgp')];
+      return json(200, { operator: 'IMPLANTAR', capabilities: { canCreate: true, canShare: true }, dashboards: records.map(({ definition: _definition, ...summary }) => summary) });
+    }
     const body = JSON.parse(String(init?.body)) as { title: string; description?: string | null; visibility: 'PRIVATE' | 'SHARED'; definition: ChartDashboardDefinition };
     server.saved.push(body);
     server.created = {
@@ -112,6 +145,8 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
     return json(201, server.created);
   }
   if (path === '/api/charts/v1/dashboards/d-aion-1' && server.created) return json(200, server.created);
+  if (path === '/api/charts/v1/dashboards/d-clients') return json(200, seededRecord('clients'));
+  if (path === '/api/charts/v1/dashboards/d-uplinks-bgp') return json(200, seededRecord('uplinks-bgp'));
   if (path === '/api/charts/v1/aion/conversations') return json(201, conversation(0));
   if (path.endsWith('/messages')) {
     server.sent.push(JSON.parse(String(init?.body)));
@@ -158,9 +193,10 @@ async function ask(text: string) {
   });
   await click(byText('.charts-aion__composer button', 'Enviar'));
 }
+const workspaceProps: Record<string, unknown> = { autoSeed: false };
 async function mount() {
   await act(async () => {
-    root.render(createElement(QueryClientProvider, { client }, createElement(ChartsWorkspace)));
+    root.render(createElement(QueryClientProvider, { client }, createElement(ChartsWorkspace, workspaceProps)));
   });
   await settle();
 }
@@ -193,13 +229,14 @@ describe('entrada «Criar com AION»', () => {
   it('continua acessível a partir de CLIENTES e devolve o dashboard ao selecioná-lo novamente', async () => {
     await mount();
     await click(byText('.charts-dashboards button', 'CLIENTES'));
-    expect($('#clients-dashboard')).toBeTruthy();
+    expect($('.charts-toolbar__title')?.textContent).toContain('CLIENTES');
+    expect($$('.charts-panel').length).toBeGreaterThan(0);
     await click(byText('.charts-sidebar__aion', 'Criar com AION'));
     expect($('#aion-input')).toBeTruthy();
-    expect($('#clients-dashboard')).toBeNull();
     await click(byText('.charts-dashboards button', 'CLIENTES'));
-    expect($('#clients-dashboard')).toBeTruthy();
     expect($('#aion-input')).toBeNull();
+    expect($('.charts-toolbar__title')?.textContent).toContain('CLIENTES');
+    expect($$('.charts-panel').length).toBeGreaterThan(0);
   });
 
   it('identifica a demonstração simulada sem margem para dúvida', async () => {

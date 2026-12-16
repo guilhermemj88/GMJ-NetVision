@@ -1,4 +1,4 @@
-import type { ChartSeriesResult, ChartSeriesSource, ChartUnavailableReason, ChartUnit } from '@gmj/shared';
+import type { ChartDisplayUnit, ChartSeriesResult, ChartSeriesSource, ChartUnavailableReason, ChartUnit } from '@gmj/shared';
 
 function scaled(value: number, steps: Array<[number, string]>, digits = 2): string {
   const abs = Math.abs(value);
@@ -58,6 +58,78 @@ export function formatChartAxis(value: number, unit: ChartUnit): string {
     default:
       return formatChartValue(value, unit);
   }
+}
+
+const DISPLAY_FACTORS: Partial<Record<ChartDisplayUnit, number>> = {
+  bps: 1,
+  Kbps: 1e3,
+  Mbps: 1e6,
+  Gbps: 1e9,
+  Tbps: 1e12,
+  seconds: 1,
+  minutes: 60,
+  hours: 3_600,
+};
+
+const DISPLAY_SUFFIX: Partial<Record<ChartDisplayUnit, string>> = {
+  bps: 'bps',
+  Kbps: 'Kbps',
+  Mbps: 'Mbps',
+  Gbps: 'Gbps',
+  Tbps: 'Tbps',
+  seconds: 's',
+  minutes: 'min',
+  hours: 'h',
+  percent: '%',
+  dBm: 'dBm',
+  prefixes: 'prefixos',
+  sessions: 'sessões',
+};
+
+/** Converte um valor da unidade canónica da métrica para a unidade de exibição escolhida. */
+export function displayValue(value: number, metricUnit: ChartUnit, display: ChartDisplayUnit | undefined): number {
+  if (!display || display === 'auto') return value;
+  const factor = DISPLAY_FACTORS[display];
+  if (!factor) return value;
+  return value / factor;
+}
+
+/** Converte um limite definido na unidade de exibição de volta para a unidade canónica do eixo. */
+export function canonicalValue(displayed: number, metricUnit: ChartUnit, display: ChartDisplayUnit | undefined): number {
+  if (!display || display === 'auto') return displayed;
+  const factor = DISPLAY_FACTORS[display];
+  if (!factor) return displayed;
+  return displayed * factor;
+}
+
+export function formatChartValueConfigured(
+  value: number | null | undefined,
+  metricUnit: ChartUnit,
+  display?: ChartDisplayUnit,
+  decimals?: number,
+): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  if (!display || display === 'auto') {
+    if (decimals === undefined) return formatChartValue(value, metricUnit);
+    return `${trim(value, decimals)}${metricUnit === 'percent' ? '%' : metricUnit === 'dBm' ? ' dBm' : ''}`;
+  }
+  const converted = displayValue(value, metricUnit, display);
+  const digits = decimals ?? (display === 'seconds' || display === 'minutes' || display === 'hours' ? 1 : 2);
+  const suffix = DISPLAY_SUFFIX[display];
+  return suffix ? `${trim(converted, digits)} ${suffix}`.replace(' %', '%') : trim(converted, digits);
+}
+
+export function formatChartAxisConfigured(
+  value: number,
+  metricUnit: ChartUnit,
+  display?: ChartDisplayUnit,
+  decimals?: number,
+): string {
+  if (!display || display === 'auto') return formatChartAxis(value, metricUnit);
+  const converted = displayValue(value, metricUnit, display);
+  const digits = decimals ?? 1;
+  const suffix = DISPLAY_SUFFIX[display];
+  return suffix ? `${trim(converted, digits)} ${suffix}`.replace(' %', '%') : trim(converted, digits);
 }
 
 export const CHART_UNIT_LABEL: Record<ChartUnit, string> = {

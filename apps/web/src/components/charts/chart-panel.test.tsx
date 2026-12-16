@@ -207,7 +207,7 @@ describe('cache das consultas de painel (F3c — P1)', () => {
     await intersect(true);
     expect(queryCount()).toBe(1);
     // simula a passagem da validade (60 s): a entrada em cache fica vencida
-    const cached = client.getQueryCache().findAll({ queryKey: ['charts', 'panel'] });
+    const cached = client.getQueryCache().findAll({ queryKey: ['charts', 'panel'] }).filter((entry) => entry.state.data !== undefined);
     expect(cached).toHaveLength(1);
     cached[0]!.state.dataUpdatedAt = Date.now() - CHART_PANEL_CACHE.defaultStaleMs - 1_000;
     await render(null);

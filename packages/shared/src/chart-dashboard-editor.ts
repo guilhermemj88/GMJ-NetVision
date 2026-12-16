@@ -7,15 +7,21 @@ import {
   CHART_DASHBOARD_LIMITS,
   CHART_DASHBOARD_SCHEMA_VERSION,
   CHART_GRID_COLUMNS,
+  type ChartCompareMode,
   type ChartDashboardDefinition,
+  type ChartDashboardSection,
   type ChartDashboardTime,
   type ChartDashboardVariable,
+  type ChartGaugeConfig,
   type ChartGridPos,
+  type ChartPanelAggregate,
   type ChartPanelDefinition,
+  type ChartPanelFieldConfig,
   type ChartPanelQuery,
   type ChartPanelRepeat,
   type ChartPanelType,
   type ChartRefreshInterval,
+  type ChartWidgetConfig,
 } from './chart-dashboard';
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -161,14 +167,62 @@ export type ChartDraftOperation =
   | { op: 'set_description'; description: string | null }
   | { op: 'set_time'; time: ChartDashboardTime }
   | { op: 'set_refresh'; refresh: ChartRefreshInterval | null }
+  | { op: 'set_compare24h'; compare24h: boolean }
   | { op: 'set_variables'; variables: ChartDashboardVariable[] }
+  | { op: 'add_section'; section: ChartDashboardSection }
+  | { op: 'update_section'; sectionId: string; title?: string; description?: string | null; category?: string | null; collapsible?: boolean; collapsedByDefault?: boolean }
+  | { op: 'remove_section'; sectionId: string }
+  | { op: 'reorder_sections'; sectionIds: string[] }
   | { op: 'add_panel'; panel: ChartPanelDefinition }
-  | { op: 'update_panel'; panelId: string; title?: string; description?: string | null; type?: ChartPanelType; repeat?: ChartPanelRepeat | null }
+  | {
+      op: 'update_panel';
+      panelId: string;
+      title?: string;
+      description?: string | null;
+      type?: ChartPanelType;
+      repeat?: ChartPanelRepeat | null;
+      sectionId?: string | null;
+      compare?: ChartCompareMode | null;
+      fieldConfig?: ChartPanelFieldConfig | null;
+      gauge?: ChartGaugeConfig | null;
+      widget?: ChartWidgetConfig | null;
+    }
   | { op: 'set_panel_queries'; panelId: string; queries: ChartPanelQuery[] }
+  | { op: 'set_panel_aggregates'; panelId: string; aggregates: ChartPanelAggregate[] }
   | { op: 'move_panel'; panelId: string; gridPos: ChartGridPos }
   | { op: 'remove_panel'; panelId: string }
   | { op: 'duplicate_panel'; panelId: string }
   | { op: 'reorder_panels'; panelIds: string[] };
+
+/** Painéis do mesmo âmbito de seção (para compactar/mover sem colidir com outra seção). */
+function sameSection(panel: ChartPanelDefinition, sectionId: string | undefined): boolean {
+  return (panel.sectionId ?? '') === (sectionId ?? '');
+}
+
+/** Aplica `placeChartPanel` somente aos painéis da mesma seção e devolve a lista completa na ordem original. */
+function placePanelInSection(panels: readonly ChartPanelDefinition[], id: string, target: ChartGridPos): ChartPanelDefinition[] {
+  const moved = panels.find((panel) => panel.id === id);
+  if (!moved) return [...panels];
+  const scope = panels.filter((panel) => sameSection(panel, moved.sectionId));
+  const placed = placeChartPanel(scope, id, target);
+  const byId = new Map(placed.map((panel) => [panel.id, panel]));
+  return panels.map((panel) => byId.get(panel.id) ?? panel);
+}
+
+function compactPanelSections(panels: readonly ChartPanelDefinition[]): ChartPanelDefinition[] {
+  const result = [...panels];
+  const sections = new Set(result.map((panel) => panel.sectionId ?? ''));
+  for (const section of sections) {
+    const scope = result.filter((panel) => sameSection(panel, section || undefined));
+    const compacted = compactChartLayout(scope);
+    const byId = new Map(compacted.map((panel) => [panel.id, panel]));
+    for (let index = 0; index < result.length; index += 1) {
+      const replaced = byId.get(result[index]!.id);
+      if (replaced) result[index] = replaced;
+    }
+  }
+  return result;
+}
 
 export type ChartDraftResult = { ok: true; dashboard: ChartDashboardDefinition } | { ok: false; message: string };
 
@@ -191,20 +245,76 @@ export function applyChartDraftOperation(draft: ChartDashboardDefinition, operat
       return { ok: true, dashboard: { ...draft, time: { from: operation.time.from, to: operation.time.to } } };
     case 'set_refresh':
       return { ok: true, dashboard: { ...draft, refresh: operation.refresh } };
+    case 'set_compare24h':
+      return { ok: true, dashboard: { ...draft, compare24h: operation.compare24h } };
     case 'set_variables':
       return { ok: true, dashboard: { ...draft, variables: operation.variables.map((variable) => ({ ...variable })) } };
+    case 'add_section': {
+      const sections = draft.sections ?? [];
+      if (sections.length >= CHART_DASHBOARD_LIMITS.maxSections) return { ok: false, message: `Limite de ${CHART_DASHBOARD_LIMITS.maxSections} seções.` };
+      if (sections.some((section) => section.id === operation.section.id)) return { ok: false, message: 'Identificador de seção repetido.' };
+      return { ok: true, dashboard: { ...draft, sections: [...sections, { ...operation.section }] } };
+    }
+    case 'update_section': {
+      const sections = draft.sections ?? [];
+      const current = sections.find((section) => section.id === operation.sectionId);
+      if (!current) return { ok: false, message: 'Seção inexistente.' };
+      const next: ChartDashboardSection = { ...current };
+      if (operation.title !== undefined) next.title = operation.title;
+      if (operation.description !== undefined) {
+        if (operation.description) next.description = operation.description;
+        else delete next.description;
+      }
+      if (operation.category !== undefined) {
+        if (operation.category) next.category = operation.category;
+        else delete next.category;
+      }
+      if (operation.collapsible !== undefined) next.collapsible = operation.collapsible;
+      if (operation.collapsedByDefault !== undefined) next.collapsedByDefault = operation.collapsedByDefault;
+      return { ok: true, dashboard: { ...draft, sections: sections.map((section) => (section.id === current.id ? next : section)) } };
+    }
+    case 'remove_section': {
+      const sections = draft.sections ?? [];
+      if (!sections.some((section) => section.id === operation.sectionId)) return { ok: false, message: 'Seção inexistente.' };
+      const nextSections = sections.filter((section) => section.id !== operation.sectionId);
+      const nextPanels = compactPanelSections(
+        panels.map((panel) => {
+          if (panel.sectionId !== operation.sectionId) return panel;
+          const { sectionId: _sectionId, ...rest } = panel;
+          return rest;
+        }),
+      );
+      if (nextSections.length > 0) return { ok: true, dashboard: { ...draft, sections: nextSections, panels: nextPanels } };
+      const { sections: _sections, ...withoutSections } = draft;
+      return { ok: true, dashboard: { ...withoutSections, panels: nextPanels } };
+    }
+    case 'reorder_sections': {
+      const sections = draft.sections ?? [];
+      const byId = new Map(sections.map((section) => [section.id, section]));
+      const ordered = [...operation.sectionIds.filter((id) => byId.has(id)).map((id) => byId.get(id)!), ...sections.filter((section) => !operation.sectionIds.includes(section.id))];
+      return { ok: true, dashboard: { ...draft, sections: ordered } };
+    }
     case 'add_panel': {
       if (panels.length >= CHART_DASHBOARD_LIMITS.maxPanels) return { ok: false, message: `Limite de ${CHART_DASHBOARD_LIMITS.maxPanels} painéis.` };
       const id = find(operation.panel.id) ? nextChartPanelId(panels) : operation.panel.id;
       const panel = { ...operation.panel, id, gridPos: clampChartGridPos(operation.panel.gridPos) };
-      return { ok: true, dashboard: { ...draft, panels: placeChartPanel([...panels, panel], id, panel.gridPos) } };
+      return { ok: true, dashboard: { ...draft, panels: placePanelInSection([...panels, panel], id, panel.gridPos) } };
     }
     case 'update_panel': {
       const current = find(operation.panelId);
       if (!current) return missing(operation.panelId);
       const next: ChartPanelDefinition = { ...current };
       if (operation.title !== undefined) next.title = operation.title;
-      if (operation.type !== undefined) next.type = operation.type;
+      if (operation.type !== undefined) {
+        next.type = operation.type;
+        if (operation.type !== 'widget') delete next.widget;
+        if (operation.type !== 'gauge') delete next.gauge;
+        if (operation.type === 'widget') {
+          next.queries = [];
+          delete next.aggregates;
+          delete next.repeat;
+        }
+      }
       if (operation.description !== undefined) {
         if (operation.description) next.description = operation.description;
         else delete next.description;
@@ -213,7 +323,45 @@ export function applyChartDraftOperation(draft: ChartDashboardDefinition, operat
         if (operation.repeat) next.repeat = { variable: operation.repeat.variable };
         else delete next.repeat;
       }
-      return { ok: true, dashboard: { ...draft, panels: panels.map((panel) => (panel.id === current.id ? next : panel)) } };
+      if (operation.sectionId !== undefined) {
+        if (operation.sectionId) next.sectionId = operation.sectionId;
+        else delete next.sectionId;
+      }
+      if (operation.compare !== undefined) {
+        if (operation.compare) next.compare = operation.compare;
+        else delete next.compare;
+      }
+      if (operation.fieldConfig !== undefined) {
+        if (operation.fieldConfig) next.fieldConfig = JSON.parse(JSON.stringify(operation.fieldConfig)) as ChartPanelFieldConfig;
+        else delete next.fieldConfig;
+      }
+      if (operation.gauge !== undefined) {
+        if (operation.gauge) next.gauge = JSON.parse(JSON.stringify(operation.gauge)) as ChartGaugeConfig;
+        else delete next.gauge;
+      }
+      if (operation.widget !== undefined) {
+        if (operation.widget) next.widget = JSON.parse(JSON.stringify(operation.widget)) as ChartWidgetConfig;
+        else delete next.widget;
+      }
+      if (operation.sectionId !== undefined && (current.sectionId ?? '') !== (operation.sectionId ?? '')) {
+        const others = compactPanelSections(panels.filter((panel) => panel.id !== current.id));
+        const scope = others.filter((panel) => sameSection(panel, next.sectionId));
+        const placed: ChartPanelDefinition = { ...next, gridPos: findFreeChartSlot(scope, next.gridPos.w, next.gridPos.h) };
+        return {
+          ok: true,
+          dashboard: {
+            ...draft,
+            panels: panels.map((panel) => (panel.id === current.id ? placed : others.find((item) => item.id === panel.id) ?? panel)),
+          },
+        };
+      }
+      return {
+        ok: true,
+        dashboard: {
+          ...draft,
+          panels: panels.map((panel) => (panel.id === current.id ? next : panel)),
+        },
+      };
     }
     case 'set_panel_queries': {
       if (!find(operation.panelId)) return missing(operation.panelId);
@@ -223,12 +371,30 @@ export function applyChartDraftOperation(draft: ChartDashboardDefinition, operat
         dashboard: { ...draft, panels: panels.map((panel) => (panel.id === operation.panelId ? { ...panel, queries: operation.queries.map((query) => ({ ...query, target: { ...query.target } })) } : panel)) },
       };
     }
+    case 'set_panel_aggregates': {
+      if (!find(operation.panelId)) return missing(operation.panelId);
+      if (operation.aggregates.length > CHART_DASHBOARD_LIMITS.maxQueriesPerPanel) return { ok: false, message: `Limite de ${CHART_DASHBOARD_LIMITS.maxQueriesPerPanel} agregações.` };
+      return {
+        ok: true,
+        dashboard: {
+          ...draft,
+          panels: panels.map((panel) => {
+            if (panel.id !== operation.panelId) return panel;
+            if (operation.aggregates.length === 0) {
+              const { aggregates: _aggregates, ...rest } = panel;
+              return rest;
+            }
+            return { ...panel, aggregates: operation.aggregates.map((item) => ({ ...item, sources: item.sources.map((source) => ({ ...source })) })) };
+          }),
+        },
+      };
+    }
     case 'move_panel':
       if (!find(operation.panelId)) return missing(operation.panelId);
-      return { ok: true, dashboard: { ...draft, panels: placeChartPanel(panels, operation.panelId, operation.gridPos) } };
+      return { ok: true, dashboard: { ...draft, panels: placePanelInSection(panels, operation.panelId, operation.gridPos) } };
     case 'remove_panel':
       if (!find(operation.panelId)) return missing(operation.panelId);
-      return { ok: true, dashboard: { ...draft, panels: compactChartLayout(panels.filter((panel) => panel.id !== operation.panelId)) } };
+      return { ok: true, dashboard: { ...draft, panels: compactPanelSections(panels.filter((panel) => panel.id !== operation.panelId)) } };
     case 'duplicate_panel': {
       const source = find(operation.panelId);
       if (!source) return missing(operation.panelId);
@@ -239,11 +405,29 @@ export function applyChartDraftOperation(draft: ChartDashboardDefinition, operat
         title: `${source.title} (cópia)`.slice(0, CHART_DASHBOARD_LIMITS.maxTitleLength),
         gridPos: { ...source.gridPos, y: source.gridPos.y + source.gridPos.h },
         queries: source.queries.map((query) => ({ ...query, target: { ...query.target } })),
+        ...(source.aggregates ? { aggregates: source.aggregates.map((item) => ({ ...item, sources: item.sources.map((s) => ({ ...s })) })) } : {}),
+        ...(source.fieldConfig ? { fieldConfig: JSON.parse(JSON.stringify(source.fieldConfig)) } : {}),
+        ...(source.gauge ? { gauge: JSON.parse(JSON.stringify(source.gauge)) } : {}),
+        ...(source.widget ? { widget: JSON.parse(JSON.stringify(source.widget)) } : {}),
       };
-      return { ok: true, dashboard: { ...draft, panels: placeChartPanel([...panels, copy], copy.id, copy.gridPos) } };
+      return { ok: true, dashboard: { ...draft, panels: placePanelInSection([...panels, copy], copy.id, copy.gridPos) } };
     }
-    case 'reorder_panels':
-      return { ok: true, dashboard: { ...draft, panels: reorderChartPanels(panels, operation.panelIds) } };
+    case 'reorder_panels': {
+      const result = [...panels];
+      const sections = new Set(panels.map((panel) => panel.sectionId ?? ''));
+      for (const section of sections) {
+        const scope = panels.filter((panel) => (panel.sectionId ?? '') === section);
+        const ordered = operation.panelIds.filter((id) => scope.some((panel) => panel.id === id));
+        if (ordered.length === 0) continue;
+        const reordered = reorderChartPanels(scope, ordered);
+        const byId = new Map(reordered.map((panel) => [panel.id, panel]));
+        for (let index = 0; index < result.length; index += 1) {
+          const replaced = byId.get(result[index]!.id);
+          if (replaced) result[index] = replaced;
+        }
+      }
+      return { ok: true, dashboard: { ...draft, panels: result } };
+    }
     default:
       return { ok: false, message: 'Operação desconhecida.' };
   }

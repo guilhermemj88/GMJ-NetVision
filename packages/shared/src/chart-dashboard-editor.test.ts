@@ -133,7 +133,7 @@ describe('operações de rascunho', () => {
     expect(applyChartDraftOperation(base, { op: 'remove_panel', panelId: 'nao-existe' })).toMatchObject({ ok: false });
     const full = { ...base, panels: Array.from({ length: CHART_DASHBOARD_LIMITS.maxPanels }, (_, index) => ({ ...base.panels[0]!, id: `p${index}`, gridPos: { x: 0, y: index * 8, w: 24, h: 8 } })) };
     expect(applyChartDraftOperation(full, { op: 'add_panel', panel: createChartPanel('stat', full.panels) })).toMatchObject({ ok: false });
-    expect(applyChartDraftOperation(base, { op: 'set_panel_queries', panelId: 'trafego', queries: Array.from({ length: 13 }, (_, index) => ({ refId: `Q${index}`, metric: 'interface.traffic.rx_bps' as const, target: { interfaceId: '$interface' } })) })).toMatchObject({ ok: false });
+    expect(applyChartDraftOperation(base, { op: 'set_panel_queries', panelId: 'trafego', queries: Array.from({ length: CHART_DASHBOARD_LIMITS.maxQueriesPerPanel + 1 }, (_, index) => ({ refId: `Q${index}`, metric: 'interface.traffic.rx_bps' as const, target: { interfaceId: '$interface' } })) })).toMatchObject({ ok: false });
     expect(applyChartDraftOperation(base, { op: 'nope' } as never)).toMatchObject({ ok: false });
   });
 
@@ -261,18 +261,19 @@ describe('repetição por variável nas operações (F3c)', () => {
     if (cleared.ok) expect(cleared.dashboard.panels[0]!.repeat).toBeUndefined();
   });
 
-  it('aceita rascunho com 64 painéis e recusa o 65.º', () => {
-    let draft = createBlankChartDashboard('Muitos', 'muitos');
-    let accepted = 1;
-    for (let index = 1; index < 70; index += 1) {
-      const result = applyChartDraftOperation(draft, { op: 'add_panel', panel: createChartPanel('stat', draft.panels) });
-      if (!result.ok) {
-        expect(result.message).toContain('64');
-        break;
-      }
-      draft = result.dashboard;
-      accepted += 1;
-    }
-    expect(accepted).toBe(CHART_DASHBOARD_LIMITS.maxPanels);
+  it('recusa painéis além do limite de 512 sem alterar o rascunho', () => {
+    const draft = createBlankChartDashboard('Muitos', 'muitos');
+    const full = {
+      ...draft,
+      panels: Array.from({ length: CHART_DASHBOARD_LIMITS.maxPanels }, (_, index) => ({
+        ...createChartPanel('stat', draft.panels.slice(0, index)),
+        id: `p${index}`,
+        gridPos: { x: (index % 2) * 12, y: Math.floor(index / 2) * 8, w: 12, h: 8 },
+      })),
+    };
+    const result = applyChartDraftOperation(full, { op: 'add_panel', panel: createChartPanel('stat', full.panels) });
+    expect(result).toMatchObject({ ok: false });
+    expect(result.ok ? '' : result.message).toContain('512');
+    expect(full.panels).toHaveLength(CHART_DASHBOARD_LIMITS.maxPanels);
   });
 });

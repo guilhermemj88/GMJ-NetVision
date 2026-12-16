@@ -4,6 +4,7 @@
  */
 import {
   exportChartDashboard,
+  type ChartDashboardCatalogEnsureRequest,
   type ChartDashboardCreateRequest,
   type ChartDashboardDefinition,
   type ChartDashboardDuplicateRequest,
@@ -82,6 +83,11 @@ export function getChartDashboard(id: string, signal?: AbortSignal): Promise<Cha
 
 export function createChartDashboard(body: ChartDashboardCreateRequest): Promise<ChartDashboardRecord> {
   return request(BASE, { method: 'POST', body: JSON.stringify(body) });
+}
+
+/** Inicialização idempotente de dashboard de catálogo (o servidor garante unicidade por operadora e uid). */
+export function ensureCatalogChartDashboard(body: ChartDashboardCatalogEnsureRequest): Promise<ChartDashboardRecord> {
+  return request(`${BASE}/catalog`, { method: 'POST', body: JSON.stringify(body) });
 }
 
 export function updateChartDashboard(id: string, body: ChartDashboardUpdateRequest): Promise<ChartDashboardRecord> {
