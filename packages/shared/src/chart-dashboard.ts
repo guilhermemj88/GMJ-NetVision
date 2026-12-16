@@ -18,7 +18,8 @@ import {
   type ChartUnit,
 } from './charts';
 
-export const CHART_DASHBOARD_SCHEMA_VERSION = 1 as const;
+export const CHART_DASHBOARD_SCHEMA_VERSION = 2 as const;
+export const CHART_DASHBOARD_SCHEMA_VERSION_V1 = 1 as const;
 export const CHART_GRID_COLUMNS = 24;
 
 export type ChartVariableName = 'site' | 'device' | 'interface' | 'bgpPeer';
@@ -32,7 +33,47 @@ export const CHART_REFRESH_INTERVALS: Readonly<Record<ChartRefreshInterval, numb
   '15m': 900_000,
 };
 
-export type ChartPanelType = 'timeseries' | 'stat';
+export type ChartPanelType = 'timeseries' | 'stat' | 'gauge' | 'widget';
+export type ChartCompareMode = 'inherit' | 'on' | 'off';
+export const CHART_COMPARE_MODES: readonly ChartCompareMode[] = ['inherit', 'on', 'off'];
+export type ChartLineStyle = 'solid' | 'dashed' | 'dotted';
+export const CHART_LINE_STYLES: readonly ChartLineStyle[] = ['solid', 'dashed', 'dotted'];
+
+export const CHART_DISPLAY_UNITS = [
+  'auto',
+  'bps',
+  'Kbps',
+  'Mbps',
+  'Gbps',
+  'Tbps',
+  'percent',
+  'dBm',
+  'count',
+  'seconds',
+  'minutes',
+  'hours',
+  'prefixes',
+  'sessions',
+] as const;
+export type ChartDisplayUnit = (typeof CHART_DISPLAY_UNITS)[number];
+
+export type ChartWidgetKind =
+  | 'clients-status'
+  | 'clients-pppoe'
+  | 'clients-pending'
+  | 'uplinks-summary'
+  | 'uplinks-links'
+  | 'uplinks-sessions'
+  | 'uplinks-quality';
+export const CHART_WIDGET_KINDS: readonly ChartWidgetKind[] = [
+  'clients-status',
+  'clients-pppoe',
+  'clients-pending',
+  'uplinks-summary',
+  'uplinks-links',
+  'uplinks-sessions',
+  'uplinks-quality',
+];
 
 export interface ChartGridPos {
   x: number;
@@ -76,6 +117,61 @@ export interface ChartPanelRepeat {
   variable: ChartRepeatVariable;
 }
 
+export interface ChartPanelSeriesConfig {
+  refId: string;
+  color?: string;
+  legend?: string;
+  lineStyle?: ChartLineStyle;
+  lineWidth?: number;
+  hidden?: boolean;
+}
+
+export interface ChartPanelFieldConfig {
+  /** Unidade de exibição (conversão permitida por família de unidade). */
+  unit?: ChartDisplayUnit;
+  min?: number;
+  max?: number;
+  decimals?: number;
+  series?: ChartPanelSeriesConfig[];
+}
+
+export interface ChartGaugeThreshold {
+  value?: number | null;
+  color: string;
+}
+
+export interface ChartGaugeConfig {
+  min?: number;
+  max?: number | null;
+  color?: string;
+  thresholds?: ChartGaugeThreshold[];
+}
+
+export interface ChartWidgetStatusTarget {
+  kind: 'interface' | 'device';
+  host: string;
+  interface?: string;
+}
+
+export interface ChartWidgetPendingItem {
+  id: string;
+  title: string;
+  section?: string;
+  compatibility?: string;
+  limitation?: string;
+}
+
+export interface ChartWidgetConfig {
+  kind: ChartWidgetKind;
+  /** Para widgets BGP: identificador declarativo do grupo (ex.: transit-tuddo, internal). */
+  groupId?: string;
+  scope?: string;
+  deviceId?: string;
+  hostName?: string;
+  targets?: ChartWidgetStatusTarget[];
+  items?: ChartWidgetPendingItem[];
+}
+
 export interface ChartPanelDefinition {
   id: string;
   type: ChartPanelType;
@@ -87,6 +183,28 @@ export interface ChartPanelDefinition {
   aggregates?: ChartPanelAggregate[];
   /** Só em painéis cujas consultas usam todas a variável indicada (declarada com seleção múltipla). */
   repeat?: ChartPanelRepeat;
+  /** Seção do painel (quando o dashboard declara seções). Ausente = seção implícita «Geral». */
+  sectionId?: string;
+  compare?: ChartCompareMode;
+  fieldConfig?: ChartPanelFieldConfig;
+  gauge?: ChartGaugeConfig;
+  widget?: ChartWidgetConfig;
+}
+
+export interface ChartDashboardSection {
+  id: string;
+  title: string;
+  description?: string;
+  /** Agrupamento visual (ex.: «Trânsitos prioritários», «IXs»). */
+  category?: string;
+  collapsible?: boolean;
+  collapsedByDefault?: boolean;
+}
+
+export interface ChartDashboardCatalogOrigin {
+  /** `clients`, `uplinks-bgp` ou outro catálogo declarativo da operadora. */
+  key: string;
+  version: string;
 }
 
 export interface ChartDashboardVariable {
@@ -103,7 +221,7 @@ export interface ChartDashboardTime {
 }
 
 export interface ChartDashboardDefinition {
-  schemaVersion: typeof CHART_DASHBOARD_SCHEMA_VERSION;
+  schemaVersion: typeof CHART_DASHBOARD_SCHEMA_VERSION | typeof CHART_DASHBOARD_SCHEMA_VERSION_V1;
   uid: string;
   title: string;
   description?: string;
@@ -114,19 +232,26 @@ export interface ChartDashboardDefinition {
   refresh: ChartRefreshInterval | null;
   variables: ChartDashboardVariable[];
   panels: ChartPanelDefinition[];
+  /** Seções nomeadas e recolhíveis (modelo V2). */
+  sections?: ChartDashboardSection[];
+  /** Comparação com exatamente 24 h antes, ativada por padrão no dashboard. */
+  compare24h?: boolean;
+  /** Origem declarativa (dashboards padrão da operadora) para restauração idempotente. */
+  catalogOrigin?: ChartDashboardCatalogOrigin;
 }
 
 export const CHART_DASHBOARD_LIMITS = {
-  /** Painéis declarados num dashboard guardado (F3c: 24 → 64). */
-  maxPanels: 64,
-  maxQueriesPerPanel: 12,
+  /** Painéis declarados num dashboard guardado (V2: até 512). */
+  maxPanels: 512,
+  maxSections: 96,
+  maxQueriesPerPanel: 60,
   maxVariables: 4,
   /** Valores simultâneos de uma variável múltipla (comparação de interfaces/peers). */
   maxMultiValues: 8,
   /** Valores simultâneos de uma variável repetida por painel (`repeat`). */
   maxRepeatValues: 64,
   /** Teto de painéis depois de expandir a repetição por variável na tela (limite de recursos do navegador). */
-  maxExpandedPanels: 320,
+  maxExpandedPanels: 512,
   maxTitleLength: 120,
   maxDescriptionLength: 500,
   maxLegendLength: 80,
@@ -202,7 +327,19 @@ const PANEL_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const REF_ID = /^[A-Za-z0-9_-]{1,12}$/;
 const ENTITY_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const VARIABLE_REF = /^\$(site|device|interface|bgpPeer)$/;
-const PANEL_TYPES: readonly ChartPanelType[] = ['timeseries', 'stat'];
+const PANEL_TYPES: readonly ChartPanelType[] = ['timeseries', 'stat', 'gauge', 'widget'];
+const SECTION_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const COLOR = /^#[0-9a-fA-F]{6}$/;
+const CATALOG_KEY = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const DISPLAY_UNIT_COMPAT: Record<ChartUnit, readonly ChartDisplayUnit[]> = {
+  bps: ['bps', 'Kbps', 'Mbps', 'Gbps', 'Tbps'],
+  percent: ['percent'],
+  dBm: ['dBm'],
+  count: ['count'],
+  seconds: ['seconds', 'minutes', 'hours'],
+  prefixes: ['prefixes'],
+  sessions: ['sessions'],
+};
 
 const TARGET_KEY_BY_ENTITY: Record<ChartEntityKind, keyof ChartPanelTarget> = {
   INTERFACE: 'interfaceId',
@@ -256,9 +393,30 @@ function checkText(
 export function validateChartDashboard(input: unknown, options: { nowMs?: number } = {}): ChartDashboardValidation {
   const issues: ChartDashboardIssue[] = [];
   if (!isRecord(input)) return { ok: false, issues: [{ path: '$', message: 'O dashboard deve ser um objeto.' }] };
-  checkKeys(input, ['schemaVersion', 'uid', 'title', 'description', 'tags', 'readOnly', 'time', 'refresh', 'variables', 'panels'], '$', issues);
+  checkKeys(
+    input,
+    ['schemaVersion', 'uid', 'title', 'description', 'tags', 'readOnly', 'time', 'refresh', 'variables', 'panels', 'sections', 'compare24h', 'catalogOrigin'],
+    '$',
+    issues,
+  );
 
-  if (input.schemaVersion !== CHART_DASHBOARD_SCHEMA_VERSION) issues.push({ path: '$.schemaVersion', message: 'Versão de esquema não suportada.' });
+  if (input.schemaVersion !== CHART_DASHBOARD_SCHEMA_VERSION && input.schemaVersion !== CHART_DASHBOARD_SCHEMA_VERSION_V1) {
+    issues.push({ path: '$.schemaVersion', message: 'Versão de esquema não suportada.' });
+  }
+  if (input.compare24h !== undefined && typeof input.compare24h !== 'boolean') {
+    issues.push({ path: '$.compare24h', message: 'Deve ser verdadeiro ou falso.' });
+  }
+  if (input.catalogOrigin !== undefined) {
+    if (!isRecord(input.catalogOrigin)) {
+      issues.push({ path: '$.catalogOrigin', message: 'Origem inválida.' });
+    } else {
+      checkKeys(input.catalogOrigin, ['key', 'version'], '$.catalogOrigin', issues);
+      if (typeof input.catalogOrigin.key !== 'string' || !CATALOG_KEY.test(input.catalogOrigin.key)) {
+        issues.push({ path: '$.catalogOrigin.key', message: 'Chave de catálogo inválida.' });
+      }
+      checkText(input.catalogOrigin.version, '$.catalogOrigin.version', issues, { required: true, max: 40 });
+    }
+  }
   if (typeof input.uid !== 'string' || !UID.test(input.uid)) issues.push({ path: '$.uid', message: 'Identificador inválido (a-z, 0-9 e hífen).' });
   checkText(input.title, '$.title', issues, { required: true, max: CHART_DASHBOARD_LIMITS.maxTitleLength });
   checkText(input.description, '$.description', issues, { required: false, max: CHART_DASHBOARD_LIMITS.maxDescriptionLength });
@@ -310,16 +468,39 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
     });
   }
 
+  // Seções (V2)
+  const sectionIds = new Set<string>();
+  if (input.sections !== undefined) {
+    if (!Array.isArray(input.sections) || input.sections.length < 1 || input.sections.length > CHART_DASHBOARD_LIMITS.maxSections) {
+      issues.push({ path: '$.sections', message: `De 1 a ${CHART_DASHBOARD_LIMITS.maxSections} seções.` });
+    } else {
+      input.sections.forEach((section, index) => {
+        const path = `$.sections[${index}]`;
+        if (!isRecord(section)) return issues.push({ path, message: 'Seção inválida.' });
+        checkKeys(section, ['id', 'title', 'description', 'category', 'collapsible', 'collapsedByDefault'], path, issues);
+        if (typeof section.id !== 'string' || !SECTION_ID.test(section.id)) issues.push({ path: `${path}.id`, message: 'Identificador de seção inválido.' });
+        else if (sectionIds.has(section.id)) issues.push({ path: `${path}.id`, message: 'Identificador de seção repetido.' });
+        else sectionIds.add(section.id);
+        checkText(section.title, `${path}.title`, issues, { required: true, max: CHART_DASHBOARD_LIMITS.maxTitleLength });
+        checkText(section.description, `${path}.description`, issues, { required: false, max: CHART_DASHBOARD_LIMITS.maxDescriptionLength });
+        checkText(section.category, `${path}.category`, issues, { required: false, max: 80 });
+        for (const flag of ['collapsible', 'collapsedByDefault'] as const) {
+          if (section[flag] !== undefined && typeof section[flag] !== 'boolean') issues.push({ path: `${path}.${flag}`, message: 'Deve ser verdadeiro ou falso.' });
+        }
+      });
+    }
+  }
+
   // Painéis
   if (!Array.isArray(input.panels) || input.panels.length < 1 || input.panels.length > CHART_DASHBOARD_LIMITS.maxPanels) {
     issues.push({ path: '$.panels', message: `De 1 a ${CHART_DASHBOARD_LIMITS.maxPanels} painéis.` });
   } else {
     const panelIds = new Set<string>();
-    const placed: Array<{ path: string; pos: ChartGridPos }> = [];
+    const placedBySection = new Map<string, Array<{ path: string; pos: ChartGridPos }>>();
     input.panels.forEach((panel, index) => {
       const path = `$.panels[${index}]`;
       if (!isRecord(panel)) return issues.push({ path, message: 'Painel inválido.' });
-      checkKeys(panel, ['id', 'type', 'title', 'description', 'gridPos', 'queries', 'aggregates', 'repeat'], path, issues);
+      checkKeys(panel, ['id', 'type', 'title', 'description', 'gridPos', 'queries', 'aggregates', 'repeat', 'sectionId', 'compare', 'fieldConfig', 'gauge', 'widget'], path, issues);
       if (typeof panel.id !== 'string' || !PANEL_ID.test(panel.id)) issues.push({ path: `${path}.id`, message: 'Identificador de painel inválido.' });
       else if (panelIds.has(panel.id)) issues.push({ path: `${path}.id`, message: 'Identificador de painel repetido.' });
       else panelIds.add(panel.id);
@@ -328,11 +509,23 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
       checkText(panel.title, `${path}.title`, issues, { required: true, max: CHART_DASHBOARD_LIMITS.maxTitleLength });
       checkText(panel.description, `${path}.description`, issues, { required: false, max: CHART_DASHBOARD_LIMITS.maxDescriptionLength });
 
+      let sectionKey = '';
+      if (panel.sectionId !== undefined) {
+        if (typeof panel.sectionId !== 'string' || !SECTION_ID.test(panel.sectionId)) issues.push({ path: `${path}.sectionId`, message: 'Seção inválida.' });
+        else if (!sectionIds.has(panel.sectionId)) issues.push({ path: `${path}.sectionId`, message: 'Seção não declarada no dashboard.' });
+        else sectionKey = panel.sectionId;
+      }
+      if (panel.compare !== undefined && (typeof panel.compare !== 'string' || !CHART_COMPARE_MODES.includes(panel.compare as ChartCompareMode))) {
+        issues.push({ path: `${path}.compare`, message: 'Modo de comparação inválido.' });
+      }
+
       const pos = validateGridPos(panel.gridPos, `${path}.gridPos`, issues);
       if (pos) {
+        const placed = placedBySection.get(sectionKey) ?? [];
         const overlap = placed.find((other) => overlaps(other.pos, pos));
         if (overlap) issues.push({ path: `${path}.gridPos`, message: `Sobrepõe o painel em ${overlap.path}.` });
         placed.push({ path, pos });
+        placedBySection.set(sectionKey, placed);
       }
 
       const queries = Array.isArray(panel.queries) ? panel.queries : null;
@@ -345,6 +538,15 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
         issues.push({ path: `${path}.aggregates`, message: `No máximo ${CHART_DASHBOARD_LIMITS.maxQueriesPerPanel} agregações por painel.` });
         return;
       }
+      if (type === 'widget') {
+        if (queries.length > 0 || aggregates.length > 0) {
+          issues.push({ path: `${path}.queries`, message: 'Widget não aceita consultas de gráfico.' });
+        }
+        if (panel.repeat !== undefined) issues.push({ path: `${path}.repeat`, message: 'Widget não aceita repetição.' });
+        validateWidget(panel.widget, `${path}.widget`, issues);
+        return;
+      }
+      if (panel.widget !== undefined) issues.push({ path: `${path}.widget`, message: 'Campo widget só é permitido em painel do tipo widget.' });
       if (queries.length === 0 && aggregates.length === 0) {
         issues.push({ path: `${path}.queries`, message: 'Informe ao menos uma consulta ou agregação.' });
         return;
@@ -363,7 +565,7 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
         const metric = typeof query.metric === 'string' ? chartMetricDefinition(query.metric) : null;
         if (!metric) return issues.push({ path: `${queryPath}.metric`, message: 'Métrica fora do catálogo.' });
         units.add(metric.unit);
-        if (type === 'timeseries' && metric.history === 'CURRENT_ONLY') {
+        if ((type === 'timeseries' || type === 'gauge') && metric.history === 'CURRENT_ONLY') {
           issues.push({ path: `${queryPath}.metric`, message: 'Métrica sem histórico: use um painel de valor atual (stat).' });
         }
         if (type === 'stat' && metric.history !== 'CURRENT_ONLY') {
@@ -409,7 +611,7 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
           issues.push({ path: `${aggregatePath}.metric`, message: 'Métrica sem agregação multi-interface permitida.' });
         } else {
           units.add(metric.unit);
-          if (type !== 'timeseries') issues.push({ path: `${aggregatePath}.metric`, message: 'Agregação só em painel de série temporal.' });
+          if (type !== 'timeseries' && type !== 'gauge') issues.push({ path: `${aggregatePath}.metric`, message: 'Agregação só em painel de série temporal ou gauge.' });
           if (aggregate.reducer !== undefined && !metric.reducers.includes(aggregate.reducer as ChartReducer)) {
             issues.push({ path: `${aggregatePath}.reducer`, message: 'Agregação não permitida para esta métrica.' });
           }
@@ -462,11 +664,160 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
           }
         }
       }
+      validateFieldConfig(panel.fieldConfig, `${path}.fieldConfig`, issues, refIds, units);
+      if (type === 'gauge') validateGaugeConfig(panel.gauge, `${path}.gauge`, issues);
+      else if (panel.gauge !== undefined) issues.push({ path: `${path}.gauge`, message: 'Campo gauge só é permitido em painel do tipo gauge.' });
     });
   }
 
   if (issues.length) return { ok: false, issues };
   return { ok: true, dashboard: rebuild(input) };
+}
+
+function validateFieldConfig(
+  value: unknown,
+  path: string,
+  issues: ChartDashboardIssue[],
+  refIds: ReadonlySet<string>,
+  units: ReadonlySet<ChartUnit>,
+): void {
+  if (value === undefined) return;
+  if (!isRecord(value)) {
+    issues.push({ path, message: 'Configuração de estilo inválida.' });
+    return;
+  }
+  checkKeys(value, ['unit', 'min', 'max', 'decimals', 'series'], path, issues);
+  if (value.unit !== undefined) {
+    if (typeof value.unit !== 'string' || !CHART_DISPLAY_UNITS.includes(value.unit as ChartDisplayUnit)) {
+      issues.push({ path: `${path}.unit`, message: 'Unidade de exibição inválida.' });
+    } else if (value.unit !== 'auto') {
+      if (units.size !== 1) issues.push({ path: `${path}.unit`, message: 'Unidade por painel exige uma única unidade nas séries.' });
+      else {
+        const unit = [...units][0]!;
+        if (!DISPLAY_UNIT_COMPAT[unit].includes(value.unit as ChartDisplayUnit)) {
+          issues.push({ path: `${path}.unit`, message: 'Unidade incompatível com a métrica do painel.' });
+        }
+      }
+    }
+  }
+  for (const key of ['min', 'max'] as const) {
+    if (value[key] !== undefined && (typeof value[key] !== 'number' || !Number.isFinite(value[key]))) {
+      issues.push({ path: `${path}.${key}`, message: 'Limite inválido.' });
+    }
+  }
+  if (typeof value.min === 'number' && typeof value.max === 'number' && value.min >= value.max) {
+    issues.push({ path: `${path}.min`, message: 'O mínimo deve ser menor que o máximo.' });
+  }
+  if (value.decimals !== undefined && (!isInt(value.decimals) || value.decimals < 0 || value.decimals > 6)) {
+    issues.push({ path: `${path}.decimals`, message: 'Casas decimais entre 0 e 6.' });
+  }
+  if (value.series !== undefined) {
+    if (!Array.isArray(value.series) || value.series.length > 64) {
+      issues.push({ path: `${path}.series`, message: 'Lista de até 64 séries.' });
+    } else {
+      const seen = new Set<string>();
+      value.series.forEach((series, index) => {
+        const itemPath = `${path}.series[${index}]`;
+        if (!isRecord(series)) return issues.push({ path: itemPath, message: 'Série inválida.' });
+        checkKeys(series, ['refId', 'color', 'legend', 'lineStyle', 'lineWidth', 'hidden'], itemPath, issues);
+        if (typeof series.refId !== 'string' || !refIds.has(series.refId)) issues.push({ path: `${itemPath}.refId`, message: 'Série não pertence ao painel.' });
+        else if (seen.has(series.refId)) issues.push({ path: `${itemPath}.refId`, message: 'Série repetida.' });
+        else seen.add(series.refId);
+        if (series.color !== undefined && (typeof series.color !== 'string' || !COLOR.test(series.color))) {
+          issues.push({ path: `${itemPath}.color`, message: 'Cor deve ser hexadecimal #RRGGBB.' });
+        }
+        checkText(series.legend, `${itemPath}.legend`, issues, { required: false, max: CHART_DASHBOARD_LIMITS.maxLegendLength });
+        if (series.lineStyle !== undefined && (typeof series.lineStyle !== 'string' || !CHART_LINE_STYLES.includes(series.lineStyle as ChartLineStyle))) {
+          issues.push({ path: `${itemPath}.lineStyle`, message: 'Estilo de linha inválido.' });
+        }
+        if (series.lineWidth !== undefined && (typeof series.lineWidth !== 'number' || !Number.isFinite(series.lineWidth) || series.lineWidth < 0.5 || series.lineWidth > 6)) {
+          issues.push({ path: `${itemPath}.lineWidth`, message: 'Largura entre 0.5 e 6.' });
+        }
+        if (series.hidden !== undefined && typeof series.hidden !== 'boolean') issues.push({ path: `${itemPath}.hidden`, message: 'Deve ser verdadeiro ou falso.' });
+      });
+    }
+  }
+}
+
+function validateGaugeConfig(value: unknown, path: string, issues: ChartDashboardIssue[]): void {
+  if (value === undefined) return;
+  if (!isRecord(value)) {
+    issues.push({ path, message: 'Configuração de gauge inválida.' });
+    return;
+  }
+  checkKeys(value, ['min', 'max', 'color', 'thresholds'], path, issues);
+  for (const key of ['min', 'max'] as const) {
+    if (value[key] !== undefined && value[key] !== null && (typeof value[key] !== 'number' || !Number.isFinite(value[key]))) {
+      issues.push({ path: `${path}.${key}`, message: 'Limite inválido.' });
+    }
+  }
+  if (typeof value.min === 'number' && typeof value.max === 'number' && value.min >= value.max) {
+    issues.push({ path: `${path}.min`, message: 'O mínimo deve ser menor que o máximo.' });
+  }
+  if (value.color !== undefined && (typeof value.color !== 'string' || !COLOR.test(value.color))) {
+    issues.push({ path: `${path}.color`, message: 'Cor deve ser hexadecimal #RRGGBB.' });
+  }
+  if (value.thresholds !== undefined) {
+    if (!Array.isArray(value.thresholds) || value.thresholds.length > 16) {
+      issues.push({ path: `${path}.thresholds`, message: 'Lista de até 16 thresholds.' });
+    } else {
+      value.thresholds.forEach((threshold, index) => {
+        const itemPath = `${path}.thresholds[${index}]`;
+        if (!isRecord(threshold)) return issues.push({ path: itemPath, message: 'Threshold inválido.' });
+        checkKeys(threshold, ['value', 'color'], itemPath, issues);
+        if (threshold.value !== undefined && threshold.value !== null && (typeof threshold.value !== 'number' || !Number.isFinite(threshold.value))) {
+          issues.push({ path: `${itemPath}.value`, message: 'Valor inválido.' });
+        }
+        if (typeof threshold.color !== 'string' || !COLOR.test(threshold.color)) issues.push({ path: `${itemPath}.color`, message: 'Cor deve ser hexadecimal #RRGGBB.' });
+      });
+    }
+  }
+}
+
+function validateWidget(value: unknown, path: string, issues: ChartDashboardIssue[]): void {
+  if (!isRecord(value)) {
+    issues.push({ path, message: 'Configuração do widget obrigatória.' });
+    return;
+  }
+  checkKeys(value, ['kind', 'groupId', 'scope', 'deviceId', 'hostName', 'targets', 'items'], path, issues);
+  if (typeof value.kind !== 'string' || !CHART_WIDGET_KINDS.includes(value.kind as ChartWidgetKind)) {
+    issues.push({ path: `${path}.kind`, message: 'Tipo de widget desconhecido.' });
+  }
+  for (const key of ['groupId', 'scope', 'deviceId', 'hostName'] as const) {
+    if (value[key] !== undefined) {
+      if (typeof value[key] !== 'string' || !value[key].trim() || value[key].length > 128 || hasControlChars(value[key])) {
+        issues.push({ path: `${path}.${key}`, message: 'Texto inválido.' });
+      }
+    }
+  }
+  if (value.targets !== undefined) {
+    if (!Array.isArray(value.targets) || value.targets.length > 64) issues.push({ path: `${path}.targets`, message: 'Lista de até 64 alvos.' });
+    else {
+      value.targets.forEach((target, index) => {
+        const itemPath = `${path}.targets[${index}]`;
+        if (!isRecord(target)) return issues.push({ path: itemPath, message: 'Alvo inválido.' });
+        checkKeys(target, ['kind', 'host', 'interface'], itemPath, issues);
+        if (target.kind !== 'interface' && target.kind !== 'device') issues.push({ path: `${itemPath}.kind`, message: 'Tipo de alvo inválido.' });
+        checkText(target.host, `${itemPath}.host`, issues, { required: true, max: 128 });
+        checkText(target.interface, `${itemPath}.interface`, issues, { required: target.kind === 'interface', max: 128 });
+      });
+    }
+  }
+  if (value.items !== undefined) {
+    if (!Array.isArray(value.items) || value.items.length > 512) issues.push({ path: `${path}.items`, message: 'Lista de até 512 itens.' });
+    else {
+      value.items.forEach((item, index) => {
+        const itemPath = `${path}.items[${index}]`;
+        if (!isRecord(item)) return issues.push({ path: itemPath, message: 'Item inválido.' });
+        checkKeys(item, ['id', 'title', 'section', 'compatibility', 'limitation'], itemPath, issues);
+        checkText(item.id, `${itemPath}.id`, issues, { required: true, max: 64 });
+        checkText(item.title, `${itemPath}.title`, issues, { required: true, max: 120 });
+        checkText(item.section, `${itemPath}.section`, issues, { required: false, max: 40 });
+        checkText(item.compatibility, `${itemPath}.compatibility`, issues, { required: false, max: 20 });
+        checkText(item.limitation, `${itemPath}.limitation`, issues, { required: false, max: 500 });
+      });
+    }
+  }
 }
 
 function validateGridPos(value: unknown, path: string, issues: ChartDashboardIssue[]): ChartGridPos | null {
@@ -514,6 +865,8 @@ function rebuild(input: Record<string, unknown>): ChartDashboardDefinition {
       title: panel.title,
       ...(panel.description !== undefined ? { description: panel.description } : {}),
       gridPos: { x: panel.gridPos.x, y: panel.gridPos.y, w: panel.gridPos.w, h: panel.gridPos.h },
+      ...(panel.sectionId !== undefined ? { sectionId: panel.sectionId } : {}),
+      ...(panel.compare !== undefined ? { compare: panel.compare } : {}),
       ...(panel.repeat ? { repeat: { variable: panel.repeat.variable } } : {}),
       queries: panel.queries.map((query) => ({
         refId: query.refId,
@@ -534,8 +887,130 @@ function rebuild(input: Record<string, unknown>): ChartDashboardDefinition {
             })),
           }
         : {}),
+      ...(panel.fieldConfig !== undefined
+        ? {
+            fieldConfig: {
+              ...(panel.fieldConfig.unit !== undefined ? { unit: panel.fieldConfig.unit } : {}),
+              ...(panel.fieldConfig.min !== undefined ? { min: panel.fieldConfig.min } : {}),
+              ...(panel.fieldConfig.max !== undefined ? { max: panel.fieldConfig.max } : {}),
+              ...(panel.fieldConfig.decimals !== undefined ? { decimals: panel.fieldConfig.decimals } : {}),
+              ...(panel.fieldConfig.series !== undefined
+                ? {
+                    series: panel.fieldConfig.series.map((series) => ({
+                      refId: series.refId,
+                      ...(series.color !== undefined ? { color: series.color } : {}),
+                      ...(series.legend !== undefined ? { legend: series.legend } : {}),
+                      ...(series.lineStyle !== undefined ? { lineStyle: series.lineStyle } : {}),
+                      ...(series.lineWidth !== undefined ? { lineWidth: series.lineWidth } : {}),
+                      ...(series.hidden !== undefined ? { hidden: series.hidden } : {}),
+                    })),
+                  }
+                : {}),
+            },
+          }
+        : {}),
+      ...(panel.gauge !== undefined
+        ? {
+            gauge: {
+              ...(panel.gauge.min !== undefined ? { min: panel.gauge.min } : {}),
+              ...(panel.gauge.max !== undefined ? { max: panel.gauge.max } : {}),
+              ...(panel.gauge.color !== undefined ? { color: panel.gauge.color } : {}),
+              ...(panel.gauge.thresholds !== undefined
+                ? {
+                    thresholds: panel.gauge.thresholds.map((threshold) => ({
+                      ...(threshold.value !== undefined ? { value: threshold.value } : {}),
+                      color: threshold.color,
+                    })),
+                  }
+                : {}),
+            },
+          }
+        : {}),
+      ...(panel.widget !== undefined
+        ? {
+            widget: {
+              kind: panel.widget.kind,
+              ...(panel.widget.groupId !== undefined ? { groupId: panel.widget.groupId } : {}),
+              ...(panel.widget.scope !== undefined ? { scope: panel.widget.scope } : {}),
+              ...(panel.widget.deviceId !== undefined ? { deviceId: panel.widget.deviceId } : {}),
+              ...(panel.widget.hostName !== undefined ? { hostName: panel.widget.hostName } : {}),
+              ...(panel.widget.targets !== undefined
+                ? { targets: panel.widget.targets.map((target) => ({ kind: target.kind, host: target.host, ...(target.interface !== undefined ? { interface: target.interface } : {}) })) }
+                : {}),
+              ...(panel.widget.items !== undefined
+                ? {
+                    items: panel.widget.items.map((item) => ({
+                      id: item.id,
+                      title: item.title,
+                      ...(item.section !== undefined ? { section: item.section } : {}),
+                      ...(item.compatibility !== undefined ? { compatibility: item.compatibility } : {}),
+                      ...(item.limitation !== undefined ? { limitation: item.limitation } : {}),
+                    })),
+                  }
+                : {}),
+            },
+          }
+        : {}),
     })),
+    ...(source.sections !== undefined
+      ? {
+          sections: source.sections.map((section) => ({
+            id: section.id,
+            title: section.title,
+            ...(section.description !== undefined ? { description: section.description } : {}),
+            ...(section.category !== undefined ? { category: section.category } : {}),
+            ...(section.collapsible !== undefined ? { collapsible: section.collapsible } : {}),
+            ...(section.collapsedByDefault !== undefined ? { collapsedByDefault: section.collapsedByDefault } : {}),
+          })),
+        }
+      : {}),
+    ...(source.compare24h !== undefined ? { compare24h: source.compare24h } : {}),
+    ...(source.catalogOrigin !== undefined ? { catalogOrigin: { key: source.catalogOrigin.key, version: source.catalogOrigin.version } } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Seções (V2): divisão estável entre metadados e payload persistido por seção
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ChartDashboardSectionPayload {
+  id: string;
+  title: string;
+  description?: string;
+  category?: string;
+  collapsible?: boolean;
+  collapsedByDefault?: boolean;
+  panels: ChartPanelDefinition[];
+}
+
+export const CHART_DASHBOARD_DEFAULT_SECTION_ID = '__default__';
+
+/** Agrupa os painéis por seção declarada (ou seção implícita «Geral»), preservando a ordem relativa. */
+export function splitChartDashboardSections(dashboard: ChartDashboardDefinition): ChartDashboardSectionPayload[] {
+  const declared = dashboard.sections ?? [];
+  const byId = new Map<string, ChartPanelDefinition[]>();
+  for (const section of declared) byId.set(section.id, []);
+  const defaultPanels: ChartPanelDefinition[] = [];
+  for (const panel of dashboard.panels) {
+    if (panel.sectionId && byId.has(panel.sectionId)) byId.get(panel.sectionId)!.push(panel);
+    else defaultPanels.push(panel);
+  }
+  const payloads: ChartDashboardSectionPayload[] = [];
+  if (defaultPanels.length > 0 || declared.length === 0) {
+    payloads.push({ id: CHART_DASHBOARD_DEFAULT_SECTION_ID, title: 'Geral', panels: defaultPanels });
+  }
+  for (const section of declared) {
+    payloads.push({
+      id: section.id,
+      title: section.title,
+      ...(section.description !== undefined ? { description: section.description } : {}),
+      ...(section.category !== undefined ? { category: section.category } : {}),
+      ...(section.collapsible !== undefined ? { collapsible: section.collapsible } : {}),
+      ...(section.collapsedByDefault !== undefined ? { collapsedByDefault: section.collapsedByDefault } : {}),
+      panels: byId.get(section.id) ?? [],
+    });
+  }
+  return payloads;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

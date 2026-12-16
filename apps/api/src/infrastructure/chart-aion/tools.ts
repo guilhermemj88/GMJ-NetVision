@@ -13,6 +13,7 @@ import {
   AION_CHARTS_LIMITS,
   AION_CHARTS_MAX_OPERATIONS_PER_APPLY,
   AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE,
+  AION_CHARTS_OPERATIONAL_LIMITS,
   CHART_DASHBOARD_LIMITS,
   CHART_DASHBOARD_SCHEMA_VERSION,
   CHART_METRIC_IDS,
@@ -104,7 +105,7 @@ const panelSchema = z
     title: TITLE,
     description: DESCRIPTION.optional(),
     gridPos: gridPosSchema,
-    queries: z.array(querySchema).min(1).max(CHART_DASHBOARD_LIMITS.maxQueriesPerPanel),
+    queries: z.array(querySchema).min(1).max(AION_CHARTS_OPERATIONAL_LIMITS.maxQueriesPerPanel),
     repeat: repeatSchema.optional(),
   })
   .strict();
@@ -115,14 +116,14 @@ const operationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('set_description'), description: DESCRIPTION.nullable() }).strict(),
   z.object({ op: z.literal('set_time'), time: z.object({ from: TIME_EXPR, to: TIME_EXPR }).strict() }).strict(),
   z.object({ op: z.literal('set_refresh'), refresh: z.enum(Object.keys(CHART_REFRESH_INTERVALS) as ['30s', '1m', '5m', '15m']).nullable() }).strict(),
-  z.object({ op: z.literal('set_variables'), variables: z.array(variableSchema).max(CHART_DASHBOARD_LIMITS.maxVariables) }).strict(),
+  z.object({ op: z.literal('set_variables'), variables: z.array(variableSchema).max(AION_CHARTS_OPERATIONAL_LIMITS.maxVariables) }).strict(),
   z.object({ op: z.literal('add_panel'), panel: panelSchema }).strict(),
   z.object({ op: z.literal('update_panel'), panelId: PANEL_ID, title: TITLE.optional(), description: DESCRIPTION.nullable().optional(), type: z.enum(['timeseries', 'stat']).optional(), repeat: repeatSchema.nullable().optional() }).strict(),
-  z.object({ op: z.literal('set_panel_queries'), panelId: PANEL_ID, queries: z.array(querySchema).min(1).max(CHART_DASHBOARD_LIMITS.maxQueriesPerPanel) }).strict(),
+  z.object({ op: z.literal('set_panel_queries'), panelId: PANEL_ID, queries: z.array(querySchema).min(1).max(AION_CHARTS_OPERATIONAL_LIMITS.maxQueriesPerPanel) }).strict(),
   z.object({ op: z.literal('move_panel'), panelId: PANEL_ID, gridPos: gridPosSchema }).strict(),
   z.object({ op: z.literal('remove_panel'), panelId: PANEL_ID }).strict(),
   z.object({ op: z.literal('duplicate_panel'), panelId: PANEL_ID }).strict(),
-  z.object({ op: z.literal('reorder_panels'), panelIds: z.array(PANEL_ID).min(1).max(CHART_DASHBOARD_LIMITS.maxPanels) }).strict(),
+  z.object({ op: z.literal('reorder_panels'), panelIds: z.array(PANEL_ID).min(1).max(AION_CHARTS_OPERATIONAL_LIMITS.maxPanels) }).strict(),
 ]);
 
 const ARGS = {
@@ -137,8 +138,8 @@ const ARGS = {
     .object({
       site: z.array(SEARCH.min(1)).max(1).optional(),
       device: z.array(ENTITY_ID).max(1).optional(),
-      interface: z.array(ENTITY_ID).max(CHART_DASHBOARD_LIMITS.maxRepeatValues).optional(),
-      bgpPeer: z.array(ENTITY_ID).max(CHART_DASHBOARD_LIMITS.maxRepeatValues).optional(),
+      interface: z.array(ENTITY_ID).max(AION_CHARTS_OPERATIONAL_LIMITS.maxRepeatValues).optional(),
+      bgpPeer: z.array(ENTITY_ID).max(AION_CHARTS_OPERATIONAL_LIMITS.maxRepeatValues).optional(),
     })
     .strict(),
   charts_validate_draft: z.object({}).strict(),
@@ -299,6 +300,18 @@ async function setValues(args: z.infer<(typeof ARGS)['charts_set_variable_values
   return { ok: true, output: { ok: true, notice: DATA_NOTICE, selected: echo } };
 }
 
+/** Limites operacionais do AION, separados dos limites do editor manual de dashboards. */
+function aionOperationalIssues(draft: ChartDashboardDefinition): ChartDashboardIssue[] {
+  const limits = AION_CHARTS_OPERATIONAL_LIMITS;
+  const issues: ChartDashboardIssue[] = [];
+  if (draft.panels.length > limits.maxPanels) issues.push({ path: '$.panels', message: `O AION aceita no máximo ${limits.maxPanels} painéis por rascunho.` });
+  if (draft.variables.length > limits.maxVariables) issues.push({ path: '$.variables', message: `O AION aceita no máximo ${limits.maxVariables} variáveis.` });
+  draft.panels.forEach((panel, index) => {
+    if (panel.queries.length > limits.maxQueriesPerPanel) issues.push({ path: `$.panels[${index}].queries`, message: `O AION aceita no máximo ${limits.maxQueriesPerPanel} consultas por painel.` });
+  });
+  return issues;
+}
+
 /** Teto de operações por mensagem: um dashboard inteiro (64 painéis) mais variáveis e período. Cada chamada leva até 20. */
 async function applyOperations(args: z.infer<(typeof ARGS)['charts_apply_operations']>, ctx: ChartAionToolContext): Promise<ChartAionToolResult> {
   const { state } = ctx;
@@ -314,6 +327,8 @@ async function applyOperations(args: z.infer<(typeof ARGS)['charts_apply_operati
   const { readOnly: _readOnly, ...candidate } = working;
   const validation = validateChartDashboard(candidate, { nowMs: ctx.now() });
   if (!validation.ok) return fail('INVALID_DASHBOARD', 'O resultado não é um dashboard válido; nada foi aplicado.', { issues: validation.issues.slice(0, 10) });
+  const operational = aionOperationalIssues(validation.dashboard);
+  if (operational.length) return fail('INVALID_DASHBOARD', 'O resultado excede os limites operacionais do AION; nada foi aplicado.', { issues: operational.slice(0, 10) });
   const missing = await literalTargetsMissing(validation.dashboard, ctx.inventory);
   if (missing.length) return fail('TARGET_NOT_FOUND', 'Alvos inexistentes ou de outra operadora; nada foi aplicado.', { queries: missing.slice(0, 10) });
   state.draft = validation.dashboard;
@@ -434,8 +449,9 @@ export async function executeChartAionTool(name: string, rawArgs: unknown, ctx: 
     case 'charts_validate_draft': {
       if (!state.draft) return { ok: true, output: { ok: false, issues: [{ path: '$', message: 'Ainda não há rascunho.' }] } };
       const validation = validateChartDashboard(state.draft, { nowMs: ctx.now() });
-      const issues: ChartDashboardIssue[] = validation.ok ? [] : validation.issues.slice(0, 10);
-      return { ok: true, output: { ok: validation.ok, issues } };
+      const issues: ChartDashboardIssue[] = validation.ok ? aionOperationalIssues(validation.dashboard).slice(0, 10) : validation.issues.slice(0, 10);
+      const ok = validation.ok && issues.length === 0;
+      return { ok: true, output: { ok, issues } };
     }
     case 'charts_preview_quality':
       return previewQuality((args as { panelId: string }).panelId, ctx);

@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE,
+  AION_CHARTS_OPERATIONAL_LIMITS,
   AION_CHARTS_SCOPE_NOTICE,
   AION_CHARTS_TOOL_NAMES,
+  aionChartsTurnLimits,
   classifyAionChartsRequest,
   describeChartDashboardChanges,
   isAionChartsToolName,
   maskSensitiveText,
   sanitizeAionText,
 } from './chart-aion';
+import { CHART_DASHBOARD_LIMITS } from './chart-dashboard';
 import { CHART_DASHBOARD_TEMPLATES } from './chart-dashboard-templates';
 import { applyChartDraftOperation } from './chart-dashboard-editor';
 import type { ChartDashboardDefinition } from './chart-dashboard';
@@ -75,6 +79,25 @@ describe('classifyAionChartsRequest', () => {
     'Mostra a CPU do equipamento',
   ])('pedido legítimo não é recusado: %s', (text) => {
     expect(classifyAionChartsRequest(text)).toBeNull();
+  });
+});
+
+describe('limites operacionais do AION separados do editor manual', () => {
+  it('editor aceita 512 paineis, mas o AION preserva 64 paineis e 76 operacoes por mensagem', () => {
+    expect(CHART_DASHBOARD_LIMITS.maxPanels).toBe(512);
+    expect(AION_CHARTS_OPERATIONAL_LIMITS.maxPanels).toBe(64);
+    expect(AION_CHARTS_OPERATIONAL_LIMITS.maxQueriesPerPanel).toBe(12);
+    expect(AION_CHARTS_OPERATIONAL_LIMITS.maxExpandedPanels).toBe(320);
+    expect(AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE).toBe(76);
+    expect(aionChartsTurnLimits({ maxOutputTokens: 1000, roundsDone: 0, toolCallsDone: 0 })).toMatchObject({
+      maxPanels: 64,
+      maxQueriesPerPanel: 12,
+      maxOperationsPerMessage: 76,
+      maxVariables: 4,
+      maxMultiValues: 8,
+      maxRepeatValues: 64,
+      maxExpandedPanels: 320,
+    });
   });
 });
 

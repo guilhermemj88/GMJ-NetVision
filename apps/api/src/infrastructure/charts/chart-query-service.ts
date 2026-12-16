@@ -434,6 +434,7 @@ export class ChartQueryService {
       emptyBuckets: 0,
       noDataMembers: 0,
       heldBuckets: 0,
+      alignedPoints: [] as number[],
     } as const;
     const base: ChartSeriesResult = {
       refId: aggregate.refId,
@@ -523,6 +524,7 @@ export class ChartQueryService {
         emptyBuckets: assembled.emptyBuckets,
         noDataMembers: assembled.noDataMembers,
         heldBuckets: assembled.heldBuckets,
+        alignedPoints: [...assembled.alignedPoints],
       },
     };
   }

@@ -1,0 +1,7 @@
+-- Rollback da migration 20261216190000_chart_dashboard_sections (Modulo GRAFICOS V2).
+-- ATENCAO: destrutivo para dashboards V2 (secoes persistidas). Executar SOMENTE com backup completo
+-- do banco e autorizacao especifica. Rollback de API/Web NAO deve executar este script: a tabela pode
+-- permanecer intacta e os dashboards V2 sao preservados para o retorno da versao V2.
+--
+--   DROP TABLE IF EXISTS "ChartDashboardSection";
+--   DELETE FROM "_prisma_migrations" WHERE "migration_name" = '20261216190000_chart_dashboard_sections';

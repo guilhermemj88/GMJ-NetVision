@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHART_DASHBOARD_LIMITS,
+  CHART_DASHBOARD_SCHEMA_VERSION,
   chartLegendText,
   dashboardReferencedVariables,
   expandPanelQueries,
@@ -15,7 +16,7 @@ const NOW = Date.parse('2026-12-13T12:00:00Z');
 
 function base(): ChartDashboardDefinition {
   return {
-    schemaVersion: 1,
+    schemaVersion: CHART_DASHBOARD_SCHEMA_VERSION,
     uid: 'teste',
     title: 'Teste',
     time: { from: 'now-24h', to: 'now' },
@@ -167,7 +168,7 @@ describe('validateChartDashboard', () => {
     expect(issuesOf(many)[0]?.path).toBe('$.panels');
 
     const queries = base();
-    queries.panels[0]!.queries = Array.from({ length: 13 }, (_, index) => ({
+    queries.panels[0]!.queries = Array.from({ length: CHART_DASHBOARD_LIMITS.maxQueriesPerPanel + 1 }, (_, index) => ({
       refId: `Q${index}`,
       metric: 'interface.traffic.rx_bps' as const,
       target: { interfaceId: '$interface' },
@@ -201,7 +202,7 @@ describe('validateChartDashboard', () => {
   it('rejeita entradas que não são objeto, versão errada, período e atualização inválidos', () => {
     expect(issuesOf(null)[0]?.path).toBe('$');
     expect(issuesOf([])[0]?.path).toBe('$');
-    expect(issuesOf({ ...base(), schemaVersion: 2 })[0]?.path).toBe('$.schemaVersion');
+    expect(issuesOf({ ...base(), schemaVersion: 3 })[0]?.path).toBe('$.schemaVersion');
     expect(issuesOf({ ...base(), time: { from: 'now-500d', to: 'now' } })[0]?.path).toBe('$.time');
     expect(issuesOf({ ...base(), refresh: '1s' })[0]?.path).toBe('$.refresh');
     expect(issuesOf({ ...base(), variables: [{ name: 'device', label: 'Eq', multi: true }] }).some((issue) => issue.path.endsWith('.multi'))).toBe(true);
@@ -300,10 +301,11 @@ describe('repetição por variável e limites F3c', () => {
     expect(expanded.truncated).toBe(true);
   });
 
-  it('aceita 64 painéis e grade até 640 linhas', () => {
-    expect(CHART_DASHBOARD_LIMITS.maxPanels).toBe(64);
+  it('aceita 512 painéis, 96 seções e grade até 640 linhas', () => {
+    expect(CHART_DASHBOARD_LIMITS.maxPanels).toBe(512);
+    expect(CHART_DASHBOARD_LIMITS.maxSections).toBe(96);
     expect(CHART_DASHBOARD_LIMITS.maxGridY).toBe(640);
-    expect(CHART_DASHBOARD_LIMITS.maxExpandedPanels).toBe(320);
+    expect(CHART_DASHBOARD_LIMITS.maxExpandedPanels).toBe(512);
     const far = validateChartDashboard({ ...base(), panels: [{ ...base().panels[0]!, gridPos: { x: 0, y: 630, w: 24, h: 8 } }] }, { nowMs: NOW });
     expect(far.ok).toBe(true);
     const tooFar = validateChartDashboard({ ...base(), panels: [{ ...base().panels[0]!, gridPos: { x: 0, y: 641, w: 24, h: 8 } }] }, { nowMs: NOW });

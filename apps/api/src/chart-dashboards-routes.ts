@@ -33,6 +33,7 @@ const VERSION = z.number().int().min(1).max(2_147_483_647);
 const BODY_LIMIT = CHART_DASHBOARD_STORAGE_LIMITS.maxDefinitionBytes + 16 * 1024;
 
 const createSchema = z.object({ title: TITLE, description: DESCRIPTION.optional(), visibility: VISIBILITY.default('PRIVATE'), definition: z.unknown(), operator: OPERATOR }).strict();
+const catalogEnsureSchema = z.object({ catalogKey: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), definition: z.unknown(), operator: OPERATOR }).strict();
 const updateSchema = z
   .object({ version: VERSION, title: TITLE.optional(), description: DESCRIPTION.optional(), visibility: VISIBILITY.optional(), definition: z.unknown().optional(), operator: OPERATOR })
   .strict();
@@ -103,6 +104,19 @@ export function registerChartDashboardsRoutes(app: FastifyInstance, deps: ChartD
     if (!body.success) return invalid(reply, body.error);
     if (!(await scopeOk(body.data.operator, reply))) return reply;
     return run(reply, async () => service.validateDraft(user, body.data.definition));
+  });
+
+  app.post('/api/charts/v1/dashboards/catalog', { bodyLimit: BODY_LIMIT }, async (request, reply) => {
+    const user = await userOf(request, reply);
+    if (!user) return reply;
+    const body = catalogEnsureSchema.safeParse(request.body ?? {});
+    if (!body.success) return invalid(reply, body.error);
+    if (!(await scopeOk(body.data.operator, reply))) return reply;
+    return run(reply, async () => {
+      const result = await service.ensureCatalog(user, { catalogKey: body.data.catalogKey, definition: body.data.definition });
+      reply.code(result.created ? 201 : 200).header('etag', `"${result.record.version}"`);
+      return result.record;
+    });
   });
 
   app.post('/api/charts/v1/dashboards', { bodyLimit: BODY_LIMIT }, async (request, reply) => {

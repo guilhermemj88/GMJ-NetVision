@@ -394,6 +394,8 @@ export interface ChartAggregateInfo {
   noDataMembers: number;
   /** Intervalos completos alinhados pela última amostra dentro da cadência observada. */
   heldBuckets?: number;
+  /** Início (epoch ms) dos intervalos completos que usaram ao menos uma amostra alinhada pela retenção. */
+  alignedPoints?: number[];
 }
 
 export interface ChartSeriesResult {
@@ -531,6 +533,8 @@ export interface AssembledAggregateSeries extends AssembledChartSeries {
   noDataMembers: number;
   /** Intervalos completos em que ao menos um membro usou a última amostra dentro da cadência observada. */
   heldBuckets: number;
+  /** Início (epoch ms) de cada intervalo completo que usou ao menos uma amostra alinhada pela retenção. */
+  alignedPoints: number[];
 }
 
 /**
@@ -580,6 +584,7 @@ export function assembleSumAggregateSeries(
   let emptyBuckets = 0;
   let heldBuckets = 0;
   let completeMs = 0;
+  const alignedPoints: number[] = [];
   const addGap = (fromMs: number, toMs: number) => {
     const from = Math.max(fromMs, window.fromMs);
     const to = Math.min(toMs, window.toMs);
@@ -600,6 +605,7 @@ export function assembleSumAggregateSeries(
       emptyBuckets: 0,
       noDataMembers: 0,
       heldBuckets: 0,
+      alignedPoints: [],
     };
   }
 
@@ -630,7 +636,10 @@ export function assembleSumAggregateSeries(
     const slotEnd = Math.min(t + bucketMs, window.toMs);
     if (present === memberSeries.length) {
       completeBuckets += 1;
-      if (heldInSlot > 0) heldBuckets += 1;
+      if (heldInSlot > 0) {
+        heldBuckets += 1;
+        alignedPoints.push(t);
+      }
       completeMs += Math.max(0, slotEnd - slotStart);
       points.push([t, sum]);
     } else {
@@ -654,6 +663,7 @@ export function assembleSumAggregateSeries(
     emptyBuckets,
     noDataMembers,
     heldBuckets,
+    alignedPoints,
   };
 }
 

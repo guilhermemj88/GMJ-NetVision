@@ -106,6 +106,75 @@ describe('CRUD de dashboards', () => {
     expect(audit.map((event) => event.action)).toEqual(['create', 'update', 'update', 'duplicate', 'delete']);
   });
 
+  it('inicialização concorrente de catálogo é idempotente no banco e não sobrescreve personalizações', async () => {
+    class RacingRepository extends InMemoryChartDashboardRepository {
+      override async getByUid(operator: string, uid: string) {
+        await Promise.resolve();
+        return super.getByUid(operator, uid);
+      }
+    }
+    const repository = new RacingRepository((id) => Object.values(USERS).find((user) => user.id === id)?.name ?? null);
+    await build({ repository });
+    const seed = {
+      ...definition(),
+      uid: 'clientes-implantar',
+      title: 'CLIENTES',
+      description: 'Dashboard de catálogo',
+      tags: ['catalogo:clientes'],
+      catalogOrigin: { key: 'clients', version: '1' },
+    };
+    const payload = { catalogKey: 'clients', definition: seed };
+    const [first, second] = await Promise.all([
+      call({ method: 'POST', url: '/api/charts/v1/dashboards/catalog', as: 'admin', payload }),
+      call({ method: 'POST', url: '/api/charts/v1/dashboards/catalog', as: 'admin', payload }),
+    ]);
+    expect([first.statusCode, second.statusCode].sort((a, b) => a - b)).toEqual([200, 201]);
+    expect(first.json().id).toBe(second.json().id);
+    expect(first.json()).toMatchObject({ uid: 'clientes-implantar', title: 'CLIENTES', visibility: 'SHARED', version: 1, owner: { id: 'u-admin' } });
+    const list = await call({ method: 'GET', url: '/api/charts/v1/dashboards', as: 'admin' });
+    expect(list.json().dashboards).toHaveLength(1);
+    expect(audit.filter((event) => event.action === 'create')).toHaveLength(1);
+
+    const forbidden = await call({ method: 'POST', url: '/api/charts/v1/dashboards/catalog', as: 'op', payload });
+    expect(forbidden.statusCode).toBe(403);
+
+    const updated = await call({ method: 'PUT', url: `/api/charts/v1/dashboards/${first.json().id}`, as: 'admin', payload: { version: 1, title: 'CLIENTES personalizado' } });
+    expect(updated.statusCode).toBe(200);
+    const repeated = await call({ method: 'POST', url: '/api/charts/v1/dashboards/catalog', as: 'admin', payload });
+    expect(repeated.statusCode).toBe(200);
+    expect(repeated.json()).toMatchObject({ id: first.json().id, title: 'CLIENTES personalizado', version: 2 });
+  });
+
+  it('duplica dashboard de catálogo sem herdar origem/tags e preserva seções V2 no round-trip', async () => {
+    await build();
+    const base = definition();
+    const v2 = {
+      ...base,
+      schemaVersion: 2 as const,
+      compare24h: true,
+      tags: ['catalogo:clientes', 'minha-tag'],
+      catalogOrigin: { key: 'clients', version: '1' },
+      sections: [{ id: 's1', title: 'Seção 1', collapsible: true }],
+      panels: base.panels.map((panel) => ({ ...panel, sectionId: 's1' })),
+    };
+    const created = await create('admin', { title: 'CLIENTES', visibility: 'SHARED', definition: v2 });
+    expect(created.statusCode).toBe(201);
+    const record = created.json();
+    expect(record.tags).toEqual(['catalogo:clientes', 'minha-tag']);
+    expect(record.definition.catalogOrigin).toEqual({ key: 'clients', version: '1' });
+    expect(record.definition.sections).toEqual(v2.sections);
+    expect(record.panelCount).toBe(v2.panels.length);
+
+    const copy = await call({ method: 'POST', url: `/api/charts/v1/dashboards/${record.id}/duplicate`, as: 'admin', payload: {} });
+    expect(copy.statusCode).toBe(201);
+    const copied = copy.json();
+    expect(copied.definition.catalogOrigin).toBeUndefined();
+    expect(copied.tags).toEqual(['minha-tag']);
+    expect(copied.definition.sections).toEqual(v2.sections);
+    expect(copied.definition.panels.every((panel: { sectionId?: string }) => panel.sectionId === 's1')).toBe(true);
+    expect(copied.panelCount).toBe(v2.panels.length);
+  });
+
   it('valida rascunhos sem gravar nada (base do modo rascunho e da futura AION)', async () => {
     const { repository } = await build();
     const ok = await call({ method: 'POST', url: '/api/charts/v1/dashboards/validate', as: 'viewer', payload: { definition: template } });
@@ -349,7 +418,7 @@ describe('guarda estática da persistência', () => {
       const source = readFileSync(join(dir, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
       expect(source, file).not.toMatch(/\$executeRaw|\$queryRaw|Prisma\.raw|Prisma\.sql/);
       const models = [...source.matchAll(/\b(?:db|tx|prisma|this\.db)\.(\w+)\.(?:find|create|update|delete|count|upsert|aggregate)/g)].map((match) => match[1]);
-      expect(models.every((model) => model === 'chartDashboard'), `${file}: ${models.join(',')}`).toBe(true);
+      expect(models.every((model) => model === 'chartDashboard' || model === 'chartDashboardSection'), `${file}: ${models.join(',')}`).toBe(true);
     }
   });
 });

@@ -2121,8 +2121,25 @@ model ChartDashboard {
   version     Int                      @default(1)
   createdAt   DateTime                 @default(now())
   updatedAt   DateTime                 @updatedAt
+  sections    ChartDashboardSection[]
 
   @@unique([operator, uid])
   @@index([operator, visibility])
   @@index([operator, ownerId])
+}
+
+/// V2: seções persistidas separadamente para dashboards grandes (limite por seção, não pelo dashboard inteiro).
+model ChartDashboardSection {
+  id           String         @id @default(cuid())
+  dashboardId  String
+  dashboard    ChartDashboard @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
+  sectionKey   String
+  position     Int            @default(0)
+  panelCount   Int            @default(0)
+  definition   Json
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@unique([dashboardId, sectionKey])
+  @@index([dashboardId, position])
 }

@@ -14,7 +14,9 @@ import { randomBytes } from 'node:crypto';
 import {
   CHART_DASHBOARD_STORAGE_LIMITS,
   chartDashboardDefinitionSizeIssue,
+  chartDashboardSectionSizeIssue,
   chartDashboardUidFromTitle,
+  splitChartDashboardSections,
   validateChartDashboard,
   type ChartDashboardDefinition,
   type ChartDashboardIssue,
@@ -106,7 +108,7 @@ export class ChartDashboardService {
       visibility: row.visibility,
       owner: row.ownerId ? { id: row.ownerId, name: row.ownerName ?? (row.ownerId === user.id ? user.name ?? '' : '') } : null,
       version: row.version,
-      panelCount: Array.isArray(definition?.panels) ? definition.panels.length : 0,
+      panelCount: row.panelCount ?? (Array.isArray(definition?.panels) ? definition.panels.length : 0),
       tags: Array.isArray(definition?.tags) ? definition.tags.filter((tag): tag is string => typeof tag === 'string') : [],
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
@@ -128,12 +130,23 @@ export class ChartDashboardService {
     if (sizeIssue) return { ok: false, issues: [sizeIssue], dashboard: null };
     const result = validateChartDashboard(definition, { nowMs: this.now() });
     if (!result.ok) return { ok: false, issues: result.issues, dashboard: null };
+    const sectionIssues = this.sectionSizeIssues(result.dashboard);
+    if (sectionIssues.length) return { ok: false, issues: sectionIssues, dashboard: null };
     const { readOnly: _readOnly, ...dashboard } = result.dashboard;
     return { ok: true, issues: [], dashboard };
   }
 
   private sizeIssue(definition: unknown): ChartDashboardIssue | null {
     return chartDashboardDefinitionSizeIssue(definition, this.limits.maxDefinitionBytes);
+  }
+
+  private sectionSizeIssues(definition: ChartDashboardDefinition): ChartDashboardIssue[] {
+    const issues: ChartDashboardIssue[] = [];
+    for (const section of splitChartDashboardSections(definition)) {
+      const issue = chartDashboardSectionSizeIssue(section, this.limits.maxSectionBytes);
+      if (issue) issues.push({ path: `$.sections[${section.id}]`, message: issue.message });
+    }
+    return issues;
   }
 
   /** Valida e normaliza a definição recebida para gravação com uid/título/descrição do registro. */
@@ -149,6 +162,8 @@ export class ChartDashboardService {
     // O que é gravado é `second.dashboard` (com uid/título/descrição do registro): o teto mede-se sobre o objeto final.
     const storedIssue = this.sizeIssue(second.dashboard);
     if (storedIssue) throw new ChartDashboardError(413, 'CHARTS_DASHBOARD_TOO_LARGE', storedIssue.message);
+    const sectionIssues = this.sectionSizeIssues(second.dashboard);
+    if (sectionIssues.length > 0) throw new ChartDashboardError(413, 'CHARTS_DASHBOARD_TOO_LARGE', sectionIssues[0]!.message, { issues: sectionIssues });
     return second.dashboard;
   }
 
@@ -217,15 +232,72 @@ export class ChartDashboardService {
     return this.record(user, row, chartDashboardAccess(user, row)!);
   }
 
+  /**
+   * Inicialização idempotente de um dashboard de catálogo (ADMIN): a unicidade `(operator, uid)` do banco
+   * garante um único registro mesmo com dois ADMINs concorrentes; o perdedor relê o registro vencedor sem sobrescrever.
+   */
+  async ensureCatalog(user: ChartDashboardUser, input: { catalogKey: string; definition: unknown }): Promise<{ record: ChartDashboardRecord; created: boolean }> {
+    this.assertUser(user);
+    if (user.role !== 'ADMIN') throw new ChartDashboardError(403, 'CHARTS_FORBIDDEN', 'Somente administradores inicializam dashboards de catálogo');
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(input.catalogKey)) throw new ChartDashboardError(400, 'CHARTS_DASHBOARD_REQUEST_INVALID', 'Chave de catálogo inválida');
+    const sizeIssue = this.sizeIssue(input.definition);
+    if (sizeIssue) throw new ChartDashboardError(413, 'CHARTS_DASHBOARD_TOO_LARGE', sizeIssue.message);
+    const first = validateChartDashboard(input.definition, { nowMs: this.now() });
+    if (!first.ok) throw new ChartDashboardError(400, 'CHARTS_DASHBOARD_INVALID', 'Definição de dashboard inválida', { issues: first.issues.slice(0, 50) });
+    if (first.dashboard.catalogOrigin?.key !== input.catalogKey) {
+      throw new ChartDashboardError(400, 'CHARTS_DASHBOARD_INVALID', 'A origem do catálogo não corresponde à chave informada');
+    }
+    const uid = first.dashboard.uid;
+    const title = first.dashboard.title;
+    const description = first.dashboard.description ?? null;
+    const definition = this.normalize(first.dashboard, { uid, title, description });
+    const existing = await this.repository.getByUid(this.operator, uid);
+    if (existing) return this.existingCatalogRecord(user, existing, input.catalogKey);
+    await this.assertCanStore(user, 'SHARED');
+    try {
+      const row = await this.repository.create({
+        operator: this.operator,
+        uid,
+        title,
+        description,
+        visibility: 'SHARED',
+        ownerId: user.id,
+        definition,
+      });
+      this.audit('create', user, row);
+      return { record: this.record(user, row, chartDashboardAccess(user, row)!), created: true };
+    } catch (error) {
+      if (!(error instanceof ChartDashboardUidConflictError)) throw error;
+      const raced = await this.repository.getByUid(this.operator, uid);
+      if (raced) return this.existingCatalogRecord(user, raced, input.catalogKey);
+      throw error;
+    }
+  }
+
+  private existingCatalogRecord(user: ChartDashboardUser, row: StoredChartDashboard, catalogKey: string): { record: ChartDashboardRecord; created: boolean } {
+    const permissions = chartDashboardAccess(user, row);
+    const existingDefinition = definitionOf(row);
+    if (!permissions || row.visibility !== 'SHARED' || existingDefinition?.catalogOrigin?.key !== catalogKey) {
+      throw new ChartDashboardError(409, 'CHARTS_DASHBOARD_UID_CONFLICT', 'Já existe um dashboard com este identificador');
+    }
+    return { record: this.record(user, row, permissions), created: false };
+  }
+
   async duplicate(user: ChartDashboardUser, id: string, input: { title?: string | undefined; visibility?: ChartDashboardVisibility | undefined }): Promise<ChartDashboardRecord> {
     this.assertUser(user);
     const { row } = await this.visibleRow(user, id);
     const source = definitionOf(row);
     if (!source) throw new ChartDashboardError(422, 'CHARTS_DASHBOARD_STORED_INVALID', 'A definição guardada não é mais válida');
+    // Cópia de dashboard padrão da operadora não herda a origem de catálogo nem as etiquetas de catálogo.
+    const { catalogOrigin: _catalogOrigin, tags: sourceTags, ...sourceRest } = source;
+    const copiedSource: ChartDashboardDefinition = {
+      ...sourceRest,
+      ...(sourceTags ? { tags: sourceTags.filter((tag) => !tag.startsWith('catalogo:')) } : {}),
+    };
     const visibility = input.visibility ?? 'PRIVATE';
     await this.assertCanStore(user, visibility);
     const title = input.title ?? `${row.title} (cópia)`.slice(0, 120);
-    const copy = await this.insert(user, { title, description: row.description, visibility, definition: source });
+    const copy = await this.insert(user, { title, description: row.description, visibility, definition: copiedSource });
     this.audit('duplicate', user, copy);
     return this.record(user, copy, chartDashboardAccess(user, copy)!);
   }

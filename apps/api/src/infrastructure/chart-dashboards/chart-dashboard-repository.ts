@@ -9,7 +9,20 @@
  * (`WHERE id AND operator AND version`); a gravação incrementa a versão na mesma instrução.
  */
 import { randomUUID } from 'node:crypto';
-import type { ChartDashboardVisibility } from '@gmj/shared';
+import {
+  CHART_DASHBOARD_DEFAULT_SECTION_ID,
+  splitChartDashboardSections,
+  type ChartDashboardDefinition,
+  type ChartDashboardSectionPayload,
+  type ChartDashboardVisibility,
+} from '@gmj/shared';
+
+export interface StoredChartDashboardSection {
+  sectionKey: string;
+  position: number;
+  panelCount: number;
+  definition: unknown;
+}
 
 export interface StoredChartDashboard {
   id: string;
@@ -20,10 +33,64 @@ export interface StoredChartDashboard {
   visibility: ChartDashboardVisibility;
   ownerId: string | null;
   ownerName: string | null;
+  /** Para registros V2 é reconstruído a partir das seções; para legados é a definição completa. */
   definition: unknown;
+  /** Total de painéis (calculado das seções ou do JSON legado). */
+  panelCount?: number;
+  sections?: StoredChartDashboardSection[];
   version: number;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** Metadados do dashboard (sem painéis) + seções persistidas separadamente. */
+export function splitStoredDashboard(definition: ChartDashboardDefinition): {
+  meta: Record<string, unknown>;
+  sections: StoredChartDashboardSection[];
+} {
+  const { panels: _panels, ...meta } = definition;
+  const payloads = splitChartDashboardSections(definition);
+  const sections = payloads.map((payload, position) => {
+    const panels = payload.panels.map((panel) => {
+      const { sectionId: _sectionId, ...rest } = panel;
+      return rest;
+    });
+    const storedPayload: ChartDashboardSectionPayload = { ...payload, panels };
+    if (payload.id === CHART_DASHBOARD_DEFAULT_SECTION_ID) {
+      const { title: _title, ...rest } = storedPayload;
+      return { sectionKey: payload.id, position, panelCount: payload.panels.length, definition: { ...rest, title: 'Geral' } };
+    }
+    return { sectionKey: payload.id, position, panelCount: payload.panels.length, definition: storedPayload };
+  });
+  return { meta, sections };
+}
+
+/** Junta metadados e linhas de seção na definição declarativa completa. */
+export function assembleStoredDefinition(meta: unknown, sections: readonly StoredChartDashboardSection[] | undefined): unknown {
+  if (!sections || sections.length === 0) return meta;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return meta;
+  const record = meta as Record<string, unknown>;
+  const declared = Array.isArray(record.sections) ? (record.sections as Array<{ id?: string }>) : null;
+  const panels: unknown[] = [];
+  for (const section of [...sections].sort((a, b) => a.position - b.position)) {
+    const payload = section.definition && typeof section.definition === 'object' && !Array.isArray(section.definition)
+      ? (section.definition as Record<string, unknown>)
+      : {};
+    const sectionPanels = Array.isArray(payload.panels) ? payload.panels : [];
+    for (const panel of sectionPanels) {
+      if (section.sectionKey === CHART_DASHBOARD_DEFAULT_SECTION_ID) panels.push(panel);
+      else if (panel && typeof panel === 'object' && !Array.isArray(panel)) panels.push({ ...(panel as Record<string, unknown>), sectionId: section.sectionKey });
+      else panels.push(panel);
+    }
+  }
+  if (!declared) return { ...record, panels };
+  return { ...record, panels };
+}
+
+export function storedPanelCount(definition: unknown, sections?: readonly StoredChartDashboardSection[]): number {
+  if (sections && sections.length > 0) return sections.reduce((total, section) => total + section.panelCount, 0);
+  const panels = (definition as { panels?: unknown } | null)?.panels;
+  return Array.isArray(panels) ? panels.length : 0;
 }
 
 export interface ChartDashboardCreateInput {
@@ -62,6 +129,7 @@ export class ChartDashboardUidConflictError extends Error {
 export interface ChartDashboardRepository {
   list(operator: string, filter: ChartDashboardListFilter): Promise<StoredChartDashboard[]>;
   get(operator: string, id: string): Promise<StoredChartDashboard | null>;
+  getByUid(operator: string, uid: string): Promise<StoredChartDashboard | null>;
   countOwned(operator: string, ownerId: string): Promise<number>;
   countShared(operator: string): Promise<number>;
   create(input: ChartDashboardCreateInput): Promise<StoredChartDashboard>;
@@ -92,6 +160,11 @@ export class InMemoryChartDashboardRepository implements ChartDashboardRepositor
   async get(operator: string, id: string): Promise<StoredChartDashboard | null> {
     const row = this.rows.get(id);
     return row && row.operator === operator ? this.clone(row) : null;
+  }
+
+  async getByUid(operator: string, uid: string): Promise<StoredChartDashboard | null> {
+    const row = [...this.rows.values()].find((item) => item.operator === operator && item.uid === uid);
+    return row ? this.clone(row) : null;
   }
 
   async countOwned(operator: string, ownerId: string): Promise<number> {

@@ -5,7 +5,6 @@
  * RBAC do utilizador autenticado; gravar continua a exigir confirmação humana no editor (API da F3b).
  */
 import {
-  CHART_DASHBOARD_LIMITS,
   CHART_GRID_COLUMNS,
   type ChartDashboardDefinition,
   type ChartDashboardIssue,
@@ -75,10 +74,24 @@ export const AION_CHARTS_GMJ_AION_LIMITS = {
   modelCallTimeoutMs: 300_000,
 } as const;
 
+/**
+ * Limites operacionais homologados do AION (independentes do editor manual).
+ * O editor manual aceita dashboards maiores (ex.: 512 painéis), mas o AION mantém o contrato
+ * operacional e os limites comunicados ao HERMES sem aumento automático.
+ */
+export const AION_CHARTS_OPERATIONAL_LIMITS = {
+  maxPanels: 64,
+  maxQueriesPerPanel: 12,
+  maxVariables: 4,
+  maxMultiValues: 8,
+  maxRepeatValues: 64,
+  maxExpandedPanels: 320,
+} as const;
+
 /** Operações por chamada `charts_apply_operations` (igual ao Zod da ferramenta). */
 export const AION_CHARTS_MAX_OPERATIONS_PER_APPLY = 20;
 /** Teto de operações por mensagem: um dashboard inteiro (64 painéis) mais variáveis e período. */
-export const AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE = CHART_DASHBOARD_LIMITS.maxPanels + 2 * CHART_DASHBOARD_LIMITS.maxVariables + 4;
+export const AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE = AION_CHARTS_OPERATIONAL_LIMITS.maxPanels + 2 * AION_CHARTS_OPERATIONAL_LIMITS.maxVariables + 4;
 
 /**
  * Tetos efetivos comunicados ao adaptador AION (envelope `limits`). São informativos para o HERMES dimensionar a
@@ -119,12 +132,12 @@ export function aionChartsTurnLimits(input: {
     maxToolCallsPerRound: AION_CHARTS_LIMITS.maxToolCallsPerRound,
     maxOperationsPerApply: AION_CHARTS_MAX_OPERATIONS_PER_APPLY,
     maxOperationsPerMessage: AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE,
-    maxPanels: CHART_DASHBOARD_LIMITS.maxPanels,
-    maxQueriesPerPanel: CHART_DASHBOARD_LIMITS.maxQueriesPerPanel,
-    maxVariables: CHART_DASHBOARD_LIMITS.maxVariables,
-    maxMultiValues: CHART_DASHBOARD_LIMITS.maxMultiValues,
-    maxRepeatValues: CHART_DASHBOARD_LIMITS.maxRepeatValues,
-    maxExpandedPanels: CHART_DASHBOARD_LIMITS.maxExpandedPanels,
+    maxPanels: AION_CHARTS_OPERATIONAL_LIMITS.maxPanels,
+    maxQueriesPerPanel: AION_CHARTS_OPERATIONAL_LIMITS.maxQueriesPerPanel,
+    maxVariables: AION_CHARTS_OPERATIONAL_LIMITS.maxVariables,
+    maxMultiValues: AION_CHARTS_OPERATIONAL_LIMITS.maxMultiValues,
+    maxRepeatValues: AION_CHARTS_OPERATIONAL_LIMITS.maxRepeatValues,
+    maxExpandedPanels: AION_CHARTS_OPERATIONAL_LIMITS.maxExpandedPanels,
     remainingRounds: Math.max(0, maxRoundsPerMessage - input.roundsDone),
     remainingToolCalls: Math.max(0, maxToolCallsPerMessage - input.toolCallsDone),
   };

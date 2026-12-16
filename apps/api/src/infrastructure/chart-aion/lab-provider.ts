@@ -7,6 +7,7 @@
  * trocar período, reordenar e remover painéis) e responde com honestidade quando não percebe ou a métrica não existe.
  */
 import {
+  AION_CHARTS_OPERATIONAL_LIMITS,
   CHART_DASHBOARD_LIMITS,
   findFreeChartSlot,
   type ChartDashboardVariable,
@@ -317,7 +318,7 @@ export class LabChartsProvider implements ChartsModelProvider {
     const ops: Array<Record<string, unknown>> = [];
     for (const family of families) {
       const blueprint = BLUEPRINTS[family];
-      if (placed.length >= CHART_DASHBOARD_LIMITS.maxPanels) break;
+      if (placed.length >= AION_CHARTS_OPERATIONAL_LIMITS.maxPanels) break;
       const gridPos = findFreeChartSlot(placed, blueprint.w, blueprint.h);
       const id = placed.some((panel) => panel.id === blueprint.id) ? `${blueprint.id}-${placed.length + 1}` : blueprint.id;
       placed.push({ id, gridPos });
@@ -378,7 +379,7 @@ export class LabChartsProvider implements ChartsModelProvider {
       const items = (search.output.items as Array<{ id: string; deviceId: string; name: string }> | undefined) ?? [];
       const first = items[0];
       if (first) {
-        const sameDevice = items.filter((item) => item.deviceId === first.deviceId).slice(0, intent.uplink ? CHART_DASHBOARD_LIMITS.maxMultiValues : 2);
+        const sameDevice = items.filter((item) => item.deviceId === first.deviceId).slice(0, intent.uplink ? AION_CHARTS_OPERATIONAL_LIMITS.maxMultiValues : 2);
         chosen = { deviceId: first.deviceId, ids: sameDevice.map((item) => item.id), names: sameDevice.map((item) => stripQuotes(item.name)) };
       } else if (intent.uplink) notes.push('Não encontrei interfaces de uplink nos equipamentos deste POP; selecione as interfaces no editor.');
     }
@@ -437,7 +438,7 @@ export class LabChartsProvider implements ChartsModelProvider {
 
     const requested = intent.families.filter((family) => PER_INTERFACE.includes(family));
     const families = [...new Set<Family>(requested.length ? requested : ['traffic'])].sort((a, b) => Number(b === 'traffic') - Number(a === 'traffic'));
-    const room = Math.floor(CHART_DASHBOARD_LIMITS.maxPanels / families.length);
+    const room = Math.floor(AION_CHARTS_OPERATIONAL_LIMITS.maxPanels / families.length);
     const chosen = matching.slice(0, room);
     const columns = intent.columns;
     const width = 24 / columns;
@@ -470,7 +471,7 @@ export class LabChartsProvider implements ChartsModelProvider {
       const last = applied.at(-1)?.output as { version?: number } | undefined;
       return { call: 'charts_apply_operations', args: { baseVersion: last?.version ?? view.version, operations: operations.slice(applied.length * BATCH, (applied.length + 1) * BATCH) } };
     }
-    if (matching.length > chosen.length) notes.push(`${matching.length - chosen.length} porta(s) ficaram de fora: um dashboard tem no máximo ${CHART_DASHBOARD_LIMITS.maxPanels} painéis.`);
+    if (matching.length > chosen.length) notes.push(`${matching.length - chosen.length} porta(s) ficaram de fora: um dashboard tem no máximo ${AION_CHARTS_OPERATIONAL_LIMITS.maxPanels} painéis.`);
     const total = (interfacesFound.output.total as number | undefined) ?? listed.length;
     if (total > listed.length) notes.push(`A busca devolveu ${listed.length} de ${total} interfaces; refine o pedido para ver as restantes.`);
     const summary = `Criei ${adds.length} painel(is) em ${columns} coluna(s): ${what} de ${chosen.length} porta(s)${intent.port ? ` ${intent.port}` : ''} de ${device.name}, um painel por interface.`;
@@ -524,7 +525,7 @@ export class LabChartsProvider implements ChartsModelProvider {
       let serial = 0;
       for (const family of families) {
         for (const iface of literals.values()) {
-          if (placed.length >= CHART_DASHBOARD_LIMITS.maxPanels || ops.length >= BATCH) {
+          if (placed.length >= AION_CHARTS_OPERATIONAL_LIMITS.maxPanels || ops.length >= BATCH) {
             skipped += 1;
             continue;
           }
@@ -536,7 +537,7 @@ export class LabChartsProvider implements ChartsModelProvider {
         }
       }
       if (families.length) done.push(`acrescentei ${families.map((family) => FAMILY_LABEL[family]).join(', ')} em cada interface`);
-      if (skipped) notes.push(`${skipped} painel(is) ficaram de fora pelo limite de ${CHART_DASHBOARD_LIMITS.maxPanels}.`);
+      if (skipped) notes.push(`${skipped} painel(is) ficaram de fora pelo limite de ${AION_CHARTS_OPERATIONAL_LIMITS.maxPanels}.`);
     } else if (adding) {
       const missingFamilies = intent.families.filter((family) => family === 'crc' || !matching(family).length);
       const already = intent.families.filter((family) => !missingFamilies.includes(family));

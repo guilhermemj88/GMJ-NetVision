@@ -9,21 +9,23 @@ import {
 import { buildApp } from './app';
 
 /**
- * Integração: teto de 128 KiB medido como o CHECK `octet_length(definition::text) <= 131072` (coluna jsonb).
- * O CHECK do PostgreSQL mede o texto jsonb (chaves ordenadas, ", " e ": "), maior que o JSON compacto. A API tem de
- * recusar com 413 o que o PostgreSQL recusaria e aceitar exatamente o que ele aceita — sem erro interno.
+ * Integração: teto de 1 MiB (V2, persistida por seções) e 64 KiB por seção, medidos como o CHECK `octet_length(...::text)`
+ * do PostgreSQL. A API recusa com 413 o que o PostgreSQL recusaria e aceita definições grandes (> 128 KiB) via seções.
  */
 const LIMIT = CHART_DASHBOARD_STORAGE_LIMITS.maxDefinitionBytes;
-const REFS = 'ABCDEFGHIJKL'.split('');
+const REFS = Array.from({ length: 12 }, (_, index) => `Q${index}`);
 const TITLE = 'Limite exato';
+const PANELS_PER_SECTION = 8;
 /** chartDashboardUidFromTitle('Limite exato', randomBytes(4).toString('hex')) — mesmo comprimento que o uid gerado. */
 const META = { uid: 'limite-exato-00000000', title: TITLE };
 
 function baseDefinition(): Record<string, unknown> {
+  const sections = [];
+  for (let s = 0; s < 64; s += 1) sections.push({ id: `s${s}`, title: `Seção ${s}`, collapsible: true });
   const panels = [];
-  for (let p = 0; p < 64; p += 1) {
+  for (let p = 0; p < 512; p += 1) {
     const queries = [];
-    for (let q = 0; q < 12; q += 1) {
+    for (let q = 0; q < 11; q += 1) {
       queries.push({
         refId: REFS[q]!,
         metric: q % 2 === 0 ? 'interface.traffic.rx_bps' : 'interface.traffic.tx_bps',
@@ -31,9 +33,27 @@ function baseDefinition(): Record<string, unknown> {
         legend: `RX/TX agg-centro-if-${(q % 6) + 1} — tráfego agregado`,
       });
     }
-    panels.push({ id: `p${String(p + 1).padStart(2, '0')}`, type: 'timeseries', title: `Painel ${p + 1} — tráfego`, gridPos: { x: (p % 2) * 12, y: Math.floor(p / 2) * 8, w: 12, h: 8 }, queries });
+    const local = p % PANELS_PER_SECTION;
+    panels.push({
+      id: `p${String(p + 1).padStart(3, '0')}`,
+      type: 'timeseries',
+      title: `Painel ${p + 1} — tráfego`,
+      description: 'Descrição do painel de teste para o limite de armazenamento.',
+      sectionId: `s${Math.floor(p / PANELS_PER_SECTION)}`,
+      gridPos: { x: (local % 2) * 12, y: Math.floor(local / 2) * 8, w: 12, h: 8 },
+      queries,
+    });
   }
-  return { schemaVersion: 1, uid: 'origem', title: 'origem', time: { from: 'now-6h', to: 'now' }, refresh: null, variables: [{ name: 'device', label: 'Equipamento' }], panels };
+  return {
+    schemaVersion: 2,
+    uid: 'origem',
+    title: 'origem',
+    time: { from: 'now-6h', to: 'now' },
+    refresh: null,
+    variables: [{ name: 'device', label: 'Equipamento' }],
+    sections,
+    panels,
+  };
 }
 
 /** Emula o que o serviço grava: `validateChartDashboard` sobre o candidato com uid/título/descrição do registro. */
@@ -74,7 +94,7 @@ function paddedDraft(target: number): Record<string, unknown> {
   return padToSize(input, target, () => jsonbTextByteLength(input));
 }
 
-describe('teto de 128 KiB da definição (jsonb) na API', () => {
+describe('teto de 1 MiB da definição (jsonb) na API (V2 por seções)', () => {
   let app: FastifyInstance;
   let cookie: string;
 
@@ -90,34 +110,66 @@ describe('teto de 128 KiB da definição (jsonb) na API', () => {
     await app.close();
   });
 
-  it('aceita definição válida de exatamente 131072 bytes jsonb (limite do CHECK) e grava-a', async () => {
+  it('aceita definição válida de 512 painéis com exatamente 1 MiB jsonb (por seções) e grava-a', async () => {
     const definition = paddedDefinition(LIMIT);
     const created = await app.inject({ method: 'POST', url: '/api/charts/v1/dashboards', headers: { cookie }, payload: { title: TITLE, visibility: 'PRIVATE', definition } });
     expect(created.statusCode).toBe(201);
     const record = created.json();
     expect(jsonbTextByteLength(record.definition)).toBe(LIMIT);
+    expect(record.panelCount).toBe(512);
     expect(chartDashboardDefinitionSizeIssue(record.definition)).toBeNull();
   });
 
-  it('recusa com 413 (e não grava) definição de 131073 bytes jsonb cujo JSON compacto ainda cabe em 128 KiB', async () => {
+  it('recusa com 413 (e não grava) definição de 1 MiB + 1 byte jsonb cujo JSON compacto ainda cabe no corpo', async () => {
     const definition = paddedDefinition(LIMIT + 1);
-    // O JSON compacto que a verificação antiga media ainda está abaixo de 128 KiB: era este o intervalo que chegava ao
-    // PostgreSQL e falhava no CHECK com erro interno.
     expect(Buffer.byteLength(JSON.stringify(definition), 'utf8')).toBeLessThan(LIMIT);
     const created = await app.inject({ method: 'POST', url: '/api/charts/v1/dashboards', headers: { cookie }, payload: { title: TITLE, visibility: 'PRIVATE', definition } });
     expect(created.statusCode).toBe(413);
-    expect(created.json()).toMatchObject({ code: 'CHARTS_DASHBOARD_TOO_LARGE', message: 'Definição maior que 128 KiB.' });
+    expect(created.json()).toMatchObject({ code: 'CHARTS_DASHBOARD_TOO_LARGE', message: 'Definição maior que 1024 KiB.' });
     const list = await app.inject({ method: 'GET', url: '/api/charts/v1/dashboards', headers: { cookie } });
     expect(list.json().dashboards).toHaveLength(0);
   });
 
-  it('a validação de rascunho devolve o problema de tamanho para 131073 e ok para 131072', async () => {
+  it('a validação de rascunho devolve o problema de tamanho para 1 MiB + 1 e ok para 1 MiB', async () => {
     const atLimit = await app.inject({ method: 'POST', url: '/api/charts/v1/dashboards/validate', headers: { cookie }, payload: { definition: paddedDraft(LIMIT) } });
     expect(atLimit.statusCode).toBe(200);
     expect(atLimit.json().ok).toBe(true);
     const overLimit = await app.inject({ method: 'POST', url: '/api/charts/v1/dashboards/validate', headers: { cookie }, payload: { definition: paddedDraft(LIMIT + 1) } });
     expect(overLimit.statusCode).toBe(200);
-    expect(overLimit.json()).toMatchObject({ ok: false, dashboard: null, issues: [{ path: '$', message: 'Definição maior que 128 KiB.' }] });
+    expect(overLimit.json()).toMatchObject({ ok: false, dashboard: null, issues: [{ path: '$', message: 'Definição maior que 1024 KiB.' }] });
+  });
+
+  it('recusa com 413 uma seção acima de 64 KiB mesmo com o dashboard abaixo de 1 MiB', async () => {
+    const queries = Array.from({ length: 60 }, (_, q) => ({
+      refId: `Q${q}`,
+      metric: q % 2 === 0 ? 'interface.traffic.rx_bps' : 'interface.traffic.tx_bps',
+      target: { interfaceId: `agg-centro-if-${(q % 6) + 1}` },
+      legend: `RX/TX agg-centro-if-${(q % 6) + 1} — tráfego agregado`,
+    }));
+    const panels = Array.from({ length: 8 }, (_, p) => ({
+      id: `p${p + 1}`,
+      type: 'timeseries',
+      title: `Painel ${p + 1}`,
+      sectionId: 's1',
+      gridPos: { x: (p % 2) * 12, y: Math.floor(p / 2) * 8, w: 12, h: 8 },
+      queries,
+    }));
+    const definition = {
+      schemaVersion: 2,
+      uid: 'secao-grande',
+      title: 'Seção grande',
+      time: { from: 'now-24h', to: 'now' },
+      refresh: null,
+      variables: [],
+      sections: [{ id: 's1', title: 'Seção grande' }],
+      panels,
+    };
+    const checked = validateChartDashboard(definition);
+    expect(checked.ok).toBe(true);
+    expect(jsonbTextByteLength(definition)).toBeLessThan(LIMIT);
+    const created = await app.inject({ method: 'POST', url: '/api/charts/v1/dashboards', headers: { cookie }, payload: { title: TITLE, visibility: 'PRIVATE', definition } });
+    expect(created.statusCode).toBe(413);
+    expect(created.json()).toMatchObject({ code: 'CHARTS_DASHBOARD_TOO_LARGE', message: 'Seção maior que 64 KiB.' });
   });
 
   it('PUT acima do limite devolve 413 e mantém a versão e a definição gravadas', async () => {

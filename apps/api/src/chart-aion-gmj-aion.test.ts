@@ -788,6 +788,28 @@ describe('charts_preview_quality — coveragePercent em percentagem (0–100)', 
   });
 });
 
+describe('limites operacionais do AION separados do editor manual', () => {
+  it('recusa 65 painéis no rascunho do AION mesmo o editor manual aceitando 512', async () => {
+    const demo = new DemoChartSource(async () => HOSTS);
+    const query = {} as unknown as ChartQueryService;
+    const draft = {
+      ...emptyAionDraft(),
+      panels: Array.from({ length: 65 }, (_, index) => ({
+        id: `p${index}`,
+        type: 'timeseries' as const,
+        title: `Painel ${index}`,
+        gridPos: { x: 0, y: index * 8, w: 12, h: 8 },
+        queries: [{ refId: 'A', metric: 'interface.traffic.rx_bps' as const, target: { interfaceId: 'if-up1' } }],
+      })),
+    };
+    const state: ChartAionWorkingDraft = { draft, version: 0, values: {}, labels: {}, operations: 0, previews: 0, warnings: [] };
+    const result = await executeChartAionTool('charts_validate_draft', {}, { inventory: demo, query, state, now: () => Date.now() });
+    expect(result.ok).toBe(true);
+    expect(result.output.ok).toBe(false);
+    expect(JSON.stringify(result.output.issues)).toContain('64 painéis');
+  });
+});
+
 describe('constantes do protocolo', () => {
   it('versão 0.2.0 e rota /v1/aion/charts/turn fixas', () => {
     expect(GMJ_AION_PROTOCOL_VERSION).toBe('0.2.0');
