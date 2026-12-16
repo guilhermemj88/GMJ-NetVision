@@ -28,7 +28,7 @@ import {
 export const GMJ_AION_PROTOCOL_VERSION = '0.2.0';
 export const GMJ_AION_TURN_PATH = '/v1/aion/charts/turn';
 /** Teto de chamadas propostas por volta: igual ao saldo por mensagem do executor local e ao limite do worker. */
-export const GMJ_AION_MAX_PROPOSED_CALLS = AION_CHARTS_LIMITS.maxToolCallsPerTurn;
+export const GMJ_AION_MAX_PROPOSED_CALLS = AION_CHARTS_LIMITS.maxToolCallsPerRound;
 export const GMJ_AION_AUTH_SCHEME = 'Bearer';
 export const GMJ_AION_USER_AGENT = 'gmj-netvision-aion-charts/2.0';
 export const GMJ_AION_KEY_ID_PATTERN = /^[A-Za-z0-9_.-]{1,40}$/;
@@ -37,7 +37,7 @@ export const GMJ_AION_HMAC_SECRET_MIN = 24;
  * Validade do envelope (G07-A): alinhada ao worker G06/HERMES (broker 278 s, worker 280 s, socket 290 s de
  * inatividade; contrato permite até 300 s). Cada volta do mesmo turnId recebe um envelope novo.
  */
-const DEFAULT_TTL_MS = 290_000;
+const DEFAULT_TTL_MS = 310_000;
 const MAX_TEXT_CHARS = 4000;
 const MAX_HISTORY = 12;
 const MAX_ATTEMPTS = 3;
@@ -343,18 +343,18 @@ export class GmjAionChartsProvider implements ChartsModelProvider {
       bearer = await this.options.bearer();
     } catch (error) {
       // Credencial ilegível/recusada: causa definitiva, não se repete nesta chamada.
-      if (error instanceof ChartsProviderError) throw new ChartsProviderError(error.message, 'DISABLED');
-      throw new ChartsProviderError('credencial do adaptador AION indisponível', 'DISABLED');
+      if (error instanceof ChartsProviderError) throw new ChartsProviderError(error.message, 'DISABLED', 'CREDENTIAL');
+      throw new ChartsProviderError('credencial do adaptador AION indisponível', 'DISABLED', 'CREDENTIAL');
     }
     let hmacKey: GmjAionHmacKey;
     try {
       hmacKey = await this.options.hmacKey();
     } catch (error) {
-      if (error instanceof ChartsProviderError) throw new ChartsProviderError(error.message, 'DISABLED');
-      throw new ChartsProviderError('chave HMAC do adaptador AION indisponível', 'DISABLED');
+      if (error instanceof ChartsProviderError) throw new ChartsProviderError(error.message, 'DISABLED', 'CREDENTIAL');
+      throw new ChartsProviderError('chave HMAC do adaptador AION indisponível', 'DISABLED', 'CREDENTIAL');
     }
     if (!bearer || !bearer.trim() || !hmacKey || !GMJ_AION_KEY_ID_PATTERN.test(hmacKey.keyId) || hmacKey.secret.length < GMJ_AION_HMAC_SECRET_MIN) {
-      throw new ChartsProviderError('credencial do adaptador AION inválida', 'DISABLED');
+      throw new ChartsProviderError('credencial do adaptador AION inválida', 'DISABLED', 'CREDENTIAL');
     }
     const headers = {
       authorization: `${GMJ_AION_AUTH_SCHEME} ${bearer.trim()}`,
@@ -378,25 +378,25 @@ export class GmjAionChartsProvider implements ChartsModelProvider {
           throw new ChartsProviderError('tempo limite do adaptador AION', 'ABORTED');
         }
         if (attempt >= this.maxAttempts) {
-          throw new ChartsProviderError(`adaptador AION inacessível (${error instanceof Error ? error.name : 'erro'})`, 'UNREACHABLE');
+          throw new ChartsProviderError(`adaptador AION inacessível (${error instanceof Error ? error.name : 'erro'})`, 'UNREACHABLE', 'NETWORK');
         }
         // Retry idempotente: reenvia exatamente os mesmos bytes (mesmo requestId/nonce/turnId e assinatura).
         await pause(this.retryDelayMs, request.signal);
       }
     }
-    if (!response) throw new ChartsProviderError('adaptador AION inacessível', 'UNREACHABLE');
+    if (!response) throw new ChartsProviderError('adaptador AION inacessível', 'UNREACHABLE', 'NETWORK');
     if (response.status === 401) {
-      throw new ChartsProviderError(`adaptador AION recusou a credencial (HTTP 401)${await errorCodeSuffix(response)}`, 'BLOCKED');
+      throw new ChartsProviderError(`adaptador AION recusou a credencial (HTTP 401)${await errorCodeSuffix(response)}`, 'BLOCKED', 'HTTP_401');
     }
     if (response.status === 403) {
       // Violação de âmbito: recusa sem bloqueio persistente (não é incidente de identidade).
-      throw new ChartsProviderError(`adaptador AION recusou o âmbito do pedido (HTTP 403)${await errorCodeSuffix(response)}`, 'HTTP');
+      throw new ChartsProviderError(`adaptador AION recusou o âmbito do pedido (HTTP 403)${await errorCodeSuffix(response)}`, 'HTTP', 'HTTP_403');
     }
     if (response.status === 504) {
-      throw new ChartsProviderError('tempo limite do adaptador AION (HTTP 504)', 'ABORTED');
+      throw new ChartsProviderError('tempo limite do adaptador AION (HTTP 504)', 'ABORTED', 'GATEWAY_TIMEOUT');
     }
     if (!response.ok) {
-      throw new ChartsProviderError(`adaptador AION respondeu HTTP ${response.status}${await errorCodeSuffix(response)}`, 'HTTP');
+      throw new ChartsProviderError(`adaptador AION respondeu HTTP ${response.status}${await errorCodeSuffix(response)}`, 'HTTP', `HTTP_${response.status}`);
     }
     let payload: GmjAionResponse;
     try {
@@ -405,7 +405,7 @@ export class GmjAionChartsProvider implements ChartsModelProvider {
       payload = parsed as GmjAionResponse;
     } catch {
       if (request.signal.aborted) throw new ChartsProviderError('tempo limite do adaptador AION', 'ABORTED');
-      throw new ChartsProviderError('resposta do adaptador AION não é JSON válido', 'FORMAT');
+      throw new ChartsProviderError('resposta do adaptador AION não é JSON válido', 'FORMAT', 'INVALID_JSON');
     }
     return this.mapResponse(payload, envelope, request);
   }
@@ -413,31 +413,31 @@ export class GmjAionChartsProvider implements ChartsModelProvider {
   private mapResponse(payload: GmjAionResponse, envelope: GmjAionEnvelope, request: ChartsModelRequest): ChartsModelTurn {
     const echoProblem = this.echoProblem(payload, envelope);
     const status = typeof payload.status === 'string' ? payload.status : '';
-    if (!RESPONSE_STATUSES.has(status)) throw new ChartsProviderError('resposta do adaptador AION com estado inválido', 'FORMAT');
+    if (!RESPONSE_STATUSES.has(status)) throw new ChartsProviderError('resposta do adaptador AION com estado inválido', 'FORMAT', 'INVALID_STATUS');
     if (status === 'error') {
       const detail = payload.error && typeof payload.error === 'object' ? (payload.error as { code?: unknown }).code : undefined;
-      throw new ChartsProviderError(`AION devolveu erro (${sanitizeCode(detail)})`, 'HTTP');
+      throw new ChartsProviderError(`AION devolveu erro (${sanitizeCode(detail)})`, 'HTTP', sanitizeCode(detail));
     }
     if (status === 'denied') {
       // Recusa da política do worker: encerra a mensagem sem bloquear o provider nem executar ferramentas.
-      throw new ChartsProviderError('AION recusou o pedido (denied)', 'HTTP');
+      throw new ChartsProviderError('AION recusou o pedido (denied)', 'HTTP', 'DENIED');
     }
     if (status === 'cancelled') {
       // Cancelamento/timeout do lado do worker: distinto de recusa; não bloqueia.
-      throw new ChartsProviderError('AION cancelou o pedido', 'ABORTED');
+      throw new ChartsProviderError('AION cancelou o pedido', 'ABORTED', 'WORKER_CANCELLED');
     }
-    if (echoProblem) throw new ChartsProviderError(`resposta do adaptador AION fora de sincronia: ${echoProblem}`, 'FORMAT');
+    if (echoProblem) throw new ChartsProviderError(`resposta do adaptador AION fora de sincronia: ${echoProblem}`, 'FORMAT', 'OUT_OF_SYNC');
 
     const usage = payload.usage && typeof payload.usage === 'object' ? (payload.usage as { inputTokens?: unknown; outputTokens?: unknown }) : {};
     const tokens = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0);
     const servedModel = typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim().slice(0, 80) : undefined;
 
     if (status === 'proposes_operations') {
-      if (!Array.isArray(payload.calls) || payload.calls.length === 0) throw new ChartsProviderError('AION propôs operações sem chamadas', 'FORMAT');
-      if (payload.calls.length > GMJ_AION_MAX_PROPOSED_CALLS) throw new ChartsProviderError(`AION propôs ${payload.calls.length} chamadas (máximo ${GMJ_AION_MAX_PROPOSED_CALLS})`, 'FORMAT');
+      if (!Array.isArray(payload.calls) || payload.calls.length === 0) throw new ChartsProviderError('AION propôs operações sem chamadas', 'FORMAT', 'INVALID_CALLS');
+      if (payload.calls.length > GMJ_AION_MAX_PROPOSED_CALLS) throw new ChartsProviderError(`AION propôs ${payload.calls.length} chamadas (máximo ${GMJ_AION_MAX_PROPOSED_CALLS})`, 'FORMAT', 'TOO_MANY_CALLS');
       const calls: ChartsToolCall[] = payload.calls.map((raw, index) => {
         const item = raw as { operationId?: unknown; name?: unknown; arguments?: unknown };
-        if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !item.name.trim()) throw new ChartsProviderError('proposta do AION com chamada sem nome', 'FORMAT');
+        if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !item.name.trim()) throw new ChartsProviderError('proposta do AION com chamada sem nome', 'FORMAT', 'INVALID_CALLS');
         const operationId = typeof item.operationId === 'string' && item.operationId.trim() ? item.operationId.trim().slice(0, 80) : `${envelope.requestId}:${index + 1}`;
         return { id: operationId, name: item.name.trim(), args: item.arguments ?? {} };
       });
@@ -447,9 +447,9 @@ export class GmjAionChartsProvider implements ChartsModelProvider {
     if (status === 'final_draft') {
       // O rascunho é autoridade local: o HERMES tem de confirmar exatamente o rascunho recebido nesta volta.
       const digest = typeof payload.draftDigest === 'string' ? payload.draftDigest.trim() : '';
-      if (!DRAFT_DIGEST_PATTERN.test(digest)) throw new ChartsProviderError('resposta do adaptador AION sem draftDigest válido', 'FORMAT');
+      if (!DRAFT_DIGEST_PATTERN.test(digest)) throw new ChartsProviderError('resposta do adaptador AION sem draftDigest válido', 'FORMAT', 'DRAFT_DIGEST');
       const actual = `sha256:${sha256Hex(canonicalJson(request.context?.draft ?? null))}`;
-      if (digest !== actual) throw new ChartsProviderError('resposta do adaptador AION fora de sincronia: draftDigest', 'FORMAT');
+      if (digest !== actual) throw new ChartsProviderError('resposta do adaptador AION fora de sincronia: draftDigest', 'FORMAT', 'DRAFT_DIGEST');
       return this.turn([], pickText(payload.text) || 'Rascunho finalizado.', envelope, status, tokens(usage.inputTokens), tokens(usage.outputTokens), servedModel);
     }
 

@@ -132,6 +132,73 @@ export class ChartAionError extends Error {
   }
 }
 
+function formatDurationMs(ms: number): string {
+  const rounded = Math.max(0, Math.round(ms));
+  return rounded >= 1000 && rounded % 1000 === 0 ? `${rounded / 1000} s` : `${rounded} ms`;
+}
+
+function safeErrorDetail(error: unknown): string {
+  return error instanceof ChartsProviderError && typeof error.detail === 'string'
+    ? error.detail.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40)
+    : '';
+}
+
+/** Traduz falhas do adaptador/modelo em mensagens distintas, sem expor corpo, credenciais ou detalhes crus. */
+function providerFailure(error: unknown): ChartAionError {
+  const detail = safeErrorDetail(error);
+  const code = error instanceof ChartsProviderError ? error.code : '';
+  const failed = (message: string) => new ChartAionError('AION_CHARTS_PROVIDER_FAILED', message);
+  if (code === 'UNREACHABLE') return failed('Não foi possível contatar o adaptador AION pela rede. O rascunho não foi alterado.');
+  if (code === 'DISABLED') return failed('A credencial do adaptador AION está indisponível ou em formato inválido. O rascunho não foi alterado.');
+  if (detail === 'DENIED') return failed('O adaptador AION recusou o pedido por política de segurança. O rascunho não foi alterado.');
+  if (detail === 'MODEL_TOOL_BUDGET') return failed('O modelo tentou exceder o limite de chamadas de ferramenta. O rascunho não foi alterado.');
+  if (detail === 'TOOL_NOT_ALLOWED') return failed('O modelo tentou usar uma ferramenta fora da lista autorizada. O rascunho não foi alterado.');
+  if (detail === 'OUTPUT_TRUNCATED') return failed('O modelo atingiu o limite de tokens de saída antes de concluir a volta. O rascunho não foi alterado.');
+  if (/^(TOKEN_|MODEL_TOKENS|INPUT_TOKENS|OUTPUT_TOKENS|BUDGET_)/.test(detail)) return failed('O modelo excedeu o orçamento de tokens permitido. O rascunho não foi alterado.');
+  if (detail === 'INVALID_JSON' || detail === 'INVALID_STATUS') return failed('O adaptador AION devolveu uma resposta inválida ou fora do contrato. O rascunho não foi alterado.');
+  if (
+    detail === 'DRAFT_DIGEST' ||
+    detail === 'OUT_OF_SYNC' ||
+    detail === 'INVALID_CALLS' ||
+    detail === 'TOO_MANY_CALLS' ||
+    /^(INVALID_|MODEL_(FORMAT|TEXT|STATUS|CALLS|ARGUMENTS|DRAFT))/.test(detail)
+  ) {
+    return failed('O rascunho ou a resposta do AION não passou na validação. O rascunho não foi alterado.');
+  }
+  if (/^(PREFLIGHT|CONTEXT|BODY_TOO_LARGE|PAYLOAD_TOO_LARGE)/.test(detail)) return failed('O contexto do pedido excedeu os limites do adaptador AION. O rascunho não foi alterado.');
+  if (detail === 'HTTP_403') return failed('O adaptador AION recusou o âmbito do pedido (HTTP 403). O rascunho não foi alterado.');
+  if (detail === 'HTTP_429') return failed('O adaptador AION está temporariamente limitado (HTTP 429). O rascunho não foi alterado.');
+  if (detail === 'HTTP_503' || detail === 'worker_paused') return failed('O adaptador AION está temporariamente indisponível ou pausado (HTTP 503). O rascunho não foi alterado.');
+  if (/^HTTP_\d{3}$/.test(detail)) return failed(`O adaptador AION devolveu erro de comunicação (${detail.replace('_', ' ')}). O rascunho não foi alterado.`);
+  if (code === 'FORMAT') return failed('O adaptador AION devolveu uma resposta inválida ou fora do contrato. O rascunho não foi alterado.');
+  if (code === 'INCOMPLETE') return failed('O adaptador AION devolveu uma resposta incompleta. O rascunho não foi alterado.');
+  if (code === 'HTTP') return failed('O adaptador AION recusou ou falhou o pedido. O rascunho não foi alterado.');
+  return failed('O adaptador AION falhou antes de devolver uma proposta. O rascunho não foi alterado.');
+}
+
+const READ_ONLY_INVENTORY_TOOLS = new Set<string>([
+  'charts_list_metrics',
+  'charts_search_sites',
+  'charts_search_devices',
+  'charts_search_interfaces',
+  'charts_search_bgp_peers',
+]);
+
+function stableToolArgsKey(name: string, args: unknown): string {
+  const normalize = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(normalize);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(
+        Object.keys(value as Record<string, unknown>)
+          .sort()
+          .map((key) => [key, normalize((value as Record<string, unknown>)[key])]),
+      );
+    }
+    return value === undefined ? null : value;
+  };
+  return `${name}:${JSON.stringify(normalize(args))}`;
+}
+
 export interface ChartAionServiceOptions {
   /** `null` ⇒ módulo desligado (503), com `disabledReason`. */
   provider: ChartsModelProvider | null;
@@ -521,6 +588,7 @@ export class ChartAionService {
     const items: ChartsModelItem[] = [...this.contextItems(row), { type: 'user', text: `${USER_OPEN}\n${maskSensitiveText(text, this.limits.maxMessageChars)}\n${USER_CLOSE}` }];
     const deadline = this.now() + this.limits.turnTimeoutMs;
     const warnings: string[] = [];
+    const readCache = new Map<string, Awaited<ReturnType<typeof executeChartAionTool>>>();
     // Identidade estável da mensagem lógica (todas as voltas desta mensagem partilham o mesmo turnId).
     const turnId = randomUUID();
     const stop = (outcome: ChartAionOutcome, message: string) => {
@@ -537,7 +605,7 @@ export class ChartAionService {
       const remaining = deadline - this.now();
       if (remaining <= 0) {
         audit.outcome = 'TIMEOUT';
-        throw new ChartAionError('AION_CHARTS_TIMEOUT', 'O AION excedeu o tempo limite. O rascunho não foi alterado.');
+        throw new ChartAionError('AION_CHARTS_TIMEOUT', `O AION excedeu o tempo limite da solicitação (${formatDurationMs(this.limits.turnTimeoutMs)}). O rascunho não foi alterado.`);
       }
       // Kill switch e tetos persistentes verificados antes de CADA volta (efeito imediato, mesmo a meio da mensagem).
       const blocked = guard?.blockedReason() ?? null;
@@ -616,15 +684,22 @@ export class ChartAionService {
       if (signal?.aborted) controller.abort();
       else signal?.addEventListener('abort', onExternalAbort, { once: true });
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let callFailureDetail = '';
+      const callTimeoutMs = Math.min(remaining, this.limits.modelCallTimeoutMs);
+      const timeoutDetail = remaining <= this.limits.modelCallTimeoutMs ? 'TURN_TIMEOUT' : 'MODEL_TIMEOUT';
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
+          callFailureDetail = timeoutDetail;
           controller.abort();
-          reject(new ChartsProviderError('tempo limite', 'ABORTED'));
-        }, Math.min(remaining, this.limits.modelCallTimeoutMs));
+          reject(new ChartsProviderError('tempo limite', 'ABORTED', timeoutDetail));
+        }, callTimeoutMs);
       });
       // Cancelamento do cliente (pedido HTTP fechado): resolve de imediato mesmo que o provedor ignore o sinal.
       const abortRace = new Promise<never>((_, reject) => {
-        const fail = () => reject(new ChartsProviderError('pedido cancelado', 'ABORTED'));
+        const fail = () => {
+          if (!callFailureDetail) callFailureDetail = 'CLIENT_CANCEL';
+          reject(new ChartsProviderError('pedido cancelado', 'ABORTED'));
+        };
         if (controller.signal.aborted) fail();
         else controller.signal.addEventListener('abort', fail, { once: true });
       });
@@ -650,8 +725,20 @@ export class ChartAionService {
           throw new ChartAionError('AION_CHARTS_PROVIDER_BLOCKED', `${error.message}. AION GRÁFICOS suspenso até um administrador o libertar.`);
         }
         if (signal?.aborted) throw cancelled();
-        if (aborted) throw new ChartAionError('AION_CHARTS_TIMEOUT', 'O modelo não respondeu a tempo. O rascunho não foi alterado.');
-        throw new ChartAionError('AION_CHARTS_PROVIDER_FAILED', 'O modelo falhou. O rascunho não foi alterado.');
+        if (aborted) {
+          const detail = callFailureDetail || safeErrorDetail(error);
+          if (detail === 'TURN_TIMEOUT') {
+            throw new ChartAionError('AION_CHARTS_TIMEOUT', `O AION excedeu o tempo limite da solicitação (${formatDurationMs(this.limits.turnTimeoutMs)}). O rascunho não foi alterado.`);
+          }
+          if (detail === 'WORKER_CANCELLED') {
+            throw new ChartAionError('AION_CHARTS_TIMEOUT', 'O adaptador AION cancelou o pedido antes de terminar. O rascunho não foi alterado.');
+          }
+          if (detail === 'GATEWAY_TIMEOUT') {
+            throw new ChartAionError('AION_CHARTS_TIMEOUT', 'O adaptador AION excedeu o tempo limite (HTTP 504). O rascunho não foi alterado.');
+          }
+          throw new ChartAionError('AION_CHARTS_TIMEOUT', `O modelo não respondeu a tempo (${formatDurationMs(this.limits.modelCallTimeoutMs)} por chamada). O rascunho não foi alterado.`);
+        }
+        throw providerFailure(error);
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener('abort', onExternalAbort);
@@ -683,17 +770,31 @@ export class ChartAionService {
         const reply = sanitizeAionText(turn.text, this.limits.maxReplyChars) || (changed ? 'Rascunho atualizado.' : 'O modelo não devolveu resposta. O rascunho não foi alterado.');
         return { text: reply, warnings };
       }
+      if (turn.calls.length > this.limits.maxToolCallsPerRound) {
+        return stop('LIMIT_TOOL_CALLS', `Limite de chamadas de ferramenta por rodada atingido (${this.limits.maxToolCallsPerRound}).`);
+      }
       for (const call of turn.calls) {
         if (signal?.aborted) {
           audit.outcome = 'TIMEOUT';
           throw cancelled();
         }
-        if (audit.tools.length >= this.limits.maxToolCallsPerTurn) return stop('LIMIT_TOOL_CALLS', 'Limite de chamadas de ferramenta por mensagem atingido.');
+        if (audit.tools.length >= this.limits.maxToolCallsPerTurn) {
+          return stop('LIMIT_TOOL_CALLS', `Limite de chamadas de ferramenta por mensagem atingido (${this.limits.maxToolCallsPerTurn}).`);
+        }
         if (this.now() >= deadline) {
           audit.outcome = 'TIMEOUT';
-          throw new ChartAionError('AION_CHARTS_TIMEOUT', 'O AION excedeu o tempo limite. O rascunho não foi alterado.');
+          throw new ChartAionError('AION_CHARTS_TIMEOUT', `O AION excedeu o tempo limite da solicitação (${formatDurationMs(this.limits.turnTimeoutMs)}). O rascunho não foi alterado.`);
         }
-        const result = await executeChartAionTool(call.name, call.args, { inventory: this.options.inventory, query: this.options.query, state, now: this.now });
+        let result: Awaited<ReturnType<typeof executeChartAionTool>>;
+        const cacheKey = READ_ONLY_INVENTORY_TOOLS.has(call.name) ? stableToolArgsKey(call.name, call.args) : null;
+        const cached = cacheKey ? readCache.get(cacheKey) : undefined;
+        if (cached) {
+          // Consultas de inventário idênticas dentro da mesma mensagem reutilizam o resultado real já obtido.
+          result = { ok: true, output: structuredClone(cached.output) };
+        } else {
+          result = await executeChartAionTool(call.name, call.args, { inventory: this.options.inventory, query: this.options.query, state, now: this.now });
+          if (cacheKey && result.ok) readCache.set(cacheKey, structuredClone(result));
+        }
         const summary: AionChartsToolCallSummary = { name: safeToolName(call.name), ok: result.ok };
         if (result.error) {
           summary.error = result.error;

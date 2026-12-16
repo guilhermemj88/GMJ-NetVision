@@ -79,8 +79,8 @@ export const envSchema = z.object({
     .default('true')
     .transform((value) => value !== 'false'),
   // G07-C: tetos alinhados ao worker operacional (chamada 285 s; mensagem 300 s).
-  AION_CHARTS_MODEL_TIMEOUT_MS: z.coerce.number().int().min(5000).max(285000).optional(),
-  AION_CHARTS_TURN_TIMEOUT_MS: z.coerce.number().int().min(5000).max(300000).optional(),
+  AION_CHARTS_MODEL_TIMEOUT_MS: z.coerce.number().int().min(5000).max(300000).optional(),
+  AION_CHARTS_TURN_TIMEOUT_MS: z.coerce.number().int().min(5000).max(900000).optional(),
   /** Só openai-sim/opencode-go-sim: URL do simulador local (nunca o fornecedor real; nunca recebe a chave real). */
   AION_CHARTS_SIM_URL: z.string().trim().url().optional(),
   /**

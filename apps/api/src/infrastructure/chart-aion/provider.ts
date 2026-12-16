@@ -91,6 +91,8 @@ export class ChartsProviderError extends Error {
     message: string,
     /** `BLOCKED` = recusa que não se repete (chave, permissão, cota, cobrança, modelo): o serviço suspende o AION. */
     readonly code: 'UNREACHABLE' | 'HTTP' | 'INCOMPLETE' | 'FORMAT' | 'ABORTED' | 'DISABLED' | 'BLOCKED' = 'FORMAT',
+    /** Causa segura e curta (código do worker/HTTP/timeout) para diferenciar mensagens sem expor detalhes crus. */
+    readonly detail?: string,
   ) {
     super(message);
     this.name = 'ChartsProviderError';

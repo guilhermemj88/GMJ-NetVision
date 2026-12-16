@@ -360,7 +360,48 @@ describe('AION_CHARTS — limites, falhas e retenção', () => {
     const { conversation } = await service.sendMessage(ADMIN, id, { text: 'Cria um dashboard de tráfego' });
     expect(audits.at(-1)!.outcome).toBe('LIMIT_TOOL_CALLS');
     expect(audits.at(-1)!.tools).toHaveLength(3);
-    expect(lastAssistant(conversation).warnings).toContain('Limite de chamadas de ferramenta por mensagem atingido.');
+    expect(lastAssistant(conversation).warnings).toContain('Limite de chamadas de ferramenta por mensagem atingido (3).');
+  });
+
+  it('limite de chamadas de ferramenta por rodada (12) é aplicado antes de executar a volta', async () => {
+    const provider = new ScriptedProvider([() => ({ calls: Array.from({ length: 13 }, (_, index) => call('charts_get_draft', {}, `r-${index}`)) })]);
+    const { service, audits } = setup({ provider });
+    const { id } = await service.createConversation(ADMIN);
+    const { conversation } = await service.sendMessage(ADMIN, id, { text: 'Cria um dashboard de tráfego' });
+    expect(audits.at(-1)!.outcome).toBe('LIMIT_TOOL_CALLS');
+    expect(audits.at(-1)!.tools).toHaveLength(0);
+    expect(lastAssistant(conversation).warnings).toContain('Limite de chamadas de ferramenta por rodada atingido (12).');
+  });
+
+  it('consultas de inventário idênticas na mesma mensagem reutilizam o resultado real já obtido', async () => {
+    const provider = new ScriptedProvider([
+      () => ({ calls: [call('charts_search_sites', { query: 'Centro' }, 's-1'), call('charts_search_sites', { query: 'Centro' }, 's-2')] }),
+      () => ({ calls: [call('charts_search_sites', { query: 'Centro' }, 's-3')] }),
+      () => ({ text: 'ok' }),
+    ]);
+    const { service, audits, demo } = setup({ provider });
+    const listSites = vi.spyOn(demo, 'listSites');
+    const { id } = await service.createConversation(ADMIN);
+    await service.sendMessage(ADMIN, id, { text: 'Cria um dashboard de tráfego' });
+    expect(listSites).toHaveBeenCalledTimes(1);
+    expect(audits.at(-1)!.tools).toHaveLength(3);
+    expect(audits.at(-1)!.tools.every((tool) => tool.ok)).toBe(true);
+  });
+
+  it('distingue timeout de chamada, timeout total e falha do adaptador', async () => {
+    const hang = new ScriptedProvider([() => new Promise(() => undefined)]);
+    const a = setup({ provider: hang, limits: { modelCallTimeoutMs: 30, turnTimeoutMs: 200 } });
+    const c1 = await a.service.createConversation(ADMIN);
+    await expect(a.service.sendMessage(ADMIN, c1.id, { text: 'Cria um dashboard de tráfego' })).rejects.toMatchObject({
+      code: 'AION_CHARTS_TIMEOUT',
+      message: expect.stringContaining('30 ms por chamada'),
+    });
+    const b = setup({ provider: hang, limits: { modelCallTimeoutMs: 1000, turnTimeoutMs: 20 } });
+    const c2 = await b.service.createConversation(ADMIN);
+    await expect(b.service.sendMessage(ADMIN, c2.id, { text: 'Cria um dashboard de tráfego' })).rejects.toMatchObject({
+      code: 'AION_CHARTS_TIMEOUT',
+      message: expect.stringContaining('tempo limite da solicitação (20 ms)'),
+    });
   });
 
   it('limite de voltas e de tokens por mensagem', async () => {

@@ -20,17 +20,19 @@ export const AION_CHARTS_CONTEXT = 'AION_CHARTS' as const;
 
 export const AION_CHARTS_LIMITS = {
   maxMessageChars: 2000,
-  /** Chamadas de ferramenta por mensagem do utilizador. */
-  maxToolCallsPerTurn: 12,
-  /** Voltas ao modelo por mensagem (F3c: até 12 ferramentas + resposta final). */
+  /** Chamadas de ferramenta por mensagem do utilizador (até 64, 12 por volta). */
+  maxToolCallsPerTurn: 64,
+  /** Máximo de chamadas de ferramenta numa única volta (resposta do modelo). */
+  maxToolCallsPerRound: 12,
+  /** Voltas ao modelo por mensagem (F3c: até 64 ferramentas + resposta final). */
   maxModelRoundsPerTurn: 16,
   /**
-   * Tempo total de uma mensagem (todas as voltas). Dimensionado para o worker G06/HERMES: até 16 voltas, ~11–17 s por
-   * chamada (≈ 272 s no pior caso real observado) e broker interno de 278 s.
+   * Tempo total de uma mensagem (todas as voltas): 900 s. Nginx/Next ficam acima (960 s); cada volta tem o seu
+   * próprio limite de 300 s e o worker/broker/relay/proxy ficam alinhados abaixo desse valor por chamada.
    */
-  turnTimeoutMs: 300_000,
-  /** Tempo de uma chamada ao modelo (worker 280 s / broker 278 s ficam abaixo deste limite de 285 s). */
-  modelCallTimeoutMs: 285_000,
+  turnTimeoutMs: 900_000,
+  /** Tempo de uma chamada ao modelo (worker 300 s / broker 298 s / envelope 310 s; relay/proxy cobrem o total). */
+  modelCallTimeoutMs: 300_000,
   /** Limite de tokens de entrada por chamada ao modelo (contexto enviado na volta). */
   maxInputTokensPerCall: 128_000,
   maxOutputTokensPerCall: 1_500,
@@ -56,18 +58,21 @@ export const AION_CHARTS_LIMITS_PROFILE = 'F3c' as const;
 /**
  * Limites operacionais do provider gmj-aion, alinhados ao worker HERMES v0.2.0:
  * entrada 128 000 tokens/chamada, saída 32 768 tokens/chamada (inclui reasoning), 16 voltas/mensagem,
- * 20 pedidos/dia e orçamentos de pior caso (16 × (128 000 + 32 768) por mensagem e 20 × esse valor por dia).
- * As proteções de consumo continuam ativas no serviço e no governador.
+ * 64 chamadas de ferramenta por mensagem (12 por volta), 20 pedidos/dia e orçamentos de pior caso
+ * (16 × (128 000 + 32 768) por mensagem e 20 × esse valor por dia). Cada chamada ao modelo tem 300 s e o pedido
+ * total 900 s. As proteções de consumo continuam ativas no serviço e no governador.
  */
 export const AION_CHARTS_GMJ_AION_LIMITS = {
   maxInputTokensPerCall: 128_000,
   maxOutputTokensPerCall: 32_768,
   maxModelRoundsPerTurn: 16,
+  maxToolCallsPerTurn: 64,
+  maxToolCallsPerRound: 12,
   maxTokensPerTurn: 16 * (128_000 + 32_768),
   maxTokensPerUserDay: 20 * 16 * (128_000 + 32_768),
   messagesPerDay: 20,
-  turnTimeoutMs: 300_000,
-  modelCallTimeoutMs: 285_000,
+  turnTimeoutMs: 900_000,
+  modelCallTimeoutMs: 300_000,
 } as const;
 
 /** Operações por chamada `charts_apply_operations` (igual ao Zod da ferramenta). */
@@ -111,7 +116,7 @@ export function aionChartsTurnLimits(input: {
     maxOutputTokens: input.maxOutputTokens,
     maxRoundsPerMessage,
     maxToolCallsPerMessage,
-    maxToolCallsPerRound: AION_CHARTS_LIMITS.maxToolCallsPerTurn,
+    maxToolCallsPerRound: AION_CHARTS_LIMITS.maxToolCallsPerRound,
     maxOperationsPerApply: AION_CHARTS_MAX_OPERATIONS_PER_APPLY,
     maxOperationsPerMessage: AION_CHARTS_MAX_OPERATIONS_PER_MESSAGE,
     maxPanels: CHART_DASHBOARD_LIMITS.maxPanels,

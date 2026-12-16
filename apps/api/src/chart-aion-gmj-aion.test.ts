@@ -164,11 +164,13 @@ describe('gmj-aion — limites operacionais G07-C', () => {
       maxInputTokensPerCall: 128_000,
       maxOutputTokensPerCall: 32_768,
       maxModelRoundsPerTurn: 16,
+      maxToolCallsPerTurn: 64,
+      maxToolCallsPerRound: 12,
       maxTokensPerTurn: 2_572_288,
       maxTokensPerUserDay: 51_445_760,
       messagesPerDay: 20,
-      turnTimeoutMs: 300_000,
-      modelCallTimeoutMs: 285_000,
+      turnTimeoutMs: 900_000,
+      modelCallTimeoutMs: 300_000,
     });
     const conversation = await aion.createConversation(ADMIN);
     await aion.sendMessage(ADMIN, conversation.id, { text: 'Cria um dashboard de tráfego' });
@@ -287,7 +289,7 @@ describe('gmj-aion — ciclo completo com o executor local charts_*', () => {
       profile: 'F3c',
       maxOutputTokens: 32768,
       maxRoundsPerMessage: 16,
-      maxToolCallsPerMessage: 12,
+      maxToolCallsPerMessage: 64,
       maxToolCallsPerRound: 12,
       maxOperationsPerApply: 20,
       maxOperationsPerMessage: 76,
@@ -296,7 +298,7 @@ describe('gmj-aion — ciclo completo com o executor local charts_*', () => {
       maxRepeatValues: 64,
       maxExpandedPanels: 320,
       remainingRounds: 16,
-      remainingToolCalls: 12,
+      remainingToolCalls: 64,
     });
     // Credenciais: Bearer no cabeçalho, HMAC com segredo próprio identificado por keyId.
     expect(first!.headers['x-netvision-key-id']).toBe(HMAC.keyId);
@@ -310,7 +312,7 @@ describe('gmj-aion — ciclo completo com o executor local charts_*', () => {
     expect(env2.turnId).toBe(env1.turnId);
     expect(env2.round).toBe(2);
     expect(env2.limits.remainingRounds).toBe(15);
-    expect(env2.limits.remainingToolCalls).toBe(10);
+    expect(env2.limits.remainingToolCalls).toBe(62);
     expect(env2.draftRevision).toBe(1);
     expect(env2.draft).toMatchObject({ title: 'Tráfego agregado' });
     expect(env2.selections).toMatchObject({ interface: { 'if-up1': 'AGG-CENTRO-01 100GE1/0/1 (UPLINK-PRIMARY)' } });
@@ -398,7 +400,7 @@ describe('gmj-aion — falhas, timeout, recusa e kill switch', () => {
   });
 
   it('G07-A: cancelamento do cliente aborta a chamada em curso, não grava mensagem nem altera o rascunho', async () => {
-    const { aion, simulator, audits } = await lab([{ status: 'final_draft', hang: true }], { limits: { modelCallTimeoutMs: 285_000, turnTimeoutMs: 300_000 } });
+    const { aion, simulator, audits } = await lab([{ status: 'final_draft', hang: true }], { limits: { modelCallTimeoutMs: 300_000, turnTimeoutMs: 900_000 } });
     const conversation = await aion.createConversation(ADMIN);
     const controller = new AbortController();
     const pending = aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' }, { signal: controller.signal });
@@ -430,6 +432,26 @@ describe('gmj-aion — falhas, timeout, recusa e kill switch', () => {
     expect((await aion.getConversation(ADMIN, conversation.id)).draft).toBeNull();
     // 403 (âmbito) e 503 (pausa) não bloqueiam o provider: só 401 (identidade) aciona o kill switch.
     expect(setup.governor!.blockedReason()).toBeFalsy();
+  });
+
+  it('diferencia limite de ferramentas, validação, truncamento, HTTP e JSON inválido na mensagem', async () => {
+    const cases: Array<[SimulatorStep, string]> = [
+      [{ status: 'error', error: { code: 'MODEL_TOOL_BUDGET' } }, 'limite de chamadas de ferramenta'],
+      [{ status: 'error', error: { code: 'OUTPUT_TRUNCATED' } }, 'limite de tokens de saída'],
+      [{ status: 'final_draft', wrongEcho: { contractDigest: 'sha256:outro' } }, 'não passou na validação'],
+      [{ status: 'final_draft', httpStatus: 500 }, 'HTTP 500'],
+      [{ status: 'final_draft', invalidJson: true }, 'resposta inválida'],
+    ];
+    for (const [step, expected] of cases) {
+      const { aion, simulator } = await lab([step]);
+      const conversation = await aion.createConversation(ADMIN);
+      await expect(aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' })).rejects.toMatchObject({
+        code: 'AION_CHARTS_PROVIDER_FAILED',
+        status: 502,
+        message: expect.stringContaining(expected),
+      });
+      expect(simulator.requests).toHaveLength(1);
+    }
   });
 
   it('credencial recusada (401): PROVIDER_BLOCKED, kill switch persistente e nenhuma chamada seguinte', async () => {
@@ -659,7 +681,7 @@ describe('simulador do protocolo /v1/aion/charts/turn', () => {
     expect(envelope.round).toBe(1);
     expect(envelope.protocolVersion).toBe('0.2.0');
     expect(envelope.targetRelease).toBe('netvision-charts-contract-0.2.0');
-    expect(envelope.limits).toMatchObject({ profile: 'F3c', maxOutputTokens: 1000, maxPanels: 64, remainingRounds: 16, remainingToolCalls: 12 });
+    expect(envelope.limits).toMatchObject({ profile: 'F3c', maxOutputTokens: 1000, maxPanels: 64, maxToolCallsPerMessage: 64, maxToolCallsPerRound: 12, remainingRounds: 16, remainingToolCalls: 64 });
   });
 
   it('aceita, responde e é idempotente no reenvio exato; reenvio com corpo diferente é conflito', async () => {
@@ -772,7 +794,7 @@ describe('constantes do protocolo', () => {
     expect(GMJ_AION_TURN_PATH).toBe('/v1/aion/charts/turn');
   });
 
-  it('G07-A: TTL do envelope = 290 s (worker G06 280 s / broker 278 s; máximo do contrato 300 s)', () => {
+  it('G07-C2: TTL do envelope = 310 s (worker/broker 300 s; máximo aceite pelo worker 330 s)', () => {
     const now = 1_800_000_000_000;
     const envelope = buildGmjAionEnvelope(
       {
@@ -785,7 +807,7 @@ describe('constantes do protocolo', () => {
       },
       { now },
     );
-    expect(Date.parse(envelope.expiresAt) - now).toBe(290_000);
+    expect(Date.parse(envelope.expiresAt) - now).toBe(310_000);
   });
 });
 
@@ -934,7 +956,7 @@ describe('gmj-aion 0.2.0 — credenciais separadas, rotação, retry e cancelame
     expect(envs.map((env) => env.round)).toEqual([1, 2, 1]);
     expect(new Set(envs.map((env) => env.requestId)).size).toBe(3);
     expect(envs[2]!.limits.remainingRounds).toBe(16);
-    expect(envs[2]!.limits.remainingToolCalls).toBe(12);
+    expect(envs[2]!.limits.remainingToolCalls).toBe(64);
   });
 
   it('leitura do ficheiro HMAC: JSON {keyId, secret}; recusa formato inválido e caminhos proibidos', async () => {

@@ -200,7 +200,7 @@ describe.runIf(AVAILABLE)('G04-B — provider NetVision 0.2.0 × worker HERMES (
     expect(seen[0]!.envelope).toMatchObject({ protocolVersion: '0.2.0', round: 1 });
     expect(seen[1]!.envelope).toMatchObject({ protocolVersion: '0.2.0', round: 2, turnId: seen[0]!.envelope.turnId });
     expect(seen[1]!.envelope.requestId).not.toBe(seen[0]!.envelope.requestId);
-    expect(seen[1]!.envelope.limits).toMatchObject({ profile: 'F3c', maxPanels: 64, maxOperationsPerMessage: 76, remainingRounds: 15, remainingToolCalls: 10 });
+    expect(seen[1]!.envelope.limits).toMatchObject({ profile: 'F3c', maxPanels: 64, maxOperationsPerMessage: 76, remainingRounds: 15, remainingToolCalls: 62 });
     expect(seen[0]!.headers['x-netvision-key-id']).toBe(HMAC.keyId);
     expect(worker.worker.stats()).toMatchObject({ rounds: 2, active: 0 });
   });

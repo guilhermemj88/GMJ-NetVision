@@ -364,14 +364,14 @@ describe('F5 — setup: simulador e chave', () => {
     expect(setup.limits).toEqual({ maxOutputTokensPerCall: 3000, modelCallTimeoutMs: 60000, turnTimeoutMs: 90000 });
   });
 
-  it('schema Zod aceita os tetos operacionais do worker HERMES (saída 32768; chamada 285000; turno 300000)', () => {
-    const parsed = envSchema.parse({ AION_CHARTS_MAX_OUTPUT_TOKENS: '32768', AION_CHARTS_MODEL_TIMEOUT_MS: '285000', AION_CHARTS_TURN_TIMEOUT_MS: '300000' });
+  it('schema Zod aceita os tetos operacionais do worker HERMES (saída 32768; chamada 300000; turno 900000)', () => {
+    const parsed = envSchema.parse({ AION_CHARTS_MAX_OUTPUT_TOKENS: '32768', AION_CHARTS_MODEL_TIMEOUT_MS: '300000', AION_CHARTS_TURN_TIMEOUT_MS: '900000' });
     expect(parsed.AION_CHARTS_MAX_OUTPUT_TOKENS).toBe(32_768);
-    expect(parsed.AION_CHARTS_MODEL_TIMEOUT_MS).toBe(285_000);
-    expect(parsed.AION_CHARTS_TURN_TIMEOUT_MS).toBe(300_000);
+    expect(parsed.AION_CHARTS_MODEL_TIMEOUT_MS).toBe(300_000);
+    expect(parsed.AION_CHARTS_TURN_TIMEOUT_MS).toBe(900_000);
     expect(() => envSchema.parse({ AION_CHARTS_MAX_OUTPUT_TOKENS: '32769' })).toThrow();
-    expect(() => envSchema.parse({ AION_CHARTS_MODEL_TIMEOUT_MS: '285001' })).toThrow();
-    expect(() => envSchema.parse({ AION_CHARTS_TURN_TIMEOUT_MS: '300001' })).toThrow();
+    expect(() => envSchema.parse({ AION_CHARTS_MODEL_TIMEOUT_MS: '300001' })).toThrow();
+    expect(() => envSchema.parse({ AION_CHARTS_TURN_TIMEOUT_MS: '900001' })).toThrow();
   });
 
   it('caminho da chave: recusa pastas de outros agentes, .env e o próprio repositório', () => {
