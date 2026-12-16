@@ -56,6 +56,12 @@ export interface BgpPeerInterfaceDto {
   description: string | null;
   rxBps: number | null;
   txBps: number | null;
+  speedBps?: number | null;
+  operStatus?: string | null;
+  adminStatus?: string | null;
+  rxPowerDbm?: number | null;
+  txPowerDbm?: number | null;
+  opticalUpdatedAt?: string | null;
 }
 
 export interface BgpDashboardPeer {
@@ -68,11 +74,7 @@ export interface BgpDashboardPeer {
   /** Derived at runtime: alias -> description -> interface.name -> peerAddress. */
   displayName: string;
   addressFamily: BgpAddressFamily;
-  /**
-   * Local ASN of the BGP session. Per-peer value when the device exposes one
-   * (Junos `local-as` per group/neighbor or BGP4-V2-MIB); otherwise the device
-   * level ASN (Huawei). `null` = unknown, never 0.
-   */
+  /** Local ASN of the BGP process on the device; learned via SSH discovery. */
   localAs: string | null;
   remoteAs: string | null;
   role: BgpPeerRole;
@@ -85,8 +87,10 @@ export interface BgpDashboardPeer {
   adminStateCheckedAt: string | null;
   receivedPrefixes: number | null;
   establishedSince: string | null;
+  lastStateChangedAt?: string | null;
   lastPollingAt: string | null;
   lastDiscoveryAt: string | null;
+  peerDescription?: string | null;
   interface: BgpPeerInterfaceDto | null;
   /** Exclusao preventiva da mitigacao DDoS ("nunca mitigar este peer"). */
   mitigationExcluded?: boolean;
@@ -100,7 +104,10 @@ export interface BgpDashboardSummary {
   peers: number;
   established: number;
   down: number;
-  /** Sum of the known received-prefix counters; `null` when none is known. */
+  /**
+   * `null` = nenhum peer estabelecido informou prefixos (N/D), conforme o
+   * contrato de `summarizeBgpPeers`: zero só quando o equipamento devolveu zero.
+   */
   receivedPrefixes: number | null;
   /** Small dual-stack breakdown of the peer count. */
   byFamily: Record<BgpAddressFamily, number>;
@@ -148,6 +155,26 @@ export interface BgpPeerHistoryResponse {
   peerId: string;
   samples: BgpPeerHistoryPoint[];
   events: BgpPeerStateEventDto[];
+}
+
+/** Resumo agregado de transições de estado de um peer na janela consultada. */
+export interface BgpFlapSummaryDto {
+  peerId: string;
+  /** Transições ESTABLISHED -> outro estado. */
+  drops: number;
+  /** Transições outro estado -> ESTABLISHED. */
+  recoveries: number;
+  transitions: number;
+  lastEventAt: string | null;
+  lastPreviousState: BgpPeerState | null;
+  lastCurrentState: BgpPeerState | null;
+}
+
+export interface BgpFlapSummaryResponse {
+  hours: number;
+  since: string;
+  generatedAt: string;
+  peers: BgpFlapSummaryDto[];
 }
 
 export interface BgpAlertDto {

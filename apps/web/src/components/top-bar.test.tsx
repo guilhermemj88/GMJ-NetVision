@@ -194,6 +194,16 @@ describe('TopBar — aba Diagnóstico', () => {
     expect(useMapStore.getState().view).toBe('CLIENTS');
   });
 
+  it('mostra a aba principal Uplinks BGP e muda a view para UPLINKS_BGP', async () => {
+    const labels = Array.from(container.querySelectorAll('.primary-nav button')).map((button) => button.textContent?.trim() ?? '');
+    expect(labels.some((label) => label.includes('Uplinks BGP'))).toBe(true);
+    await act(async () => {
+      navButton(container, 'Uplinks BGP').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await settle();
+    expect(useMapStore.getState().view).toBe('UPLINKS_BGP');
+  });
+
   it('a aba Gráficos fica depois de Diagnóstico e muda a view para CHARTS', async () => {
     const labels = Array.from(container.querySelectorAll('.primary-nav button')).map((button) => button.textContent?.trim() ?? '');
     expect(labels.findIndex((label) => label.includes('Gráficos'))).toBe(labels.findIndex((label) => label.includes('Diagnóstico')) + 1);
@@ -349,8 +359,8 @@ describe('TopBar — Fase N: estilos no produto', () => {
       for (const name of ['Gerenciar mapas', 'Configurações', 'Usuários e senhas', 'Sair']) {
         expect(toolbar?.querySelector(`button[aria-label="${name}"]`)).not.toBeNull();
       }
-      // Físico, Mapa, Hosts, BGP, Clientes, Alertas, Diagnóstico e Gráficos (F3a).
-      expect(container.querySelectorAll('.primary-nav button')).toHaveLength(8);
+      // Físico, Mapa, Hosts, BGP, Clientes, Uplinks BGP, Alertas, Diagnóstico e Gráficos.
+      expect(container.querySelectorAll('.primary-nav button')).toHaveLength(9);
       await act(async () => {
         const edit = [...toolbar!.querySelectorAll('button')].find((button) =>
           button.textContent?.includes('Editar mapa'),

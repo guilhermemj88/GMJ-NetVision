@@ -17,6 +17,7 @@ import { DiagnosticsWorkspace } from './diagnostics/diagnostics-workspace';
 // GRÁFICOS sob demanda: o uPlot só é carregado quando a aba é aberta (não pesa nas outras views).
 const ChartsWorkspace = lazy(() => import('./charts/charts-workspace').then((module) => ({ default: module.ChartsWorkspace })));
 const ClientsWorkspace = lazy(() => import('./clients/clients-workspace').then((module) => ({ default: module.ClientsWorkspace })));
+const UplinksWorkspace = lazy(() => import('./uplinks/uplinks-workspace').then((module) => ({ default: module.UplinksWorkspace })));
 
 export function NetworkWorkspace({ publicMode = false }: { publicMode?: boolean }) {
   const toast = useMapStore((state) => state.toast);
@@ -33,6 +34,7 @@ export function NetworkWorkspace({ publicMode = false }: { publicMode?: boolean 
     else if (requested === 'physical' || requested === 'fisico') setView('PHYSICAL');
     else if (requested === 'bgp') setView('BGP');
     else if (requested === 'clientes' || requested === 'clients') setView('CLIENTS');
+    else if (requested === 'uplinks' || requested === 'uplinks-bgp' || requested === 'uplinks_bgp') setView('UPLINKS_BGP');
     else if (requested === 'alerts' || requested === 'alertas') setView('ALERTS');
     else if (requested === 'diagnostics' || requested === 'diagnostico') setView('DIAGNOSTICS');
     else if (requested === 'charts' || requested === 'graficos') setView('CHARTS');
@@ -56,6 +58,10 @@ export function NetworkWorkspace({ publicMode = false }: { publicMode?: boolean 
       ) : view === 'CLIENTS' && !publicMode ? (
         <Suspense fallback={<div className="charts-loading">Carregando clientes…</div>}>
           <ClientsWorkspace />
+        </Suspense>
+      ) : view === 'UPLINKS_BGP' && !publicMode ? (
+        <Suspense fallback={<div className="charts-loading">Carregando uplinks BGP…</div>}>
+          <UplinksWorkspace />
         </Suspense>
       ) : view === 'ALERTS' && !publicMode ? (
         <AlertCenterWorkspace />
