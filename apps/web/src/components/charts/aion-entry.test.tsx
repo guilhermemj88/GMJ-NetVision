@@ -7,6 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHART_METRICS, CHART_QUERY_LIMITS, type AionChartsConversation, type ChartDashboardDefinition, type ChartDashboardRecord } from '@gmj/shared';
 
 vi.mock('./uplot-chart', () => ({ UPlotChart: () => createElement('div', { 'data-testid': 'plot' }) }));
+vi.mock('../clients/clients-workspace', () => ({
+  ClientsWorkspace: () => createElement('div', { id: 'clients-dashboard', className: 'clients-main' }, 'Dashboard CLIENTES'),
+}));
+vi.mock('../uplinks/uplinks-workspace', () => ({
+  UplinksWorkspace: () => createElement('div', { id: 'uplinks-dashboard', className: 'uplinks-main' }, 'Dashboard UPLINKS BGP'),
+}));
 const authState = vi.hoisted(() => ({
   user: { id: 'u-admin', username: 'admin', email: 'admin@example.invalid', name: 'Admin', role: 'ADMIN' } as { id: string; username: string; email: string; name: string; role: string },
 }));
@@ -184,6 +190,18 @@ afterEach(async () => {
 });
 
 describe('entrada «Criar com AION»', () => {
+  it('continua acessível a partir de CLIENTES e devolve o dashboard ao selecioná-lo novamente', async () => {
+    await mount();
+    await click(byText('.charts-dashboards button', 'CLIENTES'));
+    expect($('#clients-dashboard')).toBeTruthy();
+    await click(byText('.charts-sidebar__aion', 'Criar com AION'));
+    expect($('#aion-input')).toBeTruthy();
+    expect($('#clients-dashboard')).toBeNull();
+    await click(byText('.charts-dashboards button', 'CLIENTES'));
+    expect($('#clients-dashboard')).toBeTruthy();
+    expect($('#aion-input')).toBeNull();
+  });
+
   it('identifica a demonstração simulada sem margem para dúvida', async () => {
     await open();
     expect($('.charts-aion__simulated')?.textContent).toContain('DEMONSTRAÇÃO SIMULADA');

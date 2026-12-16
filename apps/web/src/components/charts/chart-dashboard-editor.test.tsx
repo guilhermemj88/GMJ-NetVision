@@ -200,7 +200,7 @@ describe('lista de dashboards', () => {
   it('separa Meus, Partilhados e Templates; partilhado de outro dono é só leitura', async () => {
     await render();
     const sections = [...container.querySelectorAll('.charts-sidebar__section')].map((section) => section.getAttribute('aria-label'));
-    expect(sections).toEqual(['Meus dashboards', 'Partilhados', 'Templates']);
+    expect(sections).toEqual(['Dashboards da operadora', 'Meus dashboards', 'Partilhados', 'Templates']);
     expect(container.querySelector('[aria-label="Meus dashboards"]')!.textContent).toContain('Meus uplinks');
     expect(container.querySelector('[aria-label="Partilhados"]')!.textContent).toContain('NOC partilhado');
     expect(container.querySelector('[aria-label="Partilhados"]')!.textContent).toContain('Admin');

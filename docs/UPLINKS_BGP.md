@@ -20,7 +20,12 @@ envolve AION/HERMES.
   (`apps/web/src/components/uplinks/catalogs/implantar.ts`): ASNs internos/trânsito,
   route servers, prefixos de alias de IX, termos de PNI, hosts de peering/cliente e
   grupos com enlaces canônicos/membros ópticos. Outras operadoras adicionam um perfil
-  próprio; sem perfil a aba exibe indisponibilidade explícita e não consulta BGP.
+  próprio; sem perfil o dashboard exibe indisponibilidade explícita e não consulta BGP.
+- **Navegação**: UPLINKS BGP e CLIENTES são dashboards independentes dentro do módulo
+  **GRÁFICOS**, selecionáveis na barra lateral e no seletor do módulo. Não ocupam a
+  navegação principal; os atalhos `?view=uplinks-bgp`/`?view=uplinks` e
+  `?view=clientes`/`?view=clients` continuam abrindo o módulo com o dashboard certo
+  (`?view=charts&dashboard=uplinks-bgp` também é aceito).
 - **Painéis** (`apps/web/src/components/uplinks/uplinks-panels.ts`): tráfego RX/TX,
   utilização (somente quando a capacidade é real), tráfego agregado por operadora
   (soma multi-interface já existente no `ChartQueryService`) e histórico de prefixos
@@ -42,7 +47,7 @@ envolve AION/HERMES.
   - `POST /api/charts/v1/{resolve,query}` (já existentes): séries de tráfego,
     utilização, óptica e prefixos.
   Nenhuma rota administrativa (`admin-state`, `advertised-routes`, discovery SSH) é
-  chamada pela aba.
+  chamada pelo dashboard.
 
 ## Organização padrão da página
 

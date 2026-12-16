@@ -49,8 +49,6 @@ export type WorkspaceView =
   | 'HOSTS'
   | 'PHYSICAL'
   | 'BGP'
-  | 'CLIENTS'
-  | 'UPLINKS_BGP'
   | 'ALERTS'
   | 'DIAGNOSTICS'
   | 'CHARTS';

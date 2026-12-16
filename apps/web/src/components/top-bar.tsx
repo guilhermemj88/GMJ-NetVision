@@ -26,7 +26,6 @@ import {
   Sparkles,
   Stethoscope,
   ChartLine,
-  Cable,
   Users,
   Warehouse,
 } from 'lucide-react';
@@ -155,20 +154,6 @@ export function TopBar() {
               onClick={() => setView('BGP')}
             >
               <Network size={14} /> BGP
-            </button>
-            <button
-              type="button"
-              className={view === 'CLIENTS' ? 'is-active' : ''}
-              onClick={() => setView('CLIENTS')}
-            >
-              <Users size={14} /> Clientes
-            </button>
-            <button
-              type="button"
-              className={view === 'UPLINKS_BGP' ? 'is-active' : ''}
-              onClick={() => setView('UPLINKS_BGP')}
-            >
-              <Cable size={14} /> Uplinks BGP
             </button>
             <button
               type="button"

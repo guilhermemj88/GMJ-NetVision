@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BarChart3, Copy, Download, FilePlus2, FileUp, Lock, Pencil, Share2, Sparkles, Trash2, Type, User } from 'lucide-react';
 import {
@@ -34,6 +34,10 @@ import { ChartsDialog } from './charts-dialog';
 import { DashboardViewer } from './dashboard-viewer';
 import './charts.css';
 
+// Dashboards da operadora dentro do módulo GRÁFICOS: carregados só quando selecionados.
+const ClientsWorkspace = lazy(() => import('../clients/clients-workspace').then((module) => ({ default: module.ClientsWorkspace })));
+const UplinksWorkspace = lazy(() => import('../uplinks/uplinks-workspace').then((module) => ({ default: module.UplinksWorkspace })));
+
 /** Só dashboards válidos chegam à tela: templates embutidos também passam pelo validador. */
 function validTemplates(list: readonly ChartDashboardDefinition[]): ChartDashboardDefinition[] {
   return list.flatMap((template) => {
@@ -42,7 +46,22 @@ function validTemplates(list: readonly ChartDashboardDefinition[]): ChartDashboa
   });
 }
 
-type Selection = { kind: 'template'; uid: string } | { kind: 'saved'; id: string } | { kind: 'aion' };
+export type OperatorDashboard = 'clients' | 'uplinks';
+
+type Selection =
+  | { kind: 'template'; uid: string }
+  | { kind: 'saved'; id: string }
+  | { kind: 'aion' }
+  | { kind: 'operator'; dashboard: OperatorDashboard };
+
+function requestedOperatorDashboard(): OperatorDashboard | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const requested = (params.get('dashboard') ?? params.get('view') ?? '').trim().toLowerCase();
+  if (requested === 'clientes' || requested === 'clients') return 'clients';
+  if (requested === 'uplinks' || requested === 'uplinks-bgp' || requested === 'uplinks_bgp') return 'uplinks';
+  return null;
+}
 
 /** O rascunho do AION só existe neste navegador, até recarregar a página ou ser guardado pelo utilizador. */
 const AION_DRAFT_UID = 'aion-rascunho';
@@ -52,6 +71,8 @@ export interface ChartsWorkspaceProps {
   dashboards?: ChartDashboardDefinition[];
   /** Rascunho declarativo a abrir no editor (importação programática; futura AION). Validado antes de abrir. */
   initialDraft?: unknown;
+  /** Dashboard da operadora a abrir diretamente; `null` ignora a query string. */
+  initialDashboard?: OperatorDashboard | null;
 }
 
 const DASHBOARDS_KEY = ['charts', 'dashboards'] as const;
@@ -61,7 +82,7 @@ function editableCopy(definition: ChartDashboardDefinition, title: string): Char
   return { ...rest, title: title.slice(0, 120), uid: 'rascunho' };
 }
 
-export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspaceProps = {}) {
+export function ChartsWorkspace({ dashboards, initialDraft, initialDashboard }: ChartsWorkspaceProps = {}) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const templates = useMemo(() => validTemplates(dashboards ?? CHART_DASHBOARD_TEMPLATES), [dashboards]);
@@ -70,7 +91,10 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
     const result = validateChartDashboard(initialDraft);
     return result.ok ? { initial: editableCopy(result.dashboard, result.dashboard.title), id: null, version: null, visibility: 'PRIVATE', origin: 'import' } : null;
   }, [initialDraft]);
-  const [selection, setSelection] = useState<Selection>(() => ({ kind: 'template', uid: templates[0]?.uid ?? '' }));
+  const [selection, setSelection] = useState<Selection>(() => {
+    const requested = initialDashboard !== undefined ? initialDashboard : requestedOperatorDashboard();
+    return requested ? { kind: 'operator', dashboard: requested } : { kind: 'template', uid: templates[0]?.uid ?? '' };
+  });
   const [editor, setEditor] = useState<ChartEditorSession | null>(initialEditor);
   const [importOpen, setImportOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState<ChartDashboardRecord | null>(null);
@@ -120,6 +144,7 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
   const select = (next: Selection, definition?: ChartDashboardDefinition) => {
     setSelection(next);
     setActionError(null);
+    if (next.kind === 'operator') setAionOpen(false);
     // O rascunho do AION volta com as variáveis que o AION escolheu.
     if (next.kind === 'aion' && aionDraft) {
       setValues(aionDraft.values);
@@ -251,23 +276,66 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
           <span className="sr-only">Dashboard</span>
           <select
             aria-label="Dashboard"
-            value={selection.kind === 'template' ? `t:${template?.uid ?? ''}` : selection.kind === 'saved' ? `s:${selection.id}` : 'a:'}
+            value={
+              selection.kind === 'template'
+                ? `t:${template?.uid ?? ''}`
+                : selection.kind === 'saved'
+                  ? `s:${selection.id}`
+                  : selection.kind === 'operator'
+                    ? `o:${selection.dashboard}`
+                    : 'a:'
+            }
             onChange={(event) => {
               const kind = event.target.value.slice(0, 1);
               if (kind === 'a') return select({ kind: 'aion' });
               const value = event.target.value.slice(2);
+              if (kind === 'o') return select({ kind: 'operator', dashboard: value as OperatorDashboard });
               if (kind === 't') {
                 const next = templates.find((item) => item.uid === value);
                 if (next) select({ kind: 'template', uid: next.uid }, next);
               } else select({ kind: 'saved', id: value });
             }}
           >
+            <optgroup label="Dashboards">
+              <option value="o:clients">CLIENTES</option>
+              <option value="o:uplinks">UPLINKS BGP</option>
+            </optgroup>
             {aionDraft && aionEnabled && <option value="a:">{aionDraft.dashboard.title} (rascunho do AION)</option>}
             {mine.length > 0 && <optgroup label="Meus dashboards">{mine.map((item) => <option key={item.id} value={`s:${item.id}`}>{item.title}</option>)}</optgroup>}
             {shared.length > 0 && <optgroup label="Partilhados">{shared.map((item) => <option key={item.id} value={`s:${item.id}`}>{item.title}</option>)}</optgroup>}
             <optgroup label="Templates">{templates.map((item) => <option key={item.uid} value={`t:${item.uid}`}>{item.title}</option>)}</optgroup>
           </select>
         </label>
+
+        <section className="charts-sidebar__section" aria-label="Dashboards da operadora">
+          <h3>Dashboards</h3>
+          <ul className="charts-dashboards">
+            <li>
+              <button
+                type="button"
+                className={selection.kind === 'operator' && selection.dashboard === 'clients' ? 'is-active' : ''}
+                aria-current={selection.kind === 'operator' && selection.dashboard === 'clients' ? 'true' : undefined}
+                onClick={() => select({ kind: 'operator', dashboard: 'clients' })}
+              >
+                <strong>CLIENTES</strong>
+                <span>Clientes, enlaces e PPPoE da operadora</span>
+                <small>Dashboard da operadora</small>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                className={selection.kind === 'operator' && selection.dashboard === 'uplinks' ? 'is-active' : ''}
+                aria-current={selection.kind === 'operator' && selection.dashboard === 'uplinks' ? 'true' : undefined}
+                onClick={() => select({ kind: 'operator', dashboard: 'uplinks' })}
+              >
+                <strong>UPLINKS BGP</strong>
+                <span>Trânsitos, IXs, sessões e prefixos BGP</span>
+                <small>Dashboard da operadora</small>
+              </button>
+            </li>
+          </ul>
+        </section>
 
         {aionDraft && aionEnabled && (
           <section className="charts-sidebar__section" aria-label="Rascunho do AION">
@@ -325,6 +393,11 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
         </section>
       </aside>
 
+      {selection.kind === 'operator' && !(aionOpen && aionEnabled) ? (
+        <Suspense fallback={<div className="charts-loading">Carregando dashboard…</div>}>
+          {selection.dashboard === 'clients' ? <ClientsWorkspace /> : <UplinksWorkspace />}
+        </Suspense>
+      ) : (
       <main className="charts-main">
         {actionError && <p className="charts-notice charts-notice--warn" role="alert">{actionError}</p>}
         {aionOpen && aionEnabled && (
@@ -344,7 +417,11 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
             <span>{describeChartsError(record.error).detail}</span>
           </div>
         ) : !current ? (
-          <p className="charts-empty">Nenhum dashboard disponível.</p>
+          <p className="charts-empty">
+            {selection.kind === 'operator'
+              ? 'Escolha um dashboard na barra lateral ou use «Criar com AION» para gerar um rascunho.'
+              : 'Nenhum dashboard disponível.'}
+          </p>
         ) : (
           <DashboardViewer
             key={aionSelected ? `a:${aionDraft.version}` : selection.kind === 'template' ? `t:${current.uid}` : `s:${currentRecord?.id}:${currentRecord?.version}`}
@@ -422,6 +499,7 @@ export function ChartsWorkspace({ dashboards, initialDraft }: ChartsWorkspacePro
           />
         )}
       </main>
+      )}
 
       {importOpen && (
         <ChartImportDialog

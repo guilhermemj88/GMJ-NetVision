@@ -23,6 +23,12 @@ vi.mock('./uplot-chart', () => ({
       createElement('button', { type: 'button', onClick: () => props.onZoom?.(props.fromMs + 3_600_000, props.fromMs + 7_200_000) }, 'simular arraste'),
     ),
 }));
+vi.mock('../clients/clients-workspace', () => ({
+  ClientsWorkspace: () => createElement('div', { id: 'clients-dashboard', className: 'clients-main' }, 'Dashboard CLIENTES'),
+}));
+vi.mock('../uplinks/uplinks-workspace', () => ({
+  UplinksWorkspace: () => createElement('div', { id: 'uplinks-dashboard', className: 'uplinks-main' }, 'Dashboard UPLINKS BGP'),
+}));
 
 import { ChartsWorkspace } from './charts-workspace';
 
@@ -104,9 +110,9 @@ async function flush(ms = 0) {
   });
 }
 
-async function render() {
+async function render(props: Record<string, unknown> = {}) {
   await act(async () => {
-    root.render(createElement(QueryClientProvider, { client }, createElement(ChartsWorkspace)));
+    root.render(createElement(QueryClientProvider, { client }, createElement(ChartsWorkspace, props)));
   });
   await flush();
   await flush();
@@ -166,14 +172,47 @@ afterEach(async () => {
   container.remove();
   client.clear();
   fetchMock.mockClear();
+  window.history.replaceState(null, '', '/');
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('ChartsWorkspace (F3a)', () => {
+  it('seleciona CLIENTES e UPLINKS BGP dentro do módulo GRÁFICOS', async () => {
+    await render();
+    await click(byText('.charts-dashboards button', 'CLIENTES'));
+    expect($('#clients-dashboard')).toBeTruthy();
+    expect($('#uplinks-dashboard')).toBeNull();
+    expect($('.charts-sidebar')).toBeTruthy();
+    await click(byText('.charts-dashboards button', 'UPLINKS BGP'));
+    expect($('#uplinks-dashboard')).toBeTruthy();
+    expect($('#clients-dashboard')).toBeNull();
+    await selectValue($<HTMLSelectElement>('.charts-sidebar__select select'), 'o:clients');
+    expect($('#clients-dashboard')).toBeTruthy();
+  });
+
+  it('abre CLIENTES ou UPLINKS BGP por prop ou pelos atalhos ?view= e ?dashboard=', async () => {
+    await render({ initialDashboard: 'uplinks' });
+    expect($('#uplinks-dashboard')).toBeTruthy();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    client.clear();
+    window.history.replaceState(null, '', '/?view=clientes');
+    await render();
+    expect($('#clients-dashboard')).toBeTruthy();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    client.clear();
+    window.history.replaceState(null, '', '/?dashboard=uplinks-bgp');
+    await render();
+    expect($('#uplinks-dashboard')).toBeTruthy();
+  });
+
   it('lista os templates somente leitura e abre o primeiro pedindo as variáveis', async () => {
     await render();
     expect($$('.charts-dashboards button').map((button) => button.querySelector('strong')?.textContent)).toEqual([
+      'CLIENTES',
+      'UPLINKS BGP',
       'Interface — visão geral',
       'Equipamento — saúde',
       'BGP — sessões',
