@@ -157,6 +157,13 @@ export function TopBar() {
             </button>
             <button
               type="button"
+              className={view === 'CLIENTS' ? 'is-active' : ''}
+              onClick={() => setView('CLIENTS')}
+            >
+              <Users size={14} /> Clientes
+            </button>
+            <button
+              type="button"
               className={view === 'ALERTS' ? 'is-active' : ''}
               onClick={() => setView('ALERTS')}
             >

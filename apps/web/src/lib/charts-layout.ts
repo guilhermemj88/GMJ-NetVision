@@ -52,7 +52,10 @@ const UNIT_LABEL: Record<ChartUnit, string> = {
 };
 
 export function chartUnitsText(panel: ChartPanelDefinition): string {
-  const units = panel.queries.map((query) => chartMetricDefinition(query.metric)?.unit).filter((unit): unit is ChartUnit => Boolean(unit));
+  const units = [
+    ...panel.queries.map((query) => chartMetricDefinition(query.metric)?.unit),
+    ...(panel.aggregates ?? []).map((aggregate) => chartMetricDefinition(aggregate.metric)?.unit),
+  ].filter((unit): unit is ChartUnit => Boolean(unit));
   return [...new Set(units)].map((unit) => UNIT_LABEL[unit]).join(' · ');
 }
 

@@ -1,4 +1,4 @@
-import type { ChartQueryTarget } from '@gmj/shared';
+import type { ChartPanelAggregate, ChartQueryTarget } from '@gmj/shared';
 
 /**
  * F3c — política de cache das consultas de painel no navegador.
@@ -51,13 +51,18 @@ export interface ChartPanelQueryKeyInput {
   maxDataPoints: number;
   tzOffsetMinutes: number;
   queries: ReadonlyArray<ChartPanelQueryInput>;
+  aggregates?: ReadonlyArray<ChartPanelAggregate>;
 }
 
-/** Assinatura estável das consultas expandidas (ordem preservada; alvo literal ou variável já resolvida). */
-export function chartPanelQueriesSignature(queries: ReadonlyArray<ChartPanelQueryInput>): string {
-  return queries
+/** Assinatura estável das consultas expandidas e das agregações (ordem preservada). */
+export function chartPanelQueriesSignature(queries: ReadonlyArray<ChartPanelQueryInput>, aggregates: ReadonlyArray<ChartPanelAggregate> = []): string {
+  const base = queries
     .map((query) => `${query.refId}:${query.metric}:${Object.entries(query.target).map(([key, value]) => `${key}=${value ?? ''}`).join('+')}:${query.reducer ?? ''}`)
     .join('|');
+  const aggregatePart = aggregates
+    .map((item) => `${item.refId}:${item.operation}:${item.metric}:${item.sources.map((source) => source.interfaceId).join(',')}:${item.reducer ?? ''}`)
+    .join('|');
+  return aggregatePart ? `${base}|aggregates:${aggregatePart}` : base;
 }
 
 /**
@@ -65,5 +70,5 @@ export function chartPanelQueriesSignature(queries: ReadonlyArray<ChartPanelQuer
  * painéis duplicados ou dashboards diferentes com as mesmas consultas partilhem a entrada em cache.
  */
 export function chartPanelQueryKey(input: ChartPanelQueryKeyInput): readonly unknown[] {
-  return ['charts', 'panel', input.scope, input.timeFrom, input.timeTo, input.maxDataPoints, input.tzOffsetMinutes, chartPanelQueriesSignature(input.queries)] as const;
+  return ['charts', 'panel', input.scope, input.timeFrom, input.timeTo, input.maxDataPoints, input.tzOffsetMinutes, chartPanelQueriesSignature(input.queries, input.aggregates)] as const;
 }

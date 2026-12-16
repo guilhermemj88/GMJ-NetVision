@@ -9,10 +9,12 @@
 import {
   CHART_QUERY_LIMITS,
   chartMetricDefinition,
+  isChartSumAggregateMetric,
   type ChartEntityKind,
   type ChartMetricId,
   type ChartQueryItem,
   type ChartReducer,
+  type ChartSumAggregateMetricId,
   type ChartUnit,
 } from './charts';
 
@@ -55,6 +57,16 @@ export interface ChartPanelQuery {
   legend?: string;
 }
 
+/** Soma multi-interface declarada no painel (linear; sem variáveis). */
+export interface ChartPanelAggregate {
+  refId: string;
+  operation: 'sum';
+  metric: ChartSumAggregateMetricId;
+  sources: Array<{ interfaceId: string }>;
+  reducer?: ChartReducer;
+  legend?: string;
+}
+
 /** Variáveis que podem repetir um painel: um painel por valor selecionado (F3c). */
 export type ChartRepeatVariable = 'interface' | 'bgpPeer';
 export const CHART_REPEAT_VARIABLES: readonly ChartRepeatVariable[] = ['interface', 'bgpPeer'];
@@ -71,6 +83,8 @@ export interface ChartPanelDefinition {
   description?: string;
   gridPos: ChartGridPos;
   queries: ChartPanelQuery[];
+  /** Agregações multi-interface (soma) do painel; independentes das consultas. */
+  aggregates?: ChartPanelAggregate[];
   /** Só em painéis cujas consultas usam todas a variável indicada (declarada com seleção múltipla). */
   repeat?: ChartPanelRepeat;
 }
@@ -305,7 +319,7 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
     input.panels.forEach((panel, index) => {
       const path = `$.panels[${index}]`;
       if (!isRecord(panel)) return issues.push({ path, message: 'Painel inválido.' });
-      checkKeys(panel, ['id', 'type', 'title', 'description', 'gridPos', 'queries', 'repeat'], path, issues);
+      checkKeys(panel, ['id', 'type', 'title', 'description', 'gridPos', 'queries', 'aggregates', 'repeat'], path, issues);
       if (typeof panel.id !== 'string' || !PANEL_ID.test(panel.id)) issues.push({ path: `${path}.id`, message: 'Identificador de painel inválido.' });
       else if (panelIds.has(panel.id)) issues.push({ path: `${path}.id`, message: 'Identificador de painel repetido.' });
       else panelIds.add(panel.id);
@@ -321,13 +335,23 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
         placed.push({ path, pos });
       }
 
-      if (!Array.isArray(panel.queries) || panel.queries.length < 1 || panel.queries.length > CHART_DASHBOARD_LIMITS.maxQueriesPerPanel) {
-        issues.push({ path: `${path}.queries`, message: `De 1 a ${CHART_DASHBOARD_LIMITS.maxQueriesPerPanel} consultas por painel.` });
+      const queries = Array.isArray(panel.queries) ? panel.queries : null;
+      const aggregates = panel.aggregates === undefined ? [] : Array.isArray(panel.aggregates) ? panel.aggregates : null;
+      if (!queries || queries.length > CHART_DASHBOARD_LIMITS.maxQueriesPerPanel) {
+        issues.push({ path: `${path}.queries`, message: `No máximo ${CHART_DASHBOARD_LIMITS.maxQueriesPerPanel} consultas por painel.` });
+        return;
+      }
+      if (aggregates === null || aggregates.length > CHART_DASHBOARD_LIMITS.maxQueriesPerPanel) {
+        issues.push({ path: `${path}.aggregates`, message: `No máximo ${CHART_DASHBOARD_LIMITS.maxQueriesPerPanel} agregações por painel.` });
+        return;
+      }
+      if (queries.length === 0 && aggregates.length === 0) {
+        issues.push({ path: `${path}.queries`, message: 'Informe ao menos uma consulta ou agregação.' });
         return;
       }
       const refIds = new Set<string>();
       const units = new Set<ChartUnit>();
-      panel.queries.forEach((query, queryIndex) => {
+      queries.forEach((query, queryIndex) => {
         const queryPath = `${path}.queries[${queryIndex}]`;
         if (!isRecord(query)) return issues.push({ path: queryPath, message: 'Consulta inválida.' });
         checkKeys(query, ['refId', 'metric', 'target', 'reducer', 'legend'], queryPath, issues);
@@ -370,6 +394,49 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
           issues.push({ path: `${queryPath}.target`, message: 'Identificador de alvo inválido.' });
         }
       });
+      let aggregateSourceCost = 0;
+      aggregates.forEach((aggregate, aggregateIndex) => {
+        const aggregatePath = `${path}.aggregates[${aggregateIndex}]`;
+        if (!isRecord(aggregate)) return issues.push({ path: aggregatePath, message: 'Agregação inválida.' });
+        checkKeys(aggregate, ['refId', 'operation', 'metric', 'sources', 'reducer', 'legend'], aggregatePath, issues);
+        if (typeof aggregate.refId !== 'string' || !REF_ID.test(aggregate.refId)) issues.push({ path: `${aggregatePath}.refId`, message: 'refId inválido.' });
+        else if (refIds.has(aggregate.refId)) issues.push({ path: `${aggregatePath}.refId`, message: 'refId repetido no painel.' });
+        else refIds.add(aggregate.refId);
+        checkText(aggregate.legend, `${aggregatePath}.legend`, issues, { required: false, max: CHART_DASHBOARD_LIMITS.maxLegendLength });
+        if (aggregate.operation !== 'sum') issues.push({ path: `${aggregatePath}.operation`, message: 'Operação de agregação não permitida.' });
+        const metric = typeof aggregate.metric === 'string' && isChartSumAggregateMetric(aggregate.metric) ? chartMetricDefinition(aggregate.metric) : null;
+        if (!metric) {
+          issues.push({ path: `${aggregatePath}.metric`, message: 'Métrica sem agregação multi-interface permitida.' });
+        } else {
+          units.add(metric.unit);
+          if (type !== 'timeseries') issues.push({ path: `${aggregatePath}.metric`, message: 'Agregação só em painel de série temporal.' });
+          if (aggregate.reducer !== undefined && !metric.reducers.includes(aggregate.reducer as ChartReducer)) {
+            issues.push({ path: `${aggregatePath}.reducer`, message: 'Agregação não permitida para esta métrica.' });
+          }
+        }
+        if (!Array.isArray(aggregate.sources) || aggregate.sources.length < 1 || aggregate.sources.length > CHART_QUERY_LIMITS.maxAggregateMembers) {
+          issues.push({ path: `${aggregatePath}.sources`, message: `De 1 a ${CHART_QUERY_LIMITS.maxAggregateMembers} interfaces por agregação.` });
+          return;
+        }
+        aggregateSourceCost += aggregate.sources.length;
+        const uniqueSources = new Set<string>();
+        aggregate.sources.forEach((source, sourceIndex) => {
+          const sourcePath = `${aggregatePath}.sources[${sourceIndex}]`;
+          if (!isRecord(source)) return issues.push({ path: sourcePath, message: 'Fonte inválida.' });
+          checkKeys(source, ['interfaceId'], sourcePath, issues);
+          if (typeof source.interfaceId !== 'string' || !ENTITY_ID.test(source.interfaceId)) {
+            issues.push({ path: `${sourcePath}.interfaceId`, message: 'interfaceId inválido.' });
+            return;
+          }
+          uniqueSources.add(source.interfaceId);
+        });
+        if (aggregate.sources.length > 0 && uniqueSources.size === 0) {
+          issues.push({ path: `${aggregatePath}.sources`, message: 'Informe ao menos uma interface válida.' });
+        }
+      });
+      if (aggregates.length > 0 && queries.length + aggregateSourceCost > CHART_QUERY_LIMITS.maxAggregateSourcesPerRequest) {
+        issues.push({ path: `${path}.aggregates`, message: `Consultas e fontes de agregação somam no máximo ${CHART_QUERY_LIMITS.maxAggregateSourcesPerRequest} por painel.` });
+      }
       if (units.size > CHART_DASHBOARD_LIMITS.maxUnitsPerPanel) {
         issues.push({ path: `${path}.queries`, message: `No máximo ${CHART_DASHBOARD_LIMITS.maxUnitsPerPanel} unidades por painel.` });
       }
@@ -388,9 +455,9 @@ export function validateChartDashboard(input: unknown, options: { nowMs?: number
             if (!declaration) issues.push({ path: `${repeatPath}.variable`, message: 'Variável não declarada no dashboard.' });
             else if (!declaration.multi) issues.push({ path: `${repeatPath}.variable`, message: 'A variável repetida tem de permitir seleção múltipla.' });
             else {
-              const uses = panel.queries.filter((query) => isRecord(query) && isRecord(query.target) && Object.values(query.target).includes(`$${variable}`)).length;
+              const uses = queries.filter((query) => isRecord(query) && isRecord(query.target) && Object.values(query.target).includes(`$${variable}`)).length;
               if (uses === 0) issues.push({ path: repeatPath, message: `Nenhuma consulta usa $${variable}.` });
-              else if (uses !== panel.queries.length) issues.push({ path: repeatPath, message: `Todas as consultas do painel repetido têm de usar $${variable}.` });
+              else if (uses !== queries.length) issues.push({ path: repeatPath, message: `Todas as consultas do painel repetido têm de usar $${variable}.` });
             }
           }
         }
@@ -455,6 +522,18 @@ function rebuild(input: Record<string, unknown>): ChartDashboardDefinition {
         ...(query.reducer !== undefined ? { reducer: query.reducer } : {}),
         ...(query.legend !== undefined ? { legend: query.legend } : {}),
       })),
+      ...(panel.aggregates !== undefined
+        ? {
+            aggregates: panel.aggregates.map((aggregate) => ({
+              refId: aggregate.refId,
+              operation: aggregate.operation,
+              metric: aggregate.metric,
+              sources: aggregate.sources.map((source) => ({ interfaceId: source.interfaceId })),
+              ...(aggregate.reducer !== undefined ? { reducer: aggregate.reducer } : {}),
+              ...(aggregate.legend !== undefined ? { legend: aggregate.legend } : {}),
+            })),
+          }
+        : {}),
     })),
   };
 }

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef } from 'react';
 import { hashKey, keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ChevronLeft, ChevronRight, Clock3, Copy, GripVertical, Info, Loader2, X } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Clock3, Copy, GripVertical, Info, Loader2, Maximize2, X } from 'lucide-react';
 import {
   chartLegendText,
   chartMetricDefinition,
@@ -51,6 +51,12 @@ export interface ChartPanelProps {
   /** Posição em fluxo (montagem temporária). Sem isto vale a `gridPos` do dashboard. */
   flow?: { span: number; newRow: boolean } | null;
   controls?: ChartPanelControls | null;
+  /** Ação opcional de ampliação individual (ex.: aba CLIENTES); mantém a mesma consulta/cache. */
+  onExpand?: () => void;
+  /** Altura visual alternativa (ex.: modal), sem alterar a consulta original. */
+  heightPx?: number;
+  /** Indicação discreta de limitação do painel (ex.: "Parcial"). */
+  badge?: string | null;
 }
 
 export interface ChartPanelControls {
@@ -86,21 +92,29 @@ function panelStyle(panel: ChartPanelDefinition, flow: ChartPanelProps['flow'], 
   return { ...(variables as React.CSSProperties), minHeight };
 }
 
-export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, instanceId = panel.id }: ChartPanelProps) {
+export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs, syncKey, onZoom, identity = null, flow = null, controls = null, onExpand, heightPx, badge = null, instanceId = panel.id }: ChartPanelProps) {
   const ref = useRef<HTMLElement | null>(null);
   // Fora da tela não consulta nem atualiza: o carregamento acompanha a rolagem.
   const visible = useInView(ref);
   const expanded = useMemo(() => expandPanelQueries(panel, values), [panel, values]);
+  const aggregates = useMemo(() => panel.aggregates ?? [], [panel.aggregates]);
   const maxDataPoints = Math.min(1000, Math.max(120, panel.gridPos.w * 40));
-  const legends = useMemo(() => new Map(expanded.queries.map((query) => [query.refId, query.legend])), [expanded]);
+  const legends = useMemo(
+    () =>
+      new Map<string, string | null | undefined>([
+        ...expanded.queries.map((query) => [query.refId, query.legend] as const),
+        ...aggregates.map((aggregate) => [aggregate.refId, aggregate.legend] as const),
+      ]),
+    [expanded, aggregates],
+  );
   const { user } = useAuth();
   // Contexto autorizado + parâmetros do pedido: remontar dentro da validade reutiliza a cache; mudar qualquer
   // parâmetro (período, variáveis, métricas) ou o utilizador/papel muda a chave e consulta de novo.
   const cacheScope = chartsCacheScope(user);
   const tzOffsetMinutes = -new Date().getTimezoneOffset();
   const queryKey = useMemo(
-    () => chartPanelQueryKey({ scope: cacheScope, timeFrom: time.from, timeTo: time.to, maxDataPoints, tzOffsetMinutes, queries: expanded.queries }),
-    [cacheScope, time.from, time.to, maxDataPoints, tzOffsetMinutes, expanded],
+    () => chartPanelQueryKey({ scope: cacheScope, timeFrom: time.from, timeTo: time.to, maxDataPoints, tzOffsetMinutes, queries: expanded.queries, aggregates }),
+    [cacheScope, time.from, time.to, maxDataPoints, tzOffsetMinutes, expanded, aggregates],
   );
   const queryClient = useQueryClient();
   const queryHash = useMemo(() => hashKey(queryKey), [queryKey]);
@@ -115,7 +129,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
 
   const query = useQuery<PanelData>({
     queryKey,
-    enabled: visible && expanded.queries.length > 0,
+    enabled: visible && (expanded.queries.length > 0 || aggregates.length > 0),
     queryFn: ({ signal }) => chartQueryGate.run(async () => {
       // "now" é resolvido a cada busca: a atualização automática avança a janela relativa.
       const range = resolveChartTimeRange(time, Date.now());
@@ -127,6 +141,17 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
           maxDataPoints,
           tzOffsetMinutes,
           queries: expanded.queries.map(({ refId, metric, target, reducer }) => ({ refId, metric, target, ...(reducer ? { reducer } : {}) })),
+          ...(aggregates.length > 0
+            ? {
+                aggregates: aggregates.map(({ refId, operation, metric, sources, reducer }) => ({
+                  refId,
+                  operation,
+                  metric,
+                  sources: sources.map((source) => ({ interfaceId: source.interfaceId })),
+                  ...(reducer ? { reducer } : {}),
+                })),
+              }
+            : {}),
         },
         signal,
       );
@@ -142,6 +167,8 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
 
   const results = useMemo(() => query.data?.response.results ?? [], [query.data]);
   const quality = summarizeQuality(results);
+  const aggregateIncomplete = results.some((result) => Boolean(result.aggregate && (result.aggregate.incompleteBuckets > 0 || result.aggregate.noDataMembers > 0)));
+  const badgeText = badge ?? (aggregateIncomplete ? 'Parcial' : null);
   const model = useMemo(
     () => (panel.type === 'timeseries' ? buildPlotModel(results.map((result) => ({ result, legend: legends.get(result.refId) ?? null, multi }))) : null),
     [panel.type, results, legends, multi],
@@ -150,7 +177,7 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
     .map((result) => ({ result, text: describeSeriesStatus(result) }))
     .filter((item): item is { result: (typeof results)[number]; text: string } => Boolean(item.text));
   const notes = [...new Set(results.flatMap((result) => result.notes))];
-  const height = panel.gridPos.h * CHART_ROW_HEIGHT;
+  const height = heightPx ?? panel.gridPos.h * CHART_ROW_HEIGHT;
   const plotHeight = Math.max(120, height - PANEL_CHROME - (notices.length ? 22 : 0));
   const error = query.error ? describeChartsError(query.error) : null;
   // Só há «um alvo» quando todas as séries são dele; num painel sobreposto o cabeçalho não escolhe o primeiro.
@@ -195,6 +222,20 @@ export function ChartPanel({ dashboardUid, panel, time, values, multi, refreshMs
             <button type="button" className="charts-icon-button" aria-label={`Mover para depois: ${name}`} title="Mover para depois" onClick={() => controls.onMove(1)}><ChevronRight size={12} /></button>
             <button type="button" className="charts-icon-button" aria-label={`Duplicar painel: ${name}`} title="Duplicar" onClick={controls.onDuplicate}><Copy size={12} /></button>
             <button type="button" className="charts-icon-button" aria-label={`Remover painel: ${name}`} title="Remover" onClick={controls.onRemove}><X size={12} /></button>
+          </div>
+        )}
+        {(badgeText || onExpand) && (
+          <div className="charts-panel__actions">
+            {badgeText && (
+              <span className="charts-panel__badge" title={panel.description ?? 'Painel parcialmente reproduzível'}>
+                {badgeText}
+              </span>
+            )}
+            {onExpand && (
+              <button type="button" className="charts-icon-button" aria-label={`Ampliar gráfico: ${panel.title}`} title="Ampliar" onClick={onExpand}>
+                <Maximize2 size={13} />
+              </button>
+            )}
           </div>
         )}
         {panel.type === 'timeseries' && quality.plotted > 0 && (

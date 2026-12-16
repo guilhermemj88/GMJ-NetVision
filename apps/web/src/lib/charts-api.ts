@@ -7,6 +7,8 @@ import type {
   ChartCatalogResponse,
   ChartQueryRequest,
   ChartQueryResponse,
+  ChartResolveRequest,
+  ChartResolveResponse,
   ChartVariableResponse,
 } from '@gmj/shared';
 import { apiUrl } from './api';
@@ -47,6 +49,10 @@ export function fetchChartCatalog(signal?: AbortSignal): Promise<ChartCatalogRes
 
 export function queryCharts(body: ChartQueryRequest, signal?: AbortSignal): Promise<ChartQueryResponse> {
   return chartsRequest('/api/charts/v1/query', { method: 'POST', body: JSON.stringify(body), ...(signal ? { signal } : {}) });
+}
+
+export function resolveChartEntities(body: ChartResolveRequest, signal?: AbortSignal): Promise<ChartResolveResponse> {
+  return chartsRequest('/api/charts/v1/resolve', { method: 'POST', body: JSON.stringify(body), ...(signal ? { signal } : {}) });
 }
 
 export type ChartVariableKind = ChartVariableResponse['kind'];
