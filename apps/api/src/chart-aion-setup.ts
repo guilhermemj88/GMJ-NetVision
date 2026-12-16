@@ -75,6 +75,8 @@ export interface ChartAionSetup {
   limits: Partial<ChartAionLimits>;
   /** Usernames autorizados (vazio = sem restrição; provedor pago exige lista não vazia no setup). */
   allowedUsers: string[];
+  /** G07-A: `gmj-aion` só aceita contas com papel ADMIN (além da lista de usernames). */
+  adminOnly: boolean;
 }
 
 /** Chave fictícia do simulador: não é segredo e nunca sai para a Internet. */
@@ -177,7 +179,7 @@ export function createChartAionSetup(
   const name = config.AION_CHARTS_PROVIDER ?? (config.DEMO_MODE ? 'lab' : 'disabled');
   const limits = limitsOf(config);
   const allowedUsers = [...new Set((config.AION_CHARTS_ALLOWED_USERS ?? []).map((item) => item.trim().toLowerCase()).filter((item) => item.length > 0))];
-  const base = { governor: null, limits, allowedUsers };
+  const base = { governor: null, limits, allowedUsers, adminOnly: name === 'gmj-aion' };
   if (name === 'disabled') return { ...base, provider: null, providerName: 'disabled', disabledReason: 'AION GRÁFICOS desligado nesta instalação.' };
   if (name === 'lab') return { ...base, provider: new LabChartsProvider(), providerName: 'lab', disabledReason: null };
   const off = (reason: string): ChartAionSetup => ({ ...base, provider: null, providerName: name, disabledReason: reason });
@@ -256,7 +258,7 @@ function gmjAionSetup(
   config: ChartAionSetupConfig,
   deps: { fetch?: typeof fetch; readKey?: (file: string) => Promise<string>; readHmacKey?: (file: string) => Promise<GmjAionHmacKey> },
   helpers: {
-    base: { governor: null; limits: Partial<ChartAionLimits>; allowedUsers: string[] };
+    base: { governor: null; limits: Partial<ChartAionLimits>; allowedUsers: string[]; adminOnly: boolean };
     off: (reason: string) => ChartAionSetup;
     governorFor: (dataDir: string, pilotBudgetUsd: number | null, dayBudgetUsd: number | null) => FileChartAionGovernor;
   },
@@ -311,7 +313,7 @@ function openCodeGoSetup(
   config: ChartAionSetupConfig,
   deps: { fetch?: typeof fetch; readKey?: (file: string) => Promise<string> },
   helpers: {
-    base: { governor: null; limits: Partial<ChartAionLimits>; allowedUsers: string[] };
+    base: { governor: null; limits: Partial<ChartAionLimits>; allowedUsers: string[]; adminOnly: boolean };
     off: (reason: string) => ChartAionSetup;
     governorFor: (dataDir: string, pilotBudgetUsd: number | null, dayBudgetUsd: number | null) => FileChartAionGovernor;
   },

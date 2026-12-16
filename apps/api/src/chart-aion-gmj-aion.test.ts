@@ -50,7 +50,7 @@ const dirs: string[] = [];
 const governors: FileChartAionGovernor[] = [];
 const simulators: GmjAionSimulator[] = [];
 function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'aion-gmj-'));
+  const dir = mkdtempSync(join(tmpdir(), 'aion-prov-'));
   dirs.push(dir);
   return dir;
 }
@@ -97,6 +97,7 @@ function serviceOf(setup: ChartAionSetup, audits: ChartAionAuditEvent[], limits:
     operator,
     guard: setup.governor,
     allowedUsers: setup.allowedUsers,
+    adminOnly: setup.adminOnly,
     limits: { messagesPerMinute: 50, ...limits },
     audit: (event) => audits.push(event),
   });
@@ -301,6 +302,20 @@ describe('gmj-aion — falhas, timeout, recusa e kill switch', () => {
     expect((await aion.getConversation(ADMIN, conversation.id)).draft).toBeNull();
   });
 
+  it('G07-A: cancelamento do cliente aborta a chamada em curso, não grava mensagem nem altera o rascunho', async () => {
+    const { aion, simulator, audits } = await lab([{ status: 'final_draft', hang: true }], { limits: { modelCallTimeoutMs: 285_000, turnTimeoutMs: 300_000 } });
+    const conversation = await aion.createConversation(ADMIN);
+    const controller = new AbortController();
+    const pending = aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' }, { signal: controller.signal });
+    setTimeout(() => controller.abort(), 60);
+    await expect(pending).rejects.toMatchObject({ code: 'AION_CHARTS_TIMEOUT', status: 504, message: expect.stringContaining('cancelado') });
+    expect(audits.at(-1)).toMatchObject({ outcome: 'TIMEOUT', draftVersionAfter: 0, tools: [] });
+    expect(simulator.requests).toHaveLength(1);
+    const after = await aion.getConversation(ADMIN, conversation.id);
+    expect(after.messages).toHaveLength(0);
+    expect(after.draft).toBeNull();
+  });
+
   it.each([
     ['HTTP 500 do adaptador', { status: 'final_draft' as const, httpStatus: 500 } satisfies SimulatorStep],
     ['HTTP 503 worker_paused', { status: 'final_draft' as const, httpStatus: 503, error: { code: 'worker_paused' } } satisfies SimulatorStep],
@@ -379,6 +394,23 @@ describe('gmj-aion — isolamento por utilizador e operadora', () => {
     await expect(aion.createConversation({ id: 'u-sem-username', role: 'ADMIN' })).rejects.toMatchObject({ code: 'AION_CHARTS_FORBIDDEN', status: 403 });
     expect(simulator.requests).toHaveLength(0);
     const conversation = await aion.createConversation(ADMIN);
+    await aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' });
+    expect(simulator.requests).toHaveLength(1);
+  });
+
+  it('G07-A: além da allowlist, gmj-aion só aceita papel ADMIN (OPERATOR/VIEWER autorizados na lista são recusados)', async () => {
+    const { aion, simulator, setup } = await lab([{ status: 'final_draft', text: 'Pronto' }]);
+    expect(setup.adminOnly).toBe(true);
+    const OPERATOR = { id: 'u-op', role: 'OPERATOR', username: 'admin' };
+    const VIEWER = { id: 'u-vw', role: 'VIEWER', username: 'admin' };
+    expect(aion.status(OPERATOR)).toMatchObject({ enabled: false, provider: 'disabled', model: null });
+    expect(aion.status(OPERATOR).reason).toContain('administradores');
+    expect(aion.status(VIEWER)).toMatchObject({ enabled: false, provider: 'disabled', model: null });
+    await expect(aion.createConversation(OPERATOR)).rejects.toMatchObject({ code: 'AION_CHARTS_FORBIDDEN', status: 403 });
+    await expect(aion.createConversation(VIEWER)).rejects.toMatchObject({ code: 'AION_CHARTS_FORBIDDEN', status: 403 });
+    const conversation = await aion.createConversation(ADMIN);
+    await expect(aion.sendMessage(VIEWER, conversation.id, { text: 'olá' })).rejects.toMatchObject({ code: 'AION_CHARTS_FORBIDDEN', status: 403 });
+    expect(simulator.requests).toHaveLength(0);
     await aion.sendMessage(ADMIN, conversation.id, { text: 'Cria' });
     expect(simulator.requests).toHaveLength(1);
   });
@@ -643,6 +675,22 @@ describe('constantes do protocolo', () => {
   it('versão 0.2.0 e rota /v1/aion/charts/turn fixas', () => {
     expect(GMJ_AION_PROTOCOL_VERSION).toBe('0.2.0');
     expect(GMJ_AION_TURN_PATH).toBe('/v1/aion/charts/turn');
+  });
+
+  it('G07-A: TTL do envelope = 290 s (worker G06 280 s / broker 278 s; máximo do contrato 300 s)', () => {
+    const now = 1_800_000_000_000;
+    const envelope = buildGmjAionEnvelope(
+      {
+        instructions: 'regras',
+        items: [{ type: 'user', text: 'Cria' }],
+        tools: [...CHART_AION_TOOL_SPECS],
+        maxOutputTokens: 1000,
+        signal: new AbortController().signal,
+        context: { conversationId: 'conv-ttl', operator: 'IMPLANTAR', userId: 'u-admin', draftRevision: 0, draft: null, selections: {}, turnId: 'turn-ttl', round: 1 },
+      },
+      { now },
+    );
+    expect(Date.parse(envelope.expiresAt) - now).toBe(290_000);
   });
 });
 

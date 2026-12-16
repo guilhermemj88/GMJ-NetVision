@@ -150,6 +150,8 @@ export interface ChartAionServiceOptions {
   auditModelCall?: (event: ChartAionModelCallEvent) => void;
   /** Piloto controlado: usernames autorizados (vazio/omitido = sem restrição; provedor pago exige lista no setup). */
   allowedUsers?: readonly string[] | undefined;
+  /** G07-A: quando `true`, só contas ADMIN (e na lista de usernames) têm acesso ao módulo. */
+  adminOnly?: boolean | undefined;
 }
 
 /** Instruções fixas do servidor. O texto do utilizador nunca é concatenado aqui. */
@@ -228,10 +230,15 @@ export class ChartAionService {
     return username.length > 0 && allowed.includes(username);
   }
 
+  private isRoleAllowed(user: ChartAionUser): boolean {
+    return !this.options.adminOnly || user.role === 'ADMIN';
+  }
+
   /** Papel + lista de utilizadores autorizados (piloto controlado). */
   private assertAccess(user: ChartAionUser): void {
     this.assertRole(user);
     if (!this.isAllowedUser(user)) throw new ChartAionError('AION_CHARTS_FORBIDDEN', 'Acesso ao AION GRÁFICOS restrito a utilizadores autorizados.');
+    if (!this.isRoleAllowed(user)) throw new ChartAionError('AION_CHARTS_FORBIDDEN', 'Acesso ao AION GRÁFICOS restrito a administradores autorizados.');
   }
 
   private assertEnabled(): ChartsModelProvider {
@@ -260,21 +267,25 @@ export class ChartAionService {
     this.assertRole(user);
     const usage = this.usageOf(user.id);
     const allowed = this.isAllowedUser(user);
-    const enabled = this.enabled && allowed;
+    const roleAllowed = this.isRoleAllowed(user);
+    const accessible = allowed && roleAllowed;
+    const enabled = this.enabled && accessible;
     return {
       context: AION_CHARTS_CONTEXT,
       enabled,
-      provider: allowed ? this.options.providerName : 'disabled',
-      model: allowed ? this.options.provider?.model ?? null : null,
+      provider: accessible ? this.options.providerName : 'disabled',
+      model: accessible ? this.options.provider?.model ?? null : null,
       reason: enabled
         ? this.options.guard?.blockedReason() ?? null
         : !allowed
           ? 'Acesso ao AION GRÁFICOS restrito a utilizadores autorizados.'
-          : this.options.disabledReason ?? 'AION GRÁFICOS desligado nesta instalação.',
+          : !roleAllowed
+            ? 'Acesso ao AION GRÁFICOS restrito a administradores autorizados.'
+            : this.options.disabledReason ?? 'AION GRÁFICOS desligado nesta instalação.',
       notice: AION_CHARTS_SCOPE_NOTICE,
       limits: AION_CHARTS_LIMITS,
       usageToday: { messages: usage.messages, tokens: usage.tokens, costUsd: Math.round(usage.costUsd * 10_000) / 10_000 },
-      ...(user.role === 'ADMIN' && allowed && this.options.guard ? { governance: this.options.guard.snapshot() } : {}),
+      ...(user.role === 'ADMIN' && accessible && this.options.guard ? { governance: this.options.guard.snapshot() } : {}),
     };
   }
 
@@ -370,7 +381,7 @@ export class ChartAionService {
 
   // ------------------------------------------------------------------ mensagem
 
-  async sendMessage(user: ChartAionUser, id: string, input: { text: string; draft?: unknown }): Promise<AionChartsTurnResponse> {
+  async sendMessage(user: ChartAionUser, id: string, input: { text: string; draft?: unknown }, options: { signal?: AbortSignal } = {}): Promise<AionChartsTurnResponse> {
     this.assertAccess(user);
     const provider = this.assertEnabled();
     const blocked = this.options.guard?.blockedReason() ?? null;
@@ -434,7 +445,7 @@ export class ChartAionService {
         return { conversation: this.view(row), usage: { inputTokens: 0, outputTokens: 0, costUsd: provider.paid ? 0 : null, rounds: 0, toolCalls: 0 } };
       }
       const state: ChartAionWorkingDraft = { draft: row.draft, version: row.draftVersion, values: { ...row.values }, labels: { ...row.labels }, operations: 0, previews: 0, warnings: [] };
-      const result = await this.loop(provider, row, text, state, audit, usage);
+      const result = await this.loop(provider, row, text, state, audit, usage, options.signal);
       usage.tokens += audit.inputTokens + audit.outputTokens;
       usage.costUsd += audit.costUsd ?? 0;
 
@@ -504,6 +515,7 @@ export class ChartAionService {
     state: ChartAionWorkingDraft,
     audit: ChartAionAuditEvent,
     usage: UserUsage,
+    signal?: AbortSignal,
   ): Promise<{ text: string; warnings: string[] }> {
     const guard = this.options.guard ?? null;
     const items: ChartsModelItem[] = [...this.contextItems(row), { type: 'user', text: `${USER_OPEN}\n${maskSensitiveText(text, this.limits.maxMessageChars)}\n${USER_CLOSE}` }];
@@ -516,7 +528,12 @@ export class ChartAionService {
       warnings.push(message);
       return { text: 'Parei antes de terminar o pedido. O rascunho mantém as alterações já validadas.', warnings };
     };
+    const cancelled = () => new ChartAionError('AION_CHARTS_TIMEOUT', 'Pedido cancelado. O rascunho não foi alterado.');
     for (let round = 0; round < this.limits.maxModelRoundsPerTurn; round += 1) {
+      if (signal?.aborted) {
+        audit.outcome = 'TIMEOUT';
+        throw cancelled();
+      }
       const remaining = deadline - this.now();
       if (remaining <= 0) {
         audit.outcome = 'TIMEOUT';
@@ -595,6 +612,9 @@ export class ChartAionService {
         toolCallsRequested: 0,
       };
       const controller = new AbortController();
+      const onExternalAbort = () => controller.abort();
+      if (signal?.aborted) controller.abort();
+      else signal?.addEventListener('abort', onExternalAbort, { once: true });
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -602,9 +622,15 @@ export class ChartAionService {
           reject(new ChartsProviderError('tempo limite', 'ABORTED'));
         }, Math.min(remaining, this.limits.modelCallTimeoutMs));
       });
+      // Cancelamento do cliente (pedido HTTP fechado): resolve de imediato mesmo que o provedor ignore o sinal.
+      const abortRace = new Promise<never>((_, reject) => {
+        const fail = () => reject(new ChartsProviderError('pedido cancelado', 'ABORTED'));
+        if (controller.signal.aborted) fail();
+        else controller.signal.addEventListener('abort', fail, { once: true });
+      });
       let turn;
       try {
-        turn = await Promise.race([provider.complete({ ...request, signal: controller.signal }), timeout]);
+        turn = await Promise.race([provider.complete({ ...request, signal: controller.signal }), timeout, abortRace]);
         callEvent.inputTokens = Math.max(0, turn.inputTokens);
         callEvent.outputTokens = Math.max(0, turn.outputTokens);
         callEvent.costUsd = provider.paid ? turn.costUsd : null;
@@ -623,10 +649,12 @@ export class ChartAionService {
           guard?.tripProviderBlock(error.message);
           throw new ChartAionError('AION_CHARTS_PROVIDER_BLOCKED', `${error.message}. AION GRÁFICOS suspenso até um administrador o libertar.`);
         }
+        if (signal?.aborted) throw cancelled();
         if (aborted) throw new ChartAionError('AION_CHARTS_TIMEOUT', 'O modelo não respondeu a tempo. O rascunho não foi alterado.');
         throw new ChartAionError('AION_CHARTS_PROVIDER_FAILED', 'O modelo falhou. O rascunho não foi alterado.');
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onExternalAbort);
         callEvent.latencyMs = this.now() - callStarted;
         reservation.release();
         guard?.recordCall(callEvent);
@@ -652,6 +680,10 @@ export class ChartAionService {
         return { text: reply, warnings };
       }
       for (const call of turn.calls) {
+        if (signal?.aborted) {
+          audit.outcome = 'TIMEOUT';
+          throw cancelled();
+        }
         if (audit.tools.length >= this.limits.maxToolCallsPerTurn) return stop('LIMIT_TOOL_CALLS', 'Limite de chamadas de ferramenta por mensagem atingido.');
         if (this.now() >= deadline) {
           audit.outcome = 'TIMEOUT';

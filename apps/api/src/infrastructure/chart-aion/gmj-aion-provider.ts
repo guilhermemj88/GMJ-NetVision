@@ -33,7 +33,11 @@ export const GMJ_AION_AUTH_SCHEME = 'Bearer';
 export const GMJ_AION_USER_AGENT = 'gmj-netvision-aion-charts/2.0';
 export const GMJ_AION_KEY_ID_PATTERN = /^[A-Za-z0-9_.-]{1,40}$/;
 export const GMJ_AION_HMAC_SECRET_MIN = 24;
-const DEFAULT_TTL_MS = 120_000;
+/**
+ * Validade do envelope (G07-A): alinhada ao worker G06/HERMES (broker 278 s, worker 280 s, socket 290 s de
+ * inatividade; contrato permite até 300 s). Cada volta do mesmo turnId recebe um envelope novo.
+ */
+const DEFAULT_TTL_MS = 290_000;
 const MAX_TEXT_CHARS = 4000;
 const MAX_HISTORY = 12;
 const MAX_ATTEMPTS = 3;

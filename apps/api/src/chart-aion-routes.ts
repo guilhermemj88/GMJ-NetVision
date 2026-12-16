@@ -128,7 +128,17 @@ export function registerChartAionRoutes(app: FastifyInstance, deps: ChartAionRou
     const body = messageSchema.safeParse(request.body ?? {});
     if (!body.success) return invalid(reply, body.error);
     if (!(await scopeOk(body.data.operator, reply))) return reply;
-    return run(reply, () => service.sendMessage(user, id, { text: body.data.text, draft: body.data.draft }));
+    // G07-A: se o cliente fechar o pedido (botão Cancelar), a chamada ao modelo é abortada e nada é gravado.
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!reply.raw.writableFinished) controller.abort();
+    };
+    reply.raw.on('close', onClose);
+    try {
+      return await run(reply, () => service.sendMessage(user, id, { text: body.data.text, draft: body.data.draft }, { signal: controller.signal }));
+    } finally {
+      reply.raw.off('close', onClose);
+    }
   });
 
   app.delete('/api/charts/v1/aion/conversations/:id', async (request, reply) => {

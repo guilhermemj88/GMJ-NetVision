@@ -3479,6 +3479,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       auditModelCall: (event) => app.log.info({ chartAionModelCall: event }, 'aion charts model call ' + event.status),
       // Piloto controlado: só os utilizadores de AION_CHARTS_ALLOWED_USERS (obrigatório com provedor pago).
       allowedUsers: chartAionSetup.allowedUsers,
+      // G07-A: gmj-aion restrito a contas ADMIN (além da allowlist).
+      adminOnly: chartAionSetup.adminOnly,
     });
     const stopChartAionRetention = chartAion.startRetention();
     app.addHook('onClose', async () => {
