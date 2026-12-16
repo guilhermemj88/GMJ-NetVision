@@ -179,6 +179,16 @@ export function registerBgpRoutes(
     return history ?? reply.code(404).send({ message: 'BGP peer not found' });
   });
 
+  app.get('/api/bgp/flap-summary', async (request) => {
+    const { hours } = z
+      .object({ hours: z.coerce.number().int().min(1).max(168).default(24) })
+      .parse(request.query);
+    const now = new Date();
+    const since = new Date(now.getTime() - hours * 60 * 60_000);
+    const peers = bgp.listFlapSummary ? await bgp.listFlapSummary(since) : [];
+    return { hours, since: since.toISOString(), generatedAt: now.toISOString(), peers };
+  });
+
   app.get('/api/bgp/alerts', async (request) => {
     const { hours, scope } = z
       .object({

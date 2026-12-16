@@ -867,3 +867,49 @@ describe('BGP advertised-routes API', () => {
     await app.close();
   });
 });
+
+describe('BGP flap summary (read-only)', () => {
+  it('aggregates per-peer drops and recoveries since the requested window', async () => {
+    const { app, repo } = await buildBgpApp();
+    const empty = await app.inject({ method: 'GET', url: '/api/bgp/flap-summary?hours=24' });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toMatchObject({ hours: 24, peers: [] });
+
+    await repo.saveCollection(
+      'ne8000-1',
+      collection(new Date().toISOString(), [
+        { peerAddress: '200.150.1.193', stateCode: 1, receivedPrefixes: 0 },
+        { peerAddress: '187.16.216.253', stateCode: 6, receivedPrefixes: 211_752 },
+      ]),
+    );
+    const response = await app.inject({ method: 'GET', url: '/api/bgp/flap-summary?hours=24' });
+    expect(response.statusCode).toBe(200);
+    const body = response.json();
+    const drop = body.peers.find(
+      (item: { peerId: string }) => item.peerId === repo.getPeer('ne8000-1', '200.150.1.193')?.id,
+    );
+    expect(drop).toMatchObject({
+      drops: 1,
+      recoveries: 0,
+      transitions: 1,
+      lastPreviousState: 'ESTABLISHED',
+      lastCurrentState: 'IDLE',
+    });
+    expect(typeof body.generatedAt).toBe('string');
+    expect(typeof body.since).toBe('string');
+    await app.close();
+  });
+
+  it('rejects an invalid hours window', async () => {
+    const app = Fastify();
+    app.setErrorHandler((error, _request, reply) => {
+      if (error instanceof ZodError) return reply.code(400).send({ message: 'invalid query' });
+      throw error;
+    });
+    registerBgpRoutes(app, { bgp: new DemoBgpRepository() });
+    await app.ready();
+    const response = await app.inject({ method: 'GET', url: '/api/bgp/flap-summary?hours=0' });
+    expect(response.statusCode).toBe(400);
+    await app.close();
+  });
+});

@@ -19,6 +19,7 @@ import type {
   BgpAddressFamily,
   BgpAlertsResponse,
   BgpDashboardPeer,
+  BgpFlapSummaryDto,
   BgpHistoryPeriod,
   BgpPeerHistoryResponse,
   BgpPeerState,
@@ -281,7 +282,20 @@ export class PrismaBgpRepository implements BgpRepository {
             bgpLocalAs: true,
           },
         },
-        interface: { select: { id: true, name: true, alias: true, description: true } },
+        interface: {
+          select: {
+            id: true,
+            name: true,
+            alias: true,
+            description: true,
+            speedBps: true,
+            operStatus: true,
+            adminStatus: true,
+            rxPowerDbm: true,
+            txPowerDbm: true,
+            opticalUpdatedAt: true,
+          },
+        },
       },
       orderBy: [{ device: { hostname: 'asc' } }, { peerAddress: 'asc' }],
     });
@@ -318,7 +332,20 @@ export class PrismaBgpRepository implements BgpRepository {
             bgpLocalAs: true,
           },
         },
-        interface: { select: { id: true, name: true, alias: true, description: true } },
+        interface: {
+          select: {
+            id: true,
+            name: true,
+            alias: true,
+            description: true,
+            speedBps: true,
+            operStatus: true,
+            adminStatus: true,
+            rxPowerDbm: true,
+            txPowerDbm: true,
+            opticalUpdatedAt: true,
+          },
+        },
       },
     });
     if (!row) return null;
@@ -370,6 +397,52 @@ export class PrismaBgpRepository implements BgpRepository {
         occurredAt: event.occurredAt.toISOString(),
       })),
     };
+  }
+
+  async listFlapSummary(since: Date): Promise<BgpFlapSummaryDto[]> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        peerId: string;
+        drops: number;
+        recoveries: number;
+        transitions: number;
+        lastEventAt: Date | null;
+        lastPreviousState: string | null;
+        lastCurrentState: string | null;
+      }>
+    >(Prisma.sql`
+      WITH filtered AS (
+        SELECT "bgpPeerId", "previousState"::text AS "previousState", "currentState"::text AS "currentState", "occurredAt"
+        FROM "BgpPeerStateEvent"
+        WHERE "occurredAt" >= ${since}
+      ),
+      summary AS (
+        SELECT "bgpPeerId",
+          COUNT(*) FILTER (WHERE "previousState" = 'ESTABLISHED' AND "currentState" <> 'ESTABLISHED')::int AS drops,
+          COUNT(*) FILTER (WHERE "previousState" <> 'ESTABLISHED' AND "currentState" = 'ESTABLISHED')::int AS recoveries,
+          COUNT(*)::int AS transitions
+        FROM filtered
+        GROUP BY "bgpPeerId"
+      ),
+      latest AS (
+        SELECT DISTINCT ON ("bgpPeerId") "bgpPeerId", "previousState", "currentState", "occurredAt"
+        FROM filtered
+        ORDER BY "bgpPeerId", "occurredAt" DESC
+      )
+      SELECT s."bgpPeerId" AS "peerId", s.drops, s.recoveries, s.transitions,
+        l."previousState" AS "lastPreviousState", l."currentState" AS "lastCurrentState", l."occurredAt" AS "lastEventAt"
+      FROM summary s
+      JOIN latest l ON l."bgpPeerId" = s."bgpPeerId"
+    `);
+    return rows.map((row) => ({
+      peerId: row.peerId,
+      drops: Number(row.drops),
+      recoveries: Number(row.recoveries),
+      transitions: Number(row.transitions),
+      lastEventAt: row.lastEventAt ? new Date(row.lastEventAt).toISOString() : null,
+      lastPreviousState: (row.lastPreviousState as BgpPeerState | null) ?? null,
+      lastCurrentState: (row.lastCurrentState as BgpPeerState | null) ?? null,
+    }));
   }
 
   async listAlerts(scope: BgpScope, hours: number): Promise<BgpAlertsResponse> {
@@ -437,6 +510,7 @@ export class PrismaBgpRepository implements BgpRepository {
       established: boolean;
       receivedPrefixes: bigint | null;
       establishedSince: Date | null;
+      lastStateChangedAt: Date | null;
       lastPollingAt: Date | null;
       lastDiscoveryAt: Date | null;
       device: {
@@ -446,7 +520,18 @@ export class PrismaBgpRepository implements BgpRepository {
         bgpMonitoringEnabled: boolean;
         bgpLocalAs: bigint | null;
       };
-      interface: { id: string; name: string; alias: string | null; description: string | null } | null;
+      interface: {
+        id: string;
+        name: string;
+        alias: string | null;
+        description: string | null;
+        speedBps: bigint | null;
+        operStatus: string;
+        adminStatus: string;
+        rxPowerDbm: number | null;
+        txPowerDbm: number | null;
+        opticalUpdatedAt: Date | null;
+      } | null;
     },
     traffic: Map<string, { rxBps: number; txBps: number }>,
   ): BgpDashboardPeer {
@@ -474,8 +559,10 @@ export class PrismaBgpRepository implements BgpRepository {
       adminStateCheckedAt: row.adminStateCheckedAt?.toISOString() ?? null,
       receivedPrefixes: bigintToJsonNumber(row.receivedPrefixes),
       establishedSince: row.establishedSince?.toISOString() ?? null,
+      lastStateChangedAt: row.lastStateChangedAt?.toISOString() ?? null,
       lastPollingAt: row.lastPollingAt?.toISOString() ?? null,
       lastDiscoveryAt: row.lastDiscoveryAt?.toISOString() ?? null,
+      peerDescription: row.peerDescription,
       interface: iface
         ? {
             id: iface.id,
@@ -484,6 +571,12 @@ export class PrismaBgpRepository implements BgpRepository {
             description: iface.description,
             rxBps: ifaceTraffic?.rxBps ?? null,
             txBps: ifaceTraffic?.txBps ?? null,
+            speedBps: bigintToJsonNumber(iface.speedBps),
+            operStatus: iface.operStatus,
+            adminStatus: iface.adminStatus,
+            rxPowerDbm: iface.rxPowerDbm,
+            txPowerDbm: iface.txPowerDbm,
+            opticalUpdatedAt: iface.opticalUpdatedAt?.toISOString() ?? null,
           }
         : null,
     };

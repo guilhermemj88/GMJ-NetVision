@@ -56,6 +56,12 @@ export interface BgpPeerInterfaceDto {
   description: string | null;
   rxBps: number | null;
   txBps: number | null;
+  speedBps?: number | null;
+  operStatus?: string | null;
+  adminStatus?: string | null;
+  rxPowerDbm?: number | null;
+  txPowerDbm?: number | null;
+  opticalUpdatedAt?: string | null;
 }
 
 export interface BgpDashboardPeer {
@@ -81,8 +87,10 @@ export interface BgpDashboardPeer {
   adminStateCheckedAt: string | null;
   receivedPrefixes: number | null;
   establishedSince: string | null;
+  lastStateChangedAt?: string | null;
   lastPollingAt: string | null;
   lastDiscoveryAt: string | null;
+  peerDescription?: string | null;
   interface: BgpPeerInterfaceDto | null;
   /** Exclusao preventiva da mitigacao DDoS ("nunca mitigar este peer"). */
   mitigationExcluded?: boolean;
@@ -147,6 +155,26 @@ export interface BgpPeerHistoryResponse {
   peerId: string;
   samples: BgpPeerHistoryPoint[];
   events: BgpPeerStateEventDto[];
+}
+
+/** Resumo agregado de transições de estado de um peer na janela consultada. */
+export interface BgpFlapSummaryDto {
+  peerId: string;
+  /** Transições ESTABLISHED -> outro estado. */
+  drops: number;
+  /** Transições outro estado -> ESTABLISHED. */
+  recoveries: number;
+  transitions: number;
+  lastEventAt: string | null;
+  lastPreviousState: BgpPeerState | null;
+  lastCurrentState: BgpPeerState | null;
+}
+
+export interface BgpFlapSummaryResponse {
+  hours: number;
+  since: string;
+  generatedAt: string;
+  peers: BgpFlapSummaryDto[];
 }
 
 export interface BgpAlertDto {

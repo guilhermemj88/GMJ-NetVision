@@ -17,6 +17,7 @@ import type {
   BgpAdminState,
   BgpAlertsResponse,
   BgpDashboardPeer,
+  BgpFlapSummaryDto,
   BgpHistoryPeriod,
   BgpPeerHistoryResponse,
   BgpScope,
@@ -52,6 +53,12 @@ export interface DemoBgpInterfaceMeta {
   description: string | null;
   rxBps: number | null;
   txBps: number | null;
+  speedBps?: number | null;
+  operStatus?: string;
+  adminStatus?: string;
+  rxPowerDbm?: number | null;
+  txPowerDbm?: number | null;
+  opticalUpdatedAt?: string | null;
 }
 
 export interface DemoBgpSampleRecord {
@@ -346,6 +353,29 @@ export class DemoBgpRepository implements BgpRepository {
     };
   }
 
+  async listFlapSummary(since: Date): Promise<BgpFlapSummaryDto[]> {
+    const byPeer = new Map<string, DemoBgpStateEventRecord[]>();
+    for (const event of this.stateEvents) {
+      if (event.occurredAt < since) continue;
+      const list = byPeer.get(event.bgpPeerId) ?? [];
+      list.push(event);
+      byPeer.set(event.bgpPeerId, list);
+    }
+    return [...byPeer.entries()].map(([peerId, events]) => {
+      const ordered = [...events].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
+      const last = ordered[ordered.length - 1]!;
+      return {
+        peerId,
+        drops: ordered.filter((event) => event.previousState === 'ESTABLISHED' && event.currentState !== 'ESTABLISHED').length,
+        recoveries: ordered.filter((event) => event.previousState !== 'ESTABLISHED' && event.currentState === 'ESTABLISHED').length,
+        transitions: ordered.length,
+        lastEventAt: last.occurredAt.toISOString(),
+        lastPreviousState: last.previousState,
+        lastCurrentState: last.currentState,
+      };
+    });
+  }
+
   async listAlerts(scope: BgpScope, hours: number): Promise<BgpAlertsResponse> {
     const rows = [...this.peers.values()].filter((peer) => {
       if (scope !== 'monitored') return true;
@@ -407,8 +437,10 @@ export class DemoBgpRepository implements BgpRepository {
       adminStateCheckedAt: peer.adminStateCheckedAt?.toISOString() ?? null,
       receivedPrefixes: bigintToJsonNumber(peer.receivedPrefixes),
       establishedSince: peer.establishedSince?.toISOString() ?? null,
+      lastStateChangedAt: peer.lastStateChangedAt?.toISOString() ?? null,
       lastPollingAt: peer.lastPollingAt?.toISOString() ?? null,
       lastDiscoveryAt: peer.lastDiscoveryAt?.toISOString() ?? null,
+      peerDescription: peer.peerDescription,
       interface: iface
         ? {
             id: iface.id,
@@ -417,6 +449,12 @@ export class DemoBgpRepository implements BgpRepository {
             description: iface.description,
             rxBps: iface.rxBps,
             txBps: iface.txBps,
+            ...(iface.speedBps !== undefined ? { speedBps: iface.speedBps } : {}),
+            ...(iface.operStatus !== undefined ? { operStatus: iface.operStatus } : {}),
+            ...(iface.adminStatus !== undefined ? { adminStatus: iface.adminStatus } : {}),
+            ...(iface.rxPowerDbm !== undefined ? { rxPowerDbm: iface.rxPowerDbm } : {}),
+            ...(iface.txPowerDbm !== undefined ? { txPowerDbm: iface.txPowerDbm } : {}),
+            ...(iface.opticalUpdatedAt !== undefined ? { opticalUpdatedAt: iface.opticalUpdatedAt } : {}),
           }
         : null,
     };

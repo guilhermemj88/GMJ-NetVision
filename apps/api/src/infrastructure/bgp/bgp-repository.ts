@@ -7,6 +7,7 @@ import type {
   BgpAdminState,
   BgpAlertsResponse,
   BgpDashboardPeer,
+  BgpFlapSummaryDto,
   BgpHistoryPeriod,
   BgpPeerHistoryResponse,
   BgpScope,
@@ -60,6 +61,8 @@ export interface BgpRepository {
   listDashboardPeers(query: BgpDashboardQuery): Promise<BgpDashboardPeer[]>;
   getPeerDetail(peerId: string): Promise<BgpDashboardPeer | null>;
   getPeerHistory(peerId: string, period: BgpHistoryPeriod): Promise<BgpPeerHistoryResponse | null>;
+  /** Agrega quedas/restabelecimentos por peer desde `since` (somente leitura). */
+  listFlapSummary?(since: Date): Promise<BgpFlapSummaryDto[]>;
   listAlerts(scope: BgpScope, hours: number): Promise<BgpAlertsResponse>;
   disconnect?(): Promise<void>;
 }
