@@ -1,6 +1,8 @@
 # GRÁFICOS — operação dos dashboards V2 e interfaces virtuais
 
-Base de referência: API ativa na IMPLANTAR `virtual-ifindex-bigint-r2-178bc5f2` (base BIGINT + validador `1f5e334c`) e Web `4cc0de90`. Módulo GRÁFICOS **funcionalmente aprovado e encerrado** em 2026-12-17: 31 interfaces virtuais ativas e dashboards CLIENTES/UPLINKS BGP preservados; os cinco candidatos pendentes não bloqueiam o encerramento e permanecem convertíveis pela gestão de interfaces virtuais, sem flexibilização dos critérios (5% médio / 12% hora).
+> Arquitetura completa do módulo: [`GRAFICOS_MODULO.md`](./GRAFICOS_MODULO.md). Interfaces virtuais em detalhe: [`INTERFACES_VIRTUAIS.md`](./INTERFACES_VIRTUAIS.md). Este documento registra a operação e o estado homologado em produção.
+
+Base de referência: API ativa na IMPLANTAR `virtual-ifindex-bigint-r2-178bc5f2` (base BIGINT + validador `1f5e334c`) e Web `4cc0de90`; a release ativa posterior `snmp-parallel-pilot-5cae1eff` preserva schema BIGINT, dashboards e 31 virtuais. Módulo GRÁFICOS **funcionalmente aprovado e encerrado** em 2026-12-17: 31 interfaces virtuais ativas e dashboards CLIENTES/UPLINKS BGP preservados; os cinco candidatos pendentes não bloqueiam o encerramento e permanecem convertíveis pela gestão de interfaces virtuais, sem flexibilização dos critérios (5% médio / 12% hora).
 
 ## Dashboards V2
 

@@ -1,4 +1,6 @@
-# Coleta futura de counters SNMP
+# Coleta de counters SNMP
+
+> Regras aplicadas pelo coletor SNMP atual (`SnmpService`/`SnmpPoller`/`ParallelSnmpPoller`). Visão geral da arquitetura e do piloto paralelo: [`COLETORES_SNMP.md`](./COLETORES_SNMP.md). Perfis e enriquecimento: [`SNMP_PROFILES_AND_ENRICHMENT.md`](./SNMP_PROFILES_AND_ENRICHMENT.md). Retenção: [`BANCO_DE_DADOS.md`](./BANCO_DE_DADOS.md).
 
 Taxas devem sempre usar o intervalo real medido entre as amostras:
 

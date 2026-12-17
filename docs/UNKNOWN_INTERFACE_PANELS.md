@@ -1,5 +1,7 @@
 # Revisão dos painéis com interfaces UNKNOWN
 
+> Contexto consolidado de reconciliação, `ifIndex` e inventário: [`INVENTARIO_INTERFACES.md`](./INVENTARIO_INTERFACES.md). Este documento preserva a revisão detalhada dos painéis.
+
 Data da fotografia: 2026-12-17 (produção, API `b84e58bc` / Web `4cc0de90`). Revisão somente leitura; **nenhum painel, vínculo ou histórico foi alterado**.
 
 - Inventário: 74 interfaces com status `UNKNOWN` na operadora IMPLANTAR.

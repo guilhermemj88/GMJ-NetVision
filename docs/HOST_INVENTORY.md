@@ -69,9 +69,21 @@ Para suportar VLAN corretamente, será necessário modelar e popular, no mínimo
 
 Nenhuma migration de VLAN foi criada nesta etapa.
 
-## Limitações atuais
+## Reconciliação de interfaces e estado atual
 
-- O servidor em execução ainda usa `DemoMapRepository` em memória; o schema e a migration PostgreSQL estão prontos, mas falta ligar um repositório Prisma transacional às mesmas portas.
-- SNMP e SSH têm adapters e drivers, porém os transportes de sessão concretos não estão configurados nesta versão. Em demo, os botões de teste e LLDP usam implementações demonstrativas.
-- A correlação Zabbix cobre os padrões `net.if.*` solicitados; templates customizados podem exigir novas regras.
-- Não há RBAC/auditoria de operador nesta versão.
+O estado atual do inventário **não** é mais o MVP em memória: a API consolidada usa persistência Prisma/PostgreSQL, autenticação/RBAC, coleta SNMP/SSH real e reconciliação segura de interfaces. O guia canônico é [`INVENTARIO_INTERFACES.md`](./INVENTARIO_INTERFACES.md).
+
+- **Descoberta completa × parcial**: `discoverInterfacesDetailed` só marca `complete=true` quando `ifNumber` é igual à quantidade de `ifIndex` únicos válidos e todos os walks IF-MIB terminam sem erro. Somente descoberta completa reconcilia ausências (`replaceInterfaces(..., { reconcileMissing: true })`).
+- **Interfaces ausentes**: são marcadas `UNKNOWN` (`operStatus='UNKNOWN'`, `adminStatus='UNKNOWN'`), **sem DELETE**; histórico, links e referências são preservados; o retorno da interface restaura o estado real.
+- **Reutilização de `ifIndex`**: identidade diferente no mesmo ifIndex positivo aposenta a linha antiga com `ifIndex` sintético negativo único (`-(abs(ifIndex)+1)` etc.), mantendo ID/histórico, e cria nova linha para a nova interface.
+- **Evidência**: 43 interfaces fantasmas reconciliadas como `UNKNOWN` na IMPLANTAR em 2026-12-17 (8 com histórico preservado; 35 nunca amostraram); 4 interfaces da OLT X15 não eram fantasmas e foram resolvidas pela correção BIGINT (76 interfaces / 64 GPON).
+- **UNKNOWN/painéis**: 9 painéis referenciam 8 interfaces UNKNOWN sem substituta equivalente comprovada; não substituir automaticamente ([`UNKNOWN_INTERFACE_PANELS.md`](./UNKNOWN_INTERFACE_PANELS.md)).
+- **MPLS/AC**: `INVENTARIO_AC_OBSOLETOS_SNMP.md` registra que a persistência de `MplsAc` só faz upsert e pode manter ACs possivelmente obsoletos; achado separado, não corrigido nesta fase.
+
+### Limitações atuais (reais)
+
+- VLAN não é atributo estruturado de `Interface`/`NetworkInterface` e não há IP próprio por interface; a busca global retorna `vlan: null` e o IP de gerenciamento do equipamento. Modelagem/coleta de VLAN exige migration e adapters futuros.
+- A correlação Zabbix cobre os padrões `net.if.*`; templates customizados podem exigir novas regras.
+- O enriquecimento SSH depende de conectividade/porta correta e é apenas complementar; falha SSH não invalida descoberta SNMP válida.
+- `BHE-VTA-6730-MPLS-02` está sem coleta por falha preexistente de conectividade (`10.100.101.1` inalcançável); ver [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md).
+- A coleta de sessões PPPoE individuais não está comprovada/publicada; `search_pppoe_sessions` permanece desabilitado por padrão.

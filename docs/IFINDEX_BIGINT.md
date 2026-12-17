@@ -1,6 +1,8 @@
-# ifIndex SNMP acima de INT4 — correção preparada (OLT IIE-VSR-X15-OLT-01)
+# ifIndex SNMP acima de INT4 — correção aplicada e validada (OLT IIE-VSR-X15-OLT-01)
 
-Situação (2026-12-17 19:55 UTC): **correção publicada controladamente na IMPLANTAR**. Migration `20261217180000_ifindex_bigint` aplicada (54 migrations; três colunas `ifIndex` BIGINT), release ativa `virtual-ifindex-bigint-r2-178bc5f2` (base BIGINT `e34a0103` + hotfix `178bc5f2`), Web `4cc0de90`. Recuperação app-only foi exercitada em produção mantendo o schema BIGINT (sem down destrutivo). OLT `IIE-VSR-X15-OLT-01` coletando 76 interfaces (64 GPON, 64 ifIndex altos).
+Situação (consolidado 2026-12-18): **correção publicada controladamente na IMPLANTAR e preservada nas releases posteriores** (incluindo o piloto SNMP `snmp-parallel-pilot-5cae1eff`, que mantém o schema BIGINT). Migration `20261217180000_ifindex_bigint` aplicada (54ª migration; três colunas `ifIndex` BIGINT; total atual 55 migrations com `SnmpHostLease`), release histórica de referência `virtual-ifindex-bigint-r2-178bc5f2` (base BIGINT `e34a0103` + hotfix `178bc5f2`), Web `4cc0de90`. Recuperação app-only foi exercitada em produção mantendo o schema BIGINT (sem down destrutivo). OLT `IIE-VSR-X15-OLT-01` coletando 76 interfaces (64 GPON, 64 ifIndex altos).
+
+Consolidação de inventário/UNKNOWN/reconciliação: [`INVENTARIO_INTERFACES.md`](./INVENTARIO_INTERFACES.md).
 
 ## Diagnóstico
 

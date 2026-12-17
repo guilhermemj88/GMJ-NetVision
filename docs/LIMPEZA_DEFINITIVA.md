@@ -82,3 +82,11 @@ Bancos **ativos** que não podem ser removidos: `netvision` (15 GB, 31 conexões
 4. Para bancos QA inativos: `pg_dump -Fc` individual + verificação `pg_restore --list`, depois `DROP DATABASE`.
 5. Remover somente os caminhos aprovados; não tocar `/home/guilherme`, `/var/backups/netvision` (dumps completos), releases ativas/rollback, `/opt/netvision-snapshot/browsers` nem configurações ativas.
 6. Registrar tamanho recuperado e estado de `df -h /`.
+
+## Estado consolidado e política futura
+
+- A limpeza de 2026-12-17 permanece válida: ~3,8 GiB recuperados e disco em 19,19 GB livres (76% usados) naquele momento. O dump pré-piloto SNMP (~1,5 GB) e os backups/evidências posteriores ocupam espaço adicional; o monitor de 24 h registra o disco continuamente.
+- **Preservar**: backups em `/var/backups/netvision`, releases ativas e de rollback, bancos de produção, `/home/guilherme`, histórico, configurações definitivas e dependências ativas (incluindo `/opt/netvision-snapshot/browsers`, previews e VSI results). Não remover drop-ins/releases sem revisar a cadeia de referências.
+- **4 bancos QA inativos permanecem preservados** (`netvision_trends_qa`, `netvision_autoall_qa`, `netvision_predeploy_qa`, `nv_l3_dbg`) até `pg_dump -Fc` individual verificado + aprovação específica; não remover nesta etapa.
+- **Não criar novos laboratórios**; temporários locais só podem ser removidos após consolidação final aprovada e após confirmar que código/scripts/rollback estão no repositório oficial. Remoções futuras seguem o procedimento acima e exigem autorização explícita.
+- Contexto geral de estado e pendências: [`ESTADO_DO_PROJETO.md`](../ESTADO_DO_PROJETO.md) e [`HOMOLOGACOES_EVIDENCIAS.md`](./HOMOLOGACOES_EVIDENCIAS.md).

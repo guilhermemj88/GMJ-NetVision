@@ -1,7 +1,9 @@
-# Investigação futura: o poller SNMP leva ~390 s entre amostras
+# Investigação histórica: o poller SNMP leva ~390 s entre amostras
 
-**Situação:** registrado em 24/11/2026. Não investigado e não otimizado. Nada foi alterado no poller, no intervalo
-global, no banco ou nos serviços.
+> **Documento histórico (24/11/2026), superado.** A investigação foi concluída e a otimização foi implementada no coletor paralelo (flag `SNMP_POLL_PARALLEL_ENABLED=false` por padrão; piloto ativo na IMPLANTAR). Consulte [`COLETORES_SNMP.md`](./COLETORES_SNMP.md), [`SNMP_POLLING_CADENCE_STUDY.md`](./SNMP_POLLING_CADENCE_STUDY.md) e [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md). O texto abaixo preserva o diagnóstico original como evidência.
+
+**Situação original:** registrado em 24/11/2026. Não investigado e não otimizado à época. Nada foi alterado no poller, no intervalo
+global, no banco ou nos serviços então.
 
 ## Observação (leitura no banco da IMPLANTAR, 24/11/2026)
 

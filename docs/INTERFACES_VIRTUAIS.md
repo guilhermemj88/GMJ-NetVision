@@ -1,0 +1,84 @@
+# Interfaces virtuais — arquitetura, operação e evidências
+
+**Estado homologado (IMPLANTAR, 2026-12-17):** 35 registros no total, sendo **31 interfaces virtuais ativas** e 4 arquivadas; `CLIENTES` v30/115 painéis e `UPLINKS BGP` v4/372 painéis; **25 painéis convertidos** para interfaces virtuais; 5 candidatos permanecem pendentes sem flexibilização dos critérios. Operação complementar em [`GRAFICOS_OPERACAO.md`](./GRAFICOS_OPERACAO.md) e arquitetura do módulo em [`GRAFICOS_MODULO.md`](./GRAFICOS_MODULO.md).
+
+## 1. Arquitetura e modelo de dados
+
+- `VirtualInterface` é uma entidade separada de `Interface`/`Device`; não interfere em topologia, descoberta SNMP, inventário físico ou mapas. Chave lógica `(operator, uid)`; `calculation=SUM_TRAFFIC`; `cadenceMode=AUTO`; `cadenceSeconds` efetiva; estado (`lastStatus`, `lastQuality`, `lastSuccessAt`, `lastComputedBucketStart`, `lastCompleteBucketStart`), controle de backfill e versão.
+- `VirtualInterfaceRevision`: composição de membros versionada (`version`, `effectiveFrom`, `members`, `alignmentMode=HOLD_WITHIN_CADENCE`). Alterar membros cria nova revisão e **não reescreve** o histórico anterior; cada amostra registra `revisionVersion`.
+- `VirtualInterfaceSample`: série própria no cadence de cálculo (`virtualInterfaceId`, `timestamp`, `revisionVersion`, `rxBps`, `txBps`, `memberCount`, `membersPresent`, `alignedMembers`, `quality`, `source`, `computedAt`). Partição/retenção equivalente fica na operação.
+- `VirtualInterfaceHourly`: agregado horário para histórico longo (`sampleCount`, `rxBpsAvg/Min/Max`, `txBpsAvg/Min/Max`, `quality`, `source`, `firstSampleAt`, `lastSampleAt`). Mínimos/máximos ficam nulos quando o backfill usa apenas médias horárias válidas.
+- `VirtualInterfaceBackfillJob`: execuções auditáveis e retomáveis — backfill automático limitado às **últimas 48 h** na criação e backfills manuais do `ADMIN` em lotes limitados.
+
+## 2. Cálculo e alinhamento temporal
+
+- **Soma RX/TX**: o cálculo periódico soma RX e TX dos membros em **uma única execução por bucket**, independentemente da quantidade de dashboards/painéis que usam a virtual. Não realiza SNMP/SSH; lê as séries já coletadas.
+- **Sem dupla contagem**: membros são únicos na revisão; interface virtual não é membro de si mesma; painéis convertidos usam a série virtual no lugar dos membros originais (não somam membro + virtual ao mesmo tempo). A conversão só é aplicada após validação de equivalência.
+- **Alinhamento**: aceita a última amostra válida do membro dentro da tolerância justificada pela cadência real (`HOLD_WITHIN_CADENCE`); amostra antiga/ausente não gera valor falso. `quality` registra `COMPLETE`, `PARTIAL` etc.; `membersPresent`/`alignedMembers` permitem auditoria.
+- **Lacunas e zero real**: lacuna de coleta não é convertida em zero. Zero efetivamente coletado é válido e persiste como zero. O gráfico de virtual tem a mesma aparência de uma interface individual (RX/TX contínuos, comparação 24 h laranja pontilhada).
+- **Cadência**: `cadenceMode=AUTO` deriva a cadência da operação (na IMPLANTAR, ~378–392 s conforme a virtual); a cadência efetiva e a idade da amostra são exibidas nos detalhes. Não há promessa de resolução melhor que a cadência real dos membros.
+
+## 3. Validação de equivalência e conversão de agregações
+
+Critérios vigentes, **sem flexibilização**:
+
+1. divergência média geral de RX/TX até **5%** contra a soma real dos membros;
+2. divergência máxima em bucket horário até **12%**;
+3. mesma resolução de bucket entre a prévia (`/conversion/validate`) e a consulta da virtual persistida/`apply`.
+
+Problema investigado e corrigido em `1f5e334c`: a prévia antiga comparava buckets de ~380 s (cadência da virtual) contra buckets de 60 s da agregação, enquanto o `apply`, após criar a virtual, revalidava via plano de gráfico com buckets de 600 s (a escada pula 300 s quando a cadência mínima é 380 s) e excluía o bucket iniciado em `toMs` alinhado. A correção reagrupa a prévia no mesmo bucket do plano e estende a prévia por `maxAlignmentToleranceMs` (15 min). `validate` e `apply` passaram a usar a mesma resolução, janela, tratamento de lacunas e critério. Os limites globais não foram alterados.
+
+**Conversão assistida (Web, ADMIN)**:
+
+- lista candidatos e prévia a soma real dos membros;
+- `validate` retorna divergências e elegibilidade;
+- `apply` cria a virtual, gera revisão 1, agenda backfill e só então converte os painéis selecionados preservando título, posição, legendas, cores e referências (`refId` A/B) — substitui as fontes de agregação por consultas `virtual_interface.traffic.*`;
+- painéis não convertidos permanecem como estão; o operador pode reverter a conversão restaurando o backup dos dashboards e arquivando a virtual (rollback de aplicação não remove tabelas nem históricos).
+
+## 4. Backfill, retenção e revisão
+
+- **Backfill automático**: ao criar a virtual, limita-se às últimas 48 h; job registra `processedBuckets`, `insertedBuckets`, `skippedBuckets`, mensagens e timestamps; pode ser retomado.
+- **Backfill manual**: `ADMIN` pode solicitar janelas adicionais em lotes limitados; não sobrescreve histórico de revisão anterior.
+- **Revisões**: alterar membros cria nova revisão com `effectiveFrom`; amostras antigas permanecem vinculadas à revisão antiga; o gráfico usa a revisão vigente em cada instante.
+- **Retenção**: amostras/horários seguem a política operacional de retenção do banco (ver [`BANCO_DE_DADOS.md`](./BANCO_DE_DADOS.md)); o backfill não apaga bruto, apenas deriva séries. Não existe descarte automático de virtuais/histórico sem política aprovada.
+
+## 5. Gestão pela interface Web
+
+- Administração e edição ficam dentro de **GRÁFICOS** (não ocupam a navegação principal): `ADMIN` cria/edita/arquiva/backfilla virtuais, gerencia revisões e converte agregações; utilizadores autorizados consultam.
+- Seletores pesquisáveis por equipamento/interface/alias/descrição; isolamento por operadora.
+- Indicadores de estado: `READY`/`PENDING`/`ERROR`, frescor, idade da amostra, qualidade, cobertura, `membersPresent`/`alignedMembers`, última execução e backfill.
+- O painel do dashboard usa a virtual como qualquer interface (RX/TX, período, refresh, comparação 24 h, expansão individual).
+
+## 6. Estado homologado na IMPLANTAR (2026-12-17 19:55 UTC)
+
+- 31 virtuais ativas, 4 arquivadas; dashboards `CLIENTES` v30 (115 painéis) e `UPLINKS BGP` v4 (372 painéis).
+- **25 painéis convertidos** (21 homologados anteriormente + 2 em `UPLINKS BGP` para ELETRONET + 2 em `CLIENTES` para IX-SP-V4).
+- Conversões aplicadas com dados reais/atuais:
+  - `ELETRONET-TOTAL`: `validate` OK (RX 0,10% / 0,92%; TX 0,05% / 1,14%), `apply` 200, versão 1, `READY`, cadência 389 s; 2 painéis de UPLINKS BGP convertidos.
+  - `IX-SP-V4-TOTAL`: `validate` OK (RX 0,51% / 3,19%, máx. abs. 100,067 Mbps; TX 0,52% / 3,40%, máx. abs. 116,825 Mbps), `apply` 200, versão 1, `READY`, cadência 392 s; 2 painéis de CLIENTES convertidos.
+- **Candidatos pendentes** (revalidação real com o validador `1f5e334c`; não converter):
+
+| Candidato | Revalidação real | Situação |
+| --- | --- | --- |
+| `73S-TELECOM-TOTAL` | RX 8,51% médio / 22,03% máx. hora; TX 6,51% / 20,86% | Pendente |
+| `ITOP-SETE-LAGOAS-CONFINADO` | RX 13,41% médio / 33,72% máx. hora; TX OK (1,55% / 7,34%) | Pendente |
+| `IX-SP-V6-TOTAL` | RX OK (1,01% / 4,49%); TX 0,85% / 12,64% (máx. abs. 64,521 Mbps) | Pendente |
+| `MUVVI-TELECOM-TOTAL` | RX 0,05% / 13,52%; TX OK (0,54% / 3,58%) | Pendente |
+| `AGLINK-IP-TOTAL` | TX 2,83% médio / 23,30% máx. hora (máx. abs. 18,389 Mbps) | Pendente |
+
+### 6.1 Exceções documentadas
+
+- `SAM24H-SAM02-TOTAL`: membros F1A `Eth-Trunk1.3037` e MX `ae0.3037`, cadência 380 s; revalidado em 2026-12-17: RX OK (0,20% / 1,32%, máx. abs. 1,522 bps); TX OK (2,88% / 10,69%, máx. abs. 0,107 bps), 6 h — passa no critério estrito.
+- `COMPUTIZE-TOTAL`: painel `cl-236` com membro único MX `ae0.2193`, cadência 378 s; RX OK (0,14% / 1,18%); TX falha apenas no critério relativo (5,83% geral / 17,92% máx. hora), com desvio absoluto máximo ~100,9 bps e equivalência exata nas amostras brutas 56/56. **Exceção aceita pelo responsável em 2026-12-17**: interface virtual e painel publicados preservados; limite global do validador continua 5% / 12%.
+
+### 6.2 Evidência de amostras e comparação
+
+- Verificação real de amostras armazenadas contra a soma dos membros: **443/443** amostras conferidas em ciclo anterior; **1.612/1.612** amostras das 29 virtuais então ativas (6 h) conferidas exatamente contra a soma bruta (RX+TX), sem amostras ruins ou ausentes.
+- Comparação com Grafana/Zabbix feita por consulta read-only ao datasource Grafana/Zabbix existente à época, sem registrar credenciais: divergências medianas de RX ~0,7–1,4% em grande parte dos painéis; painéis com divergência relativa alta (`SEABORN-IP` TX, `NETFLIX-02` TX) foram mantidos sem conversão até evidência conclusiva. A comparação direta da coleta SNMP do piloto com Zabbix/Grafana está pendente por token Zabbix inválido (`Not authorized`) e ausência de Grafana configurado no servidor; ver [`HOMOLOGACOES_EVIDENCIAS.md`](./HOMOLOGACOES_EVIDENCIAS.md).
+
+## 7. Rollback
+
+- Migration dos dashboards V2/interfaces virtuais é aditiva; dados V1 e histórico permanecem intactos.
+- Validador `1f5e334c`: remover o drop-in `…-virtual-validator-api.conf`, `daemon-reload` e reiniciar a API (volta à base `virtual-interfaces-b84e58bc`); backups `20261217T184839Z-validator-api-dropins.tar.gz` e `20261217T184839Z-validator-api-base-server.cjs`.
+- Conversões ELETRONET/IX-SP-V4: backup pré-conversão `20261217T184937Z-virtual-pre-conversion-dashboards.dump` (restaurar dashboards) e arquivar as virtuais; não apagar histórico.
+- Rollback de aplicação (API/Web) não remove `ChartDashboard*`/`VirtualInterface*`; `DROP`/down destrutivo exige backup e autorização específica.

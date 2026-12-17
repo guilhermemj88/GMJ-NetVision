@@ -1,0 +1,110 @@
+# Homologações e evidências — índice consolidado
+
+Este documento organiza as evidências essenciais, separando **testes aprovados**, **skipped**, **falhas preexistentes**, **laboratório**, **produção real** e **projeções**. Evidências grandes/logs completos permanecem nos caminhos externos indicados; o Git guarda apenas este índice, resultados resumidos, hashes e procedimentos de reprodução. Nenhuma credencial/segredo é registrada aqui.
+
+## 1. Resultados de testes e build (árvore consolidada)
+
+| Verificação | Resultado | Classificação |
+| --- | --- | --- |
+| API — suíte completa (`npm test -w @gmj/api -- --run`) | **344 arquivos passaram / 5.336 testes passaram**; 0 falhas; **21 arquivos / 132 testes skipped** | Aprovado; skipped por ausência de PostgreSQL/labs no host local |
+| Web — suíte completa (`npm test -w @gmj/web -- --run`) | **162 arquivos / 1.923 testes passaram**; 0 falhas | Aprovado |
+| MCP (`tools/mcp-netvision`) | **63/63** (server, VSI dedicado, listen/socket, ferramentas VSI); script npm padrão roda apenas `server.test.ts` (12) | Aprovado |
+| Typecheck API/Web/shared | **0 erros** | Aprovado |
+| Build completo (`npm run build`) | API, shared, snapshot-renderer, Web e MCP concluídos | Aprovado |
+| Instalação reproduzível | `npm ci` + `npm run db:generate` + `npm run build` em árvore limpa | Aprovado |
+| Hermes G04-B (`hermes-endpoint-g04b.cross.test.ts`) | **11/11** com fixtures externas compatíveis (TTL worker 330 s vs provider 310 s; schema dashboard V1/V2) | Aprovado; contrato operacional inalterado |
+| SNMP paralelo — direcionados | `snmp-parallel-poller.test.ts` 13/13; `snmp-poller.test.ts` 8/8; `snmp-service.test.ts` 56/56; `prisma-host-repository.test.ts` 18/18 (inclui lease/fence/heartbeat/stop) | Aprovado |
+| Inventário/ifIndex — direcionados | `prisma-host-repository.test.ts` 14; `snmpv2c-discovery-adapter.test.ts` 15; `snmp-service.test.ts` 52; normalização BIGINT | Aprovado |
+| BIGINT/OLT — direcionados | 87 testes direcionados; normalização de ifIndex alto; discovery `complete=false`; serialização JSON sem BigInt | Aprovado |
+| AION G07-C2 | API 136 (120 AION + 16 allowlist/rotas); Web 13/13; HERMES Node 16/16; broker Python 4+5; smoke FAIL=0 | Aprovado |
+| AION G04-B/G04-C/G05-B/G06 | G04-B 46/46 + 11/11; G04-C 17/17 + 13/13; G05-B ciclo real OK; G06 3/3 (RX/TX, óptica, repeat) | Laboratório/janela controlada |
+| Interface virtual — validação | 443/443 amostras armazenadas conferidas contra soma dos membros; 1.612/1.612 amostras (29 virtuais, 6 h) exatas; 56/56 COMPUTIZE; 56/56 SAM02 | Produção real |
+
+**Skipped**: os 21 arquivos/132 testes da API dependem de `DATABASE_URL`/PostgreSQL/laboratórios não disponíveis no host local; não são falhas de produto. O teste cruzado Hermes só roda quando o laboratório externo está presente; em checkout limpo é ignorado/condicional. Rodar em ambiente com banco/lab para cobertura completa quando necessário.
+
+**Falhas preexistentes/corrigidas**: os 7 testes Hermes G04-B foram corrigidos por fixtures (11/11). A suíte API consolidada não tem falhas abertas. A coleta do `BHE-VTA-6730-MPLS-02` é falha operacional preexistente de conectividade, não de teste. A API Zabbix retorna `Not authorized` para o token atual (limitação de credencial, não de código).
+
+## 2. Produção real — IMPLANTAR (2026-12-17/18)
+
+| Item | Evidência / resultado | Caminho externo (preservado) |
+| --- | --- | --- |
+| Release API ativa | `snmp-parallel-pilot-5cae1eff`; bundle SHA-256 `9e6aa5bced2c32b8050defcfab32a5490fcec884c4cf3d0c447e9ebfa8c1cca6` | `/opt/netvision-auto-activate/releases/snmp-parallel-pilot-5cae1eff/` |
+| Web ativa | release `4cc0de90` | `/opt/GMJ-NetVision-web-responsive/releases/` |
+| Migrations | 55 aplicadas; BIGINT em 3 colunas; `SnmpHostLease` + índice | `apps/api/prisma/migrations/`; estado em [`BANCO_DE_DADOS.md`](./BANCO_DE_DADOS.md) |
+| BIGINT/OLT | 76 interfaces, 64 GPON, 64 ifIndex altos, 16 DISABLED sem amostra falsa, 48 com contadores válidos, 12 baixas; SNMP `CONNECTED`; rollback app-only exercitado | `/var/backups/netvision/20261217T192945Z-pre-ifindex-bigint.*`; `/opt/netvision-auto-activate/rollback/ifindex-bigint-e34a0103/` |
+| Interfaces reconciliadas | 43 fantasmas → `UNKNOWN`; 8 com histórico, 35 nunca amostraram; 9 painéis com referências preservadas; 4 IIE não eram fantasmas | `/var/backups/netvision/20261217T125527Z-pre-inventory-reconciliation-tables.dump` |
+| Interfaces virtuais/dashboards | 31 ativas/4 arquivadas; `CLIENTES` v30/115; `UPLINKS BGP` v4/372; 25 painéis convertidos; 5 candidatos pendentes | [`GRAFICOS_OPERACAO.md`](./GRAFICOS_OPERACAO.md), [`INTERFACES_VIRTUAIS.md`](./INTERFACES_VIRTUAIS.md) |
+| Piloto SNMP — janela 60 min | 224/224 tarefas OK; cadência 181–183 s; 0 sobreposição/erros/timeouts/baselines; RX/TX ±4,3% vs mesma hora do dia anterior; banco +13,8 MB/h; API RSS p95 1.060 MB; CPU API p95 44,8%; WAL pico 480 MB; 0 alarmes novos; 31 virtuais/OLT/2 dashboards preservados | `/var/backups/netvision/20261217-snmp-pilot-evidence.tar.gz`; `C:\projetos\_virtual-publish\snmp-pilot-*` |
+| Piloto SNMP — concorrência 4 | Restart gracioso `22:29:16 UTC` com 0 `SKIPPED`; primeiro ciclo 4/4 POLL OK; janela 24 h em andamento até `2026-12-18 22:29:16 UTC` | `/var/log/netvision-snmp-pilot-24h/{server.csv,tasks.jsonl,api-errors.log}` |
+| Limpeza definitiva | 4.001.248.131 bytes (~3,8 GiB) recuperados; disco 19,19 GB livres (18 GiB; 76% usados); 20 itens removidos | `/var/backups/netvision/20261217T194021Z-cleanup-evidence.tar.gz` (112K + `.sha256`); `.tsv` |
+| Serviços | API/Web/MCP-VSI/FAST 200; units ativas; PostgreSQL; MCP/MCP-VSI/readonly; `NRestarts=0` | Verificação registrada em [`CONSOLIDACAO_IMPLANTAR.md`](./CONSOLIDACAO_IMPLANTAR.md) |
+| AION/HERMES | G07-C2 publicado no consolidado; worker `operacional-3`/broker `operacional-2`/proxy `operacional-2`; gate pausado (`/readyz` 503) | Evidências HERMES em `/docker/hermes-agent-quhl/data/home/workspace/` (não copiadas para o Git) |
+
+**Projeções** (não são resultados medidos): a cadência de 180 s deve aumentar a taxa de amostras de tráfego; a expansão para os demais equipamentos exige medir crescimento real de banco/WAL/CPU/RAM e limites de segurança antes de ampliar. Não usar projeções como homologação.
+
+## 3. Homologação de laboratório (não produção)
+
+- **AION/HERMES**: G01 offline, G03/G04-A laboratório, G04-B 46/46 + 11/11, G04-C 17/17 + 13/13, G05-A isolamento, G05-B ciclo real via WireGuard (janela controlada), G06 canário real 3/3, G07-A/B/C/C2 janela controlada, G08-A prova de viabilidade read-only. Detalhes e distinção publicado/homologado/preparado em [`AION_HERMES.md`](./AION_HERMES.md).
+- **GRÁFICOS/interface virtual**: editor, virtualização, browser/Playwright, persistência de edição/duplicação, virtual manager, 3 consultas simultâneas, comparação visual; screenshots e resultados em `C:\Users\g_men\.copilot\session-state\6fa58105-098f-4fc5-99de-750cfb0e847a\files\screenshots-*` (artefatos de sessão, não versionados no Git).
+- **Testes de laboratório**: validam lógica/contratos e não substituem a homologação real de produção; não usar dados sintéticos de canários G00–G06 no fluxo operacional.
+
+## 4. Evidências de comparação com Zabbix/Grafana
+
+- **Interface virtual (ciclos anteriores)**: comparação read-only via datasource Grafana/Zabbix existente à época; 443/443 amostras de virtuais conferidas contra a soma real dos membros; divergências medianas de RX ~0,7–1,4% em grande parte dos painéis; painéis `SEABORN-IP` TX e `NETFLIX-02` TX com divergência relativa alta permaneceram sem conversão. Scripts/resultados em `C:\projetos\_virtual-publish\r2\` e `C:\projetos\_f3c\repo\docs\GRAFICOS_OPERACAO.md`.
+- **Piloto SNMP (2026-12-17/18)**: **não concluída**. O token Zabbix configurado retornou `Not authorized` em `host.get` (Zabbix 6.0.33) tanto em `AUTH_FIELD` quanto em `Bearer`; não há Grafana configurado no servidor. Nenhuma credencial foi registrada nos relatórios. Validação alternativa feita contra amostras brutas do banco, cadência real, limites físicos das interfaces e comparação com a mesma hora do dia anterior. Repetir quando houver credencial válida.
+
+## 5. Falhas preexistentes e limitações conhecidas
+
+- **`BHE-VTA-6730-MPLS-02`**: sem coleta; IP de gestão `10.100.101.1` inalcançável (ping 100% de perda), `DeviceSourceHealth=FAILED`, 0 interfaces/0 amostras; mensagem `SNMP error connecting`. Não é regressão do piloto; nenhuma alteração foi feita.
+- **9 painéis / 8 interfaces UNKNOWN**: sem substituta equivalente comprovada; referências e histórico preservados; não substituir automaticamente (ver [`UNKNOWN_INTERFACE_PANELS.md`](./UNKNOWN_INTERFACE_PANELS.md)).
+- **4 bancos QA inativos**: preservados; remoção bloqueada até backup individual verificado + aprovação específica.
+- **ACs possivelmente obsoletos (MPLS)**: achado separado de 2026-11-09; persistência só faz upsert; não corrigido nesta fase (ver [`INVENTARIO_AC_OBSOLETOS_SNMP.md`](./INVENTARIO_AC_OBSOLETOS_SNMP.md)).
+- **AION/HERMES**: worker/gate pausado; G08-A não instalado; ativação permanente, modelo pago e mudanças de contrato exigem autorização específica.
+- **Comparação Zabbix/Grafana**: pendente de credencial válida.
+- **Integração à `main`**: candidato `prep/integracao-main-20261217` aguardando aprovação; preservar 115 alterações locais de `feature/physical-ne40e-m2k-b`; revalidar antes do merge.
+
+## 6. Evidências externas essenciais (caminhos e hashes)
+
+### 6.1 IMPLANTAR (servidor)
+
+- Backups completos: `/var/backups/netvision/20261217T192945Z-pre-ifindex-bigint.*` (BIGINT), `/var/backups/netvision/20261217T211358Z-pre-snmp-pilot.*` (piloto), `/var/backups/netvision/20261217T184937Z-virtual-pre-conversion-dashboards.dump` (conversões), `/var/backups/netvision/20261217T184839Z-validator-api-*`, `/var/backups/netvision/20261217T194021Z-cleanup-evidence.tar.gz` e `.tsv`.
+- Pacotes de rollback: `/opt/netvision-auto-activate/rollback/ifindex-bigint-e34a0103/`, `/opt/netvision-auto-activate/rollback/snmp-pilot-5cae1eff/` (`patch-snmp-pilot.sh`, `monitor-24h.sh`, `release.env`, bundle/sourcemap, migration).
+- Piloto: `/var/log/netvision-snmp-pilot-24h/`, `/var/backups/netvision/20261217-snmp-pilot-evidence.tar.gz`, `/etc/netvision-snmp-pilot/pilot.env`.
+- Releases: `/opt/netvision-auto-activate/releases/` (ativa + rollback preservados), `/opt/GMJ-NetVision-web-responsive/releases/` (ativa `4cc0de90` + rollback `33d2499a…`).
+
+### 6.2 Desenvolvimento/evidências locais (não versionar logs/dumps)
+
+- `C:\projetos\_virtual-publish\` — evidências e logs de BIGINT, limpeza, piloto SNMP, validações e integração (`integration-*.log`, `snmp-pilot-*`, `r2/`, `r3-*`, `r4-*`, `r5-*`, `r6-*`).
+- `C:\projetos\_f34\km\docs\RELATORIO-AUDITORIA-PPPOE-OPERADORAS.md` — relatório histórico consolidado (§1–§55) com decisões/evidências; `km/docs/hermes/` — contrato v0.1.0/v0.2.0, schemas e fixtures.
+- `C:\projetos\_g04b`, `_g04c`, `_g05b`, `_g07a` — pacotes/evidências de laboratório AION/HERMES; `C:\projetos\_f34\km\docs\AION-GRAFICOS-ARQUITETURA-GMJ-AION.md`.
+- HERMES (host remoto, somente leitura): `/docker/hermes-agent-quhl/data/home/workspace/NetVision-G01…G06`, `aion-graficos/` (worker, broker, `context-resolver/CONTRATO-G08-A.md`), `data/skills/netvision-graficos/`. Não copiar segredos/volumes/arquivos de credencial.
+- Sessão Copilot: `C:\Users\g_men\.copilot\session-state\6fa58105-098f-4fc5-99de-750cfb0e847a\files\` (inventários CSV, screenshots, proteção das 115 alterações locais); artefatos de sessão, não parte do Git.
+
+### 6.3 Hashes de referência
+
+- Bundle API BIGINT `e34a0103`: `1d464f6717d0d6a62de0f0b2747204f2e70bf6c9acf57528b94c55da3c5929c9`; sourcemap `594240f4c38e2a68fd28afa66f0db398428b91781a8a96459540de8729553e31`.
+- Bundle API BIGINT r2 `178bc5f2`: `4b32b14dffecf6a154ad6cc7e0f7ad5643fe30621b91ead8c2d95706f4dfa3b8`; sourcemap `41f63ca5def93b3da0469adf819c2152ceeb3cce339bfe90455d723cd38ffee6`.
+- Bundle API piloto `5cae1eff`: `9e6aa5bced2c32b8050defcfab32a5490fcec884c4cf3d0c447e9ebfa8c1cca6`.
+- Proteção das 115 alterações locais: `tracked-changes.patch` `7ec0d8fe3a52b96af099eaaf4300e5f97d645f50cf1a45224b790294faa27610`; `manifest.tsv` `97ba3539a7a29d18ed2fe7486206452de6cc7dee2a284bafcc06a572d1ce95fe`.
+
+## 7. Reprodução dos testes principais
+
+```bash
+# árvore limpa
+npm ci
+npm run db:generate
+npm run typecheck
+npm run build
+
+# suítes
+npm test -w @gmj/api -- --run
+npm test -w @gmj/web -- --run
+node --import tsx --test tools/mcp-netvision/src/server.test.ts tools/mcp-netvision/src/vsi-dedicated.test.ts tools/mcp-netvision/src/vsi-tools.test.ts tools/mcp-netvision/src/vsi-dedicated-listen.test.ts
+
+# direcionados SNMP/lease/inventário (exemplo; executar via workspace API)
+npm test -w @gmj/api -- --run src/infrastructure/snmp/snmp-parallel-poller.test.ts
+npm test -w @gmj/api -- --run src/infrastructure/persistence/prisma-host-repository.test.ts
+```
+
+- Testes que exigem PostgreSQL/laboratório devem ser executados em ambiente preparado; registrar skipped como skipped, nunca como aprovação de produção.
+- Evidências de produção não devem ser reproduzidas por tentativa e erro em produção: seguir preflight, backup, janela e rollback documentados.

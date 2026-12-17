@@ -1,4 +1,6 @@
-# UPLINKS BGP — Fase 1 (implementação, sem publicação)
+# UPLINKS BGP — Fase 1 (histórico) e operação atual
+
+> **Estado atual:** o dashboard `UPLINKS BGP` está publicado dentro do módulo **GRÁFICOS** na IMPLANTAR (versão 4, 372 painéis, operadora IMPLANTAR) e é editável/consultável conforme RBAC. A documentação operacional vigente está em [`GRAFICOS_OPERACAO.md`](./GRAFICOS_OPERACAO.md) e [`GRAFICOS_MODULO.md`](./GRAFICOS_MODULO.md). Este documento preserva a arquitetura da Fase 1 e o catálogo por operadora.
 
 ## Objetivo
 
