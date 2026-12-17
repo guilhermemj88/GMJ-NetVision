@@ -8,8 +8,8 @@ Objetivo: preparar a integração do código consolidado (`consolidation/grafico
 | --- | --- | --- |
 | `main` oficial | `d7261827` | `feat(physical): complete MA5800 module sync and slot layout` |
 | `feature/physical-ne40e-m2k-b` | `04167cd4` | 7 commits à frente de `main`; inclui `d7261827`; foco MA5800/NE40E-M2K-B |
-| `consolidation/graficos-implantar-20261217` | `3e8480aa` | BIGINT/GRÁFICOS + coletor paralelo `3de56e22` + hardening `12bfc979` + descoberta `b84f98ab` + shutdown/TTL `5cae1eff` + documentação consolidada `3e8480aa` |
-| Candidato de integração | `prep/integracao-main-20261217` | merge de `04167cd4` com a consolidação; conflitos resolvidos em `1764076f`; atualizado com merge limpo de `3e8480aa` (hash do merge: consultar `git rev-parse prep/integracao-main-20261217` no relatório de entrega) |
+| `consolidation/graficos-implantar-20261217` | `8c648ff9` | BIGINT/GRÁFICOS + coletor paralelo `3de56e22` + hardening `12bfc979` + descoberta `b84f98ab` + shutdown/TTL `5cae1eff` + documentação consolidada `3e8480aa` + atualização de hashes `8c648ff9` |
+| Candidato de integração | `prep/integracao-main-20261217` | merge de `04167cd4` com a consolidação; conflitos resolvidos em `1764076f`; atualizado com merge limpo de `8c648ff9` (hash exato: `git rev-parse prep/integracao-main-20261217`) |
 
 O checkout oficial `C:\projetos\GMJ-NetVision` **não foi alterado**: a branch `feature/physical-ne40e-m2k-b` mantém as 115 alterações locais. O candidato foi produzido em worktree separado a partir dos commits da branch remota; essas 115 alterações locais não estão incluídas e devem ser preservadas/commitadas pelo responsável antes de qualquer merge real na `main`.
 
@@ -65,7 +65,7 @@ Nenhum arquivo pessoal, segredo ou artefato temporário foi commitado; a árvore
 
 ## Estado atual
 
-- `consolidation/graficos-implantar-20261217`: HEAD **`3e8480aa`** publicado no repositório oficial (inclui BIGINT, GRÁFICOS, coletor paralelo, hardening de lease, correção de descoberta, release graciosa de leases e documentação consolidada; ver `docs/CONSOLIDACAO_IMPLANTAR.md`).
-- `prep/integracao-main-20261217`: candidato atualizado com merge limpo da consolidação (incluindo `3e8480aa`), sem merge na `main` e sem alteração do checkout oficial. O hash exato do commit de merge deve ser confirmado em `git rev-parse prep/integracao-main-20261217` antes de qualquer integração definitiva.
+- `consolidation/graficos-implantar-20261217`: HEAD **`8c648ff9`** publicado no repositório oficial (inclui BIGINT, GRÁFICOS, coletor paralelo, hardening de lease, correção de descoberta, release graciosa de leases e documentação consolidada `3e8480aa`; ver `docs/CONSOLIDACAO_IMPLANTAR.md`).
+- `prep/integracao-main-20261217`: candidato atualizado com merge limpo da consolidação (incluindo `8c648ff9`), sem merge na `main` e sem alteração do checkout oficial. O hash exato do commit de merge deve ser confirmado em `git rev-parse prep/integracao-main-20261217` antes de qualquer integração definitiva.
 - Branch `feature/physical-ne40e-m2k-b`: intacta, com suas 115 alterações locais preservadas no checkout oficial e protegidas no diretório acima.
 - Validação anterior do candidato (antes dos últimos commits SNMP/docs): API 353 arquivos / 5.434 testes, Web 167 arquivos / 1.998 testes, typecheck e build OK; **revalidar o candidato atual antes do merge definitivo** (typecheck, build, API/Web), pois os últimos commits incluíram coletor SNMP e documentação.
