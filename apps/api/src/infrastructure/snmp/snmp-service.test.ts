@@ -4,6 +4,7 @@ import type { HostRepository } from '../persistence/host-repository';
 import type { DeviceMetricSampleInput } from '../persistence/host-repository';
 import { SnmpClientImpl } from './snmp-client-impl';
 import { MANUAL_OPTICAL_MIN_INTERVAL_SECONDS, SnmpService } from './snmp-service';
+import { SnmpV2cDiscoveryAdapter } from './snmpv2c-discovery-adapter';
 /**
  * Neutraliza as dependências internas que falariam SNMP/SSH de verdade:
  * sonda de métricas de vendor, refresh de interfaces e leitura óptica. Elas são
@@ -1478,6 +1479,23 @@ describe('SnmpService Ã¢â‚¬â€ thresholds opticos SNMP (F7.5)', () => 
         .updateInterfaceOpticalThresholds,
     ).not.toHaveBeenCalled();
     expect(repo.updateInterfaceOptics).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SnmpService incomplete interface discovery', () => {
+  it('mantém as interfaces descobertas quando a completude não pode ser certificada, sem reconciliar ausências', async () => {
+    const repo = repository();
+    const service = new SnmpService(repo);
+    const high = networkInterface('GPON 0/1/0', 4194312192, 'UP');
+    vi.spyOn(SnmpV2cDiscoveryAdapter.prototype, 'discoverInterfacesDetailed').mockResolvedValue({
+      interfaces: [high],
+      complete: false,
+    });
+
+    const result = await service.discoverAndPersistInterfaces(snmpHost([]));
+
+    expect(result).toEqual([high]);
+    expect(repo.replaceInterfaces).toHaveBeenCalledWith('test-1', [high], { reconcileMissing: false });
   });
 });
 

@@ -1,5 +1,15 @@
 # GMJ NetVision
 
+## IMPLANTAR: AUTO ACTIVATE e REMOVE exclusivamente manual
+
+Piloto candidato: somente AGLINK IPv4, um gatilho FAST e o serviço ACTIVATE existente.
+Código, testes, pacote e plano curto: [SINGLE_AUTO_PILOT.md](docs/SINGLE_AUTO_PILOT.md).
+Essa implementação não autoriza alterações operacionais.
+
+A implementação candidata automatiza somente a ativação DDoS: Eth-Trunk do cliente, FAST, threshold, amostras novas, preflight Huawei, ACTIVATE, readback e `MITIGATION_VERIFIED` com os botões existentes do Telegram. Tráfego baixo, timer e normalização nunca retiram uma mitigação. O operador decide a retirada pelo Telegram autenticado ou pela UI NetVision. Após REMOVE manual verificado, ownership e episódio anterior são encerrados; cooldown e uma sequência nova de amostras precedem outra ativação.
+
+`MITIGATION_AUTO_REMOVE_ENABLED=0` é obrigatório no IMPLANTAR em produção. Não existe fase para habilitar AUTO REMOVE nem dependência de fonte independente de recuperação. Plano vigente: [AUTO_DDOS_ACTIVATION_PLAN.md](docs/AUTO_DDOS_ACTIVATION_PLAN.md); matriz: [AUTO_ACTIVATE_MANUAL_REMOVE_HOMOLOGATION.md](docs/AUTO_ACTIVATE_MANUAL_REMOVE_HOMOLOGATION.md). Esta branch não autoriza deploy, migration, restart ou escrita Huawei.
+
 GMJ NetVision é uma plataforma map-first para construir, descobrir e observar topologias de rede. A aplicação abre diretamente no mapa: edição, consulta, tráfego e descoberta acontecem sem tirar o operador do contexto da topologia.
 
 Esta primeira versão funcional entrega um backbone ISP demonstrativo com 13 equipamentos, tráfego bidirecional animado, edição manual, drawers contextuais e histórico de interfaces. Ela roda integralmente com `DEMO_MODE=true`, sem Zabbix, SNMP, SSH ou PostgreSQL ativos.
@@ -30,6 +40,17 @@ Esta primeira versão funcional entrega um backbone ISP demonstrativo com 13 equ
 - API Fastify para mapa, posições, nodes, links, históricos, descoberta e integração Zabbix;
 - schema Prisma/PostgreSQL completo para os modelos iniciais;
 - contratos e implementações iniciais de LLDP/SNMP, LLDP/SSH, Huawei VRP e Zabbix.
+
+### DDoS FAST — detecção e alerta (RC14-F)
+
+O motor FAST observa o tráfego e registra o gatilho de mitigação, mas a escrita automática no
+equipamento fica atrás do kill switch global `MITIGATION_AUTO_EXECUTION_ENABLED` (desligado por padrão,
+lido no boot, fail-closed). Com ele desligado **nenhum** perfil inicia ACTIVATE/REMOVE automático — sweep,
+AUTO manual, isento legado e allowlist — e o ataque continua gerando o alerta
+`MITIGATION_DETECTION_BLOCKED` no Telegram (uma vez por episódio, sem botões de retirada). O comando
+manual pela UI/n8n continua funcionando e o motor nunca emite REMOVE.
+
+Detalhes, fluxograma e contrato do payload: [docs/DDOS_DETECTION_ALERTS_RC14F.md](./docs/DDOS_DETECTION_ALERTS_RC14F.md).
 
 ## Arquitetura
 
@@ -251,10 +272,11 @@ O atualizador mostra o estado do Git e aborta se houver alterações locais não
 ## GRÁFICOS, interfaces virtuais e consolidação
 
 - [Operação dos dashboards e interfaces virtuais](docs/GRAFICOS_OPERACAO.md)
-- [Correção de ifIndex BIGINT (OLT)](docs/IFINDEX_BIGINT.md) — preparada, aguardando aprovação
-- [Estudo de cadência SNMP 380 s → 180 s](docs/SNMP_POLLING_CADENCE_STUDY.md) — somente estudo
+- [Correção de ifIndex BIGINT (OLT)](docs/IFINDEX_BIGINT.md) — preparada, aguardando autorização específica para a migration
+- [Estudo e implementação SNMP paralela 380 s → 180 s](docs/SNMP_POLLING_CADENCE_STUDY.md) — atrás de feature flag, desligada por padrão
 - [Revisão dos painéis UNKNOWN](docs/UNKNOWN_INTERFACE_PANELS.md)
 - [Consolidação IMPLANTAR e rollback](docs/CONSOLIDACAO_IMPLANTAR.md)
+- [Inventário de limpeza definitiva](docs/LIMPEZA_DEFINITIVA.md) — somente inventário, aguardando aprovação
 
 ## Qualidade
 
@@ -285,3 +307,7 @@ npm run format:check
 - os transportes concretos SNMP/SSH ainda precisam ser ligados aos contratos injetáveis; em `DEMO_MODE` a descoberta usa o adapter demonstrativo;
 - a descoberta é incremental e deliberadamente não recursiva; vizinhos desconhecidos podem ser adicionados como não monitorados;
 - não há autenticação/RBAC nesta primeira versão.
+
+## Estabilização IMPLANTAR — Fase 0.1
+
+Correções isoladas, evidências e gates para futura publicação: [relatório da auditoria corretiva](RELATORIO-FASE-0.1-AUDITORIA-CORRETIVA-IMPLANTAR.md) e [procedimentos de estabilização](docs/PHASE01_STABILIZATION.md). Esta documentação não autoriza deploy, restart ou habilitação AUTO.

@@ -4,7 +4,8 @@
   "private": true,
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "tools/mcp-netvision"
   ],
   "scripts": {
     "dev": "concurrently -n web,api -c cyan,green \"npm run dev -w @gmj/web\" \"npm run dev -w @gmj/api\"",

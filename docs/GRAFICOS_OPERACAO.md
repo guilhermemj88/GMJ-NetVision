@@ -1,6 +1,6 @@
 # GRÁFICOS — operação dos dashboards V2 e interfaces virtuais
 
-Base de referência: API `b84e58bc` e Web `4cc0de90` publicadas na IMPLANTAR em 2026-12-17. Este documento descreve o comportamento em produção e as mudanças preparadas na branch de consolidação `consolidation/graficos-implantar-20261217` (ainda não publicadas quando indicado).
+Base de referência: API `virtual-interfaces-1f5e334c` (validador `1f5e334c` publicado em 2026-12-17 18:48 UTC sobre a base `b84e58bc`) e Web `4cc0de90` na IMPLANTAR. A branch de consolidação `consolidation/graficos-implantar-20261217` mantém o código consolidado e a migration ifIndex BIGINT preparada, ainda não aplicada.
 
 ## Dashboards V2
 
@@ -43,38 +43,44 @@ Critérios vigentes (sem flexibilização de tolerâncias):
 - divergência máxima em bucket horário até 12%;
 - mesma resolução de bucket entre a prévia da conversão e a consulta da interface virtual persistida.
 
-A divergência `conversion/validate` × `conversion/apply` foi investigada: a prévia antiga comparava buckets de ~380 s (cadência da virtual) contra buckets de 60 s da agregação, enquanto o `apply`, após criar a virtual, a validava via plano de gráfico com buckets de 600 s (a escada de buckets pula 300 s quando a cadência mínima é 380 s) e excluía o bucket que começa em `toMs` alinhado. O commit `1f5e334c` (preparado, não publicado) reagrupa a prévia no mesmo bucket do plano de gráfico e estende a prévia por `maxAlignmentToleranceMs` (15 min) antes da comparação. `validate` e `apply` passam a usar a mesma resolução e o mesmo critério.
+A divergência `conversion/validate` × `conversion/apply` foi investigada: a prévia antiga comparava buckets de ~380 s (cadência da virtual) contra buckets de 60 s da agregação, enquanto o `apply`, após criar a virtual, a validava via plano de gráfico com buckets de 600 s (a escada de buckets pula 300 s quando a cadência mínima é 380 s) e excluía o bucket que começa em `toMs` alinhado. O commit `1f5e334c` reagrupa a prévia no mesmo bucket do plano de gráfico e estende a prévia por `maxAlignmentToleranceMs` (15 min) antes da comparação. `validate` e `apply` passam a usar a mesma resolução, janela, tratamento de lacunas e critério; os limites globais (5% médio / 12% hora) não foram alterados. O validador foi publicado controladamente na IMPLANTAR em 2026-12-17 18:48 UTC na release `virtual-interfaces-1f5e334c`, separado da migration BIGINT.
 
-### Estado homologado em produção (2026-12-17 18:01 UTC)
+### Estado homologado em produção (2026-12-17 19:00 UTC)
 
-- 33 registros de interface virtual: 29 ativas e 4 arquivadas.
-- CLIENTES: versão 29, 115 painéis. UPLINKS BGP: versão 3, 372 painéis.
-- 21 painéis convertidos para interfaces virtuais.
+- API ativa: `/opt/netvision-auto-activate/releases/virtual-interfaces-1f5e334c` (drop-in `…-virtual-validator-api.conf`, health 200; base/rollback `virtual-interfaces-b84e58bc` preservada). Web: `4cc0de90`.
+- 35 registros de interface virtual: 31 ativas e 4 arquivadas.
+- CLIENTES: versão 30, 115 painéis; UPLINKS BGP: versão 4, 372 painéis.
+- 25 painéis convertidos para interfaces virtuais (21 homologados anteriormente + 2 em UPLINKS BGP para ELETRONET + 2 em CLIENTES para IX-SP-V4).
+- Conversões aplicadas com dados reais/atuais após o validador publicado:
+  - `ELETRONET-TOTAL` (`cmxrwytxe013jl7brkujtyr9g`): validate OK (RX 0,10% / 0,92%; TX 0,05% / 1,14%), apply 200, versão 1, READY, cadência 389 s; 2 painéis de UPLINKS BGP convertidos.
+  - `IX-SP-V4-TOTAL` (`cmxrwyuo8015tl7br4fro0qfd`): validate OK (RX 0,51% / 3,19%, máx. abs. 100,067 Mbps; TX 0,52% / 3,40%, máx. abs. 116,825 Mbps), apply 200, versão 1, READY, cadência 392 s; 2 painéis de CLIENTES convertidos.
 
 ### Candidatos pendentes
 
-A tabela distingue o `/validate` da produção (algoritmo antigo) da simulação com o algoritmo corrigido sobre amostras reais exportadas; nenhuma conversão de candidato foi aplicada nesta etapa.
+Revalidação real com o validador `1f5e334c` publicado; os candidatos restantes não atingiram os critérios e permanecem sem conversão.
 
-| Candidato                  | Produção (`validate` antigo)                               | Simulação do critério corrigido                                                       | Situação                                                                                         |
-| -------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| 73S-TELECOM-TOTAL          | MISMATCH (RX 0,98% médio / 44,88% hora; TX 0,65% / 24,51%) | Falha (RX 0,25% / 34,75%; TX 0,11% / 34,17%; máx. abs. 4,203 Mbps RX e 0,324 Mbps TX) | Não converter                                                                                    |
-| ELETRONET-TOTAL            | OK (RX 0,09% / 1,45%; TX 0,10% / 1,61%)                    | OK (RX 0,10% / 0,92%; TX 0,05% / 1,14%)                                               | Apto tecnicamente; não bloqueia o projeto; aguarda publicação do validador corrigido e aprovação |
-| ITOP-SETE-LAGOAS-CONFINADO | MISMATCH (RX 12,45% médio / 32,51% hora; TX OK)            | Falha em RX (13,41% / 33,72%; máx. abs. 0,632 Mbps); TX OK (1,55% / 7,34%)            | Não converter                                                                                    |
-| IX-SP-V4                   | OK (RX 0,67% / 2,27%; TX 0,40% / 1,87%)                    | OK (RX 0,51% / 3,19%, máx. abs. 100,07 Mbps; TX 0,52% / 3,40%, máx. abs. 116,83 Mbps) | Apto tecnicamente; aguarda publicação do validador corrigido e aprovação                         |
-| IX-SP-V6                   | OK (RX 1,98% / 7,44%; TX 0,61% / 6,17%)                    | Falha em TX (0,85% / 12,64%, máx. abs. 64,52 Mbps); RX OK (1,01% / 4,49%)             | Não converter                                                                                    |
-| MUVVI                      | OK (RX 1,49% / 6,97%; TX 0,50% / 3,69%)                    | Falha em RX (0,68% / 16,85%, máx. abs. 8,474 Mbps); TX OK (1,22% / 3,58%)             | Não converter                                                                                    |
-| AGLINK-IP                  | MISMATCH (TX 0,98% / 12,78%)                               | Falha RX (1,84% / 23,84%) e TX (1,92% / 14,45%, máx. abs. 12,528 Mbps)                | Não converter                                                                                    |
+| Candidato                  | Revalidação real (`1f5e334c`)                                                                                          | Situação |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------- |
+| 73S-TELECOM-TOTAL          | MISMATCH: RX 8,51% médio / 22,03% máx. hora; TX 6,51% / 20,86%                                                        | Não converter; permanece pendente |
+| ELETRONET-TOTAL            | OK: RX 0,10% / 0,92%; TX 0,05% / 1,14% (6 h; normalizada)                                                              | Convertida em 2026-12-17 |
+| ITOP-SETE-LAGOAS-CONFINADO | MISMATCH em RX: 13,41% médio / 33,72% máx. hora; TX OK (1,55% / 7,34%)                                                 | Não converter; permanece pendente |
+| IX-SP-V4-TOTAL             | OK: RX 0,51% / 3,19% (máx. abs. 100,067 Mbps); TX 0,52% / 3,40% (máx. abs. 116,825 Mbps)                               | Convertida em 2026-12-17 |
+| IX-SP-V6-TOTAL             | RX OK (1,01% / 4,49%); TX MISMATCH (0,85% / 12,64%, máx. abs. 64,521 Mbps)                                             | Não converter; permanece pendente |
+| MUVVI-TELECOM-TOTAL        | RX MISMATCH (0,05% / 13,52%); TX OK (0,54% / 3,58%)                                                                     | Não converter; permanece pendente |
+| AGLINK-IP-TOTAL            | TX MISMATCH (2,83% / 23,30%, máx. abs. 18,389 Mbps)                                                                     | Não converter; permanece pendente |
 
-### Exceções publicadas em revisão
+### Exceções documentadas
 
-Os painéis foram preservados e nenhuma tolerância foi alterada.
+Os painéis foram preservados e nenhuma tolerância global foi alterada.
 
-- `SAM24H-SAM02-TOTAL` (`cmxrku5sg0fmol7pu8hdq6mss`): membros `cmsxk21dt03o1ssim1jujx5vb` (F1A Eth-Trunk1.3037) e `cmx8rnwzi448nl77ana6wau4s` (MX ae0.3037), cadência 380 s. Passa independentemente no critério estrito: RX 0,20% geral / 1,32% máx. hora (máx. abs. 1,52 bps); TX 2,88% / 10,69% (máx. abs. 0,107 bps).
-- `COMPUTIZE-TOTAL` (`cmxrkfaro02csl7pucjgstbkv`), painel `cl-236`: membro único `cmxitdethu1k8l78m3vqxw4ku` (VTA-MX204-BGP-01 ae0.2193), cadência 378 s. RX OK (0,14% / 1,18%, máx. abs. 220,45 Mbps). TX falha formalmente no critério relativo (5,83% geral / 17,92% máx. hora), porém o desvio absoluto máximo é 100,93 bps (~0,0001 Mbps) e a equivalência nas amostras brutas foi 56/56 exata. Decisão pendente do responsável; painel e virtual preservados.
+- `SAM24H-SAM02-TOTAL` (`cmxrku5sg0fmol7pu8hdq6mss`): membros `cmsxk21dt03o1ssim1jujx5vb` (F1A Eth-Trunk1.3037) e `cmx8rnwzi448nl77ana6wau4s` (MX ae0.3037), cadência 380 s. Revalidado em 2026-12-17: RX OK (0,20% / 1,32%, máx. abs. 1,522 bps); TX OK (2,88% / 10,69%, máx. abs. 0,107 bps), 6 h; passa no critério estrito.
+- `COMPUTIZE-TOTAL` (`cmxrkfaro02csl7pucjgstbkv`), painel `cl-236`: membro único `cmxitdethu1k8l78m3vqxw4ku` (VTA-MX204-BGP-01 ae0.2193), cadência 378 s. Revalidado: RX OK (0,14% / 1,18%, máx. abs. 220,45 Mbps); TX falha apenas no critério relativo (5,83% geral / 17,92% máx. hora), com desvio absoluto máximo de 100,9309 bps (~0,0001 Mbps) e equivalência nas amostras brutas 56/56 exata. **Exceção aceita pelo responsável em 2026-12-17**: interface virtual e painel publicados preservados; limite global do validador continua 5% / 12%.
 
 ### Rollback
 
 - A migration dos dashboards V2/interfaces virtuais é aditiva; dados V1 permanecem intactos.
+- Rollback de aplicação do validador: remover `/etc/systemd/system/netvision-api.service.d/…-virtual-validator-api.conf`, `systemctl daemon-reload` e `systemctl restart netvision-api`; a API volta à base `virtual-interfaces-b84e58bc` sem tocar no schema. Backup dos drop-ins/base em `/var/backups/netvision/20261217T184839Z-validator-api-dropins.tar.gz` e `20261217T184839Z-validator-api-base-server.cjs`.
+- Rollback das conversões ELETRONET/IX-SP-V4: restaurar o dump pré-conversão `/var/backups/netvision/20261217T184937Z-virtual-pre-conversion-dashboards.dump` (ChartDashboard/ChartDashboardSection) e arquivar as virtuais `cmxrwytxe013jl7brkujtyr9g` / `cmxrwyuo8015tl7br4fro0qfd`; nenhuma tolerância foi alterada e os históricos próprios não são apagados por rollback de aplicação.
 - Rollback de aplicação (API/Web para `b84e58bc`/`4cc0de90` ou releases anteriores) não remove as tabelas V2 nem as personalizações.
 - Não executar rollback destrutivo das novas tabelas sem backup e autorização específica.
 - O down da migration de ifIndex está em `apps/api/prisma/rollback/20261217180000_ifindex_bigint.down.sql` e recusa converter se existir qualquer valor fora do intervalo INT4.

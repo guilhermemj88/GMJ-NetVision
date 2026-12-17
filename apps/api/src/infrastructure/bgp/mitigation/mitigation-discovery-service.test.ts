@@ -59,6 +59,7 @@ function makePeer(
   return {
     addressFamily: 'IPV4',
     remoteAs: 6939n,
+    localAs: 64500n,
     stateCode: 6,
     state: 'ESTABLISHED' as DiscoveredBgpPeer['state'],
     sessionUptimeSeconds: 3600,

@@ -4,6 +4,7 @@ import type {
   HistoryRangePlan,
   InterfaceHistoryRange,
   HostRecord,
+  InterfaceSearchPage,
   InterfaceSearchResult,
   MetricPoint,
   NetworkInterface,
@@ -22,6 +23,7 @@ import type {
   InterfaceOpticalWindowRow,
   InterfaceStatusTransition,
   InterfaceStatusUpdate,
+  DetectedPlatform,
   ReplaceInterfacesOptions,
   SnmpCredentialSecret,
   SshCredentialSecret,
@@ -36,6 +38,10 @@ export class DemoHostRepositoryAdapter implements HostRepository {
 
   async listHosts(): Promise<HostRecord[]> {
     return this.repository.listHosts();
+  }
+
+  async listDetectedPlatforms(_hostIds: readonly string[]): Promise<Record<string, DetectedPlatform>> {
+    return {};
   }
 
   /** Busca completa, sem `slice`. `searchInterfaces` e `searchInterfacesPage` partem daqui. */

@@ -1,0 +1,21 @@
+# Socket do MCP dedicado ao diagnostico VSI/VPLS (B2). Retida pelo systemd (root): protege a porta local contra ocupacao por
+# outro processo e inicia o servico na primeira conexao. SOMENTE loopback.
+[Unit]
+Description=GMJ NetVision MCP dedicado VSI (socket 127.0.0.1:3343)
+Before=sockets.target
+# Reiniciar/parar a API reinicia/para tambem o socket+servico (a sessao de login da API e perdida no restart).
+PartOf=netvision-api.service
+
+[Socket]
+# PORTA DEFINITIVA 3343 (a 3335 e do MCP principal). Unica linha ListenStream; tem de coincidir com MCP_VSI_PORT do servico (verificado na subida).
+ListenStream=127.0.0.1:3343
+Accept=no
+# Nao aceita endereco que ainda nao existe nem IPv6 duplo; nenhum outro endereco alem do loopback.
+FreeBind=no
+BindIPv6Only=default
+Backlog=16
+TriggerLimitIntervalSec=60
+TriggerLimitBurst=30
+
+[Install]
+WantedBy=sockets.target

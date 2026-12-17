@@ -1,0 +1,13 @@
+# Scripts de deploy/rollback são executados em Linux (bash): sempre LF.
+*.sh text eol=lf
+
+# Units systemd e configs de deploy são lidas byte a byte em testes/Linux: sempre LF.
+*.service text eol=lf
+*.socket text eol=lf
+
+# Evidências/fixtures verificadas por SHA-256 nos testes: preservar os bytes exatos.
+**/__fixtures__/** -text
+*.sanitized.txt -text
+docs/vsi-mcp-examples/*.json text eol=lf
+docs/n8n/** text eol=lf
+apps/api/src/testing/fixtures/** -text

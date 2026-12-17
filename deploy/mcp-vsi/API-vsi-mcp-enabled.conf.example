@@ -1,0 +1,9 @@
+# Drop-in da API (a ser instalado SO na etapa de ativacao autorizada). Nome do arquivo: 43 letras 'z' + "-vsi-mcp-enabled.conf".
+# Nao altera .env, EnvironmentFiles do AUTO, release nem drop-ins existentes.
+[Service]
+Environment=VSI_MCP_ENABLED=true
+Environment=VSI_MCP_ACCESS_FILE=/etc/netvision/vsi-mcp-profiles.json
+# Politica B2 (requer a release da API com o patch B2; sem ele estas 3 variaveis sao ignoradas):
+Environment=VSI_MCP_SERVICE_ACCOUNTS=<usuario-OPERATOR-do-mcp-vsi>
+Environment=VSI_MCP_EXECUTOR_ACCOUNTS=<usuario-OPERATOR-do-mcp-vsi>
+Environment=VSI_MCP_DENIED_HOST_IDS=host-377c554a-8d1e-47c4-baa4-f258693b4d91

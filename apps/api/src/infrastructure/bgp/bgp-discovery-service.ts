@@ -68,7 +68,7 @@ export class BgpDiscoveryService {
         peer.peerAddress,
         lookup,
         device.interfaces,
-        { allowLogicalUnitFallback: discovery.logicalUnitFallback },
+        { allowLogicalUnitFallback: discovery.logicalUnitFallback ?? false },
       );
       const bgpPeerDescription = peer.bgpPeerDescription?.trim() || null;
       return {

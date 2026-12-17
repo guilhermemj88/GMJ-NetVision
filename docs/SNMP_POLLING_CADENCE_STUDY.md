@@ -1,6 +1,17 @@
 # Estudo técnico — reduzir a cadência efetiva de coleta SNMP de ~380 s para ~180 s
 
-Status: **somente estudo**. Nenhuma cadência, coletor, schema ou configuração foi alterado.
+Status: estudo + **implementação inicial atrás de feature flag, desligada por padrão**. A cadência de produção permanece inalterada (`SNMP_POLL_PARALLEL_ENABLED=false`); nenhum schema foi alterado e nada foi ativado na IMPLANTAR.
+
+## Implementação preparada (atrás de feature flag)
+
+- `SnmpPoller` ganhou modo paralelo opt-in em `apps/api/src/infrastructure/snmp/snmp-poller.ts`; com `SNMP_POLL_PARALLEL_ENABLED=false` o caminho sequencial homologado é preservado byte a byte em comportamento (mesma guarda `running`, mesma ordem, `pollHost(host)` sem opções).
+- Flags (todas com default seguro): `SNMP_POLL_PARALLEL_ENABLED=false`, `SNMP_POLL_HOST_CONCURRENCY=4` (1–8), `SNMP_POLL_HOST_TIMEOUT_MS=90000`, `SNMP_POLL_HOST_MAX_BACKOFF_MS=900000`, `SNMP_POLL_HOST_MAX_FAILURES=3`, `SNMP_POLL_JITTER_RATIO=0.15`, `SNMP_POLL_PRIORITY_HOST_IDS=`, `SNMP_POLL_SEPARATE_DISCOVERY=true`, `SNMP_POLL_DISCOVERY_CONCURRENCY=1`.
+- No modo paralelo: agendamento independente por host (`nextDue` calculado do término + intervalo com jitter), pool bounded (`concurrency`), priorização por lista de IDs críticos, backoff exponencial limitado por falhas, timeout por host com isolamento de host lento, e garantia de no máximo uma coleta por host (`state.busy` + `activePolls` do `SnmpService`) — inclusive após timeout, o poll bruto precisa terminar antes de novo agendamento.
+- Separação de descoberta: com `SNMP_POLL_SEPARATE_DISCOVERY=true`, a descoberta IF-MIB roda em tarefa própria (concorrência separada configurável) e o poll de contadores chama `pollHost(host, { skipInterfaceDiscovery: true })`; após descoberta bem-sucedida, o próximo tick coleta contadores. O mesmo host nunca tem descoberta e poll simultâneos.
+- Monitoramento: métricas por execução (`task`, `startedAt`, `durationMs`, `outcome`, `failures`) via `onHostRun`, log de timeout/ciclo lento e `snapshot()` em memória com estado por host (`nextDueAt`, `discoveryDueAt`, `busy`, falhas, última duração/resultado).
+- Persistência em lote já existente no repositório é reaproveitada; nenhuma nova consulta SNMP/SSH, OID ou tabela foi criada.
+- Testes dedicados: `snmp-poller.test.ts` (caminho sequencial default, concorrência limitada sem sobreposição, timeout/backoff isolando host lento, separação de descoberta, prioridade, agendamento independente por prazo, defaults seguros, filtro de hosts sem SNMP/credencial).
+- Ainda fora desta primeira implementação (proposta para fase seguinte, antes de ligar em produção): separar óptica/MPLS/PPPoE/BGP/alarmes em jobs próprios com intervalos e orçamentos por etapa, deadline cooperativo dentro do cliente SNMP, lease PostgreSQL entre processos e passe opcional de interfaces críticas. O flag desligado mantém o comportamento atual; ao ativar, medir conforme abaixo.
 
 ## Situação atual
 

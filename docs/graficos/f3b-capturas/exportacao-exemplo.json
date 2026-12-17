@@ -1,0 +1,212 @@
+{
+  "kind": "gmj-netvision.chart-dashboard",
+  "exportVersion": 1,
+  "exportedAt": "2026-12-13T17:50:28.750Z",
+  "dashboard": {
+    "schemaVersion": 1,
+    "uid": "uplinks-vta-noc-copia-0acc40e8",
+    "title": "Uplinks VTA — NOC (cópia)",
+    "description": "Tráfego, utilização, erros, descartes e potência óptica de uma ou mais interfaces (até 8 para comparar).",
+    "tags": [
+      "interface",
+      "tráfego",
+      "óptica"
+    ],
+    "time": {
+      "from": "now-24h",
+      "to": "now"
+    },
+    "refresh": null,
+    "variables": [
+      {
+        "name": "site",
+        "label": "POP"
+      },
+      {
+        "name": "device",
+        "label": "Equipamento"
+      },
+      {
+        "name": "interface",
+        "label": "Interfaces",
+        "multi": true
+      }
+    ],
+    "panels": [
+      {
+        "id": "trafego",
+        "type": "timeseries",
+        "title": "Tráfego RX / TX",
+        "gridPos": {
+          "x": 0,
+          "y": 0,
+          "w": 12,
+          "h": 8
+        },
+        "queries": [
+          {
+            "refId": "RX",
+            "metric": "interface.traffic.rx_bps",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "RX {{target}}"
+          },
+          {
+            "refId": "TX",
+            "metric": "interface.traffic.tx_bps",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "TX {{target}}"
+          }
+        ]
+      },
+      {
+        "id": "utilizacao",
+        "type": "timeseries",
+        "title": "Utilização",
+        "gridPos": {
+          "x": 12,
+          "y": 0,
+          "w": 12,
+          "h": 7
+        },
+        "queries": [
+          {
+            "refId": "RX",
+            "metric": "interface.utilization.rx_percent",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "RX {{target}}"
+          },
+          {
+            "refId": "TX",
+            "metric": "interface.utilization.tx_percent",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "TX {{target}}"
+          }
+        ]
+      },
+      {
+        "id": "erros-descartes",
+        "type": "timeseries",
+        "title": "Erros e descartes",
+        "gridPos": {
+          "x": 12,
+          "y": 7,
+          "w": 12,
+          "h": 7
+        },
+        "queries": [
+          {
+            "refId": "ERX",
+            "metric": "interface.errors.rx",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "Erros RX {{target}}"
+          },
+          {
+            "refId": "ETX",
+            "metric": "interface.errors.tx",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "Erros TX {{target}}"
+          },
+          {
+            "refId": "DRX",
+            "metric": "interface.discards.rx",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "Descartes RX {{target}}"
+          },
+          {
+            "refId": "DTX",
+            "metric": "interface.discards.tx",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "Descartes TX {{target}}"
+          }
+        ]
+      },
+      {
+        "id": "optica",
+        "type": "timeseries",
+        "title": "Potência óptica",
+        "description": "Mínimo de cada intervalo: evidencia degradação.",
+        "gridPos": {
+          "x": 0,
+          "y": 14,
+          "w": 24,
+          "h": 7
+        },
+        "queries": [
+          {
+            "refId": "ORX",
+            "metric": "interface.optical.rx_dbm",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "RX {{target}}"
+          },
+          {
+            "refId": "OTX",
+            "metric": "interface.optical.tx_dbm",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "TX {{target}}"
+          }
+        ]
+      },
+      {
+        "id": "painel-1",
+        "type": "stat",
+        "title": "Novo indicador",
+        "gridPos": {
+          "x": 0,
+          "y": 8,
+          "w": 6,
+          "h": 4
+        },
+        "queries": [
+          {
+            "refId": "A",
+            "metric": "device.cpu.percent",
+            "target": {
+              "deviceId": "$device"
+            }
+          }
+        ]
+      },
+      {
+        "id": "painel-2",
+        "type": "timeseries",
+        "title": "Novo gráfico",
+        "gridPos": {
+          "x": 0,
+          "y": 21,
+          "w": 12,
+          "h": 8
+        },
+        "queries": [
+          {
+            "refId": "A",
+            "metric": "interface.traffic.rx_bps",
+            "target": {
+              "interfaceId": "$interface"
+            },
+            "legend": "RX {{target}}"
+          }
+        ]
+      }
+    ]
+  }
+}

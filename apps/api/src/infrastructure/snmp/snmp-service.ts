@@ -130,6 +130,8 @@ export interface SnmpPollResult {
 /** Opções do poll: o caminho MANUAL (botão) força o óptico; o automático não. */
 export interface SnmpPollOptions {
   forceOptical?: boolean;
+  /** Poller paralelo: descoberta IF-MIB roda em tarefa separada por host. */
+  skipInterfaceDiscovery?: boolean;
 }
 
 export class SnmpService {
@@ -327,8 +329,9 @@ export class SnmpService {
       ? new Date(currentDevice.lastDiscoveryAt).getTime()
       : 0;
     const shouldRefreshInterfaces =
-      !currentDevice.interfaces.length ||
-      Date.now() - lastDiscovery >= INTERFACE_REFRESH_MILLISECONDS;
+      options.skipInterfaceDiscovery !== true &&
+      (!currentDevice.interfaces.length ||
+        Date.now() - lastDiscovery >= INTERFACE_REFRESH_MILLISECONDS);
     if (shouldRefreshInterfaces) {
       try {
         await this.discoverAndPersistInterfaces(currentDevice);

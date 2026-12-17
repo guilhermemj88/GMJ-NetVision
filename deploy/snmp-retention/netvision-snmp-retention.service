@@ -1,0 +1,27 @@
+# Rodada continua da retencao SNMP (History + Trends): particoes a frente, agregacao, fechamento/verificacao e descarte de particoes expiradas.
+# Instalada INATIVA por "retention-release.sh units-install"; o timer so e habilitado DEPOIS do cutover e com autorizacao.
+# RETENTION_MAINTAIN_ARGS vazio = nada e descartado; "--allow-drop" liga o descarte de particoes expiradas e verificadas (so apos o drop-legacy).
+# Saida: 0 ok; 3 outra execucao em andamento (nao e falha); 4 concluida com pendencias; 75 falta de espaco; 1 falha.
+# Registro: journal + /var/log/netvision-snmp-retention/{runs.jsonl,last-run.json}; ultimo sucesso em /var/lib/netvision-snmp-retention.
+[Unit]
+Description=NetVision SNMP History+Trends (manutencao)
+After=postgresql.service
+ConditionPathExists=/etc/netvision-snmp-retention/retention.env
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/netvision-snmp-retention/retention.env
+ExecStart=/opt/netvision-snmp-retention/current/deploy/snmp-retention/snmp-retention.sh maintain --execute --min-free-gb 1 --report-dir /var/log/netvision-snmp-retention --state-dir /var/lib/netvision-snmp-retention $RETENTION_MAINTAIN_ARGS
+SuccessExitStatus=3
+LogsDirectory=netvision-snmp-retention
+LogsDirectoryMode=0750
+StateDirectory=netvision-snmp-retention
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3600

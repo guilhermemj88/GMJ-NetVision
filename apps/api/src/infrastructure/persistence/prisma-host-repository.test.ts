@@ -466,5 +466,12 @@ describe('PrismaHostRepository interface replacement persistence', () => {
       previousStatus: 'DOWN',
       newStatus: 'UP',
     }]);
+    expect(JSON.parse(JSON.stringify(transitions))).toEqual([{
+      deviceId: 'device-1',
+      interfaceId: 'iface-high',
+      ifIndex: high,
+      previousStatus: 'DOWN',
+      newStatus: 'UP',
+    }]);
   });
 });

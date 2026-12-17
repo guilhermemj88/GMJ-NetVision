@@ -526,4 +526,31 @@ describe('SNMP IF-MIB ifIndex above INT4 (Huawei MA5800 signed/unsigned)', () =>
       operStatus: 'DOWN',
     });
   });
+
+  it('MA5800: ifNumber 72 declara descoberta incompleta mas retorna as 76 entradas, sem truncar', async () => {
+    const low = Array.from({ length: 12 }, (_, index) => 2097152 + index);
+    const high = Array.from({ length: 64 }, (_, index) => 4194312192 + index * 256);
+    const all = [...low, ...high];
+    vi.spyOn(SnmpClientImpl.prototype, 'walk').mockImplementation(async (_host, oid) => {
+      if (oid === '1.3.6.1.2.1.2.2.1.1') {
+        return all.map((ifIndex) => ({
+          oid: `${oid}.${ifIndex}`,
+          // O MA5800 devolve o inteiro de 32 bits como INTEGER assinado no varbind.
+          value: ifIndex > 0x7fffffff ? ifIndex - 0x1_0000_0000 : ifIndex,
+        }));
+      }
+      if (oid === '1.3.6.1.2.1.31.1.1.1.1') {
+        return all.map((ifIndex) => ({ oid: `${oid}.${ifIndex}`, value: ifIndex > 0x7fffffff ? `GPON 0/${ifIndex}` : `eth${ifIndex}` }));
+      }
+      return [];
+    });
+    vi.spyOn(SnmpClientImpl.prototype, 'get').mockResolvedValue([{ oid: '1.3.6.1.2.1.2.1.0', value: 72 }]);
+
+    const result = await new SnmpV2cDiscoveryAdapter({} as HostRepository).discoverInterfacesDetailed(baseHost, 'secret');
+
+    expect(result.complete).toBe(false);
+    expect(result.interfaces).toHaveLength(76);
+    expect(result.interfaces.filter((item) => item.ifIndex > 0x7fffffff)).toHaveLength(64);
+    expect(result.interfaces.map((item) => item.ifIndex)).toEqual(all);
+  });
 });

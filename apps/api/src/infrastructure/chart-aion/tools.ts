@@ -312,7 +312,7 @@ function aionOperationalIssues(draft: ChartDashboardDefinition): ChartDashboardI
   return issues;
 }
 
-/** Teto de operações por mensagem: um dashboard inteiro (64 painéis) mais variáveis e período. Cada chamada leva até 20. */
+/** Teto de operações por mensagem: um dashboard inteiro (64 painéis) mais variáveis e período. Cada chamada leva até 14. */
 async function applyOperations(args: z.infer<(typeof ARGS)['charts_apply_operations']>, ctx: ChartAionToolContext): Promise<ChartAionToolResult> {
   const { state } = ctx;
   if (args.baseVersion !== state.version) return fail('VERSION_CONFLICT', 'O rascunho mudou: leia-o de novo (charts_get_draft).', { version: state.version });

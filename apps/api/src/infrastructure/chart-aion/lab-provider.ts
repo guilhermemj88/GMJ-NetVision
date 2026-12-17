@@ -200,7 +200,8 @@ export function parseLabIntent(original: string): LabIntent {
 
 /** Métricas de interface que sabem virar um painel por porta. */
 const PER_INTERFACE: ReadonlyArray<Family> = ['traffic', 'utilization', 'discards', 'errors', 'crc', 'optical'];
-const BATCH = 20;
+// 14 operações mantêm a resposta estimada abaixo de `maxOutputTokensPerCall` (1500) no modo laboratório.
+const BATCH = 14;
 
 interface FoundInterface {
   id: string;
@@ -464,7 +465,7 @@ export class LabChartsProvider implements ChartsModelProvider {
       ...swaps,
       { op: 'set_variables', variables: [] },
     ];
-    if (operations.length > 5 * BATCH) return { text: 'Este rascunho já tem muitos painéis para substituir de uma vez: comece uma nova conversa e repita o pedido.' };
+    if (operations.length > 8 * BATCH) return { text: 'Este rascunho já tem muitos painéis para substituir de uma vez: comece uma nova conversa e repita o pedido.' };
 
     const applied = outputs.filter((item) => item.name === 'charts_apply_operations');
     if (applied.length * BATCH < operations.length) {

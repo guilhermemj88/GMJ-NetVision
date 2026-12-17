@@ -886,7 +886,17 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     opticalThresholds,
     operationalOccurrences,
   );
-  const poller = new SnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000);
+  const poller = new SnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, {
+    parallelEnabled: config.SNMP_POLL_PARALLEL_ENABLED,
+    concurrency: config.SNMP_POLL_HOST_CONCURRENCY,
+    hostTimeoutMs: config.SNMP_POLL_HOST_TIMEOUT_MS,
+    maxBackoffMs: config.SNMP_POLL_HOST_MAX_BACKOFF_MS,
+    maxFailures: config.SNMP_POLL_HOST_MAX_FAILURES,
+    jitterRatio: config.SNMP_POLL_JITTER_RATIO,
+    priorityHostIds: config.SNMP_POLL_PRIORITY_HOST_IDS,
+    separateDiscovery: config.SNMP_POLL_SEPARATE_DISCOVERY,
+    discoveryConcurrency: config.SNMP_POLL_DISCOVERY_CONCURRENCY,
+  });
   const zabbix =
     config.ZABBIX_URL && config.ZABBIX_TOKEN
       ? new ZabbixAdapter(config.ZABBIX_URL, config.ZABBIX_TOKEN, config.ZABBIX_AUTH_MODE)

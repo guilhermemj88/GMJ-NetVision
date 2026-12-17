@@ -16,6 +16,27 @@ export const envSchema = z.object({
     .default('false')
     .transform((value) => value === 'true'),
   SNMP_POLL_INTERVAL_SECONDS: z.coerce.number().int().min(15).default(60),
+  /** Evolução SNMP paralela (Seção 6): feature flag DESLIGADA por padrão; não altera o poller sequencial homologado. */
+  SNMP_POLL_PARALLEL_ENABLED: z
+    .string()
+    .default('false')
+    .transform((value) => value === 'true'),
+  SNMP_POLL_HOST_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(4),
+  SNMP_POLL_HOST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(90_000),
+  SNMP_POLL_HOST_MAX_BACKOFF_MS: z.coerce.number().int().min(15_000).max(3_600_000).default(900_000),
+  SNMP_POLL_HOST_MAX_FAILURES: z.coerce.number().int().min(1).max(20).default(3),
+  SNMP_POLL_JITTER_RATIO: z.coerce.number().min(0).max(0.5).default(0.15),
+  /** IDs de host (separados por vírgula) com prioridade no pool; nunca aumenta a concorrência. */
+  SNMP_POLL_PRIORITY_HOST_IDS: z
+    .string()
+    .default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter((item) => item.length > 0)),
+  /** No modo paralelo, descoberta IF-MIB horária roda em tarefa própria e separada dos contadores. */
+  SNMP_POLL_SEPARATE_DISCOVERY: z
+    .string()
+    .default('true')
+    .transform((value) => value !== 'false'),
+  SNMP_POLL_DISCOVERY_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(1),
   /**
    * Históricos LONGOS (30d/90d/180d/365d) a partir dos agregados horários (History + Trends). DESLIGADO por padrão: só ligar depois da migration
    * 20261125000000 e de o agregador ter populado InterfaceMetricHourly.
