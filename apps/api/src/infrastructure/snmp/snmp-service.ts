@@ -61,6 +61,8 @@ const INTERFACE_OIDS = {
 } as const;
 
 const MIN_COUNTER_SAMPLE_SECONDS = 45;
+/** PostgreSQL BIGINT (int8) é assinado; Counter64 acima disso (ex.: 2^64-1 sentinela de indisponível no MA5800) não é persistível nem deve virar zero/tráfego falso. */
+export const MAX_PERSISTABLE_COUNTER = 9223372036854775807n;
 const INTERFACE_REFRESH_MILLISECONDS = 60 * 60 * 1000;
 const INTERFACE_DISCOVERY_COOLDOWN_MILLISECONDS = 5 * 60 * 1000;
 
@@ -867,7 +869,12 @@ export class SnmpService {
     const result = new Map<number, bigint>();
     for (const varbind of varbinds) {
       const index = this.extractIfIndex(varbind.oid);
-      if (index !== null) result.set(index, this.parseCounter(varbind.value));
+      if (index === null) continue;
+      const value = this.parseCounter(varbind.value);
+      // Counter64 acima de int8 (tipicamente 2^64-1 em interfaces sem contador)
+      // é indisponível: não persistir, não truncar e não inventar zero/tráfego.
+      if (value < 0n || value > MAX_PERSISTABLE_COUNTER) continue;
+      result.set(index, value);
     }
     return result;
   }

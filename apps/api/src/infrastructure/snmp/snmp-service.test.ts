@@ -1901,6 +1901,38 @@ describe('SnmpService Ã¢â‚¬â€ EtherLike FCS/CRC', () => {
     expect(counters.get(24)?.fcsErrors).toBeNull();
   });
 
+  it('ignora Counter64 fora de int8 (2^64-1 sentinela do MA5800) sem truncar nem virar zero', async () => {
+    const service = new SnmpService(repository());
+    const internals = internalsOf(service);
+    const highIfIndex = 4194312192;
+    vi.spyOn(internals.client, 'walk').mockImplementation(async (_host, oid) => {
+      if (oid.endsWith('.6') || oid.endsWith('.10')) {
+        return [
+          { oid: `${oid}.24`, value: 1_000 },
+          { oid: `${oid}.${highIfIndex}`, value: '18446744073709551615' },
+        ];
+      }
+      if (oid.endsWith('.14') || oid.endsWith('.20') || oid.endsWith('.13') || oid.endsWith('.19')) {
+        return [
+          { oid: `${oid}.24`, value: 0 },
+          { oid: `${oid}.${highIfIndex}`, value: 0 },
+        ];
+      }
+      return [];
+    });
+
+    const counters = await service.collectCounters(
+      snmpHost([
+        networkInterface('100GE1/0/24', 24),
+        networkInterface('GPON 0/1/0', highIfIndex, 'DOWN'),
+      ]),
+      'secret',
+    );
+    expect(counters.get(24)?.inOctets).toBe(1_000n);
+    expect(counters.has(highIfIndex)).toBe(false);
+    expect([...counters.values()].every((row) => row.inOctets <= 9223372036854775807n && row.outOctets <= 9223372036854775807n)).toBe(true);
+  });
+
   it('persiste raw + delta reais de FCS no poll', async () => {
     const now = new Date('2026-08-23T12:01:00.000Z');
     const port = networkInterface('100GE1/0/24', 24);
