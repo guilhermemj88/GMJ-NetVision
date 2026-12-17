@@ -272,10 +272,11 @@ O atualizador mostra o estado do Git e aborta se houver alterações locais não
 ## GRÁFICOS, interfaces virtuais e consolidação
 
 - [Operação dos dashboards e interfaces virtuais](docs/GRAFICOS_OPERACAO.md)
-- [Correção de ifIndex BIGINT (OLT)](docs/IFINDEX_BIGINT.md) — preparada, aguardando autorização específica para a migration
+- [Correção de ifIndex BIGINT (OLT)](docs/IFINDEX_BIGINT.md) — aplicada e validada na IMPLANTAR (hotfix Counter64 sentinela incluído)
 - [Estudo e implementação SNMP paralela 380 s → 180 s](docs/SNMP_POLLING_CADENCE_STUDY.md) — atrás de feature flag, desligada por padrão
 - [Revisão dos painéis UNKNOWN](docs/UNKNOWN_INTERFACE_PANELS.md)
 - [Consolidação IMPLANTAR e rollback](docs/CONSOLIDACAO_IMPLANTAR.md)
+- [Preparação da integração à main](docs/INTEGRACAO_MAIN.md) — candidato `prep/integracao-main-20261217`, sem merge na main
 - [Inventário de limpeza definitiva](docs/LIMPEZA_DEFINITIVA.md) — executado em 2026-12-17 (3,8 GiB recuperados)
 
 Migrations e configuração da consolidação:
