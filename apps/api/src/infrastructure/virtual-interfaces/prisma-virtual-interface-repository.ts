@@ -359,7 +359,7 @@ export class PrismaVirtualInterfaceRepository implements VirtualInterfaceReposit
       const tuples: string[] = [];
       for (const sample of chunk) {
         const base = values.length;
-        tuples.push(`($1, $${base + 1}::timestamp, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10})`);
+        tuples.push(`($1, $${base + 1}::timestamp, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}::timestamp)`);
         values.push(
           toTsParam(sample.timestamp),
           sample.revisionVersion,
