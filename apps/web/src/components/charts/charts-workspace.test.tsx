@@ -332,7 +332,7 @@ describe('ChartsWorkspace (F3a)', () => {
     expect($('.charts-panel__controls')).toBeNull();
   });
 
-  it('mostra lacunas reais sem preenchê-las, com resolução e cobertura', async () => {
+  it('mostra lacunas reais sem preenchê-las e mantém resolução/cobertura fora da visão padrão', async () => {
     await render();
     await pick('device', 'PE-VTA-01');
     await pick('interface', '100GE0/0/1');
@@ -340,11 +340,8 @@ describe('ChartsWorkspace (F3a)', () => {
     expect(Number(plot.getAttribute('data-nulls'))).toBeGreaterThan(0);
     expect(plot.getAttribute('data-zeros')).toBe('0');
     expect(plot.getAttribute('data-gaps')).toBe('1');
-    const quality = panel('trafego').querySelector('.charts-quality')!.textContent!;
-    expect(quality).toContain('Resolução');
-    expect(quality).toContain('6min');
-    expect(quality).toContain('52,5%');
-    expect(quality).toContain('amostras originais');
+    expect(panel('trafego').querySelector('.charts-quality')).toBeNull();
+    expect(panel('trafego').querySelector('.charts-panel__footer')).toBeNull();
   });
 
   it('troca de período relativo refaz as consultas com a nova janela', async () => {

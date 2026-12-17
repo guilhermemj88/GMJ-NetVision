@@ -238,9 +238,9 @@ describe('aba CLIENTES — integração da página', () => {
     }
     expect(container.textContent).not.toContain('PROBLEMAS GERAIS');
 
-    // Parciais exibem indicação discreta e limitação.
+    // Parciais exibem indicação discreta; a descrição técnica fica fora da visão padrão limpa.
     expect($$('.charts-panel__badge').some((badge) => badge.textContent?.includes('Parcial'))).toBe(true);
-    expect(container.textContent).toContain('timeShift');
+    expect(container.textContent).not.toContain('timeShift');
 
     // Linha recolhida presente em seção expansível com status atual e pendências.
     const row48 = $('.clients-row48');

@@ -2134,6 +2134,12 @@
   border-color: var(--cyan);
 }
 
+.charts-panel__details-description {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .charts-virtual-details {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

@@ -461,6 +461,7 @@ export function ClientsWorkspace() {
               syncKey={`clients-modal-${operator ?? 'x'}`}
               onZoom={onZoom}
               heightPx={440}
+              showDetails
               badge={expandedPanel.spec.compatibility === 'PARTIAL' ? 'Parcial' : null}
             />
             <p className="clients-modal__hint">

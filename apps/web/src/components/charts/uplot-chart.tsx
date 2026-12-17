@@ -88,7 +88,6 @@ export function buildUplotOptions(
     cursor: {
       sync: { key: props.syncKey, setSeries: false },
       drag: { x: true, y: false, setScale: false },
-      points: { size: 6 },
     },
     series: [
       { label: 'Horário', value: (_u, value) => (value === null ? '—' : new Date(value * 1000).toLocaleString('pt-BR')) },
@@ -96,7 +95,7 @@ export function buildUplotOptions(
         label: series.label,
         scale: scaleKey(series.unit),
         stroke: series.color,
-        width: series.width ?? 1.5,
+        width: series.width ?? 1.2,
         ...(series.dash ? { dash: series.dash } : {}),
         spanGaps: false,
         points: { show: false },
@@ -110,7 +109,6 @@ export function buildUplotOptions(
           if (shifted !== 0) {
             text += ` · original ${new Date(originalMs).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
           }
-          if (series.alignedPoints?.includes(plotTs * 1000)) text += ' · alinhado pela retenção';
           return text;
         },
       })),
@@ -150,36 +148,6 @@ export function buildUplotOptions(
             ctx.fillRect(left, u.bbox.top, 1, u.bbox.height);
             ctx.fillRect(right - 1, u.bbox.top, 1, u.bbox.height);
           }
-          ctx.restore();
-        },
-      ],
-      draw: [
-        (u) => {
-          const withAligned = model.series.filter((series) => (series.alignedPoints?.length ?? 0) > 0);
-          if (withAligned.length === 0) return;
-          const { ctx } = u;
-          ctx.save();
-          model.series.forEach((series, seriesIndex) => {
-            if (!series.alignedPoints?.length) return;
-            const aligned = new Set(series.alignedPoints);
-            const values = u.data[seriesIndex + 1];
-            if (!values) return;
-            const safeValues = values;
-            ctx.strokeStyle = series.color;
-            ctx.lineWidth = 1.5;
-            for (let index = 0; index < u.data[0].length; index += 1) {
-              const xValue = Number(u.data[0][index]);
-              const tMs = xValue * 1000;
-              if (!aligned.has(tMs)) continue;
-              const y = safeValues[index];
-              if (y === null || y === undefined || !Number.isFinite(Number(y))) continue;
-              const x = u.valToPos(xValue, 'x', true);
-              const py = u.valToPos(Number(y), scaleKey(series.unit), true);
-              ctx.beginPath();
-              ctx.arc(x, py, 3, 0, Math.PI * 2);
-              ctx.stroke();
-            }
-          });
           ctx.restore();
         },
       ],

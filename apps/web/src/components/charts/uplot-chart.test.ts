@@ -119,31 +119,30 @@ describe('uPlot — comparação 24 h e estilos', () => {
     expect(axisValues({} as uPlot, [1e9, 1.5e9])).toEqual(['1.000 Mbps', '1.500 Mbps']);
   });
 
-  it('o tooltip mostra valor, horário original e marca de amostra alinhada', () => {
+  it('o tooltip mostra valor e horário original, sem marca técnica de alinhamento', () => {
     const valueFn = comparison.series[2]!.value as (u: uPlot, value: number | null, seriesIdx: number, idx: number | null) => string;
     const fake = { data: [[T0 / 1000], [1_000_000_000], [800_000_000]] } as unknown as uPlot;
     const text = valueFn(fake, 800_000_000, 2, 0);
     expect(text).toContain('800 Mbps');
     expect(text).toContain('original');
-    expect(text).toContain('alinhado pela retenção');
+    expect(text).not.toContain('alinhado pela retenção');
     expect(text).toMatch(/original \d{2}\/\d{2}/);
     const current = comparison.series[1]!.value as typeof valueFn;
     expect(current(fake, 1_000_000_000, 1, 0)).toBe('1.000 Mbps');
+    expect(comparison.series[1]!.width).toBe(1.2);
+    expect((comparison.cursor as { points?: unknown } | undefined)?.points).toBeUndefined();
   });
 
-  it('desenha círculos nas amostras alinhadas e sombreia lacunas históricas em laranja', () => {
-    const arc = vi.fn();
-    const strokeStyle: string[] = [];
+  it('não desenha círculos nas amostras e mantém o sombreamento de lacunas', () => {
+    const fillRect = vi.fn();
     const ctx = {
       save: vi.fn(),
       restore: vi.fn(),
       beginPath: vi.fn(),
-      arc,
+      arc: vi.fn(),
       stroke: vi.fn(),
-      fillRect: vi.fn(),
-      set strokeStyle(value: string) {
-        strokeStyle.push(value);
-      },
+      fillRect,
+      strokeStyle: '',
       fillStyle: '',
       lineWidth: 1,
     };
@@ -153,10 +152,8 @@ describe('uPlot — comparação 24 h e estilos', () => {
       data: [[T0 / 1000], [1_000_000_000], [800_000_000]],
       valToPos: (value: number) => value / 100,
     } as unknown as uPlot;
-    comparison.hooks!.draw![0]!(fake);
-    expect(arc).toHaveBeenCalledWith(T0 / 1000 / 100, 800_000_000 / 100, 3, 0, Math.PI * 2);
-    expect(strokeStyle).toContain('#f59e0b');
+    expect(comparison.hooks!.draw).toBeUndefined();
     comparison.hooks!.drawClear![0]!(fake);
-    expect(ctx.fillRect).toHaveBeenCalled();
+    expect(fillRect).toHaveBeenCalled();
   });
 });

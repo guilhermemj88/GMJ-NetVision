@@ -237,7 +237,7 @@ export function buildComparisonPlotModel(
       shiftMs: options.shiftMs,
       color: CHART_COMPARE_COLOR,
       dash: CHART_PREVIOUS_DASHES[index % CHART_PREVIOUS_DASHES.length]!,
-      width: seriesStyle?.lineWidth ?? 1.5,
+      width: seriesStyle?.lineWidth ?? 1.2,
       labelSuffix: ' · 24 h antes',
       alignedPoints: input.result.aggregate?.alignedPoints ?? [],
     });

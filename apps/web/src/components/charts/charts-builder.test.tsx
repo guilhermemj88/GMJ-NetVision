@@ -271,7 +271,7 @@ describe('montagem temporária', () => {
   it('o seletor de métricas reduz os painéis e identifica equipamento, interface, descrição e unidade', async () => {
     await onlyTraffic(1, 2);
     expect(panelIds()).toEqual([traffic(1), traffic(2)]);
-    expect($('.charts-panel__identity')?.textContent).toBe('BHE-VTA · 100GE0/0/1 · ENLACE 1 · bps');
+    expect($('.charts-panel__identity')?.textContent).toBe('BHE-VTA · 100GE0/0/1 · bps');
   });
 
   it('comparar com métricas escondidas empilha os painéis, sem buracos na grade', async () => {

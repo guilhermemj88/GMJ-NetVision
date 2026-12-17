@@ -176,7 +176,22 @@ describe('ChartPanel V2 — comparação 24 h, gauges e limites', () => {
     const plotIndex = model.data[0]!.indexOf((NOW - SHIFT) / 1000);
     expect(model.data[1]![plotIndex]).toBe(1000);
     expect(model.data[2]![plotIndex]).toBe(800);
-    expect(container.textContent).toContain('Comparação: série histórica em laranja pontilhado');
+    expect(container.querySelector('.charts-panel__footer')).toBeNull();
+    expect(container.querySelector('.charts-quality')).toBeNull();
+    expect(container.textContent).not.toContain('Comparação: série histórica em laranja pontilhado');
+  });
+
+  it('mantém qualidade, notas e explicação da comparação somente nos detalhes do painel', async () => {
+    vi.mocked(queryCharts).mockImplementation(async (request) =>
+      responseFor(request, () => ({ notes: ['Nota técnica de cobertura e alinhamento'], coverage: { percent: 52.5, bucketsWithData: 1, bucketsExpected: 2 } })),
+    );
+    await renderPanel({ compare: true, showDetails: true });
+    const quality = container.querySelector('.charts-quality')?.textContent ?? '';
+    expect(quality).toContain('Resolução');
+    expect(quality).toContain('Cobertura');
+    const footer = container.querySelector('.charts-panel__footer')?.textContent ?? '';
+    expect(footer).toContain('Nota técnica de cobertura e alinhamento');
+    expect(footer).toContain('Comparação: série histórica em laranja pontilhado');
   });
 
   it('não consulta o histórico quando a comparação está desligada', async () => {
@@ -191,7 +206,7 @@ describe('ChartPanel V2 — comparação 24 h, gauges e limites', () => {
       if (Number(request.to) === NOW - SHIFT) throw new ChartsApiError(400, 'CHARTS_RANGE_INVALID', 'falha histórica');
       return responseFor(request);
     });
-    await renderPanel({ compare: true });
+    await renderPanel({ compare: true, showDetails: true });
     expect(plotState.props!.model.series.map((item) => item.comparison)).toEqual(['current']);
     expect(container.textContent).toContain('Comparação 24 h indisponível');
   });

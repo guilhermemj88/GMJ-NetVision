@@ -199,9 +199,11 @@ describe('ChartPanel — interface virtual', () => {
     expect(details!.textContent).toContain('2 / 2');
     expect(details!.textContent).toContain('COMPLETE');
     expect(container.querySelector('.charts-quality')).not.toBeNull();
-    // Mesmo nos detalhes, as notas técnicas do resultado não voltam ao painel.
-    expect(container.querySelector('.charts-panel__footer')).toBeNull();
-    expect(container.textContent).not.toContain('Nota técnica');
+    // Informações técnicas ficam restritas aos detalhes do painel.
+    const footer = container.querySelector('.charts-panel__footer');
+    expect(footer).not.toBeNull();
+    expect(footer!.textContent).toContain('Nota técnica');
+    expect(footer!.textContent).toContain('Comparação: série histórica em laranja pontilhado');
   });
 
   it('não consulta enquanto a interface virtual não foi selecionada', async () => {

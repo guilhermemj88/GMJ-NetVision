@@ -340,7 +340,7 @@ describe('entrada «Criar com AION»', () => {
     expect($('.charts-toolbar__title')?.textContent).toContain('rascunho do AION · não guardado');
     expect($$('.charts-panel')).toHaveLength(2);
     expect($('.charts-variables')).toBeNull();
-    expect($('.charts-panel__identity')?.textContent).toBe('S6750-BHE-VTA · 100GE0/0/1 · ENLACE 1 · bps');
+    expect($('.charts-panel__identity')?.textContent).toBe('S6750-BHE-VTA · 100GE0/0/1 · bps');
     expect($<HTMLSelectElement>('select[aria-label="Colunas"]')?.value).toBe('2');
     await click($('button[aria-label^="Remover painel: 100GE0/0/1"]'));
     expect($$('.charts-panel')).toHaveLength(1);
