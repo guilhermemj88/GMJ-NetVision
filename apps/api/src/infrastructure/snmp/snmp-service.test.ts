@@ -1840,6 +1840,67 @@ describe('SNMP credential safety', () => {
   });
 });
 
+describe('SnmpService â€” tarefas auxiliares separadas', () => {
+  function auxInternals(service: SnmpService) {
+    return service as unknown as {
+      collectSystem: (device: HostRecord, community: string) => Promise<DeviceMetricSampleInput>;
+      refreshOpticalPower: (...args: unknown[]) => Promise<{ sampled: boolean; interfacesSampled: number; skipped: boolean; retryAfterSeconds: number | null }>;
+      refreshMpls: (...args: unknown[]) => Promise<void>;
+      refreshPpp: (...args: unknown[]) => Promise<void>;
+      refreshBgp: (...args: unknown[]) => Promise<void>;
+    };
+  }
+
+  it('skipAuxiliary não executa óptica/MPLS/PPP/BGP inline no poll de tráfego', async () => {
+    const repo = repository();
+    const service = new SnmpService(repo);
+    const internals = auxInternals(service);
+    const optical = vi.spyOn(internals, 'refreshOpticalPower').mockResolvedValue({ sampled: false, interfacesSampled: 0, skipped: true, retryAfterSeconds: null });
+    const mpls = vi.spyOn(internals, 'refreshMpls').mockResolvedValue(undefined);
+    const ppp = vi.spyOn(internals, 'refreshPpp').mockResolvedValue(undefined);
+    const bgp = vi.spyOn(internals, 'refreshBgp').mockResolvedValue(undefined);
+    vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: new Date('2026-12-17T19:00:00.000Z') });
+    vi.spyOn(service, 'collectInterfaceStatuses').mockResolvedValue(new Map());
+    vi.spyOn(service, 'collectCounters').mockResolvedValue(new Map());
+    stubInternalNetwork(service);
+
+    const result = await service.pollHost(
+      snmpHost([networkInterface('100GE1/0/1', 1, 'UP')], { bgpMonitoringEnabled: true }),
+      { skipAuxiliary: true },
+    );
+    expect(result.optical.skipped).toBe(true);
+    expect(optical).not.toHaveBeenCalled();
+    expect(mpls).not.toHaveBeenCalled();
+    expect(ppp).not.toHaveBeenCalled();
+    expect(bgp).not.toHaveBeenCalled();
+    expect(repo.saveSnmpPoll).toHaveBeenCalledTimes(1);
+  });
+
+  it('pollAuxiliaryTask executa somente a tarefa solicitada e respeita BGP desabilitado', async () => {
+    const service = new SnmpService(repository());
+    const internals = auxInternals(service);
+    const optical = vi.spyOn(internals, 'refreshOpticalPower').mockResolvedValue({ sampled: true, interfacesSampled: 1, skipped: false, retryAfterSeconds: null });
+    const mpls = vi.spyOn(internals, 'refreshMpls').mockResolvedValue(undefined);
+    const ppp = vi.spyOn(internals, 'refreshPpp').mockResolvedValue(undefined);
+    const bgp = vi.spyOn(internals, 'refreshBgp').mockResolvedValue(undefined);
+    const system = vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: new Date('2026-12-17T19:00:00.000Z'), sysName: 'olt' });
+    const target = snmpHost([networkInterface('100GE1/0/1', 1, 'UP')], { bgpMonitoringEnabled: true });
+
+    await expect(service.pollAuxiliaryTask(target, 'OPTICAL', { forceOptical: true })).resolves.toMatchObject({ sampled: true, interfacesSampled: 1 });
+    expect(optical).toHaveBeenCalledTimes(1);
+    expect(mpls).not.toHaveBeenCalled();
+    await service.pollAuxiliaryTask(target, 'MPLS');
+    expect(mpls).toHaveBeenCalledTimes(1);
+    await service.pollAuxiliaryTask(target, 'PPP');
+    expect(ppp).toHaveBeenCalledTimes(1);
+    await service.pollAuxiliaryTask(target, 'BGP');
+    expect(bgp).toHaveBeenCalledTimes(1);
+    expect(system).toHaveBeenCalledTimes(1);
+    await expect(service.pollAuxiliaryTask({ ...target, bgpMonitoringEnabled: false }, 'BGP')).resolves.toBeNull();
+    expect(bgp).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('SnmpService Ã¢â‚¬â€ EtherLike FCS/CRC', () => {
   function internalsOf(service: SnmpService) {
     return service as unknown as {

@@ -37,6 +37,27 @@ export const envSchema = z.object({
     .default('true')
     .transform((value) => value !== 'false'),
   SNMP_POLL_DISCOVERY_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(1),
+  /** Cadência alvo da coleta de tráfego por equipamento no modo paralelo (180 s). */
+  SNMP_POLL_TRAFFIC_INTERVAL_SECONDS: z.coerce.number().int().min(15).max(3600).default(180),
+  /** Tarefas auxiliares (óptica/MPLS/PPP/BGP) em jobs próprios não herdam a cadência de tráfego de 180 s. */
+  SNMP_POLL_AUX_INTERVAL_SECONDS: z.coerce.number().int().min(15).max(3600).default(360),
+  SNMP_POLL_DISCOVERY_INTERVAL_SECONDS: z.coerce.number().int().min(60).max(86_400).default(3600),
+  SNMP_POLL_SEPARATE_AUXILIARY: z
+    .string()
+    .default('true')
+    .transform((value) => value !== 'false'),
+  /** Lease PostgreSQL por host: impede coleta duplicada entre processos; fail-closed se a tabela não existir. */
+  SNMP_POLL_LEASE_ENABLED: z
+    .string()
+    .default('true')
+    .transform((value) => value !== 'false'),
+  SNMP_POLL_LEASE_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(600),
+  SNMP_POLL_LEASE_RETRY_SECONDS: z.coerce.number().int().min(1).max(60).default(5),
+  /** Piloto: lista de hostIds (vírgula) permitidos no modo paralelo; vazio = todos os hosts elegíveis. */
+  SNMP_POLL_HOST_ALLOWLIST: z
+    .string()
+    .default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter((item) => item.length > 0)),
   /**
    * Históricos LONGOS (30d/90d/180d/365d) a partir dos agregados horários (History + Trends). DESLIGADO por padrão: só ligar depois da migration
    * 20261125000000 e de o agregador ter populado InterfaceMetricHourly.

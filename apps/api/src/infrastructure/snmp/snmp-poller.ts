@@ -11,6 +11,8 @@ export interface SnmpPollerOptions {
   maxFailures?: number;
   jitterRatio?: number;
   priorityHostIds?: readonly string[];
+  /** Hosts reservados ao ParallelSnmpPoller (piloto); o poller sequencial os ignora. */
+  hostExcludeIds?: readonly string[];
   /** Com o modo paralelo ligado, a descoberta IF-MIB horária roda como tarefa própria, fora do poll de contadores. */
   separateDiscovery?: boolean;
   discoveryIntervalMs?: number;
@@ -78,6 +80,7 @@ export class SnmpPoller {
   private readonly maxFailures: number;
   private readonly jitterRatio: number;
   private readonly priorityHostIds: Set<string>;
+  private readonly hostExcludeIds: Set<string>;
   private readonly separateDiscovery: boolean;
   private readonly discoveryIntervalMs: number;
   private readonly discoveryConcurrency: number;
@@ -105,6 +108,7 @@ export class SnmpPoller {
     this.maxFailures = clamp(Math.floor(options.maxFailures ?? DEFAULT_MAX_FAILURES), 1, 20);
     this.jitterRatio = clamp(options.jitterRatio ?? DEFAULT_JITTER_RATIO, 0, 0.5);
     this.priorityHostIds = new Set(options.priorityHostIds ?? []);
+    this.hostExcludeIds = new Set(options.hostExcludeIds ?? []);
     this.separateDiscovery = options.separateDiscovery !== false;
     this.discoveryIntervalMs = clamp(
       Math.floor(options.discoveryIntervalMs ?? DEFAULT_DISCOVERY_INTERVAL_MS),
@@ -221,6 +225,7 @@ export class SnmpPoller {
       const hosts = await this.repository.listHosts();
       for (const host of hosts) {
         if (!host.snmpEnabled || !host.snmp?.credentialConfigured) continue;
+        if (this.hostExcludeIds.has(host.id)) continue;
         try {
           await this.service.pollHost(host);
         } catch (error) {
@@ -240,6 +245,7 @@ export class SnmpPoller {
   }
 
   private isEligible(host: HostRecord): boolean {
+    if (this.hostExcludeIds.has(host.id)) return false;
     return host.snmpEnabled && Boolean(host.snmp?.credentialConfigured);
   }
 

@@ -101,6 +101,7 @@ import type { HostRepository } from './infrastructure/persistence/host-repositor
 import type { PublicViewRecord } from './infrastructure/persistence/public-view-repository';
 import { SnmpClientImpl } from './infrastructure/snmp/snmp-client-impl';
 import { SnmpPoller } from './infrastructure/snmp/snmp-poller';
+import { ParallelSnmpPoller } from './infrastructure/snmp/snmp-parallel-poller';
 import { FastTrafficPoller, fastPollerConfig } from './infrastructure/snmp/fast-traffic-poller';
 import { FastGrowthNotifications } from './application/fast-growth-notifications';
 import { fastGrowthEnabled, fastGrowthProfile } from './infrastructure/snmp/fast-growth-profile';
@@ -886,17 +887,51 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     opticalThresholds,
     operationalOccurrences,
   );
-  const poller = new SnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, {
-    parallelEnabled: config.SNMP_POLL_PARALLEL_ENABLED,
-    concurrency: config.SNMP_POLL_HOST_CONCURRENCY,
-    hostTimeoutMs: config.SNMP_POLL_HOST_TIMEOUT_MS,
-    maxBackoffMs: config.SNMP_POLL_HOST_MAX_BACKOFF_MS,
-    maxFailures: config.SNMP_POLL_HOST_MAX_FAILURES,
-    jitterRatio: config.SNMP_POLL_JITTER_RATIO,
-    priorityHostIds: config.SNMP_POLL_PRIORITY_HOST_IDS,
-    separateDiscovery: config.SNMP_POLL_SEPARATE_DISCOVERY,
-    discoveryConcurrency: config.SNMP_POLL_DISCOVERY_CONCURRENCY,
-  });
+  const poller: { start(): void; stop(): void } = config.SNMP_POLL_PARALLEL_ENABLED
+    ? config.SNMP_POLL_HOST_ALLOWLIST.length > 0
+      ? (() => {
+          const parallel = new ParallelSnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, {
+            concurrency: config.SNMP_POLL_HOST_CONCURRENCY,
+            trafficIntervalMs: config.SNMP_POLL_TRAFFIC_INTERVAL_SECONDS * 1000,
+            auxiliaryIntervalMs: config.SNMP_POLL_AUX_INTERVAL_SECONDS * 1000,
+            discoveryIntervalMs: config.SNMP_POLL_DISCOVERY_INTERVAL_SECONDS * 1000,
+            hostTimeoutMs: config.SNMP_POLL_HOST_TIMEOUT_MS,
+            maxBackoffMs: config.SNMP_POLL_HOST_MAX_BACKOFF_MS,
+            maxFailures: config.SNMP_POLL_HOST_MAX_FAILURES,
+            jitterRatio: config.SNMP_POLL_JITTER_RATIO,
+            priorityHostIds: config.SNMP_POLL_PRIORITY_HOST_IDS,
+            hostAllowlist: config.SNMP_POLL_HOST_ALLOWLIST,
+            separateDiscovery: config.SNMP_POLL_SEPARATE_DISCOVERY,
+            discoveryConcurrency: config.SNMP_POLL_DISCOVERY_CONCURRENCY,
+            separateAuxiliary: config.SNMP_POLL_SEPARATE_AUXILIARY,
+            leaseEnabled: config.SNMP_POLL_LEASE_ENABLED,
+            leaseTtlMs: config.SNMP_POLL_LEASE_TTL_SECONDS * 1000,
+            leaseRetryMs: config.SNMP_POLL_LEASE_RETRY_SECONDS * 1000,
+          });
+          // Piloto: hosts fora da allowlist continuam no poller sequencial homologado.
+          const legacy = new SnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, {
+            hostExcludeIds: config.SNMP_POLL_HOST_ALLOWLIST,
+          });
+          return { start: () => { parallel.start(); legacy.start(); }, stop: () => { parallel.stop(); legacy.stop(); } };
+        })()
+      : new ParallelSnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, {
+          concurrency: config.SNMP_POLL_HOST_CONCURRENCY,
+          trafficIntervalMs: config.SNMP_POLL_TRAFFIC_INTERVAL_SECONDS * 1000,
+          auxiliaryIntervalMs: config.SNMP_POLL_AUX_INTERVAL_SECONDS * 1000,
+          discoveryIntervalMs: config.SNMP_POLL_DISCOVERY_INTERVAL_SECONDS * 1000,
+          hostTimeoutMs: config.SNMP_POLL_HOST_TIMEOUT_MS,
+          maxBackoffMs: config.SNMP_POLL_HOST_MAX_BACKOFF_MS,
+          maxFailures: config.SNMP_POLL_HOST_MAX_FAILURES,
+          jitterRatio: config.SNMP_POLL_JITTER_RATIO,
+          priorityHostIds: config.SNMP_POLL_PRIORITY_HOST_IDS,
+          separateDiscovery: config.SNMP_POLL_SEPARATE_DISCOVERY,
+          discoveryConcurrency: config.SNMP_POLL_DISCOVERY_CONCURRENCY,
+          separateAuxiliary: config.SNMP_POLL_SEPARATE_AUXILIARY,
+          leaseEnabled: config.SNMP_POLL_LEASE_ENABLED,
+          leaseTtlMs: config.SNMP_POLL_LEASE_TTL_SECONDS * 1000,
+          leaseRetryMs: config.SNMP_POLL_LEASE_RETRY_SECONDS * 1000,
+        })
+    : new SnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000);
   const zabbix =
     config.ZABBIX_URL && config.ZABBIX_TOKEN
       ? new ZabbixAdapter(config.ZABBIX_URL, config.ZABBIX_TOKEN, config.ZABBIX_AUTH_MODE)

@@ -129,17 +129,24 @@ export interface SnmpPollResult {
   optical: SnmpPollOpticalFeedback;
 }
 
+/** Tarefas auxiliares que o coletor paralelo pode agendar separadamente do tráfego. */
+export type SnmpAuxiliaryTask = 'OPTICAL' | 'MPLS' | 'PPP' | 'BGP';
+
 /** Opções do poll: o caminho MANUAL (botão) força o óptico; o automático não. */
 export interface SnmpPollOptions {
   forceOptical?: boolean;
   /** Poller paralelo: descoberta IF-MIB roda em tarefa separada por host. */
   skipInterfaceDiscovery?: boolean;
+  /** Poller paralelo: óptica/MPLS/PPP/BGP rodam em tarefas próprias, não inline no tráfego. */
+  skipAuxiliary?: boolean;
 }
 
 export class SnmpService {
   private readonly client: SnmpClientImpl;
   private readonly discoveryAdapter: SnmpV2cDiscoveryAdapter;
   private readonly activePolls = new Map<string, Promise<SnmpPollResult>>();
+  private readonly activeAuxiliary = new Map<string, Promise<unknown>>();
+  private readonly lastSystemByHost = new Map<string, { system: DeviceMetricSampleInput; at: number }>();
   private readonly profileMetrics: SnmpProfileMetricService;
   private readonly lastOpticalAttempts = new Map<string, number>();
   private readonly lastInterfaceDiscoveryAttempts = new Map<string, number>();
@@ -302,6 +309,8 @@ export class SnmpService {
   }
 
   async pollHost(device: HostRecord, options: SnmpPollOptions = {}): Promise<SnmpPollResult> {
+    const auxiliary = this.activeAuxiliary.get(device.id);
+    if (auxiliary) await auxiliary.catch(() => undefined);
     /**
      * Dedupe por device: um clique manual durante o poll agendado reaproveita o
      * poll em andamento (e devolve o feedback dele) — nunca dois ciclos SNMP
@@ -315,6 +324,53 @@ export class SnmpService {
     });
     this.activePolls.set(device.id, poll);
     return poll;
+  }
+
+  /**
+   * Executa uma tarefa auxiliar isolada (óptica/MPLS/PPP/BGP) sem repetir
+   * status/contadores. O scheduler paralelo garante um único job por host;
+   * aqui ainda se evita sobrepor um poll de tráfego/manual em andamento.
+   */
+  async pollAuxiliaryTask(
+    device: HostRecord,
+    task: SnmpAuxiliaryTask,
+    options: { forceOptical?: boolean } = {},
+  ): Promise<SnmpPollOpticalFeedback | null> {
+    if (!device.snmpEnabled || !device.snmp?.host) {
+      throw new Error('SNMP não está habilitado para este host');
+    }
+    if (device.snmp.version !== 'SNMP_V2C') throw new Error('SNMPv3 ainda não está implementado');
+    if (this.activePolls.has(device.id) || this.activeAuxiliary.has(device.id)) return null;
+    if (task === 'BGP' && device.bgpMonitoringEnabled !== true) return null;
+
+    const work = (async (): Promise<SnmpPollOpticalFeedback | null> => {
+      const community = await this.requireCommunity(device.id);
+      let system: DeviceMetricSampleInput | undefined;
+      const cached = this.lastSystemByHost.get(device.id);
+      if (cached && Date.now() - cached.at <= 15 * 60 * 1000) system = cached.system;
+      if (!system && (task === 'OPTICAL' || task === 'PPP')) {
+        system = await this.collectSystem(device, community);
+        this.lastSystemByHost.set(device.id, { system, at: Date.now() });
+      }
+      switch (task) {
+        case 'OPTICAL':
+          return this.refreshOpticalPower(device, community, system, { force: options.forceOptical === true });
+        case 'MPLS':
+          await this.refreshMpls(device, community);
+          return null;
+        case 'PPP':
+          await this.refreshPpp(device, community, system ?? {});
+          return null;
+        case 'BGP':
+          await this.refreshBgp(device, community);
+          return null;
+      }
+    })();
+    const tracked = work.finally(() => {
+      if (this.activeAuxiliary.get(device.id) === tracked) this.activeAuxiliary.delete(device.id);
+    });
+    this.activeAuxiliary.set(device.id, tracked);
+    return tracked;
   }
 
   private async pollHostUnlocked(
@@ -363,6 +419,7 @@ export class SnmpService {
 
     const previousPromise = this.repository.getLatestCounterSnapshots(currentDevice.id);
     const system = await this.collectSystem(currentDevice, community);
+    this.lastSystemByHost.set(currentDevice.id, { system, at: Date.now() });
     try {
       const profile = await this.profileMetrics.collect(
         currentDevice.id,
@@ -501,13 +558,20 @@ export class SnmpService {
       }
     }
 
-    await this.discoverUnknownInterfaces(currentDevice, unknownIfIndexes);
-    const optical = await this.refreshOpticalPower(currentDevice, community, system, {
-      force: options.forceOptical === true,
-    });
-    await this.refreshMpls(currentDevice, community);
-    await this.refreshPpp(currentDevice, community, system);
-    await this.refreshBgp(currentDevice, community);
+    if (options.skipInterfaceDiscovery !== true) {
+      await this.discoverUnknownInterfaces(currentDevice, unknownIfIndexes);
+    }
+    const optical: SnmpPollOpticalFeedback =
+      options.skipAuxiliary === true
+        ? { sampled: false, interfacesSampled: 0, skipped: true, retryAfterSeconds: null }
+        : await this.refreshOpticalPower(currentDevice, community, system, {
+            force: options.forceOptical === true,
+          });
+    if (options.skipAuxiliary !== true) {
+      await this.refreshMpls(currentDevice, community);
+      await this.refreshPpp(currentDevice, community, system);
+      await this.refreshBgp(currentDevice, community);
+    }
     await this.repository.updateSourceHealth(currentDevice.id, {
       source: 'SNMP',
       state: 'CONNECTED',      message: `Polling SNMP concluído com ${statuses.size} interfaces verificadas e ${samples.length} amostras`,

@@ -1106,6 +1106,18 @@ model MplsStateEvent {
   @@index([entityType, entityId, occurredAt])
 }
 
+/// Lease PostgreSQL por host para o coletor SNMP paralelo: impede que dois processos
+/// façam polling simultâneo do mesmo equipamento. TTL curto; expira sozinho se o dono cair.
+model SnmpHostLease {
+  hostId     String   @id
+  ownerId    String
+  acquiredAt DateTime @default(now())
+  expiresAt  DateTime
+  updatedAt  DateTime @updatedAt
+
+  @@index([expiresAt])
+}
+
 model DeviceMetricSample {
   id            BigInt   @id @default(autoincrement())
   deviceId      String

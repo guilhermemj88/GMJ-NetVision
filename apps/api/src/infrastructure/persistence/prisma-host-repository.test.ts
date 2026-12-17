@@ -475,3 +475,34 @@ describe('PrismaHostRepository interface replacement persistence', () => {
     }]);
   });
 });
+
+describe('PrismaHostRepository SNMP host lease', () => {
+  it('adquire renovando lease expirado, cria quando não existe e recusa P2002/P2021', async () => {
+    const updateMany = vi.fn();
+    const create = vi.fn();
+    const deleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = { snmpHostLease: { updateMany, create, deleteMany } };
+    const repository = new PrismaHostRepository(prisma as never, null);
+
+    updateMany.mockResolvedValueOnce({ count: 1 });
+    await expect(repository.acquireSnmpHostLease('host-1', 'owner-1', 60_000)).resolves.toBe(true);
+    expect(updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { hostId: 'host-1', OR: [{ ownerId: 'owner-1' }, { expiresAt: { lte: expect.any(Date) } }] },
+      data: expect.objectContaining({ ownerId: 'owner-1', expiresAt: expect.any(Date) }),
+    }));
+
+    updateMany.mockResolvedValueOnce({ count: 0 });
+    create.mockResolvedValueOnce({});
+    await expect(repository.acquireSnmpHostLease('host-1', 'owner-1', 60_000)).resolves.toBe(true);
+
+    updateMany.mockResolvedValueOnce({ count: 0 });
+    create.mockRejectedValueOnce({ code: 'P2002' });
+    await expect(repository.acquireSnmpHostLease('host-1', 'owner-2', 60_000)).resolves.toBe(false);
+
+    updateMany.mockRejectedValueOnce({ code: 'P2021' });
+    await expect(repository.acquireSnmpHostLease('host-1', 'owner-1', 60_000)).resolves.toBe(false);
+
+    await repository.releaseSnmpHostLease('host-1', 'owner-1');
+    expect(deleteMany).toHaveBeenCalledWith({ where: { hostId: 'host-1', ownerId: 'owner-1' } });
+  });
+});

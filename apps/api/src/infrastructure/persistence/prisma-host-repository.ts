@@ -629,6 +629,33 @@ export class PrismaHostRepository implements HostRepository {
     });
   }
 
+  async acquireSnmpHostLease(hostId: string, ownerId: string, ttlMs: number): Promise<boolean> {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + Math.max(1_000, Math.floor(ttlMs)));
+    try {
+      const updated = await this.prisma.snmpHostLease.updateMany({
+        where: { hostId, OR: [{ ownerId }, { expiresAt: { lte: now } }] },
+        data: { ownerId, expiresAt },
+      });
+      if (updated.count === 1) return true;
+      try {
+        await this.prisma.snmpHostLease.create({ data: { hostId, ownerId, expiresAt } });
+        return true;
+      } catch (error) {
+        if ((error as { code?: string }).code === 'P2002') return false;
+        throw error;
+      }
+    } catch (error) {
+      // Tabela ausente (migration ainda não aplicada): fail-closed, nunca duplica coleta.
+      if ((error as { code?: string }).code === 'P2021') return false;
+      throw error;
+    }
+  }
+
+  async releaseSnmpHostLease(hostId: string, ownerId: string): Promise<void> {
+    await this.prisma.snmpHostLease.deleteMany({ where: { hostId, ownerId } });
+  }
+
   async getDecryptedSnmpCredentials(hostId: string): Promise<SnmpCredentialSecret | null> {
     if (!this.vault) return null;
     const device = await this.prisma.device.findUnique({
