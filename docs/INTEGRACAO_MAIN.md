@@ -9,7 +9,7 @@ Objetivo: preparar a integração do código consolidado (`consolidation/grafico
 | `main` oficial | `d7261827` | `feat(physical): complete MA5800 module sync and slot layout` |
 | `feature/physical-ne40e-m2k-b` | `04167cd4` | 7 commits à frente de `main`; inclui `d7261827`; foco MA5800/NE40E-M2K-B |
 | `consolidation/graficos-implantar-20261217` | `5cae1eff` | BIGINT/GRÁFICOS + coletor paralelo `3de56e22` + hardening `12bfc979` + descoberta `b84f98ab` + shutdown/TTL `5cae1eff` |
-| Candidato de integração | `prep/integracao-main-20261217` @ `4ae46e4f` | merge de `04167cd4` com a consolidação atualizada; conflitos resolvidos em `1764076f` |
+| Candidato de integração | `prep/integracao-main-20261217` @ `747504fc` | merge de `04167cd4` com a consolidação `885f40bb`; conflitos resolvidos em `1764076f` |
 
 O checkout oficial `C:\projetos\GMJ-NetVision` **não foi alterado**: a branch `feature/physical-ne40e-m2k-b` mantém as 115 alterações locais. O candidato foi produzido em worktree separado a partir dos commits da branch remota; essas 115 alterações locais não estão incluídas e devem ser preservadas/commitadas pelo responsável antes de qualquer merge real na `main`.
 
@@ -66,6 +66,6 @@ Nenhum arquivo pessoal, segredo ou artefato temporário foi commitado; a árvore
 ## Estado atual
 
 - `consolidation/graficos-implantar-20261217`: HEAD **`5cae1eff`** publicado no repositório oficial (inclui BIGINT, GRÁFICOS, coletor paralelo, hardening de lease, correção de descoberta e release graciosa de leases; ver `docs/CONSOLIDACAO_IMPLANTAR.md`).
-- `prep/integracao-main-20261217`: candidato atualizado com merge limpo de `5cae1eff` em **`4ae46e4f`**, sem merge na `main` e sem alteração do checkout oficial.
+- `prep/integracao-main-20261217`: candidato atualizado com merge limpo de `885f40bb` em **`747504fc`**, sem merge na `main` e sem alteração do checkout oficial.
 - Branch `feature/physical-ne40e-m2k-b`: intacta, com suas 115 alterações locais preservadas no checkout oficial e protegidas no diretório acima.
 - Validação anterior do candidato (antes dos últimos commits SNMP): API 353 arquivos / 5.434 testes, Web 167 arquivos / 1.998 testes, typecheck e build OK; revalidar o candidato `4ae46e4f` antes do merge definitivo.
