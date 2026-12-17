@@ -7,8 +7,12 @@
  * - Preserva título, descrição, grid, seção, período, atualização, cores/fieldConfig e demais propriedades do painel.
  */
 import {
+  alignChartBucket,
+  chooseChartBucketSeconds,
   convertPanelAggregatesToVirtual,
+  historyBucketOrigin,
   suggestVirtualInterfaceName,
+  VIRTUAL_INTERFACE_LIMITS,
   virtualMembersKey,
   virtualProviderPriority,
   type ChartDashboardDefinition,
@@ -60,6 +64,43 @@ export class VirtualInterfaceConversionError extends Error {
 const VALIDATION_SPAN_MS = 6 * 3_600_000;
 const VALIDATION_MAX_DATA_POINTS = 1000;
 const HOUR_MS = 3_600_000;
+
+/**
+ * Reagrupa os buckets da pré-visualização (cadência virtual, ex.: 380 s) no MESMO
+ * bucket que a consulta de gráfico usa para a interface virtual já persistida
+ * (`date_bin(bucketMs, timestamp, historyBucketOrigin(0))`). Sem isso, o validate
+ * compara 380 s contra 60 s e o apply revalida a série armazenada em 600 s,
+ * produzindo resultados divergentes para o mesmo candidato.
+ */
+export function previewPointsForValidation(
+  buckets: ReadonlyArray<{ bucketStart: number; rxBps: number; txBps: number }>,
+  fromMs: number,
+  toMs: number,
+  cadenceSeconds: number,
+): { rx: Array<[number, number]>; tx: Array<[number, number]> } {
+  const bucketMs = chooseChartBucketSeconds(toMs - fromMs, VALIDATION_MAX_DATA_POINTS, {
+    minBucketSeconds: Math.max(1, Math.round(cadenceSeconds)),
+  }) * 1000;
+  const originMs = historyBucketOrigin(0);
+  const groups = new Map<number, { rxSum: number; txSum: number; count: number }>();
+  for (const bucket of buckets) {
+    if (bucket.bucketStart < fromMs || bucket.bucketStart >= toMs) continue;
+    if (!Number.isFinite(bucket.rxBps) || !Number.isFinite(bucket.txBps)) continue;
+    const aligned = alignChartBucket(bucket.bucketStart, bucketMs, originMs);
+    const current = groups.get(aligned) ?? { rxSum: 0, txSum: 0, count: 0 };
+    current.rxSum += bucket.rxBps;
+    current.txSum += bucket.txBps;
+    current.count += 1;
+    groups.set(aligned, current);
+  }
+  const rx: Array<[number, number]> = [];
+  const tx: Array<[number, number]> = [];
+  for (const [timestamp, value] of [...groups.entries()].sort((left, right) => left[0] - right[0])) {
+    rx.push([timestamp, value.rxSum / value.count]);
+    tx.push([timestamp, value.txSum / value.count]);
+  }
+  return { rx, tx };
+}
 
 interface GroupedAggregate {
   membersKey: string;
@@ -284,10 +325,12 @@ export class VirtualInterfaceConversionService {
     let preview: Awaited<ReturnType<VirtualInterfaceService['previewSeries']>> | null = null;
     if (!existing) {
       try {
+        // Inclui o bucket de cadência que começa antes de toMs (ele termina depois do
+        // limite da hora e existe na série persistida consultada pelo apply).
         preview = await this.virtualInterfaces.previewSeries({
           members: candidate.memberIds.map((interfaceId) => ({ interfaceId })),
           fromMs,
-          toMs,
+          toMs: toMs + VIRTUAL_INTERFACE_LIMITS.maxAlignmentToleranceMs,
         });
       } catch (error) {
         return {
@@ -307,6 +350,9 @@ export class VirtualInterfaceConversionService {
       }
     }
 
+    const previewPoints = preview
+      ? previewPointsForValidation(preview.buckets, fromMs, toMs, preview.cadenceSeconds)
+      : null;
     const checks: VirtualInterfaceConversionValidation['checks'] = [];
     for (const side of metrics) {
       const metric = side === 'RX' ? ('virtual_interface.traffic.rx_bps' as const) : ('virtual_interface.traffic.tx_bps' as const);
@@ -337,10 +383,8 @@ export class VirtualInterfaceConversionService {
           continue;
         }
         virtualPoints = virtualResult.points;
-      } else if (preview) {
-        virtualPoints = preview.buckets
-          .filter((bucket) => bucket.bucketStart >= fromMs && bucket.bucketStart < toMs)
-          .map((bucket) => [bucket.bucketStart, side === 'RX' ? bucket.rxBps : bucket.txBps]);
+      } else if (previewPoints) {
+        virtualPoints = side === 'RX' ? previewPoints.rx : previewPoints.tx;
       }
       if (virtualPoints.length === 0) {
         checks.push({

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareConversionSeries } from './virtual-interface-conversion-service';
+import { compareConversionSeries, previewPointsForValidation } from './virtual-interface-conversion-service';
 
 const HOUR = 3_600_000;
 
@@ -36,5 +36,26 @@ describe('compareConversionSeries — equivalência por médias horárias', () =
     const result = compareConversionSeries([], series(from, to, 60_000, () => 0), from, to);
     expect(result.status).toBe('NO_DATA');
     expect(result.pointsCompared).toBe(0);
+  });
+
+  it('reagrupa pré-visualização de 380 s no mesmo bucket de 600 s usado pela consulta da virtual persistida', () => {
+    const buckets = series(from, to, 380_000, (t) => 1000 + Math.floor((t - from) / HOUR) * 10)
+      .map(([bucketStart, rxBps], index) => ({ bucketStart, rxBps, txBps: rxBps + index }));
+    const preview = previewPointsForValidation(buckets, from, to, 380);
+
+    expect(preview.rx.length).toBeGreaterThan(0);
+    expect(preview.tx.length).toBe(preview.rx.length);
+    for (const [timestamp] of preview.rx) {
+      expect(timestamp % 600_000).toBe(0);
+      expect(timestamp).toBeGreaterThanOrEqual(from);
+      expect(timestamp).toBeLessThan(to);
+    }
+    const firstBucketStart = preview.rx[0]![0];
+    const inFirstBucket = buckets.filter((bucket) =>
+      bucket.bucketStart >= from
+      && bucket.bucketStart < to
+      && Math.floor(bucket.bucketStart / 600_000) * 600_000 === firstBucketStart);
+    const expectedRx = inFirstBucket.reduce((sum, bucket) => sum + bucket.rxBps, 0) / inFirstBucket.length;
+    expect(preview.rx[0]![1]).toBeCloseTo(expectedRx, 6);
   });
 });
