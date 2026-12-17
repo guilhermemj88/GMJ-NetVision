@@ -576,7 +576,9 @@ model Interface {
   name                  String
   alias                 String?
   description           String?
-  ifIndex               Int
+  /// SNMP ifIndex pode vir como unsigned 32-bit em alguns equipamentos (ex.: Huawei MA5800-X15);
+  /// BIGINT preserva a identidade sem truncamento e mantém os ifIndex sintéticos negativos.
+  ifIndex               BigInt
   mac                   String?
   mtu                   Int?
   speedBps              BigInt?
@@ -1033,7 +1035,7 @@ model MplsAc {
   hostId         String
   mplsVsiId      String
   vsiName        String
-  ifIndex        Int
+  ifIndex        BigInt
   interfaceId    String?
   status         MplsAcStatus @default(UNKNOWN)
   upStartTimeRaw String?
@@ -1187,7 +1189,7 @@ model MitigationTrafficObservation {
   generation          String
   deviceId            String
   interfaceId         String
-  ifIndex             Int
+  ifIndex             BigInt
   interfaceName       String
   requestStartedAt    DateTime
   collectedAt         DateTime

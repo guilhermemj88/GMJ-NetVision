@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HostRecord } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import { SnmpClientImpl } from './snmp-client-impl';
-import { SnmpV2cDiscoveryAdapter } from './snmpv2c-discovery-adapter';
+import { normalizeSnmpIfIndex, SnmpV2cDiscoveryAdapter } from './snmpv2c-discovery-adapter';
 
 const baseHost = {
   id: 'huawei-1', vendor: 'Huawei', interfaces: [], snmpEnabled: true,
@@ -476,5 +476,54 @@ describe('SNMP IF-MIB discovery completeness', () => {
     const failed = await new SnmpV2cDiscoveryAdapter({} as HostRepository).discoverInterfacesDetailed(baseHost, 'secret');
     expect(failed.complete).toBe(false);
     expect(failed.interfaces).toHaveLength(2);
+  });
+});
+
+describe('SNMP IF-MIB ifIndex above INT4 (Huawei MA5800 signed/unsigned)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('interpreta INTEGER negativo como unsigned 32-bit somente quando coincide com o sufixo OID', () => {
+    const oid = '1.3.6.1.2.1.2.2.1.1.4194312192';
+    expect(normalizeSnmpIfIndex(-100655104, oid)).toBe(4194312192);
+    expect(normalizeSnmpIfIndex(4194312192, oid)).toBe(4194312192);
+    expect(normalizeSnmpIfIndex(501, '1.3.6.1.2.1.2.2.1.1.501')).toBe(501);
+    expect(normalizeSnmpIfIndex(-100655104, '1.3.6.1.2.1.2.2.1.1.123')).toBeNull();
+    expect(normalizeSnmpIfIndex(0, '1.3.6.1.2.1.2.2.1.1.0')).toBeNull();
+    expect(normalizeSnmpIfIndex(4294967296, '1.3.6.1.2.1.2.2.1.1.4294967296')).toBeNull();
+  });
+
+  it('descobre a interface de 32 bits sem truncar e mantém completude apenas se ifNumber conferir', async () => {
+    const high = 4194312192;
+    vi.spyOn(SnmpClientImpl.prototype, 'walk').mockImplementation(async (_host, oid) => {
+      if (oid === '1.3.6.1.2.1.2.2.1.1') {
+        return [
+          { oid: `${oid}.1`, value: 1 },
+          { oid: `${oid}.${high}`, value: -100655104 },
+        ];
+      }
+      if (oid === '1.3.6.1.2.1.31.1.1.1.1') {
+        return [
+          { oid: `${oid}.1`, value: 'MEth0' },
+          { oid: `${oid}.${high}`, value: 'GPON 0/1/0' },
+        ];
+      }
+      if (oid === '1.3.6.1.2.1.2.2.1.2') {
+        return [{ oid: `${oid}.${high}`, value: 'Huawei-MA5800-V100R022-GPON_UNI 0/1/0' }];
+      }
+      if (oid === '1.3.6.1.2.1.2.2.1.7' || oid === '1.3.6.1.2.1.2.2.1.8') {
+        return [{ oid: `${oid}.${high}`, value: 2 }];
+      }
+      return [];
+    });
+    vi.spyOn(SnmpClientImpl.prototype, 'get').mockResolvedValue([{ oid: '1.3.6.1.2.1.2.1.0', value: 2 }]);
+
+    const result = await new SnmpV2cDiscoveryAdapter({} as HostRepository).discoverInterfacesDetailed(baseHost, 'secret');
+    expect(result.complete).toBe(true);
+    expect(result.interfaces.map((item) => item.ifIndex)).toEqual([1, high]);
+    expect(result.interfaces.find((item) => item.ifIndex === high)).toMatchObject({
+      name: 'GPON 0/1/0',
+      description: 'Huawei-MA5800-V100R022-GPON_UNI 0/1/0',
+      operStatus: 'DOWN',
+    });
   });
 });

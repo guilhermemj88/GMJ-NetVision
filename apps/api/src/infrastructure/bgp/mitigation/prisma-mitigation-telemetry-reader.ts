@@ -6,7 +6,8 @@ export class PrismaMitigationTelemetryReader {
   constructor(private readonly db: PrismaClient) {}
   async readInterface(id: string): Promise<DiagnosticInterface | null> {
     const rows = await this.db.$queryRaw<
-      (Omit<DiagnosticInterface, 'sample'> & {
+      (Omit<DiagnosticInterface, 'sample' | 'ifIndex'> & {
+        ifIndex: bigint | number;
         sampleId: string | null;
         timestamp: Date | null;
         rxBps: number;
@@ -28,7 +29,7 @@ export class PrismaMitigationTelemetryReader {
       id: row.id,
       deviceId: row.deviceId,
       name: row.name,
-      ifIndex: row.ifIndex,
+      ifIndex: Number(row.ifIndex),
       adminStatus: row.adminStatus,
       operStatus: row.operStatus,
       sample:

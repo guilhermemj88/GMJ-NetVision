@@ -15,14 +15,14 @@ export class PrismaFastTrafficStore implements FastTrafficStore {
       // Serialize same-interface commits, including concurrent API instances.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${o.interfaceId})::bigint)`;
       const identities = await tx.$queryRaw<
-        Array<{ deviceId: string; ifIndex: number; name: string }>
+        Array<{ deviceId: string; ifIndex: bigint | number; name: string }>
       >`
         SELECT "deviceId", "ifIndex", name FROM "Interface" WHERE id = ${o.interfaceId} FOR SHARE`;
       const identity = identities[0];
       if (
         !identity ||
         identity.deviceId !== o.deviceId ||
-        identity.ifIndex !== o.ifIndex ||
+        Number(identity.ifIndex) !== o.ifIndex ||
         identity.name !== o.interfaceName
       )
         return false;
@@ -32,7 +32,7 @@ export class PrismaFastTrafficStore implements FastTrafficStore {
       });
       if (latest && latest.collectedAt >= o.collectedAt) return false;
       await tx.mitigationTrafficObservation.create({
-        data: { ...o, inOctets: o.inOctets.toString(), outOctets: o.outOctets.toString() },
+        data: { ...o, ifIndex: BigInt(o.ifIndex), inOctets: o.inOctets.toString(), outOctets: o.outOctets.toString() },
       });
       return true;
     });
@@ -49,6 +49,7 @@ export class PrismaFastTrafficStore implements FastTrafficStore {
     return row
       ? {
           ...row,
+          ifIndex: Number(row.ifIndex),
           inOctets: BigInt(row.inOctets.toString()),
           outOctets: BigInt(row.outOctets.toString()),
           quality: row.quality as FastTrafficQuality,

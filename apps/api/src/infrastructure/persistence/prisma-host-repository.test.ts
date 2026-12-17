@@ -193,11 +193,11 @@ describe('PrismaHostRepository interface status persistence', () => {
 
     expect(transitions).toEqual([]);
     expect(updateMany).toHaveBeenNthCalledWith(1, {
-      where: { deviceId: 'device-1', ifIndex: 23 },
+      where: { deviceId: 'device-1', ifIndex: 23n },
       data: { adminStatus: 'UP', operStatus: 'UP' },
     });
     expect(updateMany).toHaveBeenNthCalledWith(2, {
-      where: { deviceId: 'device-1', ifIndex: 24 },
+      where: { deviceId: 'device-1', ifIndex: 24n },
       data: { adminStatus: 'UP' },
     });
   });
@@ -262,7 +262,7 @@ describe('PrismaHostRepository interface replacement persistence', () => {
 
     expect(upsert).toHaveBeenCalledTimes(1);
     expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
-      where: { deviceId_ifIndex: { deviceId: 'device-1', ifIndex: 23 } },
+      where: { deviceId_ifIndex: { deviceId: 'device-1', ifIndex: 23n } },
     }));
     const upsertArgs = upsert.mock.calls[0]?.[0];
     expect(upsertArgs.create).not.toHaveProperty('id');
@@ -297,7 +297,7 @@ describe('PrismaHostRepository interface replacement persistence', () => {
 
     expect(upsert).toHaveBeenCalledTimes(1);
     expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
-      where: { deviceId_ifIndex: { deviceId: 'device-1', ifIndex: 2193 } },
+      where: { deviceId_ifIndex: { deviceId: 'device-1', ifIndex: 2193n } },
     }));
     expect(deleteMany).not.toHaveBeenCalled();
   });
@@ -413,11 +413,58 @@ describe('PrismaHostRepository interface replacement persistence', () => {
     expect(upsert).not.toHaveBeenCalled();
     expect(update).toHaveBeenCalledWith({
       where: { id: 'old-id' },
-      data: expect.objectContaining({ ifIndex: expect.any(Number), operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' }),
+      data: expect.objectContaining({ ifIndex: expect.any(BigInt), operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' }),
     });
-    expect(update.mock.calls[0]?.[0]?.data.ifIndex).toBeLessThan(0);
+    expect(update.mock.calls[0]?.[0]?.data.ifIndex).toBeLessThan(0n);
     expect(create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ deviceId: 'device-1', ifIndex: 309, name: 'Eth-Trunk100.2193', operStatus: 'DOWN' }),
+      data: expect.objectContaining({ deviceId: 'device-1', ifIndex: 309n, name: 'Eth-Trunk100.2193', operStatus: 'DOWN' }),
     });
+  });
+
+  it('stores and queries ifIndex above INT4 as BIGINT without truncation', async () => {
+    const high = 4194312192;
+    const upsert = vi.fn().mockResolvedValue({ id: 'iface-high', ifIndex: BigInt(high) });
+    const findMany = vi.fn().mockResolvedValue([]);
+    const transactionClient = {
+      interface: { findMany, upsert },
+      device: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) => operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [networkInterface({ ifIndex: high, name: 'GPON 0/1/0' })]);
+
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { deviceId_ifIndex: { deviceId: 'device-1', ifIndex: BigInt(high) } },
+      create: expect.objectContaining({ ifIndex: BigInt(high) }),
+    }));
+  });
+
+  it('updates statuses above INT4 with BIGINT and returns the transition with a number', async () => {
+    const high = 4194312192;
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const findMany = vi.fn().mockResolvedValue([{ id: 'iface-high', ifIndex: BigInt(high), operStatus: 'DOWN' }]);
+    const transactionClient = { interface: { updateMany, findMany } };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<unknown>) => operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+
+    const transitions = await repository.updateInterfaceStatuses('device-1', [{ ifIndex: high, operStatus: 'UP' }]);
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { deviceId: 'device-1', ifIndex: BigInt(high) },
+      data: { operStatus: 'UP' },
+    });
+    expect(transitions).toEqual([{
+      deviceId: 'device-1',
+      interfaceId: 'iface-high',
+      ifIndex: high,
+      previousStatus: 'DOWN',
+      newStatus: 'UP',
+    }]);
   });
 });

@@ -34,17 +34,18 @@ type AlarmRow = Awaited<ReturnType<PrismaClient['alarm']['findMany']>>[number] &
     name: string;
     alias: string | null;
     description: string | null;
-    ifIndex: number;
+    ifIndex: bigint | number | string;
   };
   link: { id: string; label: string | null } | null;
 };
 
 function toAlarm(row: AlarmRow): Alarm {
+  const ifIndex = Number(row.interface.ifIndex);
   const interfaceLabel = alarmInterfaceLabel(
     row.interface.alias,
     row.interface.description,
     row.interface.name,
-    row.interface.ifIndex,
+    ifIndex,
   );
   return {
     id: row.id,
@@ -53,7 +54,7 @@ function toAlarm(row: AlarmRow): Alarm {
     interfaceId: row.interface.id,
     interfaceName: row.interface.name,
     interfaceLabel,
-    ifIndex: row.interface.ifIndex,
+    ifIndex,
     linkId: row.link?.id ?? null,
     linkLabel: row.link?.label ?? null,
     type: row.type as AlarmType,
@@ -252,7 +253,7 @@ export class PrismaAlarmRepository implements AlarmRepository {
           networkInterface.alias,
           networkInterface.description,
           networkInterface.name,
-          networkInterface.ifIndex,
+          Number(networkInterface.ifIndex),
         );
         const row = await tx.alarm.create({
           data: {

@@ -50,9 +50,12 @@ export class PrismaFastBridgeReader implements FastBridgeReader {
     return this.operational.$transaction(
       async (tx) => {
         const mappings = await tx.$queryRaw<
-          FastBridgeMapping[]
+          Array<Omit<FastBridgeMapping, 'ifIndex'> & { ifIndex: bigint | number }>
         >`SELECT id, "deviceId", name, "ifIndex", "adminStatus", "operStatus"::text, "speedBps" FROM "Interface" WHERE id = ${interfaceId} FOR SHARE`;
-        const mapping = mappings[0] ?? null;
+        const rawMapping = mappings[0] ?? null;
+        const mapping: FastBridgeMapping | null = rawMapping
+          ? { ...rawMapping, ifIndex: Number(rawMapping.ifIndex) }
+          : null;
         let proof = await this.health();
         const rows = await this.observation.$transaction(
           async (source) => {

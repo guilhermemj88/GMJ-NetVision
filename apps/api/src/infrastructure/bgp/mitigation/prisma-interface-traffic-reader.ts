@@ -34,7 +34,7 @@ export interface InterfaceTrafficReader {
   latestTraffic(interfaceId: string): Promise<InterfaceTrafficRow | null>;
 }
 
-type RawRow = InterfaceTrafficRow;
+type RawRow = Omit<InterfaceTrafficRow, 'ifIndex'> & { ifIndex?: bigint | number | null };
 
 export class PrismaInterfaceTrafficReader implements InterfaceTrafficReader {
   constructor(private readonly prisma: PrismaClient = prismaClient) {}
@@ -56,8 +56,10 @@ export class PrismaInterfaceTrafficReader implements InterfaceTrafficReader {
     `);
     const row = rows[0];
     if (!row) return null;
+    const { ifIndex, ...rest } = row;
     return {
-      ...row,
+      ...rest,
+      ...(ifIndex == null ? {} : { ifIndex: Number(ifIndex) }),
       interfaceId: row.interfaceId,
       rxBps: Number(row.rxBps),
       txBps: Number(row.txBps),

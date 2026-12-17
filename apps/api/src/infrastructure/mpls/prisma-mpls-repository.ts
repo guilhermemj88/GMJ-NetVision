@@ -57,8 +57,16 @@ function toPw(row: PwRow): MplsPw {
 }
 
 type AcRow = Awaited<ReturnType<PrismaClient['mplsAc']['findMany']>>[number] & {
-  interface?: { id: string; name: string; alias: string; ifIndex: number } | null;
+  interface?: { id: string; name: string; alias: string; ifIndex: bigint | number } | null;
 };
+
+function toDbIfIndex(value: number): bigint {
+  return BigInt(Math.trunc(value));
+}
+
+function fromDbIfIndex(value: bigint | number | string): number {
+  return Number(value);
+}
 
 function toAc(row: AcRow): MplsAc {
   return {
@@ -66,9 +74,11 @@ function toAc(row: AcRow): MplsAc {
     hostId: row.hostId,
     mplsVsiId: row.mplsVsiId,
     vsiName: row.vsiName,
-    ifIndex: row.ifIndex,
+    ifIndex: fromDbIfIndex(row.ifIndex),
     interfaceId: row.interfaceId,
-    interface: row.interface ?? null,
+    interface: row.interface
+      ? { ...row.interface, ifIndex: fromDbIfIndex(row.interface.ifIndex) }
+      : null,
     status: row.status,
     upStartTimeRaw: row.upStartTimeRaw,
     upSumTimeRaw: row.upSumTimeRaw == null ? null : Number(row.upSumTimeRaw),
@@ -255,7 +265,7 @@ export class PrismaMplsRepository implements MplsRepository {
         .map((key) => byKey.get(key))
         .find((item) => item !== undefined);
       return match
-        ? { ...circuit, ifIndex: match.ifIndex, interfaceId: match.id, interfaceAlias: match.alias }
+        ? { ...circuit, ifIndex: fromDbIfIndex(match.ifIndex), interfaceId: match.id, interfaceAlias: match.alias }
         : circuit;
     });
   }
@@ -368,20 +378,20 @@ export class PrismaMplsRepository implements MplsRepository {
       ),
     ];
     const interfaces = acIfIndexes.length
-      ? await this.prisma.interface.findMany({
-          where: { deviceId: hostId, ifIndex: { in: acIfIndexes } },
+      ? (await this.prisma.interface.findMany({
+          where: { deviceId: hostId, ifIndex: { in: acIfIndexes.map(toDbIfIndex) } },
           select: { id: true, ifIndex: true, name: true, alias: true },
-        })
+        })).map((item) => ({ ...item, ifIndex: fromDbIfIndex(item.ifIndex) }))
       : [];
     const interfaceByIfIndex = new Map(interfaces.map((item) => [item.ifIndex, item]));
     // A leitura SSH entrega o nome da porta AC, nao o ifIndex: o inventario do
     // proprio host e a unica fonte confiavel para correlacionar.
     const interfaceByName = new Map<string, (typeof interfaces)[number]>();
     if (acInterfaceNames.length) {
-      const deviceInterfaces = await this.prisma.interface.findMany({
+      const deviceInterfaces = (await this.prisma.interface.findMany({
         where: { deviceId: hostId },
         select: { id: true, ifIndex: true, name: true, alias: true },
-      });
+      })).map((item) => ({ ...item, ifIndex: fromDbIfIndex(item.ifIndex) }));
       for (const item of deviceInterfaces) {
         for (const key of interfaceNameKeys(item.name)) {
           if (!interfaceByName.has(key)) interfaceByName.set(key, item);
@@ -540,12 +550,12 @@ export class PrismaMplsRepository implements MplsRepository {
               hostId_vsiName_ifIndex: {
                 hostId,
                 vsiName: vsi.name,
-                ifIndex: resolvedIfIndex,
+                ifIndex: toDbIfIndex(resolvedIfIndex),
               },
             },
             create: {
               vsiName: vsi.name,
-              ifIndex: resolvedIfIndex,
+              ifIndex: toDbIfIndex(resolvedIfIndex),
               ...(correlatedInterface
                 ? { interface: { connect: { id: correlatedInterface.id } } }
                 : {}),

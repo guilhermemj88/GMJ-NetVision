@@ -71,6 +71,26 @@ function statusFromDb(value: string): InterfaceStatus {
 }
 
 /** Nome que identifica a interface; descarta fallback `if<ifIndex>` e texto numerico invalido. */
+const MAX_PG_BIGINT = 9_223_372_036_854_775_807n;
+
+function toDbIfIndex(value: number): bigint {
+  return BigInt(Math.trunc(value));
+}
+
+function fromDbIfIndex(value: bigint | number | string): number {
+  return Number(value);
+}
+
+function searchIfIndexFilter(value: string): bigint | null {
+  if (!/^\d+$/.test(value)) return null;
+  try {
+    const parsed = BigInt(value);
+    return parsed > 0n && parsed <= MAX_PG_BIGINT ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function hasMeaningfulInterfaceName(name: unknown, ifIndex: number): name is string {
   if (typeof name !== 'string') return false;
   const normalized = normalizeLegacySnmpText(name).trim();
@@ -239,7 +259,7 @@ export class PrismaHostRepository implements HostRepository {
    */
   private interfaceSearchWhere(query: string): Prisma.InterfaceWhereInput {
     const normalized = query.trim();
-    const numericIfIndex = /^\d+$/.test(normalized) ? Number(normalized) : null;
+    const numericIfIndex = searchIfIndexFilter(normalized);
     return {
       OR: [
         { name: { contains: normalized, mode: 'insensitive' } },
@@ -297,7 +317,7 @@ export class PrismaHostRepository implements HostRepository {
       interfaceName: row.name,
       alias: row.alias ?? '',
       description: row.description ?? '',
-      ifIndex: row.ifIndex,
+      ifIndex: fromDbIfIndex(row.ifIndex),
       status: statusFromDb(row.operStatus),
       ip: row.device.managementIp || null,
       vlan: null,
@@ -648,7 +668,8 @@ export class PrismaHostRepository implements HostRepository {
     options: ReplaceInterfacesOptions = {},
   ): Promise<NetworkInterface[]> {
     await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.interface.findMany({ where: { deviceId: hostId } });
+      const existing = (await tx.interface.findMany({ where: { deviceId: hostId } }))
+        .map((row) => ({ ...row, ifIndex: fromDbIfIndex(row.ifIndex) }));
       const existingByIndex = new Map(existing.map((item) => [item.ifIndex, item]));
       const usedIfIndexes = new Set(existing.map((item) => item.ifIndex));
       const presentIfIndexes = new Set<number>();
@@ -664,14 +685,14 @@ export class PrismaHostRepository implements HostRepository {
           usedIfIndexes.add(retiredIfIndex);
           await tx.interface.update({
             where: { id: previous.id },
-            data: { ifIndex: retiredIfIndex, operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' },
+            data: { ifIndex: toDbIfIndex(retiredIfIndex), operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' },
           });
           await tx.interface.create({ data: { deviceId: hostId, ...this.interfaceCreateData(item) } });
           existingByIndex.delete(item.ifIndex);
           continue;
         }
         await tx.interface.upsert({
-          where: { deviceId_ifIndex: { deviceId: hostId, ifIndex: item.ifIndex } },
+          where: { deviceId_ifIndex: { deviceId: hostId, ifIndex: toDbIfIndex(item.ifIndex) } },
           create: { deviceId: hostId, ...this.interfaceCreateData(item) },
           update: this.interfaceUpdateData(item, previous),
         });
@@ -709,23 +730,24 @@ export class PrismaHostRepository implements HostRepository {
     const transitions: InterfaceStatusTransition[] = [];
     await this.prisma.$transaction(async (tx) => {
       const previous = await tx.interface.findMany({
-        where: { deviceId: hostId, ifIndex: { in: [...byIfIndex.keys()] } },
+        where: { deviceId: hostId, ifIndex: { in: [...byIfIndex.keys()].map(toDbIfIndex) } },
         select: { id: true, ifIndex: true, operStatus: true },
       });
       for (const row of previous) {
-        const update = byIfIndex.get(row.ifIndex);
+        const ifIndex = fromDbIfIndex(row.ifIndex);
+        const update = byIfIndex.get(ifIndex);
         if (update?.operStatus !== undefined && update.operStatus !== row.operStatus) {
           transitions.push({
             deviceId: hostId,
             interfaceId: row.id,
-            ifIndex: row.ifIndex,
+            ifIndex,
             previousStatus: row.operStatus,
             newStatus: update.operStatus,
           });
         }
       }
       await Promise.all([...byIfIndex.values()].map((status) => tx.interface.updateMany({
-        where: { deviceId: hostId, ifIndex: status.ifIndex },
+        where: { deviceId: hostId, ifIndex: toDbIfIndex(status.ifIndex) },
         data: {
           ...(status.adminStatus !== undefined ? { adminStatus: status.adminStatus } : {}),
           ...(status.operStatus !== undefined ? { operStatus: status.operStatus } : {}),
@@ -756,7 +778,7 @@ export class PrismaHostRepository implements HostRepository {
 
     await this.prisma.$transaction(async (tx) => {
       await Promise.all(uniqueInterfaces.map((item) => tx.interface.updateMany({
-        where: { deviceId: hostId, ifIndex: item.ifIndex },
+        where: { deviceId: hostId, ifIndex: toDbIfIndex(item.ifIndex) },
         data: {
           rxPowerDbm: item.rxPowerDbm ?? null,
           txPowerDbm: item.txPowerDbm ?? null,
@@ -860,7 +882,7 @@ export class PrismaHostRepository implements HostRepository {
       interfaceName: row.interface.name,
       interfaceDescription: row.interface.description,
       interfaceAlias: row.interface.alias,
-      ifIndex: row.interface.ifIndex,
+      ifIndex: fromDbIfIndex(row.interface.ifIndex),
       timestamp: row.timestamp,
       fcsErrorsDelta: row.fcsErrorsDelta,
       inDiscardsDelta: row.inDiscardsDelta,
@@ -893,7 +915,7 @@ export class PrismaHostRepository implements HostRepository {
   }
 
   async getLatestCounterSnapshots(hostId: string): Promise<Map<number, InterfaceCounterSnapshot>> {
-    const rows = await this.prisma.$queryRaw<Array<LatestMetricRow & { ifIndex: number }>>(Prisma.sql`
+    const rows = await this.prisma.$queryRaw<Array<LatestMetricRow & { ifIndex: bigint | number }>>(Prisma.sql`
       SELECT
         i."ifIndex" AS "ifIndex",
         s."interfaceId" AS "interfaceId",
@@ -930,9 +952,9 @@ export class PrismaHostRepository implements HostRepository {
       ) s ON TRUE
       WHERE i."deviceId" = ${hostId}
     `);
-    return new Map(rows.map((row) => [row.ifIndex, {
+    return new Map(rows.map((row) => [fromDbIfIndex(row.ifIndex), {
       interfaceId: row.interfaceId,
-      ifIndex: row.ifIndex,
+      ifIndex: fromDbIfIndex(row.ifIndex),
       timestamp: row.timestamp,
       inOctets: row.inOctets,
       outOctets: row.outOctets,
@@ -1258,7 +1280,7 @@ export class PrismaHostRepository implements HostRepository {
     sourceHealth: Array<{ source: string; state: string; lastSuccess: Date | null; lastFailure: Date | null; lastErrorSafe: string | null }>;
     metricSamples: Array<{ sysName: string | null }>;
     interfaces: Array<{
-      id: string; deviceId: string; name: string; alias: string | null; description: string | null; ifIndex: number;
+      id: string; deviceId: string; name: string; alias: string | null; description: string | null; ifIndex: bigint | number | string;
       mac: string | null; mtu: number | null; speedBps: bigint | null; adminStatus: string; operStatus: string;
       rxPowerDbm: number | null; txPowerDbm: number | null; opticalLanes: unknown;
       opticalLaneSource: string | null; opticalLanesUpdatedAt: Date | null;
@@ -1304,7 +1326,7 @@ export class PrismaHostRepository implements HostRepository {
         name: normalizeLegacySnmpText(item.name),
         alias: normalizeLegacySnmpText(item.alias ?? ''),
         description: normalizeLegacySnmpText(item.description ?? ''),
-        ifIndex: item.ifIndex,
+        ifIndex: fromDbIfIndex(item.ifIndex),
         mac: item.mac ?? '',
         mtu: item.mtu ?? 0,
         speedBps,
@@ -1423,7 +1445,7 @@ export class PrismaHostRepository implements HostRepository {
       name: item.name,
       alias: item.alias || null,
       description: item.description || null,
-      ifIndex: item.ifIndex,
+      ifIndex: toDbIfIndex(item.ifIndex),
       mac: item.mac || null,
       mtu: item.mtu || null,
       speedBps: BigInt(Math.max(0, Math.trunc(item.speedBps))),

@@ -192,6 +192,7 @@ function mapPort(port: DbPort): PhysicalPort {
     mappedInterface: port.mappedInterface
       ? {
           ...port.mappedInterface,
+          ifIndex: Number(port.mappedInterface.ifIndex),
           operStatus: port.mappedInterface.operStatus,
         }
       : null,

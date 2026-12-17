@@ -57,6 +57,46 @@ const ENTITY_MIB_OIDS = {
 
 type VarBind = { oid: string; value: string | number | Uint8Array };
 
+const SNMP_UINT32_MAX = 0xffff_ffff;
+const SNMP_UINT32_SPAN = 0x1_0000_0000;
+const SNMP_INT32_MIN = -0x8000_0000;
+
+/**
+ * Normaliza o ifIndex de um varbind IF-MIB sem truncar nem usar módulo.
+ * Alguns equipamentos (ex.: Huawei MA5800) codificam o mesmo ifIndex unsigned de 32 bits
+ * como INTEGER assinado no valor da tabela (`-100655104`) e como sufixo OID unsigned
+ * (`4194312192`). Só aceita a conversão de complemento de dois quando o resultado coincide
+ * exatamente com o sufixo do OID; qualquer divergência é rejeitada para evitar colisão.
+ */
+export function normalizeSnmpIfIndex(value: unknown, oid?: string): number | null {
+  const text = typeof value === 'number'
+    ? String(value)
+    : decodeSnmpText(value as string | number | Uint8Array | undefined).trim().replace(/^"+|"+$/g, '');
+  if (!/^-?\d+$/.test(text)) return null;
+  const raw = Number(text);
+  if (!Number.isSafeInteger(raw)) return null;
+
+  let normalized: number;
+  if (raw > 0 && raw <= SNMP_UINT32_MAX) {
+    normalized = raw;
+  } else if (raw < 0 && raw >= SNMP_INT32_MIN) {
+    const unsigned = raw + SNMP_UINT32_SPAN;
+    if (unsigned <= 0 || unsigned > SNMP_UINT32_MAX) return null;
+    normalized = unsigned;
+  } else {
+    return null;
+  }
+
+  if (oid) {
+    const suffix = oid.split('.').at(-1) ?? '';
+    if (!/^\d+$/.test(suffix)) return null;
+    const suffixNumber = Number(suffix);
+    if (!Number.isSafeInteger(suffixNumber) || suffixNumber <= 0 || suffixNumber > SNMP_UINT32_MAX) return null;
+    if (suffixNumber !== normalized) return null;
+  }
+  return normalized;
+}
+
 export interface SnmpInterfaceDiscoveryResult {
   interfaces: NetworkInterface[];
   /** True somente quando o walk IF-MIB terminou e ifNumber confere com os ifIndex unicos. */
@@ -210,7 +250,11 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
 
     try {
       const indices = await this.walk(hostRecord, IF_MIB_OIDS.ifIndex, snmpCommunity);
-      if (!indices.length) return { interfaces: [], complete: false };
+      const parsedIndices = indices.flatMap((indexVb) => {
+        const ifIndex = normalizeSnmpIfIndex(indexVb.value, indexVb.oid);
+        return ifIndex === null ? [] : [{ ifIndex }];
+      });
+      if (!parsedIndices.length) return { interfaces: [], complete: false };
       let metadataWalksOk = true;
       const trackedWalk = async (oid: string): Promise<VarBind[]> => {
         try {
@@ -255,9 +299,7 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
       const aliasByIndex = this.indexMap(aliases, IF_MIB_OIDS.ifAlias);
       const now = new Date().toISOString();
 
-      const interfaces = indices.flatMap((indexVb) => {
-        const ifIndex = parseInt(decodeSnmpText(indexVb.value), 10);
-        if (!Number.isInteger(ifIndex) || ifIndex <= 0) return [];
+      const interfaces = parsedIndices.map(({ ifIndex }) => {
         const suffix = String(ifIndex);
         const description = decodeSnmpText(descByIndex.get(suffix));
         const discoveredName = decodeSnmpText(nameByIndex.get(suffix));
@@ -276,7 +318,7 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
               .find(Boolean)
           : undefined;
 
-        return [{
+        return {
           id: createLocalId('interface'),
           deviceId: device.id,
           name,
@@ -298,7 +340,7 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
           txDiscards: 0,
           ...(includeOptical ? this.snmpOpticalFields(optical, now) : {}),
           dataSources: ['SNMP'],
-        } satisfies NetworkInterface];
+        } satisfies NetworkInterface;
       });
       return { interfaces, complete };
     } catch (error) {
@@ -327,8 +369,8 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
       const declared = Number(decodeSnmpText(values[0]?.value));
       const unique = new Set<number>();
       for (const indexVb of indices) {
-        const ifIndex = parseInt(decodeSnmpText(indexVb.value), 10);
-        if (Number.isInteger(ifIndex) && ifIndex > 0) unique.add(ifIndex);
+        const ifIndex = normalizeSnmpIfIndex(indexVb.value, indexVb.oid);
+        if (ifIndex !== null) unique.add(ifIndex);
       }
       return Number.isInteger(declared) && declared > 0 && unique.size === declared;
     } catch {

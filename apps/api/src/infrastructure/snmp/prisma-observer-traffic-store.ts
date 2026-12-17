@@ -16,6 +16,7 @@ export class PrismaObserverTrafficStore implements FastTrafficStore {
   static toObservation(row: MitigationTrafficObservation): FastTrafficObservation {
     return {
       ...row,
+      ifIndex: Number(row.ifIndex),
       inOctets: BigInt(row.inOctets.toString()),
       outOctets: BigInt(row.outOctets.toString()),
       quality: row.quality as FastTrafficQuality,
@@ -31,7 +32,7 @@ export class PrismaObserverTrafficStore implements FastTrafficStore {
       });
       if (latest && latest.collectedAt >= o.collectedAt) return false;
       await tx.mitigationTrafficObservation.create({
-        data: { ...o, inOctets: o.inOctets.toString(), outOctets: o.outOctets.toString() },
+        data: { ...o, ifIndex: BigInt(o.ifIndex), inOctets: o.inOctets.toString(), outOctets: o.outOctets.toString() },
       });
       return true;
     });
@@ -44,6 +45,7 @@ export class PrismaObserverTrafficStore implements FastTrafficStore {
     return row
       ? {
           ...row,
+          ifIndex: Number(row.ifIndex),
           inOctets: BigInt(row.inOctets.toString()),
           outOctets: BigInt(row.outOctets.toString()),
           quality: row.quality as FastTrafficQuality,
