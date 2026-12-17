@@ -3,7 +3,7 @@
 ## Escopo e estado
 
 - Produção IMPLANTAR: Web `4cc0de90`; API **`virtual-interfaces-1f5e334c`** (validador `1f5e334c` publicado em 2026-12-17 18:48 UTC sobre a base `b84e58bc`, separado da migration BIGINT). Conversões ELETRONET-TOTAL e IX-SP-V4-TOTAL aplicadas em produção (31 interfaces virtuais ativas; CLIENTES v30, UPLINKS BGP v4).
-- Branch de integração: `consolidation/graficos-implantar-20261217`, a partir do merge `5cc3e6e5` e dos commits `1f5e334c` (validador) e `e34a0103` (ifIndex BIGINT), agora acrescida das adições exclusivas da linhagem Web, do workspace `tools/mcp-netvision`, configurações de deploy e das correções/classificações de testes e TypeScript.
+- Branch de integração: `consolidation/graficos-implantar-20261217`, a partir do merge `5cc3e6e5` e dos commits `1f5e334c` (validador) e `e34a0103` (ifIndex BIGINT), agora acrescida das adições exclusivas da linhagem Web, do workspace `tools/mcp-netvision`, configurações de deploy e das correções/classificações de testes e TypeScript; commit consolidado **`e0539bc1`** publicado no repositório oficial `guilhermemj88/GMJ-NetVision`.
 - Resolução da integração: `apps/api` e `packages/shared` preservam a linhagem da API (`1f5e334c`/`e34a0103`); `apps/web` vem integralmente da linhagem Web publicada (`4cc0de90`); arquivos exclusivos da Web (scripts, testes, fixtures, docs, ferramentas MCP) foram adicionados sem remover funcionalidades anteriores. `tools/mcp-netvision` virou workspace e o lock root foi atualizado.
 - **A migration ifIndex BIGINT continua NÃO aplicada em produção** e aguarda autorização específica; a release `virtual-ifindex-bigint-e34a0103` e o pacote local `api-patch-r6-bigint` estão preparados, não publicados.
 - O repositório oficial `C:\projetos\GMJ-NetVision` foi preservado; a branch de trabalho pré-existente (`feature/physical-ne40e-m2k-b` com 115 alterações locais) não foi tocada.
@@ -21,7 +21,7 @@
 | Bundle API BIGINT (`e34a0103`)                | 3.574.234 bytes, SHA-256 `1d464f6717d0d6a62de0f0b2747204f2e70bf6c9acf57528b94c55da3c5929c9`; sourcemap `594240f4c38e2a68fd28afa66f0db398428b91781a8a96459540de8729553e31` |
 | Bundle API validador (`1f5e334c`, em produção) | 3.571.164 bytes, SHA-256 `f8c3c5d5176ce03b778f63d3090d0268d9adf46a8d5c7b5c10effbf8535b4d33`                                                     |
 | Migration ifIndex em PostgreSQL               | aplicada/rollback testados em transações e scratch schema, com guarda de rollback validada; benchmark e compatibilidade do cliente antigo testados; nenhum resíduo persistido |
-| Instalação reproduzível                       | `npm ci` + Prisma generate + build em clone limpo validados; `tools/mcp-netvision` incluído no workspace                                                                  |
+| Instalação reproduzível                       | `npm ci` + `npm run db:generate` + `npm run build` em árvore limpa extraída do commit `e0539bc1` validados sem erro; `tools/mcp-netvision` incluído no workspace e com `zod ^4.1.5` |
 
 As 7 falhas restantes da suíte API (`hermes-endpoint-g04b.cross.test.ts`) são de **ambiente/laboratório externo**, não regressões de GRÁFICOS/ifIndex e não envolvem contrato operacional AION/HERMES:
 - o provider aprovado G07-C2 usa TTL de 310 s (contrato worker/broker até 330 s), mas o worker de laboratório externo `C:\projetos\_f3c\hermes-lab\endpoint.mjs` rejeita TTL > 300 s;
