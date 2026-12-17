@@ -4,12 +4,16 @@ import { act } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PhysicalHardwareDiscoveryPreview, PhysicalInventory } from '@gmj/shared';
 import { PhysicalWorkspace } from './physical-workspace';
 import {
+  PHYSICAL_TIMESTAMP,
   physicalAsset,
   physicalInventory,
+  physicalModule,
   physicalPort,
   physicalRack,
+  physicalSlot,
   physicalTemplate,
 } from './physical-fixtures';
 
@@ -21,6 +25,10 @@ const api = vi.hoisted(() => ({
   getHosts: vi.fn(),
   getPhysicalPath: vi.fn(),
   confirmPhysicalLldp: vi.fn(),
+  installPhysicalModule: vi.fn(),
+  removePhysicalModule: vi.fn(),
+  discoverPhysicalHardware: vi.fn(),
+  applyPhysicalHardwareDiscovery: vi.fn(),
   // O fallback do mapa reaproveita as MESMAS queries do canvas.
   getMaps: vi.fn(),
   getMap: vi.fn(),
@@ -496,5 +504,446 @@ describe('PhysicalWorkspace · fallback do mapa', () => {
     expect(container.querySelector('.physical-lldp-ghost')).toBeNull();
     expect(container.textContent).toContain('LINK DO MAPA (fallback)');
     expect(api.getMap).toHaveBeenCalledWith('map-1');
+  });
+});
+
+describe('PhysicalWorkspace · MA5800-X15 foco e ciclo de placa', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let currentInventory: PhysicalInventory;
+
+  const SLOT_ID = 'x15-slot-1';
+  const MODULE_ID = 'x15-module-1';
+
+  const x15Template = physicalTemplate({
+    id: 'template-x15',
+    catalogKey: 'huawei-ma5800-x15',
+    name: 'Huawei MA5800-X15',
+    model: 'MA5800-X15',
+    category: 'OLT',
+    kind: 'OLT',
+    heightU: 11,
+    slots: [{ index: 1, label: 'Serviço/Uplink', moduleKeys: [] } as never],
+    modules: [
+      {
+        id: 'huawei-gpfd-16',
+        key: 'huawei-gpfd-16',
+        name: 'GPFD 16 portas GPON',
+        model: 'H802GPFD',
+        partNumber: 'H802GPFD',
+        description: '',
+        slotsRequired: 1,
+        ports: [],
+      } as never,
+    ],
+  });
+
+  function assetWith(installed: boolean) {
+    const ports = Array.from({ length: 16 }, (_value, index) =>
+      physicalPort({
+        id: `x15-port-${index + 1}`,
+        assetId: 'x15-asset',
+        slotId: SLOT_ID,
+        moduleId: MODULE_ID,
+        name: `GPON-${index + 1}`,
+        order: index + 1,
+      }),
+    );
+    const module = physicalModule({
+      id: MODULE_ID,
+      assetId: 'x15-asset',
+      slotId: SLOT_ID,
+      slotIndex: 1,
+      moduleTemplateId: 'huawei-gpfd-16',
+      name: 'GPFD 16 portas GPON',
+      model: 'H802GPFD',
+      ports,
+    });
+    return physicalAsset({
+      id: 'x15-asset',
+      name: 'OLT X15',
+      kind: 'OLT',
+      startU: 10,
+      heightU: 11,
+      templateId: 'template-x15',
+      template: x15Template,
+      slots: [
+        physicalSlot({
+          id: SLOT_ID,
+          assetId: 'x15-asset',
+          index: 1,
+          label: 'Slot 1',
+          module: installed ? module : null,
+          ports: installed ? ports : [],
+        }),
+      ],
+      modules: installed ? [module] : [],
+      ports: installed ? ports : [],
+    });
+  }
+
+  function inventoryWith(installed: boolean): PhysicalInventory {
+    return physicalInventory({
+      sites: [
+        {
+          id: 'site-1',
+          name: 'POP Centro',
+          code: 'CTO',
+          description: '',
+          racks: [
+            physicalRack({
+              id: 'rack-1',
+              units: 42,
+              assets: [assetWith(installed)],
+            }),
+          ],
+          createdAt: PHYSICAL_TIMESTAMP,
+          updatedAt: PHYSICAL_TIMESTAMP,
+        },
+      ],
+      templates: [x15Template],
+    });
+  }
+
+  async function flush(times = 4) {
+    for (let index = 0; index < times; index += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    }
+  }
+
+  beforeEach(async () => {
+    currentInventory = inventoryWith(false);
+    api.getPhysicalInventory.mockImplementation(async () => currentInventory);
+    api.getPhysicalCatalog.mockResolvedValue([]);
+    api.getHosts.mockResolvedValue([]);
+    api.getPhysicalPath.mockResolvedValue(null);
+    api.getMaps.mockResolvedValue([]);
+    api.getMap.mockResolvedValue(null);
+    api.installPhysicalModule.mockResolvedValue(undefined);
+    api.removePhysicalModule.mockResolvedValue(undefined);
+    // jsdom não implementa scrollIntoView; o inspector chama a API do browser.
+    Element.prototype.scrollIntoView = vi.fn();
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <PhysicalWorkspace />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.clearAllMocks();
+  });
+
+  it('slot → foco no inspector → instalar → mesmo slot ocupado com foco → remover → vazio', async () => {
+    const slotShell = container.querySelector<HTMLElement>('[data-slot-ordinal="1"]');
+    expect(slotShell).not.toBeNull();
+    await act(async () =>
+      slotShell!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+    );
+
+    const rowOf = () => container.querySelector<HTMLElement>(`#physical-slot-${SLOT_ID}`);
+    expect(rowOf()).not.toBeNull();
+    expect(rowOf()!.className).toContain('is-focused');
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+
+    // escolhe o módulo compatível e instala (persistência mockada + refetch)
+    const select = rowOf()!.querySelector('select')!;
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    await act(async () => {
+      valueSetter.call(select, 'huawei-gpfd-16');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    currentInventory = inventoryWith(true);
+    const install = [...rowOf()!.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Instalar placa'),
+    )!;
+    expect(install).toBeDefined();
+    await act(async () =>
+      install.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+    );
+    await flush();
+
+    expect(api.installPhysicalModule).toHaveBeenCalledWith(
+      'x15-asset',
+      expect.objectContaining({
+        slotId: SLOT_ID,
+        moduleTemplateId: 'huawei-gpfd-16',
+        model: 'H802GPFD',
+      }),
+    );
+    // a placa aparece no MESMO slot e o foco permanece após o refetch
+    expect(rowOf()!.className).toContain('is-occupied');
+    expect(rowOf()!.className).toContain('is-focused');
+    expect(
+      container.querySelectorAll('[data-slot-ordinal="1"] [data-port-id]'),
+    ).toHaveLength(16);
+    expect(container.querySelector('[data-module-code="H802GPFD"]')).not.toBeNull();
+
+    // remove a placa (persistência mockada + refetch) — foco continua no slot
+    currentInventory = inventoryWith(false);
+    const remove = [...rowOf()!.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Remover placa'),
+    )!;
+    await act(async () =>
+      remove.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+    );
+    await flush();
+
+    expect(api.removePhysicalModule).toHaveBeenCalledWith(MODULE_ID);
+    expect(rowOf()!.className).not.toContain('is-occupied');
+    expect(rowOf()!.className).toContain('is-focused');
+  });
+});
+
+/** Fase C1: a descoberta é read-only e o preview vive só na tela. */
+describe('PhysicalWorkspace · descoberta de hardware (ENTITY-MIB)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const linkedAsset = physicalAsset({
+    id: 'disc-asset',
+    name: 'OLT X15',
+    kind: 'OLT',
+    startU: 10,
+    heightU: 11,
+    deviceId: 'host-x15',
+  });
+
+  const preview: PhysicalHardwareDiscoveryPreview = {
+    assetId: 'disc-asset',
+    deviceId: 'host-x15',
+    discoveredAt: '2026-06-01T12:00:00.000Z',
+    source: 'SNMP_ENTITY_MIB',
+  previewId: 'preview-x15-hash',
+    durationMs: 481,
+    chassis: { entityIndex: '26544180', name: 'MA5800-X15', model: 'MA5800-X15', descr: 'Huawei MA5800-X15' },
+    counts: { entities: 82, slots: 20, boards: 8, boardsMapped: 8, boardsUnknown: 0, structural: 3, ports: 49 },
+    slots: [
+      {
+        slotKey: 'slot-1',
+        slotNumber: 1,
+        role: 'SERVICE',
+        moduleKeys: ['huawei-h907cghf'],
+        observedContainerIndex: '26544180',
+        board: {
+          entityIndex: '26544190',
+          name: 'H907CGHF',
+          modelName: 'H907CGHF',
+          descr: 'Huawei H907CGHF board',
+          isFru: true,
+          templateKey: 'huawei-h907cghf',
+          match: 'EXACT',
+          matchStage: 'modelName→partNumber',
+          candidates: [],
+        },
+        persisted: {
+          moduleId: 'module-1',
+          model: 'H907CGHF',
+          templateKey: 'huawei-h907cghf',
+          hasCable: false,
+          hasMapping: false,
+        },
+        action: 'KEEP',
+        reason: 'Placa observada coincide com o módulo instalado.',
+        plannedPortCount: 16,
+        evidence: ['container 26544180 (SLOT 300) → slot 1'],
+      },
+      {
+        slotKey: 'slot-5',
+        slotNumber: 5,
+        role: 'SERVICE_OR_UPLINK',
+        moduleKeys: ['huawei-h907cghf'],
+        observedContainerIndex: '26517550',
+        board: {
+          entityIndex: '26517560',
+          name: 'H907CGHF',
+          modelName: 'H907CGHF',
+          descr: 'Huawei H907CGHF board',
+          isFru: true,
+          templateKey: 'huawei-h907cghf',
+          match: 'EXACT',
+          matchStage: 'modelName→partNumber',
+          candidates: [],
+        },
+        persisted: null,
+        action: 'ADD',
+        reason: 'board huawei-h907cghf observada; slot vazio no inventário',
+        plannedPortCount: 16,
+        evidence: ['container "SLOT-300" idx 26517550 parentRelPos=6 → slot observado 5'],
+      },
+    ],
+    structuralEntities: [],
+    unknownEntities: [],
+    warnings: [],
+  };
+
+  const inventory = physicalInventory({
+    sites: [
+      {
+        id: 'site-1',
+        name: 'POP Centro',
+        code: 'CTO',
+        description: '',
+        racks: [physicalRack({ id: 'rack-1', units: 42, assets: [linkedAsset] })],
+        createdAt: PHYSICAL_TIMESTAMP,
+        updatedAt: PHYSICAL_TIMESTAMP,
+      },
+    ],
+  });
+
+  async function flush(times = 4) {
+    for (let index = 0; index < times; index += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    }
+  }
+
+  beforeEach(async () => {
+    api.getPhysicalInventory.mockResolvedValue(inventory);
+    api.getPhysicalCatalog.mockResolvedValue([]);
+    api.getHosts.mockResolvedValue([]);
+    api.getPhysicalPath.mockResolvedValue(null);
+    api.getMaps.mockResolvedValue([]);
+    api.getMap.mockResolvedValue(null);
+    api.discoverPhysicalHardware.mockReset();
+    Element.prototype.scrollIntoView = vi.fn();
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <PhysicalWorkspace />
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    await act(async () => {
+      container
+        .querySelector('.physical-faceplate[data-asset-id="disc-asset"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush(2);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.clearAllMocks();
+  });
+
+  function discoverButton(): HTMLButtonElement | undefined {
+    return [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
+      button.textContent?.includes('Descobrir hardware'),
+    );
+  }
+
+  it('dispara a descoberta e apresenta o preview por slot sem tocar o inventário', async () => {
+    api.discoverPhysicalHardware.mockResolvedValue(preview);
+    const button = discoverButton();
+    expect(button).toBeDefined();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(api.discoverPhysicalHardware).toHaveBeenCalledWith('disc-asset');
+    expect(container.textContent).toContain('DESCOBERTA DE HARDWARE');
+    expect(container.textContent).toContain('SLOT 1');
+    expect(container.textContent).toContain('KEEP');
+    expect(container.textContent).toContain('nada foi alterado');
+    // a descoberta não instala nem remove nada
+    expect(api.installPhysicalModule).not.toHaveBeenCalled();
+    expect(api.removePhysicalModule).not.toHaveBeenCalled();
+  });
+
+  it('APPLY: aplica o preview aprovado pelos slots escolhidos e nunca cria cabo', async () => {
+    api.discoverPhysicalHardware.mockResolvedValue(preview);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    api.applyPhysicalHardwareDiscovery.mockResolvedValue({
+      assetId: 'disc-asset',
+      deviceId: 'host-x15',
+      previewId: preview.previewId,
+      appliedAt: '2026-10-10T00:00:00.000Z',
+      durationMs: 150,
+      slots: [
+        {
+          slotNumber: 5,
+          action: 'ADD',
+          outcome: 'APPLIED',
+          reason: 'board huawei-h907cghf instalada no slot 5',
+          moduleId: 'module-5',
+          moduleKey: 'huawei-h907cghf',
+          portsCreated: 16,
+          portNames: ['PON-1', 'PON-2'],
+        },
+      ],
+      applied: 1,
+      skipped: 0,
+      failed: 0,
+    });
+
+    await act(async () => {
+      discoverButton()!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    // o slot 5 é o único elegível (ADD); seleciona e aplica
+    const selectAll = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Selecionar elegíveis'),
+    )!;
+    await act(async () => {
+      selectAll.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    const applyButton = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Aplicar 1 slot(s)'),
+    )!;
+    await act(async () => {
+      applyButton.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(confirmSpy).toHaveBeenCalled();
+    expect(api.applyPhysicalHardwareDiscovery).toHaveBeenCalledWith('disc-asset', {
+      previewId: preview.previewId,
+      slots: [5],
+    });
+    expect(container.textContent).toContain('Aplicação concluída: 1 slot(s) aplicado(s)');
+    expect(container.textContent).toContain('APPLY: 1 aplicado(s) · 0 ignorado(s) · 0 falha(s)');
+    // a UI não instala placa direto nem remove: tudo passa pelo apply guardado
+    expect(api.installPhysicalModule).not.toHaveBeenCalled();
+    expect(api.removePhysicalModule).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it('falha de SNMP vira aviso no topo e nenhum preview é exibido', async () => {
+    api.discoverPhysicalHardware.mockRejectedValue(new Error('Timeout ao consultar ENTITY-MIB'));
+    const button = discoverButton();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(container.textContent).toContain('Timeout ao consultar ENTITY-MIB');
+    expect(container.querySelector('.physical-discovery')).toBeNull();
   });
 });

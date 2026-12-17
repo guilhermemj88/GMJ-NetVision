@@ -20,6 +20,8 @@ import {
   type PanelLayout,
 } from './physical-panel-layout';
 import { PhysicalPortShape } from './physical-port-shape';
+import { Ma5800BoardFaceplate } from './ma5800-board-faceplate';
+import { ma5800TechnicalSize, ma5800TechnicalMap, ma5800BoardGeometry, ma5800BoardProfile, ma5800BoardIdentity, isMa5800X15, type Ma5800BoardProfile } from './ma5800-technical';
 import { friendlySlotLabel } from './physical-catalog';
 import {
   type FrontPanelBoxPx,
@@ -50,7 +52,7 @@ import {
   moduleFrontPanelImageMap,
   moduleFrontPanelMapFor,
 } from './module-front-panel-map';
-import { RACK_GEOMETRY, buildRackGeometry, panelScale } from './physical-rack-geometry';
+import { RACK_GEOMETRY, buildRackGeometry, maxRackWidth, panelScale } from './physical-rack-geometry';
 import {
   ghostsForRack,
   type PhysicalLldpGhost,
@@ -181,6 +183,11 @@ type AssetPanel =
  * senão vale o renderer geométrico (`layout` + `scale`).
  */
 interface ModuleGeometry {
+  technicalBoard?: Ma5800BoardProfile;
+  /** Identidade exibida (dado do NetVision; profile.code só como fallback). */
+  technicalIdentity?: string;
+  /** Refinamentos desta fase: apenas X15 (`true`); X17 mantém o desenho anterior. */
+  technicalRefined?: boolean;
   module: PhysicalAsset['modules'][number];
   map: ModuleFrontPanelMap | null;
   layout: ReturnType<typeof buildModulePanelLayout> | null;
@@ -195,11 +202,6 @@ interface ModuleGeometry {
   board: { width: number; height: number };
   /** Folga da placa dentro do slot (px por eixo) — ejetores só onde cabe. */
   slack: { x: number; y: number };
-}
-
-/** Largura útil do painel dentro do rack (px) — constante do desenho. */
-function panelWidth(): number {
-  return RACK_GEOMETRY.rackWidth - RACK_GEOMETRY.frameInset * 2;
 }
 
 /**
@@ -272,8 +274,13 @@ interface Props {
    * O LAB decide (dados do catálogo); o canvas só desenha o resultado.
    */
   slotFit?: ((slotId: string) => SlotFitView | null) | undefined;
-  /** LAB/DEV: clique no slot (bancada usa para encaixar o módulo armado). */
-  onSelectSlot?: ((slotId: string) => void) | undefined;
+  /**
+   * Clique no slot do chassi. Recebe também o asset para o workspace manter a
+   * seleção e o foco (slot → inspector) sem geometria paralela.
+   */
+  onSelectSlot?: ((slotId: string, assetId: string) => void) | undefined;
+  /** Slot com foco ativo (vindo do clique no chassi): destaca sem mudar dados. */
+  focusedSlotId?: string | null | undefined;
   /** LAB/DEV: mostra o botão de remover placa no slot ocupado. */
   onRemoveModule?: ((slotId: string) => void) | undefined;
   onSelectAsset: (id: string) => void;
@@ -319,6 +326,7 @@ export function PhysicalRackCanvas({
   slotFit,
   onSelectSlot,
   onRemoveModule,
+  focusedSlotId = null,
   onSelectAsset,
   onSelectPort,
   onSelectConnection,
@@ -333,8 +341,25 @@ export function PhysicalRackCanvas({
     return map;
   }, [catalog]);
 
-  /** Largura útil do painel dentro do rack (px): define imagem e escala. */
-  const panelWidthPx = panelWidth();
+  const presentationSizes = useMemo(() => {
+    const sizes = new Map<string, { width: number; height: number }>();
+    if (visualMode === 'TECHNICAL') for (const asset of rack.assets) {
+      const size = ma5800TechnicalSize(asset.template?.catalogKey);
+      if (size) sizes.set(asset.id, size);
+    }
+    return sizes;
+  }, [rack.assets, visualMode]);
+
+  /**
+   * Largura útil do rack: a base, esticada apenas pela **apresentação** técnica
+   * declarada (X15 oversized). Todo equipamento sem apresentação própria usa
+   * esta largura — antes ele ficava preso na largura base (860) dentro de um
+   * rack largo e aparecia como miniatura à esquerda.
+   */
+  const rackWidth = useMemo(
+    () => maxRackWidth([...presentationSizes.values()].map((size) => size.width)),
+    [presentationSizes],
+  );
 
   /**
    * Painel de cada equipamento: grade normalizada (`panelLayout`) **ou** mapa
@@ -348,6 +373,8 @@ export function PhysicalRackCanvas({
   const panels = useMemo(() => {
     const result = new Map<string, AssetPanel>();
     for (const asset of rack.assets) {
+      const presentation = presentationSizes.get(asset.id);
+      const panelWidthPx = (presentation?.width ?? rackWidth) - RACK_GEOMETRY.frameInset * 2;
       const entry = asset.template?.catalogKey
         ? (catalogByKey.get(asset.template.catalogKey) ?? null)
         : null;
@@ -430,13 +457,13 @@ export function PhysicalRackCanvas({
       // existir; senão só a moldura lógica). Sem mapa, o renderer de hoje decide.
       const chassisMap = modularChassisMapForAsset(asset);
       if (chassisMap && chassisRenderMode(chassisMap) !== 'PANEL_LAYOUT') {
-        const effectiveMap = isTechnicalMode ? technicalChassisMap(chassisMap) : chassisMap;
+        const effectiveMap = isTechnicalMode ? ma5800TechnicalMap(technicalChassisMap(chassisMap)) : chassisMap;
         const geometric = calculateAssetDisplayHeight(layout, asset.heightU, base);
         const imageHeight = effectiveMap.image ? panelWidthPx / chassisAspectRatio(effectiveMap) : 0;
         result.set(asset.id, {
           kind: 'modular',
           map: effectiveMap,
-          displayHeight: technical
+          displayHeight: presentation ? presentation.height : technical
             ? technicalChassisDisplayHeight({
                 slotCount: effectiveMap.slots.length,
                 heightU: asset.heightU,
@@ -464,9 +491,9 @@ export function PhysicalRackCanvas({
         faceplate,
         libraryFaceplate: libraryProfile && chrome ? { profile: libraryProfile, chrome } : null,
         fixedRegions,
-        // Faceplate fixo: a altura sai da proporção do frontal real com teto
-        // próprio (`TECHNICAL_FIXED_MAX_HEIGHT`) — um switch 1U nunca vira um
-        // painel de 4–5U. Sem faceplate vale o desenho técnico anterior.
+        // Faceplate fixo: a altura sai da proporção do frontal desenhado na
+        // largura útil do rack, limitada pelo teto arquitetural
+        // (`fixedFaceplateCeiling`). Sem faceplate vale o desenho técnico anterior.
         displayHeight: technical
           ? libraryProfile && chrome
             ? fixedFaceplateDisplayHeight({
@@ -498,13 +525,13 @@ export function PhysicalRackCanvas({
       });
     }
     return result;
-  }, [base, catalogByKey, panelWidthPx, rack.assets, visualMode]);
+  }, [base, catalogByKey, presentationSizes, rack.assets, rackWidth, visualMode]);
 
   const displayHeights = useMemo(
     () => new Map([...panels].map(([assetId, panel]) => [assetId, panel.displayHeight])),
     [panels],
   );
-  const geometry = useMemo(() => buildRackGeometry(rack, displayHeights), [displayHeights, rack]);
+  const geometry = useMemo(() => buildRackGeometry(rack, displayHeights, presentationSizes), [displayHeights, rack, presentationSizes]);
 
   function catalogModuleOf(
     asset: PhysicalAsset,
@@ -532,7 +559,7 @@ export function PhysicalRackCanvas({
     return {
       left: geometry.rackLeft + RACK_GEOMETRY.frameInset,
       top: placement.top + identityPx + PANEL_PADDING,
-      width: geometry.rackWidth - RACK_GEOMETRY.frameInset * 2,
+      width: (presentationSizes.get(asset.id)?.width ?? rackWidth) - RACK_GEOMETRY.frameInset * 2,
       height: Math.max(24, placement.height - identityPx - PANEL_PADDING),
     };
   }
@@ -595,8 +622,11 @@ export function PhysicalRackCanvas({
     const panel = panels.get(asset.id);
     if (panel?.kind !== 'modular') return null;
     const chassisBox = modularBoxOf(asset);
-    const module = asset.modules.find((item) => item.slotId === slotId) ?? null;
     const slot = asset.slots.find((item) => item.id === slotId) ?? null;
+    // O inventário da API não inclui `ports` em `asset.modules`; o módulo do
+    // slot é a mesma linha do banco já com as portas instaladas (PON-1..16).
+    const module =
+      slot?.module ?? asset.modules.find((item) => item.slotId === slotId) ?? null;
     if (!chassisBox || !module || !slot) return null;
     const slotBox = chassisSlotBoxPx(panel.map, slot, chassisBox);
     if (!slotBox) return null;
@@ -627,6 +657,56 @@ export function PhysicalRackCanvas({
       };
     }
     const layout = buildModulePanelLayout({ module, catalogModule });
+    // Keep the existing power faceplate; an empty port layout must not collapse
+    // its shell to a 1px strip when the technical chassis is enlarged.
+    if (presentationSizes.has(asset.id) && !module.ports.length &&
+        chassisSlotMapFor(panel.map, slot)?.role === 'POWER') {
+      const offset = { left: 3, top: 22 };
+      const board = { width: slotBox.width - 6, height: slotBox.height - 26 };
+      return {
+        module, map: null, layout, scale: 1, scaleY: 1,
+        box: { left: slotBox.left + offset.left, top: slotBox.top + offset.top, ...board },
+        offset, rotation: 0, board, slack: { x: 6, y: 26 },
+      };
+    }
+    // X15: quando o modulo nao esta na tabela legada, o perfil e derivado do
+    // DADO (papel do slot + portas instaladas) - nenhum part number aqui.
+    // X17 mantem exatamente o desenho anterior (sem contexto).
+    const technicalBoard = presentationSizes.has(asset.id)
+      ? ma5800BoardProfile(
+          catalogModule?.key,
+          module.model,
+          isMa5800X15(asset.template?.catalogKey)
+            ? {
+                slotRole: chassisSlotMapFor(panel.map, slot)?.role ?? null,
+                portCount: module.ports.length,
+              }
+            : undefined,
+        )
+      : null;
+    if (technicalBoard) {
+      const { placement, layout: boardLayout } = ma5800BoardGeometry(slotBox, layout, technicalBoard);
+      // X17 e demais chassis ma5800 mantêm EXATAMENTE o desenho anterior; os
+      // refinamentos (identidade por dado, ACT, LEDs de porta) são só da X15.
+      const refined = isMa5800X15(asset.template?.catalogKey);
+      return {
+        module, map: null, layout: boardLayout, technicalBoard,
+        technicalRefined: refined,
+        technicalIdentity: refined
+          ? ma5800BoardIdentity(
+              {
+                moduleModel: module.model,
+                catalogPartNumber: catalogModule?.partNumber,
+                catalogModel: catalogModule?.model,
+                catalogName: catalogModule?.name,
+              },
+              technicalBoard.code,
+            )
+          : technicalBoard.code,
+        scale: 1, scaleY: 1, box: placement, offset: placement.offset,
+        rotation: 0, board: placement.board, slack: { x: 6, y: 26 },
+      };
+    }
     // Orientação vem do bbox do slot no mapa (nunca da imagem). A rotação da
     // placa só existe na visão técnica: o modo real mantém o desenho atual.
     const mapped = chassisSlotMapFor(panel.map, slot);
@@ -1435,6 +1515,17 @@ export function PhysicalRackCanvas({
           ))}
         </svg>
 
+        {/* The enlarged chassis is opaque: reuse the routed cable above it.
+            Decorative only, so a cable cannot intercept a port click. */}
+        {presentationSizes.size > 0 ? (
+          <svg className="ma5800-cable-overlay" width={geometry.width} height={geometry.height} aria-hidden="true">
+            {cables.filter(cable => presentationSizes.has(cable.connection.a.assetId) || presentationSizes.has(cable.connection.b.assetId)).map(cable => (
+              <path key={cable.connection.id} d={cable.d}
+                className={`ma5800-cable-trace ${cable.selected || cable.related ? 'is-active' : ''}`} />
+            ))}
+          </svg>
+        ) : null}
+
         {/* LAB/DEV: âncoras reais das portas (mesma função que ancora o cabo). */}
         {showAnchors ? (
           <svg
@@ -1716,10 +1807,11 @@ export function PhysicalRackCanvas({
           /** Chassi modular: caixa da imagem (ou do painel lógico) + slots. */
           const modularBox = panel.kind === 'modular' ? modularBoxOf(asset) : null;
           const selectedModuleSlotId =
-            selection?.kind === 'port'
+            focusedSlotId ??
+            (selection?.kind === 'port'
               ? (asset.modules.find((item) => item.ports.some((port) => port.id === selection.id))
                   ?.slotId ?? null)
-              : null;
+              : null);
 
           return (
             <article
@@ -1730,13 +1822,15 @@ export function PhysicalRackCanvas({
                 active ? 'is-selected' : ''
               } ${dimmed ? 'is-dimmed' : ''} ${asset.slots.length ? 'is-modular' : ''} ${
                 technical ? 'is-technical' : ''
+              } ${presentationSizes.has(asset.id) ? 'is-ma5800' : ''} ${
+                technical && isMa5800X15(asset.template?.catalogKey) ? 'is-ma5800-x15' : ''
               } ${faceplate ? 'is-fixed-faceplate' : ''} ${
                 libraryFaceplate ? 'is-fixed-profile' : ''
               }`}
               style={{
                 left: geometry.rackLeft,
                 top: placement.top + 1,
-                width: geometry.rackWidth,
+                width: presentationSizes.get(asset.id)?.width ?? rackWidth,
                 height: placement.height - 2,
               }}
               onClick={(event) => {
@@ -1853,7 +1947,7 @@ export function PhysicalRackCanvas({
                       onRemoveModule={onRemoveModule}
                       selectedSlotId={selectedModuleSlotId}
                       onSelectSlot={(slotId) => {
-                        if (onSelectSlot) onSelectSlot(slotId);
+                        if (onSelectSlot) onSelectSlot(slotId, asset.id);
                         else onSelectAsset(asset.id);
                       }}
                       renderModule={(slot) => {
@@ -1875,7 +1969,7 @@ export function PhysicalRackCanvas({
                             ? { transform: 'rotate(90deg)', transformOrigin: '0 0' }
                             : {}),
                         };
-                        const moduleClass = `physical-modular-panel__module-panel${
+                        const moduleClass = `physical-modular-panel__module-panel${geometry.technicalBoard ? ' ma5800-board' : ''}${
                           isVertical ? ' is-vertical-module' : ''
                         }`;
                         // Categoria visual do módulo = papel do slot (taxonomia já existente).
@@ -1927,9 +2021,19 @@ export function PhysicalRackCanvas({
                           <div
                             className={moduleClass}
                             data-module-rotation={rotation}
+                            data-board-variant={geometry.technicalBoard?.variant}
+                            data-module-code={geometry.technicalIdentity ?? geometry.technicalBoard?.code}
                             style={panelStyle}
                           >
-                            {technical ? (
+                            {geometry.technicalBoard ? (
+                              <Ma5800BoardFaceplate
+                                profile={geometry.technicalBoard}
+                                layout={moduleLayout}
+                                identity={geometry.technicalIdentity ?? geometry.technicalBoard.code}
+                                refined={Boolean(geometry.technicalRefined)}
+                              />
+                            ) : null}
+                            {technical && !geometry.technicalBoard ? (
                               <div
                                 className={`physical-module-shell ${
                                   isVertical ? 'is-vertical' : 'is-horizontal'
@@ -1965,12 +2069,12 @@ export function PhysicalRackCanvas({
                                 </span>
                               </div>
                             ) : null}
-                            {technical && !moduleFrontMap ? (
+                            {technical && !moduleFrontMap && !geometry.technicalBoard ? (
                               <em className="physical-modular-panel__module-note" aria-hidden="true">
                                 Mapa frontal não disponível
                               </em>
                             ) : null}
-                            {captions(moduleLayout, offset, geometry.scale, geometry.scaleY)}
+                            {!geometry.technicalBoard ? captions(moduleLayout, offset, geometry.scale, geometry.scaleY) : null}
                             {moduleLayout.connectors.map((placed) => {
                               const port = module.ports.find(
                                 (candidate) => candidate.id === placed.portId,
@@ -1984,10 +2088,11 @@ export function PhysicalRackCanvas({
                                   placed={placed}
                                   scale={geometry.scale}
                                   scaleY={geometry.scaleY}
+                                  center={geometry.technicalBoard ? modulePortAnchorPx({ ...geometry.box, left: 0, top: 0, scale: 1 }, placed) : undefined}
                                   selected={selection?.kind === 'port' && selection.id === port.id}
                                   inPath={pathPortIds.has(port.id)}
                                   related={relatedPortIds.has(port.id)}
-                                  label={technical ? naming.compactLabel : null}
+                                  label={technical && !geometry.technicalBoard ? naming.compactLabel : null}
                                   displayName={naming.displayName}
                                   panelLabel={naming.panelLabel}
                                   onSelect={onSelectPort}

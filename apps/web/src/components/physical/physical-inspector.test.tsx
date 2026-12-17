@@ -3,13 +3,19 @@
 import { act, createElement } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRoot, type Root } from 'react-dom/client';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type {
   CreatePhysicalModuleInput,
   PhysicalAsset,
   PhysicalCatalogEntry,
   PhysicalConnection,
+  PhysicalHardwareDiscoveryPreview,
   PhysicalLldpSuggestion,
+  PhysicalModule,
   PhysicalPath,
+  PhysicalPort,
+  PhysicalSlot,
   UpdatePhysicalConnectionInput,
 } from '@gmj/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -113,6 +119,7 @@ interface Rendered {
   confirmations: string[];
   reconciliations: string[];
   deletions: string[];
+  discoveries: string[];
   connectionUpdates: UpdatePhysicalConnectionInput[];
 }
 
@@ -128,6 +135,8 @@ function render(
     catalog?: PhysicalCatalogEntry[];
     assets?: PhysicalAsset[];
     path?: PhysicalPath | null;
+    focusedSlotId?: string | null;
+    hardwarePreview?: PhysicalHardwareDiscoveryPreview | null;
   } = {},
 ): Rendered {
   const inventory = physicalInventory({
@@ -167,6 +176,7 @@ function render(
   const confirmations: string[] = [];
   const reconciliations: string[] = [];
   const deletions: string[] = [];
+  const discoveries: string[] = [];
   const connectionUpdates: UpdatePhysicalConnectionInput[] = [];
   act(() => {
     root.render(
@@ -176,6 +186,7 @@ function render(
         createElement(PhysicalInspector, {
           inventory,
           selection,
+          focusedSlotId: extra.focusedSlotId ?? undefined,
           path: extra.path ?? null,
           catalog: extra.catalog ?? [],
           canEdit: true,
@@ -195,11 +206,13 @@ function render(
             confirmations.push(`${adjacencyId}:${medium}`),
           onReconcilePorts: (assetId: string) => reconciliations.push(assetId),
           onDeleteAsset: (assetId: string) => deletions.push(assetId),
+          hardwarePreview: extra.hardwarePreview ?? null,
+          onDiscoverHardware: (assetId: string) => discoveries.push(assetId),
         }),
       ),
     );
   });
-  return { container, root, installs, removals, confirmations, reconciliations, deletions, connectionUpdates };
+  return { container, root, installs, removals, confirmations, reconciliations, deletions, discoveries, connectionUpdates };
 }
 
 function click(element: Element | null | undefined): void {
@@ -229,6 +242,27 @@ describe('PhysicalInspector', () => {
     expect(container.textContent).toContain('Placa GPON 8 portas · H802GPBD');
     expect(container.textContent).toContain('1 portas');
     expect(container.textContent).toContain('1 / 2 ocupados');
+  });
+
+  it('destaca e revela a row do slot focado pelo chassi', () => {
+    const focusedSlotId = assetWithSlots.slots[0]!.id;
+    const otherSlotId = assetWithSlots.slots[1]!.id;
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      rendered = render([], { kind: 'asset', id: 'asset-olt' }, assetWithSlots, {
+        focusedSlotId,
+      });
+      const focusedRow = rendered.container.querySelector(`[data-slot-id="${focusedSlotId}"]`)!;
+      expect(focusedRow).not.toBeNull();
+      expect(focusedRow.className).toContain('is-focused');
+      expect(scrollIntoView).toHaveBeenCalled();
+      const otherRow = rendered.container.querySelector(`[data-slot-id="${otherSlotId}"]`)!;
+      expect(otherRow.className).not.toContain('is-focused');
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
   });
 
   it('installs the module template accepted by the slot and never invents a board', () => {
@@ -811,5 +845,264 @@ describe('PhysicalInspector · sugestão LLDP', () => {
 
     expect(container.textContent).toContain('já possui uma conexão física');
     expect(confirmButton(container)).toBeUndefined();
+  });
+});
+
+/**
+ * Painel do inventário real da X15: 20 cards de slot na ordem do banco, 64
+ * portas na seção PORTAS e nenhum conteúdo de porta dentro dos cards. A seção
+ * de portas rola sozinha (`globals.css`), então nada é pintado por cima dos
+ * cards seguintes.
+ */
+describe('painel físico: inventário X15 completo', () => {
+  const SERVICE_SLOTS = [1, 2, 3, 4];
+  const CONTROL_SLOTS = [8, 9];
+  const POWER_SLOTS = [18, 19];
+  const SERVICE_KEYS = [
+    'huawei-h907cghf',
+    'huawei-h906cghf',
+    'huawei-h801xgpb',
+    'huawei-gpfd-16',
+    'huawei-h902mpla',
+  ];
+  const CONTROL_KEYS = ['huawei-h907mplb', 'huawei-h901mpsc'];
+  const POWER_KEYS = ['huawei-h903pila', 'huawei-pac600s12-cb'];
+  const UNIVERSAL_KEYS = ['huawei-h902mpla'];
+
+  function boardFor(index: number) {
+    if (SERVICE_SLOTS.includes(index)) return { key: 'huawei-h907cghf', model: 'H907CGHF', ports: 16 };
+    if (CONTROL_SLOTS.includes(index)) return { key: 'huawei-h907mplb', model: 'H907MPLB', ports: 0 };
+    if (POWER_SLOTS.includes(index)) return { key: 'huawei-h903pila', model: 'H903PILA', ports: 0 };
+    return null;
+  }
+
+  function x15Inventory(): PhysicalAsset {
+    const slots: PhysicalSlot[] = [];
+    const modules: PhysicalModule[] = [];
+    const ports: PhysicalPort[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const slotId = `slot-${index}`;
+      const board = boardFor(index);
+      const module = board
+        ? physicalModule({
+            id: `module-${index}`,
+            assetId: 'asset-x15-olt',
+            slotId,
+            slotIndex: index,
+            moduleTemplateId: board.key,
+            name: board.model,
+            model: board.model,
+          })
+        : null;
+      const boardPorts = board
+        ? Array.from({ length: board.ports }, (_value, position) => {
+            const label = `PON-${position + 1}`;
+            return physicalPort({
+              id: `port-${index}-${position}`,
+              assetId: 'asset-x15-olt',
+              slotId,
+              moduleId: `module-${index}`,
+              // unicidade por asset: a segunda placa grava `n/PON-n`, o rótulo fica PON-n
+              name: index < 2 ? label : `${index}/${label}`,
+              label,
+              order: position + 1,
+            });
+          })
+        : [];
+      if (module) module.ports = boardPorts;
+      slots.push(
+        physicalSlot({
+          id: slotId,
+          assetId: 'asset-x15-olt',
+          index,
+          label: `Slot ${index}`,
+          module,
+          ports: boardPorts,
+        }),
+      );
+      if (module) modules.push(module);
+      ports.push(...boardPorts);
+    }
+    return physicalAsset({
+      id: 'asset-x15-olt',
+      name: 'IIE-VSR-X15-OLT-01',
+      kind: 'OLT',
+      startU: 4,
+      heightU: 11,
+      slots,
+      modules,
+      ports,
+      template: physicalTemplate({
+        id: 'template-x15',
+        catalogKey: 'huawei-ma5800-x15',
+        name: 'Huawei MA5800-X15',
+        model: 'MA5800-X15',
+        slots: slots.map((slot) => ({
+          id: `template-${slot.id}`,
+          index: slot.index,
+          label: slot.label,
+          description: '',
+          moduleKeys: SERVICE_SLOTS.includes(slot.index)
+            ? SERVICE_KEYS
+            : CONTROL_SLOTS.includes(slot.index)
+              ? CONTROL_KEYS
+              : POWER_SLOTS.includes(slot.index)
+                ? POWER_KEYS
+                : UNIVERSAL_KEYS,
+        })),
+        modules: [...SERVICE_KEYS, ...CONTROL_KEYS, ...POWER_KEYS].map((key) => ({
+          id: `tmodule-${key}`,
+          catalogKey: key,
+          name: key,
+          model: key.toUpperCase(),
+          description: '',
+          slotsRequired: 1,
+          ports: [],
+        })),
+      }),
+    });
+  }
+
+  it('20 cards na ordem do banco, ocupação por slot e 64 portas fora dos cards', () => {
+    const asset = x15Inventory();
+    rendered = render([], { kind: 'asset', id: 'asset-x15-olt' }, asset);
+    const { container } = rendered;
+
+    const rows = [...container.querySelectorAll<HTMLElement>('.physical-slot-row')];
+    expect(rows).toHaveLength(20);
+    expect(rows.map((row) => row.dataset.slotId)).toEqual(asset.slots.map((slot) => slot.id));
+    rows.forEach((row, index) => {
+      if (SERVICE_SLOTS.includes(index)) expect(row.textContent).toContain('16 portas');
+      else if (CONTROL_SLOTS.includes(index) || POWER_SLOTS.includes(index))
+        expect(row.textContent).toContain('0 portas');
+      else expect(row.textContent).toContain('Vazio');
+      // o card do slot nunca carrega conteúdo de porta
+      expect(row.textContent).not.toContain('PON-');
+    });
+    expect(container.querySelectorAll('.physical-slot-rows .physical-port-list')).toHaveLength(0);
+
+    const list = container.querySelector('.physical-port-list')!;
+    expect(list.querySelectorAll('button')).toHaveLength(64);
+    const labels = [...list.querySelectorAll('small')].map((node) => node.textContent);
+    expect(labels.filter((label) => label === 'PON-1')).toHaveLength(4);
+    expect(labels.filter((label) => label === 'PON-16')).toHaveLength(4);
+    const names = [...list.querySelectorAll('strong')].map((node) => node.textContent);
+    expect(names).toContain('2/PON-1');
+    expect(names).toContain('4/PON-16');
+
+    // a seção PORTAS vem antes dos cards e é ela que rola dentro do painel
+    const rowsBox = container.querySelector('.physical-slot-rows')!;
+    expect(list.compareDocumentPosition(rowsBox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list.closest('.physical-inspector__section')!.className).toContain(
+      'physical-inspector__section--grow',
+    );
+  });
+
+  it('a lista de portas rola na própria seção e os cards não colapsam', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/app/globals.css'), 'utf8');
+
+    const portList = /\.physical-port-list \{[^}]*\}/.exec(css)?.[0] ?? '';
+    expect(portList).toContain('max-height');
+    expect(portList).toContain('overflow-y: auto');
+
+    // a seção de portas não encolhe: quem rola é o painel inteiro
+    const grow = /\.physical-inspector__section--grow \{[^}]*\}/.exec(css)?.[0] ?? '';
+    expect(grow).not.toBe('');
+    expect(grow).not.toContain('flex: 1');
+    const section = /\.physical-inspector__section \{[^}]*\}/.exec(css)?.[0] ?? '';
+    expect(section).toContain('flex: 0 0 auto');
+
+    // cada card de slot mantém a altura do próprio conteúdo
+    const row = /\.physical-slot-row \{[^}]*\}/.exec(css)?.[0] ?? '';
+    expect(row).toContain('flex: 0 0 auto');
+  });
+
+  it('só oferece a descoberta de hardware quando o equipamento tem Device vinculado', () => {
+    rendered = render([], { kind: 'asset', id: 'asset-olt' });
+    const withoutDevice = [...rendered.container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Descobrir hardware'),
+    );
+    expect(withoutDevice).toBeUndefined();
+    expect(rendered.container.textContent).toContain('Vincule um Device SNMP');
+
+    const linked = physicalAsset({ ...assetWithSlots, deviceId: 'host-x15' });
+    rendered = render([], { kind: 'asset', id: 'asset-olt' }, linked);
+    const button = [...rendered.container.querySelectorAll('button')].find((item) =>
+      item.textContent?.includes('Descobrir hardware'),
+    );
+    expect(button).toBeDefined();
+    click(button);
+    expect(rendered.discoveries).toEqual(['asset-olt']);
+    expect(rendered.container.textContent).toContain('Somente leitura');
+  });
+
+  it('renderiza o preview da descoberta com ação por slot sem oferecer escrita', () => {
+    const preview: PhysicalHardwareDiscoveryPreview = {
+      assetId: 'asset-olt',
+      deviceId: 'host-x15',
+      discoveredAt: '2026-06-01T12:00:00.000Z',
+      source: 'SNMP_ENTITY_MIB',
+  previewId: 'preview-x15-hash',
+      durationMs: 481,
+      chassis: { entityIndex: '26544180', name: 'MA5800-X15', model: 'MA5800-X15', descr: 'Huawei MA5800-X15' },
+      counts: { entities: 82, slots: 20, boards: 8, boardsMapped: 8, boardsUnknown: 0, structural: 3, ports: 49 },
+      slots: [
+        {
+          slotKey: 'slot-1',
+          slotNumber: 1,
+          role: 'SERVICE',
+          moduleKeys: ['huawei-h907cghf'],
+          observedContainerIndex: '26544180',
+          board: {
+            entityIndex: '26544190',
+            name: 'H907CGHF',
+            modelName: 'H907CGHF',
+            descr: 'Huawei H907CGHF board',
+            isFru: true,
+            templateKey: 'huawei-h907cghf',
+            match: 'EXACT',
+            matchStage: 'modelName→partNumber',
+            candidates: [],
+          },
+          persisted: {
+            moduleId: 'module-1',
+            model: 'H907CGHF',
+            templateKey: 'huawei-h907cghf',
+            hasCable: false,
+            hasMapping: false,
+          },
+          action: 'KEEP',
+          reason: 'Placa observada coincide com o módulo instalado.',
+          plannedPortCount: 16,
+          evidence: ['container 26544180 (SLOT 300) → slot 1'],
+        },
+        {
+          slotKey: 'slot-5',
+          slotNumber: 5,
+          role: 'SERVICE',
+          moduleKeys: ['huawei-h907cghf'],
+          observedContainerIndex: '26544181',
+          board: null,
+          persisted: null,
+          action: 'EMPTY',
+          reason: 'Slot sem board publicada.',
+          plannedPortCount: null,
+          evidence: [],
+        },
+      ],
+      structuralEntities: [],
+      unknownEntities: [],
+      warnings: [],
+    };
+    const linked = physicalAsset({ ...assetWithSlots, deviceId: 'host-x15' });
+    rendered = render([], { kind: 'asset', id: 'asset-olt' }, linked, { hardwarePreview: preview });
+    const { container } = rendered;
+    expect(container.textContent).toContain('SLOT 1');
+    expect(container.textContent).toContain('KEEP');
+    expect(container.textContent).toContain('huawei-h907cghf');
+    expect(container.textContent).toContain('EMPTY');
+    // o preview é informativo: nenhum botão de aplicar/instalar nasce dele
+    const discoveryButtons = [...container.querySelectorAll('.physical-discovery button')];
+    expect(discoveryButtons).toEqual([]);
   });
 });

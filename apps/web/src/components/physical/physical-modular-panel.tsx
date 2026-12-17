@@ -9,6 +9,7 @@ import {
 } from './modular-chassis-map';
 import { slotRoleLabel } from './physical-catalog';
 import { slotRoleAccent } from './physical-technical';
+import { isMa5800X15, ma5800RoleShortLabel, ma5800TechnicalSize } from './ma5800-technical';
 
 /** Visão de um slot do chassi para renderização (nada é inventado aqui). */
 export interface ModularSlotView {
@@ -85,6 +86,20 @@ export function PhysicalModularPanel({
   onSelectSlot,
   renderModule,
 }: Props) {
+  const ma5800 = isTechnical && Boolean(ma5800TechnicalSize(map.catalogKey));
+  const x15 = isTechnical && isMa5800X15(map.catalogKey);
+  // Ventilação central da zona de energia: derivada dos bboxes reais dos slots
+  // de fonte do mapa (nenhuma posição nova é inventada).
+  const powerSlots = map.slots.filter((slot) => slot.role === 'POWER');
+  const ventRect = (() => {
+    if (!x15 || powerSlots.length < 2) return null;
+    const sorted = [...powerSlots].sort((left, right) => left.bbox.x - right.bbox.x);
+    const first = sorted[0]!;
+    const last = sorted[sorted.length - 1]!;
+    const x = first.bbox.x + first.bbox.width;
+    const width = last.bbox.x - x;
+    return width > 0.05 ? { x, y: first.bbox.y, width, height: first.bbox.height } : null;
+  })();
   const slotBoxOf = (bbox: { x: number; y: number; width: number; height: number }): FrontPanelBoxPx => ({
     left: bbox.x * panelSize.width,
     top: bbox.y * panelSize.height,
@@ -96,12 +111,42 @@ export function PhysicalModularPanel({
     <div
       className={`physical-modular-panel ${map.image ? 'has-image' : 'is-logical'} ${
         showSlots ? 'is-slots-visible' : ''
-      } ${isTechnical ? 'is-technical' : ''} ${showBbox ? 'is-bbox-visible' : ''}`}
+      } ${isTechnical ? 'is-technical' : ''} ${ma5800 ? 'is-ma5800' : ''} ${x15 ? 'is-ma5800-x15' : ''} ${showBbox ? 'is-bbox-visible' : ''}`}
       data-chassis-panel={map.catalogKey}
       data-mapping-mode={map.mappingMode}
       data-chassis-image-status={map.imageStatus}
       data-slot-count={map.slots.length}
     >
+      {ma5800 ? <>
+        <div className="ma5800-chassis-header" aria-hidden="true">
+          <span className="ma5800-chassis-brand"><i />HUAWEI</span>
+          <strong>{map.model}</strong>
+          <span className="ma5800-chassis-leds"><i />PWR <i />RUN <i />ALM</span>
+          <small>SmartAX · {map.slots.length} SLOTS</small>
+        </div>
+        <span className="ma5800-chassis-rail is-top" aria-hidden="true" />
+        <span className="ma5800-chassis-rail is-bottom" aria-hidden="true" style={{ top: `${(Math.min(0.8, ...map.slots.filter(slot => slot.role === 'POWER').map(slot => slot.bbox.y)) - 0.02) * 100}%` }} />
+        {x15 ? <>
+          <span className="ma5800-chassis-ear is-left" aria-hidden="true" />
+          <span className="ma5800-chassis-ear is-right" aria-hidden="true" />
+          <span className="ma5800-chassis-screw is-tl" aria-hidden="true" />
+          <span className="ma5800-chassis-screw is-tr" aria-hidden="true" />
+          <span className="ma5800-chassis-screw is-bl" aria-hidden="true" />
+          <span className="ma5800-chassis-screw is-br" aria-hidden="true" />
+          {ventRect ? (
+            <span
+              className="ma5800-chassis-vent"
+              aria-hidden="true"
+              style={{
+                left: `${ventRect.x * 100}%`,
+                top: `${ventRect.y * 100}%`,
+                width: `${ventRect.width * 100}%`,
+                height: `${ventRect.height * 100}%`,
+              }}
+            />
+          ) : null}
+        </> : null}
+      </> : null}
       {map.image ? (
         <img
           className="physical-modular-panel__image"
@@ -128,9 +173,22 @@ export function PhysicalModularPanel({
         const orientation = slotOrientation(mapped.bbox);
         const role = view?.role ?? mapped.role;
         const fit = view ? (slotFit?.(view.slotId) ?? null) : null;
+        /**
+         * Fase B: a lista de compatibilidades saiu do corpo do slot (que ficava
+         * com cara de debug) e vive no tooltip — e continua no inspector. Nada
+         * de informação funcional é perdida.
+         */
+        const compatibility = view?.compatibleModules?.length
+          ? view.compatibleModules.join(' · ')
+          : null;
         const moduleTitle = occupied
           ? `${view?.label || `Slot ${mapped.ordinal}`} · ${view?.moduleName ?? 'placa instalada'}`
-          : `${view?.label || `Slot ${mapped.ordinal}`} · vazio`;
+          : [
+              `${view?.label || `Slot ${mapped.ordinal}`} · vazio`,
+              compatibility ? `compatível: ${compatibility}` : null,
+            ]
+              .filter(Boolean)
+              .join(' · ');
 
         return (
           <div
@@ -171,7 +229,7 @@ export function PhysicalModularPanel({
             {/* Slot limpo por padrão; bbox/ordinal só no modo de inspeção. */}
             {showSlotLabels && !showSlots ? (
               <em className="physical-modular-panel__slot-label" aria-hidden="true">
-                {view?.label ?? `Slot ${mapped.ordinal}`}
+                {ma5800 ? `SLOT ${mapped.ordinal}` : view?.label ?? `Slot ${mapped.ordinal}`}
               </em>
             ) : null}
             {showSlots ? (
@@ -186,18 +244,10 @@ export function PhysicalModularPanel({
                 data-blank-role={role}
                 aria-hidden="true"
               >
-                <b>{slotRoleLabel(role)}</b>
+                {!ma5800 || !showSlotLabels || showSlots ? <b>SLOT {mapped.ordinal}</b> : null}
+                {!ma5800 ? <i>{slotRoleLabel(role)}</i> : null}
+                {x15 ? <em className="ma5800-blank-role">{`VAZIO · ${ma5800RoleShortLabel(role)}`}</em> : null}
               </span>
-            ) : null}
-            {!occupied && isTechnical ? (
-              <span className="physical-modular-panel__slot-empty" aria-hidden="true">
-                Vazio
-              </span>
-            ) : null}
-            {!occupied && isTechnical && view?.compatibleModules?.length ? (
-              <small className="physical-modular-panel__slot-compat" aria-hidden="true">
-                compatível: {view.compatibleModules.join(' · ')}
-              </small>
             ) : null}
             {/* LAB/DEV: chaves declaradas pelo catálogo para o slot. */}
             {showModuleKeys ? (

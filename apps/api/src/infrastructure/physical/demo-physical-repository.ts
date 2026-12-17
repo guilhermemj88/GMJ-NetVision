@@ -11,6 +11,7 @@ import type {
   NetworkInterface,
   PhysicalAsset,
   PhysicalCatalogEntry,
+  PhysicalCatalogPort,
   PhysicalConnection,
   PhysicalConnectionEndpoint,
   PhysicalDeviceReference,
@@ -25,13 +26,23 @@ import type {
   PhysicalSlot,
 } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
-import { materializeTemplate, isVendorTemplate, planInterfaceSync, portState, syncDiagnostics } from './physical-domain';
+import {
+  materializeTemplate,
+  isVendorTemplate,
+  planInterfaceSync,
+  portState,
+  syncDiagnostics,
+  uniqueModulePortName,
+} from './physical-domain';
 import type {
   CreatePhysicalTemplateInput,
   InterfaceSyncExecution,
   PhysicalCatalogSyncResult,
   PhysicalLldpAdjacencyInput,
   PhysicalLldpAdjacencyRecord,
+  PhysicalModuleBatchResult,
+  PhysicalModuleChange,
+  PhysicalModuleChangeOutcome,
   PhysicalRepository,
   UpdatePhysicalAssetInput,
   UpdatePhysicalPortInput,
@@ -634,47 +645,11 @@ export class DemoPhysicalRepository implements PhysicalRepository {
     assetId: string,
     input: CreatePhysicalModuleInput,
   ): Promise<PhysicalModule | null> {
-    const asset = this.assets.get(assetId);
-    const slot = [...this.slots.values()].find(
-      (candidate) => candidate.id === input.slotId && candidate.assetId === assetId,
-    );
-    if (!asset || !slot || slot.module) return null;
-    const moduleTemplate = input.moduleTemplateId
-      ? asset.template?.modules.find((item) => item.id === input.moduleTemplateId) ?? null
-      : null;
-    if (input.moduleTemplateId && !moduleTemplate) return null;
-
-    let order = Math.max(0, ...[...this.ports.values()].filter((port) => port.assetId === assetId).map((port) => port.order));
-    const module: PhysicalModule = {
-      id: id('module'),
-      assetId,
-      slotId: slot.id,
-      slotIndex: slot.index,
-      moduleTemplateId: moduleTemplate?.id ?? null,
-      name: input.name.trim(),
-      model: input.model?.trim() || moduleTemplate?.model || '',
-      serial: input.serial?.trim() ?? '',
-      ports: [],
-    };
-    this.modules.set(module.id, module);
-    slot.module = module;
-    for (const templatePort of moduleTemplate?.ports ?? []) {
-      order += 1;
-      const created = await this.createPort(assetId, {
-        name: templatePort.name,
-        label: templatePort.label,
-        order,
-        side: 'DEVICE',
-        type: templatePort.type,
-      });
-      if (!created) continue;
-      const stored = this.ports.get(created.id)!;
-      stored.moduleId = module.id;
-      stored.slotId = slot.id;
-      stored.role = 'TEMPLATE';
-      module.ports.push(stored);
-    }
-    return clone(module);
+    const batch = await this.applyModuleChanges(assetId, [
+      { kind: 'INSTALL', slotId: input.slotId, input },
+    ]);
+    if (!batch.ok) return null;
+    return batch.outcomes[0]?.module ?? null;
   }
 
   async removeModule(moduleId: string): Promise<boolean> {
@@ -686,6 +661,139 @@ export class DemoPhysicalRepository implements PhysicalRepository {
     const slot = this.slots.get(module.slotId);
     if (slot) slot.module = null;
     return this.modules.delete(moduleId);
+  }
+
+  /** Substituição atômica (demo): mesmo caminho do lote, com uma mudança. */
+  async replaceModule(
+    assetId: string,
+    moduleId: string,
+    input: CreatePhysicalModuleInput,
+  ): Promise<PhysicalModule | null> {
+    const batch = await this.applyModuleChanges(assetId, [
+      { kind: 'REPLACE', moduleId, input },
+    ]);
+    if (!batch.ok) return null;
+    return batch.outcomes[0]?.module ?? null;
+  }
+
+  /**
+   * Lote atômico (demo): valida TODAS as mudanças antes de escrever qualquer
+   * coisa, exatamente como a transação do Prisma garante em produção. Uma
+   * mudança inválida devolve `ok: false` com o inventário intacto.
+   */
+  async applyModuleChanges(
+    assetId: string,
+    changes: readonly PhysicalModuleChange[],
+  ): Promise<PhysicalModuleBatchResult> {
+    if (!changes.length) return { ok: true, outcomes: [] };
+    const asset = this.assets.get(assetId);
+    if (!asset) return { ok: false, rejectedIndex: 0, reason: 'equipamento não encontrado' };
+
+    // fase 1 — validação sem escrita (equivalente às pré-condições do SQL)
+    const planned: Array<{
+      module: PhysicalModule;
+      slot: PhysicalSlot;
+      /** Portas do template que serão materializadas (nunca cabos). */
+      templatePorts: readonly PhysicalCatalogPort[];
+    }> = [];
+    for (let index = 0; index < changes.length; index += 1) {
+      const change = changes[index]!;
+      if (change.kind === 'REPLACE') {
+        const current = this.modules.get(change.moduleId);
+        if (!current) return { ok: false, rejectedIndex: index, reason: `módulo ${change.moduleId} não existe mais` };
+        if (current.assetId !== assetId) {
+          return { ok: false, rejectedIndex: index, reason: `módulo ${change.moduleId} não pertence a este equipamento` };
+        }
+        const currentPorts = [...this.ports.values()].filter((port) => port.moduleId === change.moduleId);
+        if (currentPorts.some((port) => port.connectionId || port.mappedInterfaceId)) {
+          return {
+            ok: false,
+            rejectedIndex: index,
+            reason: `módulo ${change.moduleId} tem cabo ou interface mapeada — substituição bloqueada`,
+          };
+        }
+        const targetSlot = this.slots.get(current.slotId);
+        if (!targetSlot) return { ok: false, rejectedIndex: index, reason: `slot do módulo ${change.moduleId} não existe` };
+        const moduleTemplate = change.input.moduleTemplateId
+          ? asset.template?.modules.find((item) => item.id === change.input.moduleTemplateId) ?? null
+          : null;
+        if (change.input.moduleTemplateId && !moduleTemplate) {
+          return { ok: false, rejectedIndex: index, reason: `template ${change.input.moduleTemplateId} não existe no catálogo persistido` };
+        }
+        planned.push({
+          module: { ...current },
+          slot: targetSlot,
+          templatePorts: moduleTemplate?.ports ?? [],
+        });
+        continue;
+      }
+
+      const slot = [...this.slots.values()].find(
+        (candidate) => candidate.id === change.input.slotId && candidate.assetId === assetId,
+      );
+      if (!slot) return { ok: false, rejectedIndex: index, reason: `slot ${change.input.slotId} não existe neste equipamento` };
+      if (slot.module) return { ok: false, rejectedIndex: index, reason: `slot ${slot.index} está ocupado no inventário` };
+      const moduleTemplate = change.input.moduleTemplateId
+        ? asset.template?.modules.find((item) => item.id === change.input.moduleTemplateId) ?? null
+        : null;
+      if (change.input.moduleTemplateId && !moduleTemplate) {
+        return { ok: false, rejectedIndex: index, reason: `template ${change.input.moduleTemplateId} não existe no catálogo persistido` };
+      }
+      planned.push({
+        module: {
+          id: id('module'),
+          assetId,
+          slotId: slot.id,
+          slotIndex: slot.index,
+          moduleTemplateId: moduleTemplate?.id ?? null,
+          name: change.input.name.trim(),
+          model: change.input.model?.trim() || moduleTemplate?.model || '',
+          serial: change.input.serial?.trim() ?? '',
+          ports: [],
+        },
+        slot,
+        templatePorts: moduleTemplate?.ports ?? [],
+      });
+    }
+
+    // fase 2 — aplicação (nada pode falhar aqui: tudo já foi validado)
+    const outcomes: PhysicalModuleChangeOutcome[] = [];
+    for (const entry of planned) {
+      if (this.modules.has(entry.module.id)) {
+        for (const port of [...this.ports.values()]) {
+          if (port.moduleId === entry.module.id) this.ports.delete(port.id);
+        }
+        const previousSlot = this.slots.get(this.modules.get(entry.module.id)!.slotId);
+        if (previousSlot) previousSlot.module = null;
+        this.modules.delete(entry.module.id);
+      }
+      let order = Math.max(0, ...[...this.ports.values()].filter((port) => port.assetId === assetId).map((port) => port.order));
+      const stored: PhysicalModule = { ...entry.module, ports: [] };
+      this.modules.set(stored.id, stored);
+      entry.slot.module = stored;
+      const existingNames = new Set(
+        [...this.ports.values()].filter((port) => port.assetId === assetId && port.side === 'DEVICE').map((port) => port.name),
+      );
+      for (const templatePort of entry.templatePorts) {
+        order += 1;
+        const created = await this.createPort(assetId, {
+          name: uniqueModulePortName(templatePort.name, existingNames, entry.slot.index),
+          label: templatePort.label,
+          order,
+          side: 'DEVICE',
+          type: templatePort.type,
+        });
+        if (!created) continue;
+        existingNames.add(created.name);
+        const port = this.ports.get(created.id)!;
+        port.moduleId = stored.id;
+        port.slotId = entry.slot.id;
+        port.role = 'TEMPLATE';
+        stored.ports.push(port);
+      }
+      outcomes.push({ moduleId: stored.id, module: clone(stored) });
+    }
+    return { ok: true, outcomes };
   }
 
   async recordLldpAdjacencies(rows: readonly PhysicalLldpAdjacencyInput[]): Promise<number> {

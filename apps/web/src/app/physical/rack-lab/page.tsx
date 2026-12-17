@@ -46,6 +46,12 @@ import {
   slotLabUnsupported,
   tryInstallModule,
 } from '@/components/physical/slot-lab';
+import {
+  M2K_B_PORTS,
+  M2K_B_SCENARIOS,
+  m2kBAsset,
+  m2kBCatalogEntry,
+} from '@/components/physical/ne40e-m2k-b-lab';
 
 /** Cores funcionais por categoria (paleta do protótipo de referência). */
 const SLOT_LAB_CATEGORY_COLORS: Record<string, string> = {
@@ -772,9 +778,12 @@ export default function PhysicalRackLabPage() {
   const [debugBbox, setDebugBbox] = useState(false);
   const [debugAnchors, setDebugAnchors] = useState(false);
   const [debugModuleKeys, setDebugModuleKeys] = useState(false);
+  // --- NE40E-M2K-B (painel híbrido; também só estado local) ---
+  const [m2kScenarioKey, setM2kScenarioKey] = useState<string>(M2K_B_SCENARIOS[0]!.key);
+  const [m2kSelection, setM2kSelection] = useState<PhysicalSelection>(null);
 
   const rack = useMemo(() => buildLabRack(chassisKey), [chassisKey]);
-  const catalog = useMemo(() => FIXED_DEVICES.map(fixedCatalogEntry), []);
+  const catalog = useMemo(() => [...FIXED_DEVICES.map(fixedCatalogEntry), m2kBCatalogEntry()], []);
   const hasBoard = Boolean(boardSlotOf(chassisKey));
   const option = CHASSIS_OPTIONS.find((item) => item.key === chassisKey)!;
   const isOltBoard = option.kind === 'OLT' && hasBoard;
@@ -801,6 +810,14 @@ export default function PhysicalRackLabPage() {
     () => slotLabPaletteItems(slotChassisKey).find((item) => item.moduleKey === slotArmed) ?? null,
     [slotChassisKey, slotArmed],
   );
+
+  const m2kScenario = M2K_B_SCENARIOS.find((item) => item.key === m2kScenarioKey) ?? M2K_B_SCENARIOS[0]!;
+  const m2kAsset = useMemo(() => m2kBAsset(m2kScenario.installed), [m2kScenario]);
+  const m2kRack = useMemo(
+    () => physicalRack({ id: 'lab-hybrid-rack', name: 'Bancada híbrida', units: 4, assets: [m2kAsset] }),
+    [m2kAsset],
+  );
+  const m2kEntry = useMemo(() => m2kBCatalogEntry(), []);
 
   /** `lab-slot-chassis-slot-3` → 3 (o slot id do catálogo é estável). */
   const ordinalOfSlotId = (slotId: string): number => {
@@ -951,6 +968,68 @@ export default function PhysicalRackLabPage() {
           onClear={() => setSelection(null)}
         />
       </div>
+
+      {/* ============ NE40E-M2K-B: PAINEL HÍBRIDO ============
+          Jaulas fixas (24) + 2 slots de sub-placa (PIC) no MESMO equipamento,
+          desenhados pelo painel do catálogo. Só estado local: as PICs são
+          fixtures de bancada (não existe template oficial de PIC ainda). */}
+      <section className="physical-preview__filters" data-lab="ne40e-m2k-b">
+        <h2 className="physical-preview__section-title">NE40E-M2K-B · PAINEL HÍBRIDO (JAULAS FIXAS + 2 SLOTS PIC)</h2>
+        <label>
+          Cenário
+          <select
+            value={m2kScenarioKey}
+            onChange={(event) => {
+              setM2kScenarioKey(event.target.value);
+              setM2kSelection(null);
+            }}
+          >
+            {M2K_B_SCENARIOS.map((scenario) => (
+              <option key={scenario.key} value={scenario.key}>
+                {scenario.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="physical-preview__filters-row">
+          {M2K_B_PORTS.slice(0, 4).map((port) => (
+            <button
+              key={port.name}
+              type="button"
+              onClick={() => setM2kSelection({ kind: 'port', id: `lab-ne40e-m2k-b-${port.name}` })}
+            >
+              Selecionar {port.label}
+            </button>
+          ))}
+          <button type="button" onClick={() => setM2kSelection(null)}>
+            Limpar seleção
+          </button>
+        </div>
+        <p className="physical-preview__status">
+          Painel <b>LOGICAL</b> (desenho técnico; não é a planta oficial): 24 jaulas fixas +{' '}
+          {M2K_B_PORTS.length - 24} porta de gerência + 2 slots PIC. Cenário:{' '}
+          <b>{m2kScenario.label}</b>
+          {m2kScenario.installed.length
+            ? ` · PIC de bancada instalada: ${m2kScenario.installed.join(', ')}`
+            : ' · nenhum módulo instalado: os dois slots ficam vazios'}
+          . Sem persistência: nada é gravado e nenhum módulo real é aplicado.
+        </p>
+        <div style={{ transform: `scale(${zoom})`, transformOrigin: 'top left' }}>
+          <PhysicalRackCanvas
+            rack={m2kRack}
+            connections={[]}
+            mode={mode}
+            selection={m2kSelection}
+            path={null}
+            visualMode={visualMode}
+            catalog={[m2kEntry]}
+            onSelectAsset={() => setM2kSelection(null)}
+            onSelectPort={(id) => setM2kSelection({ kind: 'port', id })}
+            onSelectConnection={() => setM2kSelection(null)}
+            onClear={() => setM2kSelection(null)}
+          />
+        </div>
+      </section>
 
       {/* ============ BIBLIOTECA FIXA (catálogo real + perfil visual) ============
           Galeria dos SKUs migrados para a biblioteca visual (MagicPatterns),

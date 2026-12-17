@@ -25,6 +25,18 @@ export const RACK_GEOMETRY = {
   maxAssetHeight: 560,
 } as const;
 
+/**
+ * Largura útil do rack: a base do desenho, esticada apenas pela maior
+ * **apresentação** declarada (a X15 técnica é oversized de propósito). Todo
+ * equipamento sem apresentação própria desenha dentro desta largura.
+ */
+export function maxRackWidth(widths: readonly number[]): number {
+  return Math.max(
+    RACK_GEOMETRY.rackWidth,
+    ...widths.filter((width) => Number.isFinite(width)),
+  );
+}
+
 export interface UnitGeometry {
   unit: number;
   top: number;
@@ -86,6 +98,7 @@ export function distributeAssetHeight(
 export function buildRackGeometry(
   rack: Pick<PhysicalRack, 'units' | 'assets'>,
   displayHeights: ReadonlyMap<string, number> = new Map(),
+  presentationSizes: ReadonlyMap<string, { width: number; height: number }> = new Map(),
 ): RackGeometry {
   const base = RACK_GEOMETRY.baseUnitHeight;
   const heights = new Map<number, number>();
@@ -97,7 +110,7 @@ export function buildRackGeometry(
     const startU = Math.max(1, Math.min(rack.units, asset.startU));
     const heightU = Math.max(1, asset.heightU);
     const displayHeight = Math.min(
-      RACK_GEOMETRY.maxAssetHeight,
+      presentationSizes.get(asset.id)?.height ?? RACK_GEOMETRY.maxAssetHeight,
       Math.max(displayHeights.get(asset.id) ?? 0, heightU * base),
     );
     const unitHeights = distributeAssetHeight(heightU, displayHeight, base);
@@ -134,10 +147,13 @@ export function buildRackGeometry(
     });
   }
 
+  const rackWidth = maxRackWidth(
+    rack.assets.map((asset) => presentationSizes.get(asset.id)?.width ?? 0),
+  );
   return {
     height: top + RACK_GEOMETRY.bottomPadding,
-    width: RACK_GEOMETRY.rackLeft + RACK_GEOMETRY.rackWidth + RACK_GEOMETRY.laneWidth + 24,
-    rackWidth: RACK_GEOMETRY.rackWidth,
+    width: RACK_GEOMETRY.rackLeft + rackWidth + RACK_GEOMETRY.laneWidth + 24,
+    rackWidth,
     rackLeft: RACK_GEOMETRY.rackLeft,
     units,
     assets,

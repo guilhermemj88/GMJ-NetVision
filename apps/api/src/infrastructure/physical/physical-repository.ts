@@ -21,6 +21,36 @@ import type {
 
 export type { UpdatePhysicalPortInput };
 
+/** Instala uma placa em um slot vazio (módulo + portas do template). */
+export interface PhysicalModuleInstallChange {
+  kind: 'INSTALL';
+  slotId: string;
+  input: CreatePhysicalModuleInput;
+}
+
+/** Substitui a placa de um slot (remoção segura + instalação do novo template). */
+export interface PhysicalModuleReplaceChange {
+  kind: 'REPLACE';
+  moduleId: string;
+  input: CreatePhysicalModuleInput;
+}
+
+export type PhysicalModuleChange = PhysicalModuleInstallChange | PhysicalModuleReplaceChange;
+
+/** Resultado por mudança aplicada, já lido do inventário depois do commit. */
+export interface PhysicalModuleChangeOutcome {
+  moduleId: string;
+  module: PhysicalModule | null;
+}
+
+/**
+ * Resultado do lote atômico. `ok: false` significa que NADA foi gravado — o
+ * lote inteiro foi revertido e `rejectedIndex` aponta a mudança que barrou.
+ */
+export type PhysicalModuleBatchResult =
+  | { ok: true; outcomes: PhysicalModuleChangeOutcome[] }
+  | { ok: false; rejectedIndex: number; reason: string };
+
 export interface CreatePhysicalTemplateInput {
   name: string;
   manufacturer?: string | undefined;
@@ -147,6 +177,27 @@ export interface PhysicalRepository {
   /** Removes the given ports (used by the logical-port reconciliation). */
   deletePorts(portIds: readonly string[]): Promise<number>;
   installModule(assetId: string, input: CreatePhysicalModuleInput): Promise<PhysicalModule | null>;
+  /**
+   * Substitui a placa de um slot de forma ATÔMICA (remove módulo+portas e
+   * instala o novo template na mesma transação). Devolve `null` — sem escrever
+   * nada — quando o módulo atual tem cabo ou interface mapeada.
+   */
+  replaceModule(
+    assetId: string,
+    moduleId: string,
+    input: CreatePhysicalModuleInput,
+  ): Promise<PhysicalModule | null>;
+  /**
+   * Aplica um LOTE de mudanças de módulo em UMA transação (all-or-nothing):
+   * ou todas as mudanças entram, ou nenhuma entra. Devolve `ok: false` — sem
+   * escrever absolutamente nada — quando qualquer mudança não é elegível
+   * (slot ocupado, template ausente, dependência física). Nunca cria cabo,
+   * mapeamento ou remove módulo fora de um REPLACE explícito.
+   */
+  applyModuleChanges(
+    assetId: string,
+    changes: readonly PhysicalModuleChange[],
+  ): Promise<PhysicalModuleBatchResult>;
   removeModule(moduleId: string): Promise<boolean>;
   createConnection(input: CreatePhysicalConnectionInput): Promise<PhysicalConnection | null>;
   updateConnection(
@@ -162,7 +213,7 @@ export interface PhysicalRepository {
 export class PhysicalInventoryError extends Error {
   constructor(
     message: string,
-    readonly statusCode: 400 | 404 | 409 = 400,
+    readonly statusCode: 400 | 404 | 409 | 422 | 501 | 502 = 400,
   ) {
     super(message);
     this.name = 'PhysicalInventoryError';

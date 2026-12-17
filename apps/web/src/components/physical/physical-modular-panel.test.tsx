@@ -160,6 +160,50 @@ describe('PhysicalModularPanel', () => {
     expect(onSelectSlot).toHaveBeenCalledWith('slot-2');
   });
 
+  /**
+   * Fase B (MA5800-X15): todos os slots do catálogo no mapa, energia visível,
+   * slot vazio discreto ("SLOT n" + papel) e compatibilidade só no tooltip.
+   */
+  it('X15: 20 slots mapeados, POWER visível e slot vazio discreto/clicável', () => {
+    const x15 = modularChassisMap('huawei-ma5800-x15')!;
+    const views: ModularSlotView[] = x15.slots.map((slot) => ({
+      slotId: `slot-${slot.ordinal}`,
+      ordinal: slot.ordinal,
+      label: `Slot ${slot.ordinal}`,
+      occupied: false,
+      moduleName: null,
+      moduleImage: null,
+      role: slot.role,
+      compatibleModules: slot.ordinal === 1 ? ['H802GPFD'] : [],
+    }));
+    const onSelectSlot = vi.fn();
+    act(() => {
+      root.render(
+        createElement(PhysicalModularPanel, {
+          map: x15,
+          slots: views,
+          panelSize: { width: 1218, height: 1064 },
+          isTechnical: true,
+          showSlotLabels: true,
+          onSelectSlot,
+        }),
+      );
+    });
+
+    expect(container.querySelectorAll('.physical-modular-panel__slot')).toHaveLength(20);
+    expect(container.querySelector('[data-slot-ordinal="18"]')).not.toBeNull();
+    expect(container.querySelector('[data-slot-ordinal="19"]')).not.toBeNull();
+
+    const slot1 = container.querySelector('[data-slot-ordinal="1"]') as HTMLElement;
+    expect(slot1.querySelector('.physical-modular-panel__slot-label')?.textContent).toBe('SLOT 1');
+    // compatibilidade saiu do corpo do slot e continua no tooltip
+    expect(slot1.getAttribute('title')).toContain('compatível: H802GPFD');
+    expect(slot1.textContent ?? '').not.toContain('compatível:');
+
+    act(() => slot1.click());
+    expect(onSelectSlot).toHaveBeenCalledWith('slot-1');
+  });
+
   it('chassi sem imagem usa moldura lógica (marcação is-logical)', () => {
     const logical = modularChassisMap('huawei-ne8000-m8-dc')!;
     act(() => {

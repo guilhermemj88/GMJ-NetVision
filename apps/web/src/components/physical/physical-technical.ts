@@ -35,6 +35,9 @@ const TECHNICAL_MODULAR_KEYS = new Set([
   'huawei-ne8000-m4',
   'huawei-ne8000-m8-dc',
   'huawei-ne8000-m8-ac',
+  // Híbrido: o painel do catálogo desenha as jaulas fixas e os 2 slots PIC
+  // (o NE40E-M2K-B não tem mapa/imagem de chassi, então cai no layout técnico).
+  'huawei-ne40e-m2k-b',
   'huawei-ne40e-x3-dc',
   'huawei-ne40e-x3-ac',
   'huawei-ne40e-x3a',

@@ -1,4 +1,9 @@
-import type { AuthUser } from '@gmj/shared';
+import type {
+  AuthUser,
+  PhysicalHardwareApplyInput,
+  PhysicalHardwareApplyResult,
+  PhysicalHardwareDiscoveryPreview,
+} from '@gmj/shared';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PhysicalService } from './infrastructure/physical/physical-service';
@@ -41,6 +46,12 @@ const assetCreate = z.object({
   genericPorts: genericPorts.optional(),
 });
 const assetUpdate = assetCreate.omit({ genericPorts: true, catalogKey: true, applyTemplate: true }).partial();
+const hardwareApply = z
+  .object({
+    previewId: z.string().trim().min(8).max(128),
+    slots: z.array(z.number().int().min(0).max(512)).max(256).optional(),
+  })
+  .strict();
 const portCreate = z.object({
   name: z.string().trim().min(1).max(160),
   label: z.string().trim().max(240).optional(),
@@ -98,6 +109,14 @@ export interface PhysicalRouteOptions {
   repository: PhysicalRepository;
   /** Shared service instance so other routes can feed the LLDP snapshot. */
   service?: PhysicalService;
+  /**
+   * Descoberta física read-only (ENTITY-MIB → preview). Opcional para que os
+   * testes e instâncias demo possam registrar as rotas sem SNMP real.
+   */
+  hardwareDiscovery?: {
+    discover(assetId: string): Promise<PhysicalHardwareDiscoveryPreview>;
+    apply?(assetId: string, input: PhysicalHardwareApplyInput): Promise<PhysicalHardwareApplyResult>;
+  };
   enforcePermissions?: boolean;
   currentUser?: (request: FastifyRequest) => Promise<AuthUser | null>;
 }
@@ -244,6 +263,35 @@ export function registerPhysicalRoutes(app: FastifyInstance, options: PhysicalRo
     if (!(await requireEditor(request, reply))) return;
     const { id } = idParams.parse(request.params);
     return service.reconcilePorts(id);
+  });
+
+  /**
+   * Descoberta física read-only (ENTITY-MIB): publica o que o equipamento
+   * reporta por slot + a ação conceitual do preview. Não materializa módulo,
+   * porta nem conexão — a aplicação fica para a fase seguinte (C2).
+   */
+  app.post('/api/physical/assets/:id/discovery/snmp', async (request, reply) => {
+    if (!(await requireEditor(request, reply))) return;
+    const { id } = idParams.parse(request.params);
+    if (!options.hardwareDiscovery) {
+      return reply.code(503).send({ message: 'Descoberta física indisponível nesta instância' });
+    }
+    return options.hardwareDiscovery.discover(id);
+  });
+
+  /**
+   * APPLY controlado (fase C2): exige o `previewId` conferido contra uma nova
+   * leitura do equipamento. Só materializa ADD e REPLACE sem dependência
+   * física; nunca cria cabo, mapeamento ou remove módulo.
+   */
+  app.post('/api/physical/assets/:id/discovery/snmp/apply', async (request, reply) => {
+    if (!(await requireEditor(request, reply))) return;
+    const { id } = idParams.parse(request.params);
+    const body = hardwareApply.parse(request.body ?? {});
+    if (!options.hardwareDiscovery?.apply) {
+      return reply.code(503).send({ message: 'Aplicação de descoberta indisponível nesta instância' });
+    }
+    return options.hardwareDiscovery.apply(id, body);
   });
 
   app.post('/api/physical/ports/:id/pair', async (request, reply) => {

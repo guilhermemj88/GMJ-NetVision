@@ -11,6 +11,8 @@ interface Props {
   scale: number;
   /** px por unidade de grade no eixo vertical (padrão: o mesmo de `scale`). */
   scaleY?: number;
+  /** Exact center supplied by the shared module anchor geometry (technical MA5800). */
+  center?: { x: number; y: number } | undefined;
   selected: boolean;
   inPath: boolean;
   /** A outra ponta do cabo desta porta está selecionada: destaque do par. */
@@ -44,6 +46,7 @@ export function PhysicalPortShape({
   placed,
   scale,
   scaleY,
+  center,
   selected,
   inPath,
   related = false,
@@ -88,8 +91,8 @@ export function PhysicalPortShape({
         .filter(Boolean)
         .join(' ')}
       style={{
-        left: placed.x * scale,
-        top: placed.y * yScale,
+        left: center ? center.x - width / 2 : placed.x * scale,
+        top: center ? center.y - height / 2 : placed.y * yScale,
         width,
         height,
       }}

@@ -4,8 +4,9 @@ import { physicalPort } from './physical-fixtures';
 import { buildPanelLayout, connectorAnchor } from './physical-panel-layout';
 import {
   FIXED_FACEPLATE_CATALOG_KEYS,
-  TECHNICAL_FIXED_MAX_HEIGHT,
+  FIXED_FACEPLATE_MIN_ASPECT,
   buildFixedFaceplateLayout,
+  fixedFaceplateCeiling,
   fixedFaceplateLeds,
   fixedFaceplateRegions,
   fixedTechnicalFaceplateFor,
@@ -251,14 +252,38 @@ describe('altura visual do faceplate fixo', () => {
   const spec = fixedTechnicalFaceplateFor('huawei-ne8000-f1a-8h20q')!;
   const base = { spec, panelWidthPx: 828, heightU: 1, baseUnitHeight: 30, chromePx: 38 };
 
-  it('nunca fica abaixo da ocupação física nem acima do teto do desenho', () => {
+  it('nunca fica abaixo da ocupação física nem acima do teto arquitetural', () => {
     const height = technicalFixedFaceplateHeight(base);
     expect(height).toBeGreaterThanOrEqual(30);
-    expect(height).toBeLessThanOrEqual(TECHNICAL_FIXED_MAX_HEIGHT);
+    expect(height).toBeLessThanOrEqual(
+      fixedFaceplateCeiling({
+        panelWidthPx: base.panelWidthPx,
+        heightU: base.heightU,
+        baseUnitHeight: base.baseUnitHeight,
+        chromePx: base.chromePx,
+      }),
+    );
+    expect(height - base.chromePx).toBeLessThanOrEqual(
+      Math.round(base.panelWidthPx / FIXED_FACEPLATE_MIN_ASPECT),
+    );
     // a proporção do frontal manda: 119 unidades de chassi em 828px
     const drawing = Math.round(spec.chassis.height * (828 / spec.chassis.width));
     expect(height).toBeGreaterThanOrEqual(38 + drawing);
     expect(height).toBeLessThan(38 + drawing + 8);
+  });
+
+  it('rack largo: o desenho acompanha a largura útil, limitado a 7 unidades visuais', () => {
+    const wide = technicalFixedFaceplateHeight({ ...base, panelWidthPx: 1348 });
+    expect(wide).toBeGreaterThan(technicalFixedFaceplateHeight(base));
+    expect(wide).toBeLessThanOrEqual(base.baseUnitHeight * 7);
+    expect(wide).toBeLessThanOrEqual(
+      fixedFaceplateCeiling({
+        panelWidthPx: 1348,
+        heightU: base.heightU,
+        baseUnitHeight: base.baseUnitHeight,
+        chromePx: base.chromePx,
+      }),
+    );
   });
 
   it('um switch 1U não vira um painel de 4–5U', () => {

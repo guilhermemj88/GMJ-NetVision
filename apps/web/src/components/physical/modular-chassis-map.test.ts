@@ -239,11 +239,50 @@ describe('chassis OLT Huawei (imagem + slots)', () => {
     }
   });
 
-  it('a quantidade de baías vem da imagem fornecida: X2=3, X7=6, X15=15, X17=14', () => {
+  it('a quantidade de baías vem do catálogo: X2=3, X7=6, X15=20, X17=22', () => {
     expect(chassisSlotCount(modularChassisMap('huawei-ma5800-x2')!)).toBe(3);
     expect(chassisSlotCount(modularChassisMap('huawei-ma5800-x7')!)).toBe(6);
-    expect(chassisSlotCount(modularChassisMap('huawei-ma5800-x15')!)).toBe(15);
-    expect(chassisSlotCount(modularChassisMap('huawei-ma5800-x17')!)).toBe(14);
+    expect(chassisSlotCount(modularChassisMap('huawei-ma5800-x15')!)).toBe(20);
+    expect(chassisSlotCount(modularChassisMap('huawei-ma5800-x17')!)).toBe(22);
+  });
+
+  /**
+   * Fase B: a MA5800 passou a mapear TODOS os slots do catálogo — inclusive
+   * POWER (18/19 na X15; 20/21 na X17), que antes ficavam invisíveis no mapa.
+   * Os roles desta tabela espelham `slotGroups` do catálogo YAML.
+   */
+  it('X15 mapeia 0..19 com os roles do catálogo e sem sobreposição', () => {
+    const map = modularChassisMap('huawei-ma5800-x15')!;
+    expect(map.slots.map((slot) => slot.ordinal)).toEqual([...Array(20).keys()]);
+    expect(map.serviceSlotCount).toBe(16); // universal 0 + 15 de serviço
+    const role = (ordinal: number) => map.slots.find((slot) => slot.ordinal === ordinal)!.role;
+    expect(role(0)).toBe('UNIVERSAL');
+    for (const ordinal of [1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17]) {
+      expect(role(ordinal)).toBe('SERVICE_OR_UPLINK');
+    }
+    expect(role(8)).toBe('CONTROL');
+    expect(role(9)).toBe('CONTROL');
+    expect(role(18)).toBe('POWER');
+    expect(role(19)).toBe('POWER');
+    expect(overlappingChassisSlotPairs(map)).toEqual([]);
+    expect(map.slots.every((slot) => slotOrientation(slot.bbox) === 'VERTICAL')).toBe(true);
+  });
+
+  it('X17 mapeia 0..21 com os roles do catálogo e sem sobreposição', () => {
+    const map = modularChassisMap('huawei-ma5800-x17')!;
+    expect(map.slots.map((slot) => slot.ordinal)).toEqual([...Array(22).keys()]);
+    expect(map.serviceSlotCount).toBe(18); // universal 0 + 17 de serviço
+    const role = (ordinal: number) => map.slots.find((slot) => slot.ordinal === ordinal)!.role;
+    expect(role(0)).toBe('UNIVERSAL');
+    for (const ordinal of [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19]) {
+      expect(role(ordinal)).toBe('SERVICE_OR_UPLINK');
+    }
+    expect(role(9)).toBe('CONTROL');
+    expect(role(10)).toBe('CONTROL');
+    expect(role(20)).toBe('POWER');
+    expect(role(21)).toBe('POWER');
+    expect(overlappingChassisSlotPairs(map)).toEqual([]);
+    expect(map.slots.every((slot) => slotOrientation(slot.bbox) === 'VERTICAL')).toBe(true);
   });
 
   it('os ordinais são contíguos e sem repetição', () => {

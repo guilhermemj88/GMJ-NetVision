@@ -126,7 +126,7 @@ describe('slot lab (bancada de encaixe)', () => {
     expect([...byCategory.keys()]).toEqual(['service', 'uplink']);
     expect(byCategory.get('service')!.map((item) => item.partNumber)).toEqual([
       'H802GPFD',
-      'H803XGS',
+      'H901XGPB',
     ]);
     expect(byCategory.get('uplink')!.map((item) => item.partNumber)).toEqual(['H902MPLA']);
     // todo item da paleta encaixa em pelo menos um slot declarado

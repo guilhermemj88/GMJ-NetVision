@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0",
   "coordinateSystem": "NORMALIZED_0_1",
-  "note": "Slots de chassis modulares Huawei em coordenadas normalizadas 0..1. mappingMode LOGICAL = estrutura lógica (não é a geometria frontal oficial); usar imageStatus para saber se existe imagem aprovada. Nas OLTs MA5800/MA5683T a imagem é ilustrativa: a quantidade de baías visível pode diferir do catálogo, e a associação painel × slot do catálogo é feita em ordem crescente de índice (POWER e FAN não são mapeados).",
+  "note": "Slots de chassis modulares Huawei em coordenadas normalizadas 0..1. mappingMode LOGICAL = estrutura lógica (não é a geometria frontal oficial); usar imageStatus para saber se existe imagem aprovada. Nas OLTs MA5800/MA5683T a imagem é ilustrativa: a quantidade de baías visível pode diferir do catálogo. Fase B: TODOS os slots do catálogo são mapeados (FAN não é slot do catálogo). As placas de serviço/controle/universal ficam na faixa frontal; POWER fica na faixa inferior, onde a imagem mostra as fontes.",
   "chassis": [
     {
       "catalogKey": "huawei-ne8000-m4",
@@ -1063,8 +1063,8 @@
       "model": "MA5800-X15",
       "mappingMode": "LOGICAL",
       "imageStatus": "GENERATED",
-      "serviceSlotCount": 13,
-      "slotCount": 15,
+      "serviceSlotCount": 16,
+      "slotCount": 20,
       "slots": [
         {
           "slotKey": "slot-0",
@@ -1073,7 +1073,7 @@
           "bbox": {
             "x": 0.04105,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1082,9 +1082,9 @@
           "ordinal": 1,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.10099,
+            "x": 0.09068,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1093,9 +1093,9 @@
           "ordinal": 2,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.16092,
+            "x": 0.14031,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1104,9 +1104,9 @@
           "ordinal": 3,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.22085,
+            "x": 0.18993,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1115,9 +1115,9 @@
           "ordinal": 4,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.28079,
+            "x": 0.23956,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1126,9 +1126,9 @@
           "ordinal": 5,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.34072,
+            "x": 0.28919,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1137,9 +1137,9 @@
           "ordinal": 6,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.40066,
+            "x": 0.33882,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1148,9 +1148,9 @@
           "ordinal": 7,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.46059,
+            "x": 0.38844,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1159,9 +1159,9 @@
           "ordinal": 8,
           "role": "CONTROL",
           "bbox": {
-            "x": 0.52053,
+            "x": 0.43807,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1170,9 +1170,9 @@
           "ordinal": 9,
           "role": "CONTROL",
           "bbox": {
-            "x": 0.58046,
+            "x": 0.4877,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1181,9 +1181,9 @@
           "ordinal": 10,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.64039,
+            "x": 0.53733,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1192,9 +1192,9 @@
           "ordinal": 11,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.70033,
+            "x": 0.58696,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1203,9 +1203,9 @@
           "ordinal": 12,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.76026,
+            "x": 0.63658,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1214,9 +1214,9 @@
           "ordinal": 13,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.8202,
+            "x": 0.68621,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
           }
         },
@@ -1225,10 +1225,65 @@
           "ordinal": 14,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.88013,
+            "x": 0.73584,
             "y": 0.22556,
-            "width": 0.05419,
+            "width": 0.04069,
             "height": 0.55451
+          }
+        },
+        {
+          "slotKey": "slot-15",
+          "ordinal": 15,
+          "role": "SERVICE_OR_UPLINK",
+          "bbox": {
+            "x": 0.78547,
+            "y": 0.22556,
+            "width": 0.04069,
+            "height": 0.55451
+          }
+        },
+        {
+          "slotKey": "slot-16",
+          "ordinal": 16,
+          "role": "SERVICE_OR_UPLINK",
+          "bbox": {
+            "x": 0.83509,
+            "y": 0.22556,
+            "width": 0.04069,
+            "height": 0.55451
+          }
+        },
+        {
+          "slotKey": "slot-17",
+          "ordinal": 17,
+          "role": "SERVICE_OR_UPLINK",
+          "bbox": {
+            "x": 0.88472,
+            "y": 0.22556,
+            "width": 0.04069,
+            "height": 0.55451
+          }
+        },
+        {
+          "slotKey": "slot-18",
+          "ordinal": 18,
+          "role": "POWER",
+          "bbox": {
+            "x": 0.04105,
+            "y": 0.8,
+            "width": 0.105,
+            "height": 0.155
+          }
+        },
+        {
+          "slotKey": "slot-19",
+          "ordinal": 19,
+          "role": "POWER",
+          "bbox": {
+            "x": 0.88895,
+            "y": 0.8,
+            "width": 0.105,
+            "height": 0.155
           }
         }
       ],
@@ -1241,17 +1296,17 @@
       "model": "MA5800-X17",
       "mappingMode": "LOGICAL",
       "imageStatus": "GENERATED",
-      "serviceSlotCount": 12,
-      "slotCount": 14,
+      "serviceSlotCount": 18,
+      "slotCount": 22,
       "slots": [
         {
           "slotKey": "slot-0",
           "ordinal": 0,
           "role": "UNIVERSAL",
           "bbox": {
-            "x": 0.09729,
+            "x": 0.075,
             "y": 0.13412,
-            "width": 0.04147,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1260,9 +1315,9 @@
           "ordinal": 1,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.14753,
+            "x": 0.1165,
             "y": 0.13412,
-            "width": 0.04067,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1271,9 +1326,9 @@
           "ordinal": 2,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.19856,
+            "x": 0.158,
             "y": 0.13412,
-            "width": 0.04147,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1282,9 +1337,9 @@
           "ordinal": 3,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.2488,
+            "x": 0.1995,
             "y": 0.13412,
-            "width": 0.04067,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1293,9 +1348,9 @@
           "ordinal": 4,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.29984,
+            "x": 0.241,
             "y": 0.13412,
-            "width": 0.04226,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1304,9 +1359,9 @@
           "ordinal": 5,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.35088,
+            "x": 0.2825,
             "y": 0.13412,
-            "width": 0.04306,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1315,9 +1370,9 @@
           "ordinal": 6,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.40829,
+            "x": 0.324,
             "y": 0.13412,
-            "width": 0.04545,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1326,9 +1381,9 @@
           "ordinal": 7,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.46332,
+            "x": 0.3655,
             "y": 0.13412,
-            "width": 0.04306,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1337,9 +1392,9 @@
           "ordinal": 8,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.51515,
+            "x": 0.407,
             "y": 0.13412,
-            "width": 0.04226,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1348,9 +1403,9 @@
           "ordinal": 9,
           "role": "CONTROL",
           "bbox": {
-            "x": 0.56619,
+            "x": 0.4485,
             "y": 0.13412,
-            "width": 0.04226,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1359,9 +1414,9 @@
           "ordinal": 10,
           "role": "CONTROL",
           "bbox": {
-            "x": 0.61722,
+            "x": 0.49,
             "y": 0.13412,
-            "width": 0.04226,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1370,9 +1425,9 @@
           "ordinal": 11,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.66906,
+            "x": 0.5315,
             "y": 0.13412,
-            "width": 0.04147,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1381,9 +1436,9 @@
           "ordinal": 12,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.7201,
+            "x": 0.573,
             "y": 0.13412,
-            "width": 0.04226,
+            "width": 0.03403,
             "height": 0.58029
           }
         },
@@ -1392,10 +1447,98 @@
           "ordinal": 13,
           "role": "SERVICE_OR_UPLINK",
           "bbox": {
-            "x": 0.77193,
+            "x": 0.6145,
             "y": 0.13412,
-            "width": 0.04226,
+            "width": 0.03403,
             "height": 0.58029
+          }
+        },
+        {
+          "slotKey": "slot-14",
+          "ordinal": 14,
+          "role": "SERVICE_OR_UPLINK",
+          "bbox": {
+            "x": 0.656,
+            "y": 0.13412,
+            "width": 0.03403,
+            "height": 0.58029
+          }
+        },
+        {
+          "slotKey": "slot-15",
+          "ordinal": 15,
+          "role": "SERVICE_OR_UPLINK",
+          "bbox": {
+            "x": 0.6975,
+            "y": 0.13412,
+            "width": 0.03403,
+            "height": 0.58029
+          }
+        },
+        {
+          "slotKey": "slot-16",
+          "ordinal": 16,
+          "role": "SERVICE_OR_UPLINK",
+          "bbox": {
+            "x": 0.739,
+            "y": 0.13412,
+            "width": 0.03403,
+            "height": 0.58029
+          }
+        },
+        {
+          "slotKey": "slot-17",
+          "ordinal": 17,
+          "role": "SERVICE_OR_UPLINK",
+          "bbox": {
+            "x": 0.7805,
+            "y": 0.13412,
+            "width": 0.03403,
+            "height": 0.58029
+          }
+        },
+        {
+          "slotKey": "slot-18",
+          "ordinal": 18,
+          "role": "SERVICE_OR_UPLINK",
+          "bbox": {
+            "x": 0.822,
+            "y": 0.13412,
+            "width": 0.03403,
+            "height": 0.58029
+          }
+        },
+        {
+          "slotKey": "slot-19",
+          "ordinal": 19,
+          "role": "SERVICE_OR_UPLINK",
+          "bbox": {
+            "x": 0.8635,
+            "y": 0.13412,
+            "width": 0.03403,
+            "height": 0.58029
+          }
+        },
+        {
+          "slotKey": "slot-20",
+          "ordinal": 20,
+          "role": "POWER",
+          "bbox": {
+            "x": 0.075,
+            "y": 0.76,
+            "width": 0.11,
+            "height": 0.16
+          }
+        },
+        {
+          "slotKey": "slot-21",
+          "ordinal": 21,
+          "role": "POWER",
+          "bbox": {
+            "x": 0.83,
+            "y": 0.76,
+            "width": 0.11,
+            "height": 0.16
           }
         }
       ],

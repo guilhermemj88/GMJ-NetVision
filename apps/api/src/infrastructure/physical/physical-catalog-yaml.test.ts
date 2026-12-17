@@ -62,12 +62,14 @@ describe('physical catalog YAML (arquivo real)', () => {
     const result = loadPhysicalCatalog(PHYSICAL_CATALOG);
     expect(result.counts.templates).toBe(raw.templates.length);
     expect(result.counts.moduleTemplates).toBe(raw.moduleTemplates.length);
-    // V1.1: 121 templates de equipamento (90 verificados / 31 pendentes) e 11
-    // de placa (5 MICs Juniper + 6 placas Huawei das OLTs, não verificadas).
-    expect(result.counts.templates).toBe(121);
-    expect(result.counts.moduleTemplates).toBe(11);
+    // V1.1: 122 templates de equipamento (91 verificados / 31 pendentes) e 15
+    // de placa (5 MICs Juniper + 10 placas Huawei: 6 originais + as 4 placas
+    // reais da MA5800-X15 observadas via ENTITY-MIB, todas não verificadas).
+    // O NE40E-M2K-B (híbrido: jaulas fixas + 2 slots PIC) é o 122º.
+    expect(result.counts.templates).toBe(122);
+    expect(result.counts.moduleTemplates).toBe(15);
     expect(result.counts.vendorVerified + result.counts.unverified).toBe(result.counts.templates);
-    expect(result.counts.vendorVerified).toBe(90);
+    expect(result.counts.vendorVerified).toBe(91);
     expect(result.counts.unverified).toBe(31);
   });
 
@@ -160,6 +162,69 @@ describe('physical catalog YAML (arquivo real)', () => {
     expect(generic.modules).toHaveLength(0);
   });
 
+  it('declara as placas reais da MA5800-X15 (aditivo, sem remover as antigas)', () => {
+    const result = loadPhysicalCatalog(PHYSICAL_CATALOG);
+    const entry = (key: string) => result.entries.find((item) => item.catalogKey === key)!;
+    const keys = (key: string) => entry(key).modules.map((module) => module.key);
+
+    const x15 = entry('huawei-ma5800-x15');
+    const LEGACY = [
+      'huawei-gpfd-16',
+      'huawei-xgspon-16',
+      'huawei-h902mpla',
+      'huawei-h901mpsc',
+      'huawei-pac600s12-cb',
+    ];
+    const REAL = ['huawei-h907cghf', 'huawei-h906cghf', 'huawei-h907mplb', 'huawei-h903pila'];
+    for (const key of [...LEGACY, ...REAL]) expect(keys('huawei-ma5800-x15')).toContain(key);
+
+    for (const [key, partNumber] of [
+      ['huawei-h907cghf', 'H907CGHF'],
+      ['huawei-h906cghf', 'H906CGHF'],
+    ] as const) {
+      const module = x15.modules.find((item) => item.key === key)!;
+      expect(module.partNumber).toBe(partNumber);
+      expect(module.vendorVerified).toBe(false);
+      expect(module.compatibleCatalogKeys).toEqual(['huawei-ma5800-x15']);
+      expect(module.ports).toHaveLength(16);
+      expect(new Set(module.ports.map((port) => port.connector))).toEqual(new Set(['OTHER']));
+      expect(new Set(module.ports.map((port) => port.portFunction))).toEqual(new Set(['PON']));
+      expect(module.ports[0]!.name).toBe('PON-1');
+      expect(module.ports[15]!.name).toBe('PON-16');
+    }
+
+    for (const key of ['huawei-h907mplb', 'huawei-h903pila'] as const) {
+      const module = x15.modules.find((item) => item.key === key)!;
+      expect(module.vendorVerified).toBe(false);
+      expect(module.compatibleCatalogKeys).toEqual(['huawei-ma5800-x15']);
+      expect(module.ports).toHaveLength(0);
+    }
+
+    // aditivo por papel: legado e placas reais convivem nos mesmos slots
+    const byIndex = new Map(x15.slots.map((slot) => [slot.index, slot]));
+    expect(byIndex.get(1)!.moduleKeys).toEqual(
+      expect.arrayContaining([
+        'huawei-gpfd-16',
+        'huawei-xgspon-16',
+        'huawei-h902mpla',
+        'huawei-h907cghf',
+        'huawei-h906cghf',
+      ]),
+    );
+    expect(byIndex.get(8)!.moduleKeys).toEqual(
+      expect.arrayContaining(['huawei-h901mpsc', 'huawei-h907mplb']),
+    );
+    expect(byIndex.get(0)!.moduleKeys).toEqual(['huawei-h902mpla']);
+    expect(byIndex.get(18)!.moduleKeys).toEqual(
+      expect.arrayContaining(['huawei-pac600s12-cb', 'huawei-h903pila']),
+    );
+
+    // sem extrapolacao para os outros chassis
+    for (const other of ['huawei-ma5800-x2', 'huawei-ma5800-x7', 'huawei-ma5800-x17']) {
+      for (const key of REAL) expect(keys(other)).not.toContain(key);
+    }
+  });
+
   it('cobre os chassis e variantes novos do V1.1 (NE8000, NE40E e S6750)', () => {
     const result = loadPhysicalCatalog(PHYSICAL_CATALOG);
     const entry = (key: string) => result.entries.find((item) => item.catalogKey === key)!;
@@ -241,9 +306,10 @@ describe('physical catalog YAML (arquivo real)', () => {
         key,
       ).toBe(true);
     }
-    // o layout não muda a estrutura física declarada no YAML
-    expect(result.counts.ports).toBe(1480);
-    expect(result.counts.slots).toBe(153);
+    // o layout não muda a estrutura física declarada no YAML (o NE40E-M2K-B
+    // soma 25 jaulas fixas + 2 posições de sub-placa PIC)
+    expect(result.counts.ports).toBe(1505);
+    expect(result.counts.slots).toBe(155);
   });
 
   it('mantém referenceUrls resolvidas a partir de sources', () => {

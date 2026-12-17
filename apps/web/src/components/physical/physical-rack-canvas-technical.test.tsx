@@ -15,6 +15,7 @@ import type {
 import { describe, expect, it } from 'vitest';
 import { PhysicalRackCanvas } from './physical-rack-canvas';
 import { modularChassisMap } from './modular-chassis-map';
+import { RACK_GEOMETRY } from './physical-rack-geometry';
 import type { PhysicalSelection, PhysicalVisualMode } from './physical-types';
 import {
   catalogEntry,
@@ -489,9 +490,10 @@ describe('visão técnica no rack canvas', () => {
     // PON óptico: receptáculo com classe própria, nunca RJ45
     expect(technical.match(/class="[^"]*physical-port--pon/g)).toHaveLength(16);
     expect(technical).not.toContain('physical-port--rj45');
-    // acento de papel nos slots + slots vazios operacionais
+    // acento de papel nos slots + slot vazio discreto (Fase B: "SLOT n" + papel)
     expect(technical).toContain('role-service');
-    expect(technical).toContain('>Vazio<');
+    expect(technical).toContain('physical-modular-panel__blank');
+    expect(technical).toContain('>SLOT 0<');
   });
 
   it('S6730-H24X6C: 24×10GE + 6×QSFP28 no faceplate da biblioteca', () => {
@@ -614,8 +616,8 @@ describe('visão técnica no rack canvas', () => {
     expect(technical.match(/data-slot-key=/g)).toHaveLength(8);
     // papel SERVICE → acento azul
     expect(technical.match(/role-service/g)?.length ?? 0).toBe(8);
-    // slot vazio: estado operacional sem geometria inventada
-    expect(technical.match(/>Vazio</g)).toHaveLength(7);
+    // slot vazio: estado operacional sem geometria inventada (Fase B: "SLOT n" + papel)
+    expect(technical.match(/physical-modular-panel__blank/g)).toHaveLength(7);
     // placa sem mapa frontal: badge honesto e nenhuma porta inventada
     expect(technical).toContain('Mapa frontal não disponível');
     expect(technical).not.toContain('data-port-id=');
@@ -858,7 +860,7 @@ describe('slot lab (encaixe real e orientação)', () => {
     }
   });
 
-  it('placa instalada em slot vertical gira 90° e mantém as 16 portas legíveis', () => {
+  it('MA5800 detalhada desenha a placa vertical diretamente e mantém as 16 portas', () => {
     for (const catalogKey of [
       'huawei-ma5800-x2',
       'huawei-ma5800-x7',
@@ -869,10 +871,10 @@ describe('slot lab (encaixe real e orientação)', () => {
       const html = renderRack([asset], { catalog: [entry], visualMode: 'TECHNICAL' });
       const vertical = catalogKey === 'huawei-ma5800-x15' || catalogKey === 'huawei-ma5800-x17';
 
-      expect(html).toContain(`data-module-rotation="${vertical ? 90 : 0}"`);
+      expect(html).toContain('data-module-rotation="0"');
       expect(html.match(/data-port-id=/g)).toHaveLength(16);
-      expect(html.includes('is-vertical-module')).toBe(vertical);
-      expect(html.includes('rotate(90deg)')).toBe(vertical);
+      expect(html.includes('ma5800-board-faceplate')).toBe(vertical);
+      expect(html.includes('rotate(90deg)')).toBe(false);
       // porta desenhada nunca abaixo do mínimo clicável (7px)
       const widths = [...html.matchAll(/data-port-id="[^"]+"[^>]*style="[^"]*width:(\d+)px/g)].map(
         (match) => Number(match[1]),
@@ -882,7 +884,7 @@ describe('slot lab (encaixe real e orientação)', () => {
     }
   });
 
-  it('placa vertical: a âncora do cabo coincide com o centro do conector girado', () => {
+  it('placa vertical: a âncora do cabo coincide com o centro do conector técnico', () => {
     const { asset, entry } = installAll('huawei-ma5800-x15', [[1, 'huawei-gpfd-16']]);
     const port = asset.ports.find((candidate) => candidate.name === 'GPON-1')!;
     const other = physicalAsset({
@@ -938,9 +940,7 @@ describe('slot lab (encaixe real e orientação)', () => {
     const anchorX = Number(/cx="([\d.]+)"/.exec(dot)?.[1] ?? Number.NaN);
     const anchorY = Number(/cy="([\d.]+)"/.exec(dot)?.[1] ?? Number.NaN);
 
-    // desenho: mesma cadeia de caixas usada pelo canvas (artigo → painel → área →
-    // slot → contêiner girado → porta) — a conta do CSS rotate(90deg) é a mesma
-    // função usada pela âncora.
+    // The vertical technical layout and cable share modulePortAnchorPx.
     const articleStyle =
       new RegExp(`<article[^>]*data-asset-id="${SLOT_LAB_ASSET_ID}"[^>]*style="([^"]+)"`).exec(html)?.[1] ??
       '';
@@ -952,7 +952,7 @@ describe('slot lab (encaixe real e orientação)', () => {
       /<div class="physical-modular-panel__slot[^>]*data-slot-ordinal="1"[^>]*>/.exec(html)?.[0] ?? '';
     const slotStyle = /style="([^"]+)"/.exec(slotTag)?.[1] ?? '';
     const modulePanelTag =
-      /<div class="physical-modular-panel__module-panel is-vertical-module"[^>]*>/.exec(html)?.[0] ??
+      /<div class="physical-modular-panel__module-panel ma5800-board"[^>]*>/.exec(html)?.[0] ??
       '';
     const moduleStyle = /style="([^"]+)"/.exec(modulePanelTag)?.[1] ?? '';
     const buttonTag = new RegExp(`<button[^>]*data-port-id="${port.id}"[^>]*>`).exec(html)?.[0] ?? '';
@@ -966,14 +966,12 @@ describe('slot lab (encaixe real e orientação)', () => {
     const slotY = (pct(slotStyle, 'top') / 100) * areaHeight;
     const containerLeft = num(moduleStyle, 'left');
     const containerTop = num(moduleStyle, 'top');
-    // rotate(90deg) com origem 0 0: (u, v) → (origemX - v, origemY + u)
-    const visualX = originX + slotX + containerLeft - (num(buttonStyle, 'top') + num(buttonStyle, 'height') / 2);
+    const visualX = originX + slotX + containerLeft + num(buttonStyle, 'left') + num(buttonStyle, 'width') / 2;
     const visualY =
-      originY + slotY + containerTop + (num(buttonStyle, 'left') + num(buttonStyle, 'width') / 2);
+      originY + slotY + containerTop + num(buttonStyle, 'top') + num(buttonStyle, 'height') / 2;
 
-    // 2px de tolerância: o desenho arredonda width/height e nunca desce de 7px
-    expect(Math.abs(anchorX - visualX)).toBeLessThanOrEqual(2);
-    expect(Math.abs(anchorY - visualY)).toBeLessThanOrEqual(2);
+    expect(anchorX).toBeCloseTo(visualX, 6);
+    expect(anchorY).toBeCloseTo(visualY, 6);
     // e o cabo começa exatamente nessa âncora
     const cable = /<path[^>]*d="M ([\d.]+) ([\d.]+)[^>]*class="physical-cable /.exec(html);
     expect(cable).not.toBeNull();
@@ -990,7 +988,7 @@ describe('slot lab (encaixe real e orientação)', () => {
     const html = renderRack([asset], { catalog: [entry], visualMode: 'TECHNICAL' });
 
     expect(html).toContain('physical-modular-panel__blank');
-    expect(html).toContain('>Vazio<');
+    expect(html).toContain('>SLOT 0<');
     expect(html).not.toContain('data-port-id=');
     expect(html.match(/data-slot-state="EMPTY"/g)).toHaveLength(6);
   });
@@ -1163,14 +1161,14 @@ describe('chrome técnico do chassi e da placa', () => {
     expect(real).not.toContain('physical-module-shell');
   });
 
-  it('placa vertical usa a moldura vertical e o código no eixo do slot', () => {
+  it('placa MA5800 usa faceplate próprio e part number legível sem girar textos', () => {
     const vertical = installAll('huawei-ma5800-x15', [[1, 'huawei-gpfd-16']]);
     const html = renderRack([vertical.asset], {
       catalog: [vertical.entry],
       visualMode: 'TECHNICAL',
     });
 
-    expect(html).toContain('physical-module-shell is-vertical');
+    expect(html).toContain('ma5800-board-faceplate');
     expect(html).toContain('data-module-code="H802GPFD"');
     expect(html.match(/data-port-id=/g)).toHaveLength(16);
   });
@@ -2150,5 +2148,75 @@ describe('biblioteca visual: verdade técnica preservada no rack', () => {
     expect(html).toContain('is-modular');
     expect(html).not.toContain('fixed-equipment-faceplate');
     expect(html).not.toContain('fixed-faceplate__group');
+  });
+});
+
+/**
+ * Largura útil do rack: a apresentação oversized da X15 estica o rack inteiro e
+ * todo equipamento sem apresentação própria passa a desenhar nessa largura.
+ * Antes, o chassi de 1U ficava preso na largura base (860px) e aparecia como
+ * miniatura à esquerda num rack de 1380px.
+ */
+describe('largura útil do rack com a X15 oversized', () => {
+  const articleStyle = (html: string, assetId: string) =>
+    new RegExp(`<article[^>]*data-asset-id="${assetId}"[^>]*style="([^"]+)"`).exec(html)?.[1] ?? '';
+  const chunkFor = (html: string, assetId: string) => {
+    const start = html.indexOf(`data-asset-id="${assetId}"`);
+    if (start < 0) return '';
+    const end = html.indexOf('</article>', start);
+    return html.slice(start, end < 0 ? html.length : end);
+  };
+  const panelStyleOf = (chunk: string) =>
+    /<div class="physical-faceplate__panel"[^>]*style="([^"]+)"/.exec(chunk)?.[1] ?? '';
+  const px = (style: string, property: string) =>
+    Number(new RegExp(`${property}:\\s*([\\d.]+)px`).exec(style)?.[1] ?? Number.NaN);
+
+  const portSpan = (source: string, assetId: string) => {
+    const boxes = [...chunkFor(source, assetId).matchAll(/data-port-id="[^"]+"[^>]*style="([^"]+)"/g)].map(
+      (match) => match[1] ?? '',
+    );
+    const edges = boxes.flatMap((style) => [px(style, 'left'), px(style, 'left') + px(style, 'width')]);
+    return { count: boxes.length, min: Math.min(...edges), max: Math.max(...edges) };
+  };
+
+  it('o 1U desenha na largura útil (painel, hitbox e âncora na mesma caixa)', () => {
+    const olt = buildSlotLabAsset('huawei-ma5800-x15', {});
+    const oltEntry = buildSlotLabCatalog('huawei-ma5800-x15', {});
+    const { asset: sw, entry: swEntry } = buildFixedDevice(S6730);
+    const html = renderRack([olt, sw], {
+      catalog: [oltEntry, swEntry],
+      visualMode: 'TECHNICAL',
+    });
+
+    const oltChunk = chunkFor(html, SLOT_LAB_ASSET_ID);
+    const swChunk = chunkFor(html, sw.id);
+    expect(oltChunk).not.toBe('');
+    expect(swChunk).not.toBe('');
+    const oltPanel = panelStyleOf(oltChunk);
+    const swArticle = articleStyle(html, sw.id);
+    const swPanel = panelStyleOf(swChunk);
+
+    // a X15 continua oversized: 1380 no artigo e a largura útil no painel
+    expect(px(articleStyle(html, SLOT_LAB_ASSET_ID), 'width')).toBe(1380);
+    expect(px(oltPanel, 'width')).toBe(1380 - RACK_GEOMETRY.frameInset * 2);
+    expect(px(oltPanel, 'left')).toBe(RACK_GEOMETRY.frameInset);
+
+    // o 1U usa a MESMA largura útil (era 860/828, preso na largura base)
+    expect(px(swArticle, 'width')).toBe(1380);
+    expect(px(swPanel, 'width')).toBe(1380 - RACK_GEOMETRY.frameInset * 2);
+    expect(px(swPanel, 'left')).toBe(RACK_GEOMETRY.frameInset);
+    // painel desenhado e caixa de clique/âncora saem da mesma conta
+    expect(px(swPanel, 'width')).toBe(px(swArticle, 'width') - RACK_GEOMETRY.frameInset * 2);
+
+    // o mesmo 1U sozinho num rack base: caixa menor e desenho menor
+    const narrow = renderRack([sw], { catalog: [swEntry], visualMode: 'TECHNICAL' });
+    expect(px(articleStyle(narrow, sw.id), 'width')).toBe(RACK_GEOMETRY.rackWidth);
+    const wideSpan = portSpan(html, sw.id);
+    const narrowSpan = portSpan(narrow, sw.id);
+    expect(wideSpan.count).toBe(narrowSpan.count);
+    expect(wideSpan.max - wideSpan.min).toBeGreaterThan(narrowSpan.max - narrowSpan.min);
+
+    // e a altura nunca passa do teto arquitetural (7 unidades visuais)
+    expect(px(swArticle, 'height')).toBeLessThanOrEqual(RACK_GEOMETRY.baseUnitHeight * 7);
   });
 });
