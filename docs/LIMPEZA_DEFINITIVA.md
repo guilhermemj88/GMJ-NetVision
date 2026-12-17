@@ -1,8 +1,8 @@
 # Limpeza definitiva — inventário na IMPLANTAR (2026-12-17 19:00 UTC)
 
-Status: **inventário somente leitura concluído; nenhum diretório, banco, release ou backup foi removido nesta etapa.** A remoção dos itens da seção "Candidatos" depende de aprovação específica do responsável e da transferência prévia de evidências/scripts necessários para estrutura definitiva.
+Status (2026-12-17 19:55 UTC): **limpeza autorizada executada**. Foram removidos **20 itens temporários** (builds/staging antigos, caches e VSI rc minimal), recuperando **4.001.248.131 bytes (~3,8 GiB)**; disco passou de 16,7 GB livres para **19,19 GB livres (18 GiB; 76% usados)**. O dump de backup, releases ativas/rollback, bancos (produção e QA), `/home/guilherme`, histórico e configurações definitivas foram preservados. Bancos QA inativos não foram removidos (sem aprovação específica/backup exigido pela restrição).
 
-Disco no momento do inventário: `/dev/mapper/ubuntu--vg-ubuntu--lv` 77 GB, 57 GB usados, **16 GB livres (79%)**.
+Evidência: `/var/backups/netvision/20261217T194021Z-cleanup-evidence.tar.gz` (112K, `.sha256`), contendo logs/manifestos de `g07b`/`g07c2`, scripts/migration do staging de interfaces virtuais e README do VSI rc minimal; lista exata de remoções em `/var/backups/netvision/20261217T194021Z-cleanup-removed.tsv`.
 
 ## Preservação obrigatória (dependências ativas ou de rollback)
 
@@ -68,7 +68,13 @@ Nenhum item abaixo tem processo/WorkingDirectory/EnvironmentFile ativo. Ainda as
 
 Bancos **ativos** que não podem ser removidos: `netvision` (15 GB, 31 conexões), `netvision_alarm_preview` (705 MB, 2), `netvision_fast_observe` (436 MB, 2), `netvision_x15_qa` (15 MB, 6 — preview Physical NE40).
 
-## Procedimento proposto antes de excluir
+## Execução autorizada (2026-12-17 19:40 UTC)
+
+- Pré-verificação: 0 referências ativas em unidades/processos/EnvironmentFiles/nginx/cron para todos os alvos; código dos snapshots `g07b`/`g07c2` confirmado nos commits oficiais `96e02dd0`/`ab1db378`; pacote de rollback BIGINT já transferido para `/opt/netvision-auto-activate/rollback/ifindex-bigint-e34a0103/`.
+- Removidos (tamanho aparente em `du -sb`): `g07b` 1,3 GiB, `g07c2` 1,3 GiB, staging `/root` diversos ~1,0 GiB, `/root/netvision-virtual-interfaces` 167 MB, `/root/.cache` 92 MB, `/opt/GMJ-NetVision-vsi-rc-minimal` 78 MB; lista completa no `.tsv`.
+- Não removidos: backups em `/var/backups/netvision` (incluindo dump completo pré-BIGINT e evidência da limpeza), `/opt/GMJ-NetVision-backups`, `/opt/backups`, releases ativas/rollback (`virtual-ifindex-bigint-r2-178bc5f2`, `virtual-ifindex-bigint-e34a0103`, `virtual-interfaces-1f5e334c`, `virtual-interfaces-b84e58bc`, Web `4cc0de90`/`33d2499a`), `/opt/netvision-snapshot/browsers`, `/opt/netvision-web-previas`, bancos de produção/QA, `/home/guilherme` e diretórios de evidência ativa.
+
+## Procedimento proposto antes de excluir (referência para próximas limpezas)
 
 1. Aprovação explícita do responsável com a lista dos itens escolhidos.
 2. Arquivar evidências pequenas (`log/`, `janela/`, manifests) em local definitivo de backup; garantir que código/scripts de instalação e rollback estão no repositório oficial.

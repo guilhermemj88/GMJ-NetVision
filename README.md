@@ -276,7 +276,11 @@ O atualizador mostra o estado do Git e aborta se houver alterações locais não
 - [Estudo e implementação SNMP paralela 380 s → 180 s](docs/SNMP_POLLING_CADENCE_STUDY.md) — atrás de feature flag, desligada por padrão
 - [Revisão dos painéis UNKNOWN](docs/UNKNOWN_INTERFACE_PANELS.md)
 - [Consolidação IMPLANTAR e rollback](docs/CONSOLIDACAO_IMPLANTAR.md)
-- [Inventário de limpeza definitiva](docs/LIMPEZA_DEFINITIVA.md) — somente inventário, aguardando aprovação
+- [Inventário de limpeza definitiva](docs/LIMPEZA_DEFINITIVA.md) — executado em 2026-12-17 (3,8 GiB recuperados)
+
+Migrations e configuração da consolidação:
+- `20261217180000_ifindex_bigint` — **aplicada** na IMPLANTAR (54 migrations; `ifIndex` BIGINT nas 3 tabelas); rollback padrão é de aplicação, mantendo BIGINT (`/opt/netvision-auto-activate/rollback/ifindex-bigint-e34a0103/patch-api.sh rollback`); nunca executar o down SQL após valores > INT4.
+- `20261217193000_snmp_host_lease` — aditiva (`SnmpHostLease`), **não aplicada**; aplicar somente antes de autorizar o piloto SNMP paralelo. `SNMP_POLL_PARALLEL_ENABLED=false` permanece o default de produção; flags e plano do piloto em `docs/SNMP_POLLING_CADENCE_STUDY.md`.
 
 ## Qualidade
 

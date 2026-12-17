@@ -1,6 +1,6 @@
 # ifIndex SNMP acima de INT4 — correção preparada (OLT IIE-VSR-X15-OLT-01)
 
-Situação: investigação concluída em 2026-12-17; código, migration e rollback preparados na branch de consolidação. **Nada foi aplicado em produção nem publicado.** Produção permanece na API `b84e58bc` / Web `4cc0de90`.
+Situação (2026-12-17 19:55 UTC): **correção publicada controladamente na IMPLANTAR**. Migration `20261217180000_ifindex_bigint` aplicada (54 migrations; três colunas `ifIndex` BIGINT), release ativa `virtual-ifindex-bigint-r2-178bc5f2` (base BIGINT `e34a0103` + hotfix `178bc5f2`), Web `4cc0de90`. Recuperação app-only foi exercitada em produção mantendo o schema BIGINT (sem down destrutivo). OLT `IIE-VSR-X15-OLT-01` coletando 76 interfaces (64 GPON, 64 ifIndex altos).
 
 ## Diagnóstico
 
@@ -58,21 +58,35 @@ Arquivo: `apps/api/prisma/rollback/20261217180000_ifindex_bigint.down.sql`.
 - Suíte API consolidada: 0 erros TypeScript; testes API amplos executados na consolidação (ver `docs/CONSOLIDACAO_IMPLANTAR.md`; as falhas restantes do laboratório Hermes são de ambiente, não regressões).
 - Nenhum schema/teste temporário permaneceu no banco (`r5_rollback_test` e `r5_bench` removidos).
 
-## Publicação preparada (aguardando autorização específica)
+## Publicação executada na IMPLANTAR (2026-12-17)
 
-O pacote local `C:\projetos\_virtual-publish\api-patch-r6-bigint` contém `server.cjs` e `server.cjs.map` do commit `e34a0103` (base `1f5e334c` + BIGINT), `migration.sql`, `migration.down.sql`, `release.env`, `patch-api.sh` e preflight/backup/rollback app-only. **Nada foi enviado para produção, aplicado ou publicado.**
+Pacote utilizado: `api-patch-r6-bigint` (release `virtual-ifindex-bigint-e34a0103`), com backups e rollback definitivo transferidos para `/opt/netvision-auto-activate/rollback/ifindex-bigint-e34a0103/`.
 
-Comandos previstos no servidor (somente após autorização específica):
-- `patch-api.sh status` — estado atual sem alteração;
-- `patch-api.sh check` — verifica base `virtual-interfaces-1f5e334c`, hashes, 53 migrations, 3 colunas `integer`, 31 virtuais ativas, ausência de transação longa, >= 8 GiB livres, diretório de backup gravável, unidades ativas;
-- `patch-api.sh install` — cria release `virtual-ifindex-bigint-e34a0103` copiando a release atual e adicionando bundle/migration; não altera serviço;
-- `NV_ALLOW_BIGINT_MIGRATION=YES patch-api.sh publish` — exige a variável de autorização; executa backup completo verificado, para `netvision-fast-observer` e `netvision-api`, roda `prisma migrate deploy`, valida tipos/migrations/negativos, ativa drop-in novo (100 `z` + `-ifindex-bigint-api.conf`, posterior ao drop-in de 95 `z` do validador), inicia API e FAST observer, valida `/health`, rota virtual 401, 31 virtuais e unidades;
-- `patch-api.sh rollback` — remove o drop-in novo e reinicia a API para `virtual-interfaces-1f5e334c`, mantendo o schema BIGINT; **não executa o down SQL**. Funciona depois da entrada de ifIndex > INT4.
+### Preflight e janela
 
-Plano de janela e rollback:
-1. Escolher janela de 10–15 min; confirmar backup/sha256, >= 8 GiB livres e ausência de locks longos. O dump completo de `netvision` (~1,5 GB comprimido) é criado em `/var/backups/netvision/<ts>-pre-ifindex-bigint.dump` com `.sha256` e `pg_restore --list` validado; drop-ins e `server.cjs` da base também são copiados.
-2. Parar `netvision-fast-observer` e `netvision-api` (quiescência de escritores; Web/MCP não escrevem diretamente no schema). A janela de `ACCESS EXCLUSIVE` de `MitigationTrafficObservation` é estimada em 90–150 s; `Interface`/`MplsAc` somam < 1 s.
-3. Aplicar `prisma migrate deploy` na release nova (transação; falha reverte a DDL) e verificar 3 colunas `bigint`, 54 migrations, negativos preservados e índices.
-4. Ativar o drop-in novo, iniciar API, validar `/health` e `/api/charts/v1/virtual-interfaces` 401, iniciar FAST observer e conferir as unidades. A coleta SNMP continua no ciclo seguinte; observar a próxima descoberta do OLT (76 interfaces, incluindo `4194312192`) e BGP/MPLS/FAST/GRÁFICOS.
-5. Rollback de aplicação: `patch-api.sh rollback` (remove drop-in novo, `daemon-reload`, restart API para `1f5e334c`, mantém schema BIGINT; compatível com ifIndex > INT4 conforme teste do cliente antigo). Restaurar o dump só se houver falha de schema comprovada; o down SQL fica guardado e só pode ser usado antes de qualquer valor > INT4, com backup e autorização específica. Nunca truncar/remover ifIndex alto.
-6. Após a janela, monitorar duração do lock, WAL/checkpoints, espaço em disco, erros de coleta e integridade das rotas.
+- Preflight `check`: **17/17 PASS** — API na release validadora `virtual-interfaces-1f5e334c`, hashes do bundle/migration, 53 migrations, 3 colunas `integer`, 31 virtuais ativas, sem transação longa, 16 GiB livres, backup gravável, unidades ativas.
+- Verificação adicional read-only antes da janela:
+  - BGP: apenas `BgpMitigationRuntime` em `DISABLED` (17) e `NORMAL` (25); nenhuma operação em `TRIGGER_PENDING/MITIGATING/RECOVERY_PENDING/RECOVERING/RECONCILIATION_REQUIRED`; `MitigationAutomationRecord` sem `PENDING/SENDING/IN_PROGRESS`; 0 eventos BGP/DDoS nos últimos 30 min.
+  - Tabelas: `Interface` 13 MB / 3.039 linhas; `MplsAc` 3.488 kB / 1.309 linhas; `MitigationTrafficObservation` 3.472 MB / 6.966.094 linhas (min 141, max 289).
+  - Recuperação app-only com schema BIGINT reconfirmada em scratch schema `r6_rollback_test`: cliente Prisma da release validadora leu `ifIndex=4194312192`, fez `updateMany` por ifIndex e por id e `findUnique` composto; scratch removido.
+- Backup: dump completo `20261217T192945Z-pre-ifindex-bigint.dump` (1,5 GB) com `.sha256`, `pg_restore --list` verificado, drop-ins (`...-ifindex-bigint-dropins.tar.gz`) e `server.cjs` base preservados em `/var/backups/netvision`.
+- Janela real: backup iniciou 19:29:45 UTC; API/FAST parados para migração; `prisma migrate deploy` executou **19:35:42 → 19:37:42 UTC (2 min exatos)**; a janela completa de manutenção (backup + migrate + ativação) ficou em ~10 min, dentro da estimativa de 10–15 min.
+- Incidente controlado no primeiro `publish`: a migration foi aplicada com sucesso e validada (`bigint,bigint,bigint`, 54 migrations), mas o pós-check encontrou `netvision-mcp`, `netvision-mcp-vsi` e `netvision-mcp-vsi.socket` inativos — `netvision-mcp` tem `Requires=netvision-api` e o socket VSI tem `PartOf=netvision-api`, então o stop/restart da API os derruba. O script acionou **rollback app-only automático** para `virtual-interfaces-1f5e334c` mantendo o schema BIGINT; API respondeu `/health` 200 com o cliente antigo sobre BIGINT (comprovação real da recuperação app-only). Em seguida a release BIGINT foi ativada e os MCPs foram reiniciados explicitamente; o script foi corrigido para reiniciar os MCPs após cada restart/rollback da API.
+
+### Publicação e hotfix Counter64
+
+- Release ativa inicial: `virtual-ifindex-bigint-e34a0103`, drop-in de 100 `z` `-ifindex-bigint-api.conf`.
+- Após a descoberta das 76 interfaces da OLT, o primeiro poll completo retornou HTTP 502: `InterfaceMetricSample.createMany()` não conseguia converter `18446744073709551615` (`2^64-1`). Investigação SNMP read-only confirmou que as 64 GPON retornam `ifHCInOctets`/`ifHCOutOctets = 18446744073709551615` quando indisponíveis (16 GPON `DISABLED`, 48 com contador válido). PostgreSQL BIGINT é assinado (máx. `9223372036854775807`), portanto o sentinela não pode ser persistido nem deve virar zero/tráfego falso.
+- Hotfix `178bc5f2`: `MAX_PERSISTABLE_COUNTER = 9223372036854775807n`; valores acima disso (ou negativos) são descartados em `toBigIntIndexMap` sem truncar e sem gerar amostra de tráfego; status/descoberta continuam sendo persistidos. Release ativa final: **`virtual-ifindex-bigint-r2-178bc5f2`** (drop-in de 105 `z` `-ifindex-bigint-r2-api.conf`; bundle SHA-256 `4b32b14dffecf6a154ad6cc7e0f7ad5643fe30621b91ead8c2d95706f4dfa3b8`).
+- Rollback app-only de aplicação: `bash /opt/netvision-auto-activate/rollback/ifindex-bigint-e34a0103/patch-api.sh rollback` (remove o drop-in novo e volta para `virtual-interfaces-1f5e334c`, mantendo BIGINT; **não executa o down SQL**; também reinicia os MCPs).
+
+### Validação pós-publicação
+
+- Schema: `ifIndex` `bigint` nas 3 tabelas; 54 migrations; histórico preservado (`InterfaceMetricSample` anterior + novas amostras); 64 interfaces com ifIndex > INT4.
+- OLT `IIE-VSR-X15-OLT-01`:
+  - 76 interfaces no inventário, todas com ifIndex único (`2097152..4194340608`), sendo **64 GPON** e 12 demais (4 lógicos/gerência + 8 ethernet);
+  - 64/64 GPON com ifIndex elevado preservado (sem truncamento/colisão); status coletado (16 `DISABLED` com Counter64 sentinela sem amostra falsa; 48 com contadores válidos e amostras; 12 interfaces de baixo ifIndex com amostras);
+  - poll manual após hotfix: HTTP 200, `interfacesChecked=76`, `interfaceSamples=60` (12 baixas + 48 GPON com contadores válidos), `telemetry.samples=60`, `skipped=0`, `baselines=0`; `DeviceSourceHealth SNMP = CONNECTED`;
+  - sem reconciliação de ausências (`complete=false` permanece; `replaceInterfaces(..., { reconcileMissing: false })`).
+- Serviços/rotas: API `/health` 200; Web `http://127.0.0.1:3000/` 200; rota virtual sem autenticação 401; MCP/MCP-VSI/readonly ativos; FAST observer ativo e gravando `MitigationTrafficObservation` (3.230+ amostras recentes, `mto_nonint=0`, sem erros Prisma/BIGINT); 18 hosts com polling recente; nenhuma regressão de contagem de interfaces nos demais equipamentos; 31 virtuais e dashboards `clientes-implantar:30`/`uplinks-bgp-implantar:4` preservados.
+- Backup e rollback: dump/manifest em `/var/backups/netvision/20261217T192945Z-pre-ifindex-bigint.*`; pacote/migration/down/README em `/opt/netvision-auto-activate/rollback/ifindex-bigint-e34a0103/`. Down SQL nunca foi executado e continua guardado para uso somente antes de qualquer valor > INT4, com backup e autorização específica.

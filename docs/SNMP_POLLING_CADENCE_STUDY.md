@@ -1,17 +1,19 @@
 # Estudo técnico — reduzir a cadência efetiva de coleta SNMP de ~380 s para ~180 s
 
-Status: estudo + **implementação inicial atrás de feature flag, desligada por padrão**. A cadência de produção permanece inalterada (`SNMP_POLL_PARALLEL_ENABLED=false`); nenhum schema foi alterado e nada foi ativado na IMPLANTAR.
+Status (2026-12-17 19:55 UTC): **implementação definitiva preparada e testada atrás de feature flag, desligada por padrão**. A cadência de produção permanece inalterada (`SNMP_POLL_PARALLEL_ENABLED=false` no `.env` da IMPLANTAR); o código novo está na branch oficial de consolidação, aguardando autorização para o piloto. O schema recebeu a migration aditiva `20261217193000_snmp_host_lease` (tabela `SnmpHostLease`) no repositório; **não aplicada em produção**.
 
-## Implementação preparada (atrás de feature flag)
+## Implementação definitiva (atrás de feature flag)
 
-- `SnmpPoller` ganhou modo paralelo opt-in em `apps/api/src/infrastructure/snmp/snmp-poller.ts`; com `SNMP_POLL_PARALLEL_ENABLED=false` o caminho sequencial homologado é preservado byte a byte em comportamento (mesma guarda `running`, mesma ordem, `pollHost(host)` sem opções).
-- Flags (todas com default seguro): `SNMP_POLL_PARALLEL_ENABLED=false`, `SNMP_POLL_HOST_CONCURRENCY=4` (1–8), `SNMP_POLL_HOST_TIMEOUT_MS=90000`, `SNMP_POLL_HOST_MAX_BACKOFF_MS=900000`, `SNMP_POLL_HOST_MAX_FAILURES=3`, `SNMP_POLL_JITTER_RATIO=0.15`, `SNMP_POLL_PRIORITY_HOST_IDS=`, `SNMP_POLL_SEPARATE_DISCOVERY=true`, `SNMP_POLL_DISCOVERY_CONCURRENCY=1`.
-- No modo paralelo: agendamento independente por host (`nextDue` calculado do término + intervalo com jitter), pool bounded (`concurrency`), priorização por lista de IDs críticos, backoff exponencial limitado por falhas, timeout por host com isolamento de host lento, e garantia de no máximo uma coleta por host (`state.busy` + `activePolls` do `SnmpService`) — inclusive após timeout, o poll bruto precisa terminar antes de novo agendamento.
-- Separação de descoberta: com `SNMP_POLL_SEPARATE_DISCOVERY=true`, a descoberta IF-MIB roda em tarefa própria (concorrência separada configurável) e o poll de contadores chama `pollHost(host, { skipInterfaceDiscovery: true })`; após descoberta bem-sucedida, o próximo tick coleta contadores. O mesmo host nunca tem descoberta e poll simultâneos.
-- Monitoramento: métricas por execução (`task`, `startedAt`, `durationMs`, `outcome`, `failures`) via `onHostRun`, log de timeout/ciclo lento e `snapshot()` em memória com estado por host (`nextDueAt`, `discoveryDueAt`, `busy`, falhas, última duração/resultado).
-- Persistência em lote já existente no repositório é reaproveitada; nenhuma nova consulta SNMP/SSH, OID ou tabela foi criada.
-- Testes dedicados: `snmp-poller.test.ts` (caminho sequencial default, concorrência limitada sem sobreposição, timeout/backoff isolando host lento, separação de descoberta, prioridade, agendamento independente por prazo, defaults seguros, filtro de hosts sem SNMP/credencial).
-- Ainda fora desta primeira implementação (proposta para fase seguinte, antes de ligar em produção): separar óptica/MPLS/PPPoE/BGP/alarmes em jobs próprios com intervalos e orçamentos por etapa, deadline cooperativo dentro do cliente SNMP, lease PostgreSQL entre processos e passe opcional de interfaces críticas. O flag desligado mantém o comportamento atual; ao ativar, medir conforme abaixo.
+- `SnmpPoller` sequencial permanece no caminho default (`SNMP_POLL_PARALLEL_ENABLED=false`), sem alteração de comportamento. O modo paralelo é `ParallelSnmpPoller` em `apps/api/src/infrastructure/snmp/snmp-parallel-poller.ts`, selecionado pela flag em `routes.ts`.
+- **Pool e agendamento**: pool configurável `SNMP_POLL_HOST_CONCURRENCY=4` (1–8), agendamento independente por host e por tarefa (`POLL`, `DISCOVERY`, `OPTICAL`, `MPLS`, `PPP`, `BGP`), jitter, priorização por `SNMP_POLL_PRIORITY_HOST_IDS`, timeout por tarefa, retry por backoff exponencial limitado (`SNMP_POLL_HOST_MAX_FAILURES`, `SNMP_POLL_HOST_MAX_BACKOFF_MS`) e isolamento de host lento (o slot é liberado no timeout; o host só é reexecutado depois que o poll bruto terminar).
+- **Lease PostgreSQL**: `SnmpHostLease` (`hostId` PK, `ownerId`, `acquiredAt`, `expiresAt`, `updatedAt`) adquirida com `updateMany` condicional (dono atual ou expirado) + `create` (P2002 = ocupado) e liberada pelo dono após o poll bruto; fail-closed (`P2021`/erro = não coleta) se a migration ainda não foi aplicada. Impede duplicidade entre processos; em-processo `state.busy` + `activePolls`/`activeAuxiliary` do `SnmpService` também impedem sobreposição.
+- **Separação de tarefas**: `POLL` coleta status/contadores/amostras e persiste em lote (`saveSnmpPoll` já usa `createMany`); `DISCOVERY` roda isolada com concorrência própria (`SNMP_POLL_DISCOVERY_CONCURRENCY=1`) e desativa a descoberta inline no poll; óptica, MPLS, PPP e BGP rodam em jobs próprios (`SnmpService.pollAuxiliaryTask`) com cadência própria `SNMP_POLL_AUX_INTERVAL_SECONDS=360` (óptica ainda respeita `OPTICAL_POLL_INTERVAL_SECONDS=300`), sem herdar 180 s. Alarmes de status/métricas/ocorrências permanecem na tarefa de tráfego **após a persistência** e alarmes ópticos na tarefa óptica, respeitando a dependência das amostras que os disparam; falhas neles são fail-safe e não invalidam a coleta.
+- **Continuidade RX/TX**: `evaluateTrafficRate` existente segue sendo a única regra (rebase em descontinuidade/reset, teto de capacidade, intervalo obsoleto >15 min, `.45 s` mínimo entre amostras); `MIN_COUNTER_SAMPLE_SECONDS=45` não interfere na cadência alvo de 180 s. Nenhum OID/coletor novo foi criado.
+- **Counter64 fora de int8**: `MAX_PERSISTABLE_COUNTER=9223372036854775807n` descarta sentinelas `2^64-1` (ex.: GPON MA5800) sem truncar e sem virar zero/tráfego falso; status/descoberta continuam.
+- **Monitoramento**: `onHostRun` emite `task`, `startedAt`, `durationMs`, `delayMs` (atraso em relação ao prazo), `outcome` (`OK/ERROR/TIMEOUT/SKIPPED`) e `failures`; `snapshot()` expõe por host/tarefa `nextDueAt`, `failures`, `lastOutcome`, `lastDurationMs`, `lastDelayMs`, `lastRunAt`, `activeTask`, `busy`. Logs de timeout/ciclo lento e falha de lease.
+- **Flags**: `SNMP_POLL_PARALLEL_ENABLED=false`, `SNMP_POLL_HOST_CONCURRENCY=4`, `SNMP_POLL_TRAFFIC_INTERVAL_SECONDS=180`, `SNMP_POLL_AUX_INTERVAL_SECONDS=360`, `SNMP_POLL_DISCOVERY_INTERVAL_SECONDS=3600`, `SNMP_POLL_HOST_TIMEOUT_MS=90000`, `SNMP_POLL_HOST_MAX_BACKOFF_MS=900000`, `SNMP_POLL_HOST_MAX_FAILURES=3`, `SNMP_POLL_JITTER_RATIO=0.15`, `SNMP_POLL_PRIORITY_HOST_IDS=`, `SNMP_POLL_SEPARATE_DISCOVERY=true`, `SNMP_POLL_DISCOVERY_CONCURRENCY=1`, `SNMP_POLL_SEPARATE_AUXILIARY=true`, `SNMP_POLL_LEASE_ENABLED=true`, `SNMP_POLL_LEASE_TTL_SECONDS=600`, `SNMP_POLL_LEASE_RETRY_SECONDS=5`.
+- **Testes**: `snmp-parallel-poller.test.ts` (8: concorrência sem sobreposição, lease negado/reagendado, timeout mantendo lease até poll bruto terminar, separação discovery+auxiliares, cadência auxiliar independente, prioridade, snapshot, defaults), `snmp-poller.test.ts` (8, caminho sequencial/default), `snmp-service.test.ts` (56, inclui `skipAuxiliary`, `pollAuxiliaryTask` e Counter64 fora de int8). Migration de lease validada em scratch schema (sem aplicar em produção).
+- **Compatibilidade**: Huawei/Juniper/MikroTik e demais equipamentos continuam usando o mesmo `SnmpService`/IF-MIB; a única alteração de coleta é o descarte de Counter64 não persistível. A frequência das métricas auxiliares não é aumentada (360 s vs ~380 s observados).
 
 ## Situação atual
 
@@ -42,25 +44,36 @@ Status: estudo + **implementação inicial atrás de feature flag, desligada por
    - Primeiro coletar counters por walk (como hoje) para todas as interfaces; se necessário, um passe opcional de `GET` apenas para uma lista configurável de interfaces críticas (ex.: uplinks/trânsitos) usando OIDs IF-MIB já existentes, dentro do orçamento. Não criar OIDs nem coletores novos; a lista deve ser configuração operacional, não hardcode.
    - Medir antes de ligar: o passe extra dobra chamadas SNMP para essas interfaces e só se justifica se o walk por si só não atingir a meta.
 
+## Medições de linha de base (IMPLANTAR, 2026-12-17 ~19:52 UTC)
+
+- PostgreSQL `netvision`: 14 GB (15.303.341.759 bytes); 45 partições de `InterfaceMetricSample`; último dia completo ~193 MB/partição (média ~181 MB/dia).
+- `InterfaceMetricSample`: **628.866 linhas/24 h**, 3.013 interfaces; ~24.891 linhas na última hora; 132 amostras recentes da OLT (60 interfaces com contadores válidos).
+- `InterfaceMetricHourly`: 6.844.405 linhas / 2.194 MB; `InterfaceOpticalSample`: 7.102.485 linhas / 2.925 MB.
+- WAL: diretório `pg_wal` ~1,1 GB; `max_wal_size=1 GB`, `wal_level=replica`, arquivamento desligado.
+- Processos no momento da medição: API RSS ~674 MB, FAST observer ~107 MB, MCP ~184 MB, MCP-VSI ~74 MB; memória disponível ~5,3 GB de 7,4 GB; disco com ~19 GB livres após limpeza.
+- Cadência efetiva atual observada nos ciclos sequenciais: ~378–385 s para 18 hosts SNMP/22 devices; ~19 hosts SNMP.
+
 ## Estimativa de recursos para ~180 s
 
 Premissas: taxa de amostras aproximadamente proporcional a `380/180 ≈ 2,1×`; manter retenção atual de 30 dias para amostras brutas e revisar partições antes de mudar a cadência.
 
 | Recurso                            |       Atual (~380 s) | Estimativa (~180 s) | Observação                                                 |
 | ---------------------------------- | -------------------: | ------------------: | ---------------------------------------------------------- |
-| Linhas `InterfaceMetricSample`/dia |           ~641,6 mil |        ~1,35 milhão | ~2,1×; inclui interfaces existentes                        |
-| Volume lógico bruto/dia            |              ~114 MB |             ~240 MB | índices/TOAST e partições podem aproximar ~300–350 MB/dia  |
-| Retenção raw 30 dias               | ~5,2 GB em partições |            ~10,5 GB | revisar `netvision-snmp-retention` e espaço em disco antes |
+| Linhas `InterfaceMetricSample`/dia |           ~628,9 mil |        ~1,32 milhão | ~2,1×; inclui interfaces existentes                        |
+| Volume lógico bruto/dia            |          ~181 MB/dia |          ~380 MB/dia | partições crescem ~2,1×; índices/TOAST podem aproximar ~400–450 MB/dia |
+| Retenção raw 30 dias               |       ~5,4 GB atuais |           ~11,4 GB | revisar `netvision-snmp-retention` e espaço em disco antes |
 | WAL/IO de escrita                  |                 base |         ~2× inserts | WAL `max_wal_size` atual 1024 MB; monitorar checkpoints    |
 | CPU API                            |                 base |       +0,4–0,8 core | pool de 4 workers + serialização; medir em horário de pico |
 | RAM API                            |                 base |         +100–300 MB | buffers/concorrência de walks e filas                      |
 | SNMP/rede                          |                 base |  ~2× walks por hora | número de hosts/interfaces não muda; jitter reduz rajadas  |
 
-Os valores são estimativas de planejamento; a meta só deve ser considerada homologada após piloto com um subconjunto de hosts medindo latência por etapa, CPU/RAM, taxa de erros, WAL e tamanho das partições. Não alterar a cadência global sem essa medição e sem decisão de retenção.
+Os valores são estimativas de planejamento; a meta só deve ser considerada homologada após piloto com um subconjunto de hosts medindo latência por etapa, CPU/RAM, taxa de erros, WAL e tamanho das partições. Não alterar a cadência global sem essa medição e sem decisão de retenção; não excluir histórico para compensar crescimento.
 
-## Plano de ativação e rollback
+## Plano do piloto SNMP (3–5 equipamentos representativos)
 
-- Implementar atrás de flags (`SNMP_POLL_HOST_CONCURRENCY`, `SNMP_HOST_BUDGET_MS`, intervalo de jobs), com padrão seguro = comportamento atual (concorrência 1 / fila sequencial) até aprovação.
-- Piloto: 3–5 hosts representativos (um lento, um Huawei, um Juniper/MikroTik), medindo taxa efetiva, erros e idade das amostras; comparar com a linha de base de 380 s.
-- Critérios de aceite: nenhuma sobreposição de ciclo do mesmo host, idade máxima de amostra compatível com a meta, zero aumento de amostras inválidas/zeradas por falha, CPU/RAM/IO dentro do orçamento e `/health` estável.
-- Rollback: restaurar `SNMP_POLL_HOST_CONCURRENCY=1`/flags para o caminho anterior e reiniciar a API; nenhuma migration é necessária para o estudo.
+1. **Pré-requisitos**: aplicar a migration aditiva `20261217193000_snmp_host_lease` (tabela `SnmpHostLease`) na janela aprovada; manter `SNMP_POLL_PARALLEL_ENABLED=false` no `.env` até a autorização do piloto. A migration não altera tabelas existentes.
+2. **Configuração do piloto**: definir `SNMP_POLL_PARALLEL_ENABLED=true`, `SNMP_POLL_HOST_ALLOWLIST=<hostIds de 3–5 equipamentos>` (ex.: um Huawei, um Juniper/MikroTik, um host lento e um crítico; escolher pelos IDs reais da instalação), `SNMP_POLL_HOST_CONCURRENCY=4`, `SNMP_POLL_TRAFFIC_INTERVAL_SECONDS=180`, `SNMP_POLL_AUX_INTERVAL_SECONDS=360`, `SNMP_POLL_DISCOVERY_INTERVAL_SECONDS=3600`, `SNMP_POLL_SEPARATE_DISCOVERY=true`, `SNMP_POLL_SEPARATE_AUXILIARY=true`, `SNMP_POLL_LEASE_ENABLED=true`, `SNMP_POLL_LEASE_TTL_SECONDS=600`. Reiniciar somente a API. Com a allowlist preenchida, a rota sobe o `ParallelSnmpPoller` apenas para os hosts listados e mantém um `SnmpPoller` sequencial excluindo esses IDs para os demais — os 3–5 hosts do piloto ficam em 180 s e o restante continua na cadência atual, sem pausa e sem aumento de frequência.
+3. **Métricas a coletar (antes/depois, 30–60 min)**: cadência efetiva por host (`lastPollingAt`), `onHostRun`/`snapshot` (duração, atraso, falhas, timeout, SKIPPED por lease), idade máxima das amostras, contagem de linhas/24 h extrapolada, tamanho das partições/WAL (`pg_stat_wal`, `pg_wal`), CPU/RSS dos processos, erros SNMP e saúde `/health`/Web/MCP/FAST observer.
+4. **Critérios de aceite**: nenhuma sobreposição do mesmo host; idade máxima compatível com ~180 s + duração do ciclo; nenhuma amostra inválida/zerada nova; sem regressão de contadores RX/TX; CPU/RAM/IO dentro do orçamento; nenhuma falha de lease/duplicidade; serviços estáveis; nenhum crescimento fora do previsto sem plano de retenção aprovado.
+5. **Rollback do piloto**: `SNMP_POLL_PARALLEL_ENABLED=false` (e limpar allowlist), reiniciar a API; o `SnmpPoller` sequencial homologado volta a coletar todos os hosts. A migration de lease pode permanecer (aditiva) ou ser revertida somente com backup/autorização; nenhum histórico é apagado.
+6. **Após o piloto**: decidir retenção/partições (30 dias atuais) com base nas medições antes de ampliar para toda a frota; manter a flag desligada até autorização específica.

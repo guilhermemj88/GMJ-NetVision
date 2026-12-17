@@ -1,6 +1,6 @@
 # GRÁFICOS — operação dos dashboards V2 e interfaces virtuais
 
-Base de referência: API `virtual-interfaces-1f5e334c` (validador `1f5e334c` publicado em 2026-12-17 18:48 UTC sobre a base `b84e58bc`) e Web `4cc0de90` na IMPLANTAR. A branch de consolidação `consolidation/graficos-implantar-20261217` mantém o código consolidado e a migration ifIndex BIGINT preparada, ainda não aplicada.
+Base de referência: API ativa na IMPLANTAR `virtual-ifindex-bigint-r2-178bc5f2` (base BIGINT + validador `1f5e334c`) e Web `4cc0de90`. Módulo GRÁFICOS **funcionalmente aprovado e encerrado** em 2026-12-17: 31 interfaces virtuais ativas e dashboards CLIENTES/UPLINKS BGP preservados; os cinco candidatos pendentes não bloqueiam o encerramento e permanecem convertíveis pela gestão de interfaces virtuais, sem flexibilização dos critérios (5% médio / 12% hora).
 
 ## Dashboards V2
 
@@ -45,9 +45,9 @@ Critérios vigentes (sem flexibilização de tolerâncias):
 
 A divergência `conversion/validate` × `conversion/apply` foi investigada: a prévia antiga comparava buckets de ~380 s (cadência da virtual) contra buckets de 60 s da agregação, enquanto o `apply`, após criar a virtual, a validava via plano de gráfico com buckets de 600 s (a escada de buckets pula 300 s quando a cadência mínima é 380 s) e excluía o bucket que começa em `toMs` alinhado. O commit `1f5e334c` reagrupa a prévia no mesmo bucket do plano de gráfico e estende a prévia por `maxAlignmentToleranceMs` (15 min) antes da comparação. `validate` e `apply` passam a usar a mesma resolução, janela, tratamento de lacunas e critério; os limites globais (5% médio / 12% hora) não foram alterados. O validador foi publicado controladamente na IMPLANTAR em 2026-12-17 18:48 UTC na release `virtual-interfaces-1f5e334c`, separado da migration BIGINT.
 
-### Estado homologado em produção (2026-12-17 19:00 UTC)
+### Estado homologado em produção (2026-12-17 19:55 UTC)
 
-- API ativa: `/opt/netvision-auto-activate/releases/virtual-interfaces-1f5e334c` (drop-in `…-virtual-validator-api.conf`, health 200; base/rollback `virtual-interfaces-b84e58bc` preservada). Web: `4cc0de90`.
+- API ativa: `/opt/netvision-auto-activate/releases/virtual-ifindex-bigint-r2-178bc5f2` (schema BIGINT, validador `1f5e334c`); base/rollback validadora `virtual-interfaces-1f5e334c` e base `virtual-interfaces-b84e58bc` preservadas. Web: `4cc0de90`.
 - 35 registros de interface virtual: 31 ativas e 4 arquivadas.
 - CLIENTES: versão 30, 115 painéis; UPLINKS BGP: versão 4, 372 painéis.
 - 25 painéis convertidos para interfaces virtuais (21 homologados anteriormente + 2 em UPLINKS BGP para ELETRONET + 2 em CLIENTES para IX-SP-V4).
