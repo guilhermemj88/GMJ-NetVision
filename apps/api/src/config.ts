@@ -51,7 +51,7 @@ export const envSchema = z.object({
     .string()
     .default('true')
     .transform((value) => value !== 'false'),
-  SNMP_POLL_LEASE_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(600),
+  SNMP_POLL_LEASE_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(60),
   SNMP_POLL_LEASE_RETRY_SECONDS: z.coerce.number().int().min(1).max(60).default(5),
   /** Piloto: lista de hostIds (vírgula) permitidos no modo paralelo; vazio = todos os hosts elegíveis. */
   SNMP_POLL_HOST_ALLOWLIST: z

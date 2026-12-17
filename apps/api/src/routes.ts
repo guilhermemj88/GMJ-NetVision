@@ -941,7 +941,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     log: (message: string, meta: Record<string, unknown>) => app.log.warn({ snmpPoller: meta }, message),
     onHostRun: (metric: unknown) => app.log.info({ snmpPilot: metric }, 'snmp_pilot_task'),
   };
-  const poller: { start(): void; stop(): void } = config.SNMP_POLL_PARALLEL_ENABLED
+  const poller: { start(): void; stop(): void | Promise<void> } = config.SNMP_POLL_PARALLEL_ENABLED
     ? config.SNMP_POLL_HOST_ALLOWLIST.length > 0
       ? (() => {
           const parallel = new ParallelSnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, {
@@ -952,7 +952,10 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
           const legacy = new SnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, {
             hostExcludeIds: config.SNMP_POLL_HOST_ALLOWLIST,
           });
-          return { start: () => { parallel.start(); legacy.start(); }, stop: () => { parallel.stop(); legacy.stop(); } };
+          return {
+            start: () => { parallel.start(); legacy.start(); },
+            stop: async () => { await parallel.stop(); legacy.stop(); },
+          };
         })()
       : new ParallelSnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, parallelPollerOptions)
     : new SnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000);
@@ -2825,7 +2828,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     if (!config.DEMO_MODE) juniperDdosMonitor.start();
   });
   app.addHook('onClose', async () => {
-    poller.stop();
+    await poller.stop();
     juniperDdosMonitor.stop();
     await juniperDdosMonitor.idle();
     // Fase Prisma-pool: os repositorios compartilham UM client, entao um unico

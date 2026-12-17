@@ -370,6 +370,39 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     expect(calls).toEqual(['h2']);
   });
 
+  it('stop cancela tarefa em voo, invalida o fence e libera o lease para recuperação imediata', async () => {
+    let releaseSlow: (() => void) | null = null;
+    let started = false;
+    let guard: { assertHeld(): Promise<void> } | undefined;
+    const repo = createRepository([host('h1')]);
+    const service = createService({
+      pollHost: async (_item, options) => {
+        started = true;
+        guard = (options as { leaseGuard?: { assertHeld(): Promise<void> } }).leaseGuard;
+        await new Promise<void>((resolve) => {
+          releaseSlow = resolve;
+        });
+        return {};
+      },
+    });
+    const poller = new ParallelSnmpPoller(repo, service, 1_000, {
+      concurrency: 1,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      leaseTtlMs: 60_000,
+      jitterRatio: 0,
+    });
+    const run = poller.runOnce();
+    for (let i = 0; i < 20 && !started; i++) await tick();
+    expect(started).toBe(true);
+    await poller.stop();
+    expect(service.cancelHost).toHaveBeenCalledWith(expect.objectContaining({ id: 'h1' }));
+    expect(repo.releaseSnmpHostLease).toHaveBeenCalledTimes(1);
+    await expect(guard!.assertHeld()).rejects.toThrow();
+    releaseSlow!();
+    await run;
+  });
+
   it('aceita opções padrão seguras do modo paralelo (concorrência 4, lease ligado)', async () => {
     const repo = createRepository([host('h1')]);
     const poller = new ParallelSnmpPoller(repo, createService({}), 1_000);
