@@ -98,7 +98,7 @@ import {
 } from '@gmj/shared';
 import { normalizeMplsOverview } from './mpls-overview';
 
-function apiUrl(): string {
+export function apiUrl(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
 
   if (typeof window === 'undefined') {

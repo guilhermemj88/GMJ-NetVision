@@ -22,6 +22,7 @@ vi.mock('./alerts/alert-center-workspace', () => ({
 vi.mock('./diagnostics/diagnostics-workspace', () => ({
   DiagnosticsWorkspace: () => createElement('div', { id: 'diagnostics' }),
 }));
+vi.mock('./charts/charts-workspace', () => ({ ChartsWorkspace: () => createElement('div', { id: 'charts' }) }));
 
 import { NetworkWorkspace } from './network-workspace';
 
@@ -75,6 +76,8 @@ describe('NetworkWorkspace — rota de view por query param', () => {
       ['hosts', 'HOSTS', '#hosts'],
       ['fisico', 'PHYSICAL', '#physical'],
       ['bgp', 'BGP', '#bgp'],
+      ['clientes', 'CHARTS', '#charts'],
+      ['uplinks-bgp', 'CHARTS', '#charts'],
     ] as const) {
       // Cada caso remonta a workspace (o efeito le a URL na montagem).
       await act(async () => root.unmount());

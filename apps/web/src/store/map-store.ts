@@ -44,7 +44,14 @@ export type OpenPanel =
   | 'media'
   | 'alarms'
   | null;
-export type WorkspaceView = 'MAP' | 'HOSTS' | 'PHYSICAL' | 'BGP' | 'ALERTS' | 'DIAGNOSTICS';
+export type WorkspaceView =
+  | 'MAP'
+  | 'HOSTS'
+  | 'PHYSICAL'
+  | 'BGP'
+  | 'ALERTS'
+  | 'DIAGNOSTICS'
+  | 'CHARTS';
 
 export interface PresetApplication {
   nodeDisplayMode: NodeDisplayMode;

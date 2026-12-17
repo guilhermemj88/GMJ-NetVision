@@ -25,6 +25,7 @@ import {
   Settings,
   Sparkles,
   Stethoscope,
+  ChartLine,
   Users,
   Warehouse,
 } from 'lucide-react';
@@ -175,6 +176,13 @@ export function TopBar() {
               onClick={() => setView('DIAGNOSTICS')}
             >
               <Stethoscope size={14} /> Diagnóstico
+            </button>
+            <button
+              type="button"
+              className={view === 'CHARTS' ? 'is-active' : ''}
+              onClick={() => setView('CHARTS')}
+            >
+              <ChartLine size={14} /> Gráficos
             </button>
           </nav>
         </HorizontalScroll>

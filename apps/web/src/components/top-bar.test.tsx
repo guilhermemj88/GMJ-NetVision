@@ -183,6 +183,22 @@ describe('TopBar — aba Diagnóstico', () => {
     await settle();
     expect(useMapStore.getState().view).toBe('DIAGNOSTICS');
   });
+
+  it('não expõe CLIENTES nem UPLINKS BGP como abas da navegação principal', () => {
+    const labels = Array.from(container.querySelectorAll('.primary-nav button')).map((button) => button.textContent?.trim() ?? '');
+    expect(labels.some((label) => label.includes('Clientes'))).toBe(false);
+    expect(labels.some((label) => label.includes('Uplinks'))).toBe(false);
+  });
+
+  it('a aba Gráficos fica depois de Diagnóstico e muda a view para CHARTS', async () => {
+    const labels = Array.from(container.querySelectorAll('.primary-nav button')).map((button) => button.textContent?.trim() ?? '');
+    expect(labels.findIndex((label) => label.includes('Gráficos'))).toBe(labels.findIndex((label) => label.includes('Diagnóstico')) + 1);
+    await act(async () => {
+      navButton(container, 'Gráficos').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await settle();
+    expect(useMapStore.getState().view).toBe('CHARTS');
+  });
 });
 
 /**
@@ -329,7 +345,8 @@ describe('TopBar — Fase N: estilos no produto', () => {
       for (const name of ['Gerenciar mapas', 'Configurações', 'Usuários e senhas', 'Sair']) {
         expect(toolbar?.querySelector(`button[aria-label="${name}"]`)).not.toBeNull();
       }
-      expect(container.querySelectorAll('.primary-nav button')).toHaveLength(6);
+      // Físico, Mapa, Hosts, BGP, Alertas, Diagnóstico e Gráficos (CLIENTES/UPLINKS BGP ficam dentro de GRÁFICOS).
+      expect(container.querySelectorAll('.primary-nav button')).toHaveLength(7);
       await act(async () => {
         const edit = [...toolbar!.querySelectorAll('button')].find((button) =>
           button.textContent?.includes('Editar mapa'),

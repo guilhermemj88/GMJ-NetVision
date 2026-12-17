@@ -33,11 +33,14 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_INSTALLATION_HOSTNAME: process.env.NETVISION_INSTALLATION_HOSTNAME ?? osHostname(),
     NEXT_PUBLIC_INSTALLATION_ID: process.env.NETVISION_INSTALLATION_ID ?? '',
     NEXT_PUBLIC_DDOS_MITIGATION_UI: installation.enabled ? 'true' : 'false',
+    // G07-A: fluxo «Criar com AION» sob opt-in explícito de build (por omissão desligado; nunca derivado da identidade).
+    NEXT_PUBLIC_AION_CHARTS_UI: process.env.NEXT_PUBLIC_AION_CHARTS_UI === 'true' ? 'true' : 'false',
   },
   experimental: {
     // O discovery (BGP/mitigacao) e sincrono e faz SSH por peer; o proxy
     // padrao de 30s derrubava a conexao e a UI mostrava "API 500".
-    proxyTimeout: 15 * 60 * 1000,
+    // AION: o pedido total pode durar ate 900 s (16 voltas de ate 300 s); margem de 960 s.
+    proxyTimeout: 16 * 60 * 1000,
   },
   async rewrites() {
     return [
