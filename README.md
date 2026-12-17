@@ -274,6 +274,7 @@ O atualizador mostra o estado do Git e aborta se houver alterações locais não
 - [Operação dos dashboards e interfaces virtuais](docs/GRAFICOS_OPERACAO.md)
 - [Correção de ifIndex BIGINT (OLT)](docs/IFINDEX_BIGINT.md) — aplicada e validada na IMPLANTAR (hotfix Counter64 sentinela incluído)
 - [Estudo e implementação SNMP paralela 380 s → 180 s](docs/SNMP_POLLING_CADENCE_STUDY.md) — atrás de feature flag, desligada por padrão
+- [Homologação do piloto SNMP paralelo](docs/HOMOLOGACAO_SNMP_PARALELO.md) — 4 hosts na IMPLANTAR, 60 min validados, concorrência 4 e fase de 24 h em andamento
 - [Revisão dos painéis UNKNOWN](docs/UNKNOWN_INTERFACE_PANELS.md)
 - [Consolidação IMPLANTAR e rollback](docs/CONSOLIDACAO_IMPLANTAR.md)
 - [Preparação da integração à main](docs/INTEGRACAO_MAIN.md) — candidato `prep/integracao-main-20261217`, sem merge na main
@@ -281,7 +282,7 @@ O atualizador mostra o estado do Git e aborta se houver alterações locais não
 
 Migrations e configuração da consolidação:
 - `20261217180000_ifindex_bigint` — **aplicada** na IMPLANTAR (54 migrations; `ifIndex` BIGINT nas 3 tabelas); rollback padrão é de aplicação, mantendo BIGINT (`/opt/netvision-auto-activate/rollback/ifindex-bigint-e34a0103/patch-api.sh rollback`); nunca executar o down SQL após valores > INT4.
-- `20261217193000_snmp_host_lease` — aditiva (`SnmpHostLease`), **não aplicada**; aplicar somente antes de autorizar o piloto SNMP paralelo. `SNMP_POLL_PARALLEL_ENABLED=false` permanece o default de produção; flags e plano do piloto em `docs/SNMP_POLLING_CADENCE_STUDY.md`.
+- `20261217193000_snmp_host_lease` — aditiva (`SnmpHostLease`), **aplicada na IMPLANTAR em 2026-12-17** (55 migrations; TTL 60 s + heartbeat 20 s + renovaçao condicional + fence). `SNMP_POLL_PARALLEL_ENABLED=false` permanece o default do código; na IMPLANTAR o piloto ativo usa allowlist de 4 hosts via `/etc/netvision-snmp-pilot/pilot.env` e rollback em `/opt/netvision-auto-activate/rollback/snmp-pilot-5cae1eff/`. Flags e resultados em `docs/HOMOLOGACAO_SNMP_PARALELO.md`.
 
 ## Qualidade
 
