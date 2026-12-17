@@ -184,6 +184,11 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
     this.opticalProbe.invalidate(deviceId);
   }
 
+  /** Cancela sessões SNMP ativas do host (timeout/lease perdido). */
+  cancelHost(host: string): number {
+    return this.client.cancelHost(host);
+  }
+
   async discoverDevice(host: string): Promise<DeviceIdentity> {
     return this.getDeviceIdentity(host);
   }

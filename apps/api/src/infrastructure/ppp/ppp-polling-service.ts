@@ -2,6 +2,7 @@ import type { HostRecord, PppSource } from '@gmj/shared';
 import type { SnmpProfileIdentity } from '../snmp/profiles/types';
 import { selectSnmpProfile } from '../snmp/profiles/catalog';
 import type { PppRepository } from './ppp-repository';
+import { SnmpLeaseLostError, type SnmpLeaseGuard } from '../snmp/snmp-lease';
 import {
   JuniperPppSubscriberCollector,
   type PppWalkClient,
@@ -68,6 +69,7 @@ export class PppPollingService {
     community: string,
     table: NonNullable<ReturnType<typeof selectSnmpProfile>['pppSubscriberTable']>,
     attemptedAt: Date,
+    leaseGuard?: SnmpLeaseGuard,
   ): Promise<PppPollOutcome> {
     if (!this.subscriberCollector) {
       return { supported: null, collectedAt: attemptedAt.toISOString(), error: null };
@@ -82,6 +84,7 @@ export class PppPollingService {
       // nao faz walk, nao grava failure e nao toca pppUpdatedAt.
       return { supported: null, collectedAt: attemptedAt.toISOString(), error: null };
     }
+    if (leaseGuard) await leaseGuard.assertHeld();
     if (result.online === null) {
       await this.repository.saveFailure(
         device.id,
@@ -103,6 +106,7 @@ export class PppPollingService {
     device: HostRecord,
     community: string,
     identity: SnmpProfileIdentity,
+    leaseGuard?: SnmpLeaseGuard,
   ): Promise<PppPollOutcome> {
     const attemptedAt = new Date();
     if (!device.snmpEnabled || !device.snmp?.host || device.snmp.version !== 'SNMP_V2C') {
@@ -115,17 +119,19 @@ export class PppPollingService {
     // online nessa familia, entao a capability declara os dois OIDs da tabela.
     const table = profile.pppSubscriberTable;
     if (table) {
-      return this.pollSubscriberTable(device, community, table, attemptedAt);
+      return this.pollSubscriberTable(device, community, table, attemptedAt, leaseGuard);
     }
 
     const oid = profile.pppOnlineOid;
     if (!oid) {
+      if (leaseGuard) await leaseGuard.assertHeld();
       await this.repository.markUnsupported(device.id, attemptedAt);
       return { supported: false, collectedAt: attemptedAt.toISOString(), error: null };
     }
 
     const source = pppSourceFor(profile.vendor);
     if (!source) {
+      if (leaseGuard) await leaseGuard.assertHeld();
       await this.repository.markUnsupported(device.id, attemptedAt);
       return { supported: false, collectedAt: attemptedAt.toISOString(), error: null };
     }
@@ -137,6 +143,7 @@ export class PppPollingService {
         port: device.snmp.port,
       });
       const online = toNonNegativeInteger(rows[0]?.value);
+      if (leaseGuard) await leaseGuard.assertHeld();
       if (online === null) {
         // The device answered but with an invalid value; preserve last valid.
         await this.repository.saveFailure(device.id, attemptedAt, 'Valor PPP inválido via SNMP');
@@ -150,7 +157,9 @@ export class PppPollingService {
       });
       return { supported: true, collectedAt: attemptedAt.toISOString(), error: null };
     } catch (error) {
+      if (error instanceof SnmpLeaseLostError) throw error;
       const safeMessage = error instanceof Error ? error.message : 'Falha na coleta PPP via SNMP';
+      if (leaseGuard) await leaseGuard.assertHeld();
       await this.repository.saveFailure(device.id, attemptedAt, safeMessage);
       return { supported: null, collectedAt: attemptedAt.toISOString(), error: safeMessage };
     }

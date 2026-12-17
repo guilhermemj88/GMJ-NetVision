@@ -652,6 +652,21 @@ export class PrismaHostRepository implements HostRepository {
     }
   }
 
+  async renewSnmpHostLease(hostId: string, ownerId: string, ttlMs: number): Promise<boolean> {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + Math.max(1_000, Math.floor(ttlMs)));
+    try {
+      const updated = await this.prisma.snmpHostLease.updateMany({
+        where: { hostId, ownerId, expiresAt: { gt: now } },
+        data: { expiresAt, updatedAt: now },
+      });
+      return updated.count === 1;
+    } catch (error) {
+      if ((error as { code?: string }).code === 'P2021') return false;
+      throw error;
+    }
+  }
+
   async releaseSnmpHostLease(hostId: string, ownerId: string): Promise<void> {
     await this.prisma.snmpHostLease.deleteMany({ where: { hostId, ownerId } });
   }

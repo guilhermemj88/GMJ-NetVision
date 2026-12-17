@@ -181,6 +181,8 @@ export interface HostRepository {
   updateSourceHealth(hostId: string, result: ConnectionTestResult): Promise<void>;
   /** Lease por host do coletor SNMP paralelo (tabela SnmpHostLease); false = outro processo detém o host. */
   acquireSnmpHostLease(hostId: string, ownerId: string, ttlMs: number): Promise<boolean>;
+  /** Renova somente lease ainda válido e do mesmo dono; false = lease expirou ou pertence a outro worker. */
+  renewSnmpHostLease(hostId: string, ownerId: string, ttlMs: number): Promise<boolean>;
   releaseSnmpHostLease(hostId: string, ownerId: string): Promise<void>;
   getDecryptedSnmpCredentials(hostId: string): Promise<SnmpCredentialSecret | null>;
   getDecryptedSshCredentials(hostId: string): Promise<SshCredentialSecret | null>;

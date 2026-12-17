@@ -11,6 +11,7 @@ import {
   type MplsSshLeaseAcquirer,
 } from './mpls-ssh-policy';
 import { mplsSshFailureOf, classifyMplsSshFailure, type MplsSshFailureKind } from './mpls-ssh-failure';
+import type { SnmpLeaseGuard } from '../snmp/snmp-lease';
 
 /**
  * P6: quando o repositorio expoe o orcamento persistente, o governor passa a
@@ -127,17 +128,28 @@ export class MplsPollingService {
     return Date.now() - last >= interval;
   }
 
-  async poll(device: HostRecord, community: string): Promise<MplsPollOutcome> {
+  async poll(
+    device: HostRecord,
+    community: string,
+    leaseGuard?: SnmpLeaseGuard,
+  ): Promise<MplsPollOutcome> {
     const running = this.activePolls.get(device.id);
     if (running) return running;
-    const poll = this.pollUnlocked(device, community).finally(() => {
+    const poll = this.pollUnlocked(device, community, leaseGuard).finally(() => {
       if (this.activePolls.get(device.id) === poll) this.activePolls.delete(device.id);
     });
     this.activePolls.set(device.id, poll);
     return poll;
   }
 
-  private async pollUnlocked(device: HostRecord, community: string): Promise<MplsPollOutcome> {
+  private async pollUnlocked(
+    device: HostRecord,
+    community: string,
+    leaseGuard?: SnmpLeaseGuard,
+  ): Promise<MplsPollOutcome> {
+    const assertHeld = async (): Promise<void> => {
+      if (leaseGuard) await leaseGuard.assertHeld();
+    };
     const attemptedAt = new Date();
     const snmpConfig = device.snmp;
     const snmpAvailable = Boolean(
@@ -177,6 +189,7 @@ export class MplsPollingService {
       sshAvailable,
     );
     if (snmp.errorSafe) {
+      await assertHeld();
       await this.safeSaveFailure(device.id, attemptedAt, snmp.errorSafe);
     }
 
@@ -201,12 +214,14 @@ export class MplsPollingService {
     const sshFailureSkip = ssh.failure !== null && noServiceEvidence;
     if (cadenceSkip || policySkip || sshFailureSkip) {
       if (sshFailureSkip && !snmp.errorSafe) {
+        await assertHeld();
         await this.safeSaveFailure(
           device.id,
           attemptedAt,
           `SSH (${ssh.failure}) ${ssh.reading?.errorSafe ?? 'sem resposta do equipamento'}`,
         );
       }
+      await assertHeld();
       await this.repository.touchPolling(device.id, attemptedAt);
       return {
         supported: null,
@@ -220,12 +235,14 @@ export class MplsPollingService {
     }
 
     const result = mergeMplsDiscovery({ snmp: snmp.collection, ssh: ssh.reading });
+    await assertHeld();
     await this.repository.saveCollection(device.id, result.collection);
 
     const partialError = result.collection.errors.length
       ? `Falha parcial na coleta MPLS: ${result.collection.errors.join('; ')}`
       : null;
     if (partialError) {
+      await assertHeld();
       await this.safeSaveFailure(device.id, result.collection.collectedAt, partialError);
     }
 

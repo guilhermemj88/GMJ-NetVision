@@ -13,6 +13,7 @@ import type {
 } from '../persistence/host-repository';
 import { SnmpClientImpl } from './snmp-client-impl';
 import { SnmpV2cDiscoveryAdapter, type SnmpInterfaceDiscoveryResult } from './snmpv2c-discovery-adapter';
+import { SnmpLeaseLostError, type SnmpLeaseGuard } from './snmp-lease';
 import type { SshInterfaceService } from '../ssh/ssh-interface-service';
 import type { OpticalThresholdService } from '../ssh/optical-threshold-service';
 import { SnmpProfileMetricService } from './profile-metric-service';
@@ -139,6 +140,8 @@ export interface SnmpPollOptions {
   skipInterfaceDiscovery?: boolean;
   /** Poller paralelo: óptica/MPLS/PPP/BGP rodam em tarefas próprias, não inline no tráfego. */
   skipAuxiliary?: boolean;
+  /** Fence de persistência: verifica posse/validade do lease antes de cada gravação. */
+  leaseGuard?: SnmpLeaseGuard;
 }
 
 export class SnmpService {
@@ -258,10 +261,13 @@ export class SnmpService {
     return this.discoveryAdapter.discoverInterfaceMetadataDetailed(device, community);
   }
 
-  async discoverAndPersistInterfaces(device: HostRecord): Promise<NetworkInterface[]> {
+  async discoverAndPersistInterfaces(
+    device: HostRecord,
+    options: { leaseGuard?: SnmpLeaseGuard } = {},
+  ): Promise<NetworkInterface[]> {
     // Rediscovery explicito: a capability optica pode ter mudado (view/versao).
     this.discoveryAdapter.invalidateOpticalCapability(device.id);
-    return this.discoverAndPersist(device, 'FULL');
+    return this.discoverAndPersist(device, 'FULL', options.leaseGuard);
   }
 
   /**
@@ -273,9 +279,21 @@ export class SnmpService {
     return this.discoverAndPersist(device, 'METADATA_ONLY');
   }
 
+  private async assertLease(guard?: SnmpLeaseGuard): Promise<void> {
+    if (guard) await guard.assertHeld();
+  }
+
+  /** Cancela sessões SNMP ativas do host (timeout/lease perdido). */
+  cancelHost(device: HostRecord): void {
+    if (!device.snmp?.host) return;
+    this.client.cancelHost(device.snmp.host);
+    this.discoveryAdapter.cancelHost(device.snmp.host);
+  }
+
   private async discoverAndPersist(
     device: HostRecord,
     mode: 'FULL' | 'METADATA_ONLY',
+    leaseGuard?: SnmpLeaseGuard,
   ): Promise<NetworkInterface[]> {
     const discovery = mode === 'FULL'
       ? await this.discoverInterfacesDetailed(device)
@@ -288,6 +306,7 @@ export class SnmpService {
         merged = mode === 'FULL'
           ? await this.sshInterfaces.enrichInterfaces(device, discovered)
           : await this.sshInterfaces.enrichInterfaceMetadata(device, discovered);
+        await this.assertLease(leaseGuard);
         await this.repository.updateSourceHealth(device.id, {
           source: 'SSH',
           state: 'CONNECTED',
@@ -297,6 +316,8 @@ export class SnmpService {
           checkedAt: new Date().toISOString(),
         });
       } catch (error) {
+        if (error instanceof SnmpLeaseLostError) throw error;
+        await this.assertLease(leaseGuard);
         await this.repository.updateSourceHealth(device.id, {
           source: 'SSH',
           state: 'FAILED',
@@ -305,6 +326,7 @@ export class SnmpService {
         });
       }
     }
+    await this.assertLease(leaseGuard);
     return this.repository.replaceInterfaces(device.id, merged, { reconcileMissing: discovery.complete });
   }
 
@@ -334,7 +356,7 @@ export class SnmpService {
   async pollAuxiliaryTask(
     device: HostRecord,
     task: SnmpAuxiliaryTask,
-    options: { forceOptical?: boolean } = {},
+    options: { forceOptical?: boolean; leaseGuard?: SnmpLeaseGuard } = {},
   ): Promise<SnmpPollOpticalFeedback | null> {
     if (!device.snmpEnabled || !device.snmp?.host) {
       throw new Error('SNMP não está habilitado para este host');
@@ -354,15 +376,21 @@ export class SnmpService {
       }
       switch (task) {
         case 'OPTICAL':
-          return this.refreshOpticalPower(device, community, system, { force: options.forceOptical === true });
+          return this.refreshOpticalPower(
+            device,
+            community,
+            system,
+            { force: options.forceOptical === true },
+            options.leaseGuard,
+          );
         case 'MPLS':
-          await this.refreshMpls(device, community);
+          await this.refreshMpls(device, community, options.leaseGuard);
           return null;
         case 'PPP':
-          await this.refreshPpp(device, community, system ?? {});
+          await this.refreshPpp(device, community, system ?? {}, options.leaseGuard);
           return null;
         case 'BGP':
-          await this.refreshBgp(device, community);
+          await this.refreshBgp(device, community, options.leaseGuard);
           return null;
       }
     })();
@@ -392,9 +420,10 @@ export class SnmpService {
         Date.now() - lastDiscovery >= INTERFACE_REFRESH_MILLISECONDS);
     if (shouldRefreshInterfaces) {
       try {
-        await this.discoverAndPersistInterfaces(currentDevice);
+        await this.discoverAndPersistInterfaces(currentDevice, { ...(options.leaseGuard ? { leaseGuard: options.leaseGuard } : {}) });
         currentDevice = (await this.repository.getHost(device.id)) ?? currentDevice;
       } catch (error) {
+        if (error instanceof SnmpLeaseLostError) throw error;
         if (!currentDevice.interfaces.length) throw error;
       }
     }
@@ -403,6 +432,7 @@ export class SnmpService {
     if (!snmp) throw new Error('SNMP não está habilitado para este host');
 
     const statuses = await this.collectInterfaceStatuses(currentDevice, community);
+    await this.assertLease(options.leaseGuard);
     const transitions = await this.repository.updateInterfaceStatuses(currentDevice.id, [
       ...statuses.values(),
     ]);
@@ -523,10 +553,12 @@ export class SnmpService {
       });
     }
 
+    await this.assertLease(options.leaseGuard);
     await this.repository.saveSnmpPoll(currentDevice.id, system, samples);
 
     // Motor metrico roda DEPOIS da persistencia e e fail-safe: nenhuma falha
     // dele pode invalidar o polling SNMP concluido.
+    await this.assertLease(options.leaseGuard);
     if (this.alarmEngine) {
       try {
         await this.alarmEngine.processDeviceMetrics({
@@ -544,6 +576,7 @@ export class SnmpService {
 
     // Ocorrencias operacionais (F9.2) tambem rodam DEPOIS da persistencia e sao
     // fail-safe: a ingestao de CRC/discard nunca invalida o polling SNMP concluido.
+    await this.assertLease(options.leaseGuard);
     if (this.operationalOccurrences && occurrenceSamples.length) {
       try {
         await this.operationalOccurrences.processSamples({
@@ -559,19 +592,24 @@ export class SnmpService {
     }
 
     if (options.skipInterfaceDiscovery !== true) {
-      await this.discoverUnknownInterfaces(currentDevice, unknownIfIndexes);
+      await this.discoverUnknownInterfaces(currentDevice, unknownIfIndexes, options.leaseGuard);
     }
     const optical: SnmpPollOpticalFeedback =
       options.skipAuxiliary === true
         ? { sampled: false, interfacesSampled: 0, skipped: true, retryAfterSeconds: null }
-        : await this.refreshOpticalPower(currentDevice, community, system, {
-            force: options.forceOptical === true,
-          });
+        : await this.refreshOpticalPower(
+            currentDevice,
+            community,
+            system,
+            { force: options.forceOptical === true },
+            options.leaseGuard,
+          );
     if (options.skipAuxiliary !== true) {
-      await this.refreshMpls(currentDevice, community);
-      await this.refreshPpp(currentDevice, community, system);
-      await this.refreshBgp(currentDevice, community);
+      await this.refreshMpls(currentDevice, community, options.leaseGuard);
+      await this.refreshPpp(currentDevice, community, system, options.leaseGuard);
+      await this.refreshBgp(currentDevice, community, options.leaseGuard);
     }
+    await this.assertLease(options.leaseGuard);
     await this.repository.updateSourceHealth(currentDevice.id, {
       source: 'SNMP',
       state: 'CONNECTED',      message: `Polling SNMP concluído com ${statuses.size} interfaces verificadas e ${samples.length} amostras`,
@@ -602,6 +640,7 @@ export class SnmpService {
   private async discoverUnknownInterfaces(
     device: HostRecord,
     unknownIfIndexes: Set<number>,
+    leaseGuard?: SnmpLeaseGuard,
   ): Promise<void> {
     if (!unknownIfIndexes.size) return;
     const now = Date.now();
@@ -615,17 +654,26 @@ export class SnmpService {
     );
 
     try {
-      await this.discoverAndPersistInterfaces(device);
-    } catch {
+      await this.assertLease(leaseGuard);
+      await this.discoverAndPersistInterfaces(device, { ...(leaseGuard ? { leaseGuard } : {}) });
+    } catch (error) {
+      if (error instanceof SnmpLeaseLostError) throw error;
       // Best-effort refresh triggered by unknown ifIndex; never invalidates IF-MIB polling.
     }
   }
 
-  private async refreshMpls(device: HostRecord, community: string): Promise<void> {
+  private async refreshMpls(
+    device: HostRecord,
+    community: string,
+    leaseGuard?: SnmpLeaseGuard,
+  ): Promise<void> {
     if (!this.mpls) return;
     try {
-      await this.mpls.poll(device, community);
-    } catch {
+      await this.assertLease(leaseGuard);
+      if (leaseGuard) await this.mpls.poll(device, community, leaseGuard);
+      else await this.mpls.poll(device, community);
+    } catch (error) {
+      if (error instanceof SnmpLeaseLostError) throw error;
       // MPLS is an independent optional module and never invalidates IF-MIB polling.
     }
   }
@@ -634,27 +682,39 @@ export class SnmpService {
     device: HostRecord,
     community: string,
     system: { sysObjectId?: string; sysDescr?: string; sysName?: string },
+    leaseGuard?: SnmpLeaseGuard,
   ): Promise<void> {
     if (!this.ppp) return;
     try {
-      await this.ppp.poll(device, community, {
+      await this.assertLease(leaseGuard);
+      const identity = {
         vendor: device.vendor,
         model: device.model,
         ...(system.sysObjectId ? { sysObjectId: system.sysObjectId } : {}),
         ...(system.sysDescr ? { sysDescr: system.sysDescr } : {}),
         ...(system.sysName ? { sysName: system.sysName } : {}),
-      });
-    } catch {
+      };
+      if (leaseGuard) await this.ppp.poll(device, community, identity, leaseGuard);
+      else await this.ppp.poll(device, community, identity);
+    } catch (error) {
+      if (error instanceof SnmpLeaseLostError) throw error;
       // PPP is an independent optional capability and never invalidates IF-MIB polling.
     }
   }
 
-  private async refreshBgp(device: HostRecord, community: string): Promise<void> {
+  private async refreshBgp(
+    device: HostRecord,
+    community: string,
+    leaseGuard?: SnmpLeaseGuard,
+  ): Promise<void> {
     if (!this.bgp) return;
     if (device.bgpMonitoringEnabled !== true) return;
     try {
-      await this.bgp.poll(device, community);
-    } catch {
+      await this.assertLease(leaseGuard);
+      if (leaseGuard) await this.bgp.poll(device, community, leaseGuard);
+      else await this.bgp.poll(device, community);
+    } catch (error) {
+      if (error instanceof SnmpLeaseLostError) throw error;
       // BGP is an independent optional module and never invalidates IF-MIB polling.
     }
   }
@@ -672,6 +732,7 @@ export class SnmpService {
     community: string,
     system?: { sysObjectId?: string; sysDescr?: string; sysName?: string },
     options: { force?: boolean } = {},
+    leaseGuard?: SnmpLeaseGuard,
   ): Promise<SnmpPollOpticalFeedback> {
     const now = Date.now();
     const lastAttempt = this.lastOpticalAttempts.get(device.id) ?? 0;
@@ -708,6 +769,7 @@ export class SnmpService {
         }
       }
 
+      await this.assertLease(leaseGuard);
       await this.repository.updateInterfaceOptics(device.id, interfaces, startedAt);
       // MESMO predicado da persistência: só conta leitura FRESCA deste ciclo.
       const interfacesSampled = interfaces.filter(
@@ -718,14 +780,17 @@ export class SnmpService {
       // Thresholds SNMP (.13-.16) sao a fonte PRIMARIA: persistidos depois da
       // potencia e SEMPRE best-effort (falha nao bloqueia potencia nem motor).
       try {
-        await this.persistSnmpOpticalThresholds(device.id, interfaces, startedAt);
-      } catch {
+        await this.assertLease(leaseGuard);
+        await this.persistSnmpOpticalThresholds(device.id, interfaces, startedAt, leaseGuard);
+      } catch (error) {
+        if (error instanceof SnmpLeaseLostError) throw error;
         // Threshold e opcional; o ciclo de potencia/SNMP permanece valido.
       }
 
       // Motor optico roda DEPOIS de persistir as amostras e e fail-safe. A
       // semantica do scalar vem do profile: `AGGREGATED_LANES` (F1A) impede o
       // motor de comparar o agregado com thresholds por lane.
+      await this.assertLease(leaseGuard);
       if (this.alarmEngine) {
         try {
           await this.alarmEngine.processOpticalReadings({
@@ -744,10 +809,12 @@ export class SnmpService {
 
       // Slow path de thresholds opticos: roda depois da potencia, com
       // validade de 24h por interface e nunca derruba o polling.
+      await this.assertLease(leaseGuard);
       if (this.opticalThresholds) {
         try {
           await this.opticalThresholds.refreshOpticalThresholds(device);
-        } catch {
+        } catch (error) {
+          if (error instanceof SnmpLeaseLostError) throw error;
           // Threshold e opcional; o ciclo de potencia/SNMP permanece valido.
         }
       }
@@ -758,7 +825,8 @@ export class SnmpService {
         skipped: false,
         retryAfterSeconds: null,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof SnmpLeaseLostError) throw error;
       // Optional DDM enrichment must never fail the traffic poll.
       return { sampled: false, interfacesSampled: 0, skipped: false, retryAfterSeconds: null };
     }
@@ -777,6 +845,7 @@ export class SnmpService {
     deviceId: string,
     interfaces: readonly NetworkInterface[],
     collectedAt: Date,
+    leaseGuard?: SnmpLeaseGuard,
   ): Promise<void> {
     const incoming = interfaces.flatMap((item) =>
       item.opticalThresholds ? [{ item, thresholds: item.opticalThresholds }] : [],
@@ -787,6 +856,7 @@ export class SnmpService {
       (await this.repository.getInterfaceOpticalThresholds(deviceId))
         .map((record) => [record.interfaceId, record]),
     );
+    await this.assertLease(leaseGuard);
     await this.repository.updateInterfaceOpticalThresholds(
       deviceId,
       incoming.map(({ item, thresholds }) => {
