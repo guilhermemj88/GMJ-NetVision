@@ -568,9 +568,6 @@ export class ParallelSnmpPoller {
         taskState.lastOutcome = 'OK';
         taskState.failures = 0;
         taskState.nextDueAt = finishedAt + this.jittered(this.baseIntervalMs(taskKind));
-        if (taskKind === 'DISCOVERY') {
-          state.tasks.POLL.nextDueAt = Math.min(state.tasks.POLL.nextDueAt, finishedAt);
-        }
         if (durationMs > this.baseIntervalMs(taskKind)) {
           this.log?.('ciclo SNMP lento', { hostId: host.id, task: taskKind, durationMs, intervalMs: this.baseIntervalMs(taskKind) });
         }

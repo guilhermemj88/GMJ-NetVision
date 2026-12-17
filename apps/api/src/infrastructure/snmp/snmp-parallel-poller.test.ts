@@ -298,6 +298,26 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     expect(service.pollAuxiliaryTask).toHaveBeenCalledTimes(8);
   });
 
+  it('descoberta independente não antecipa o próximo poll de tráfego', async () => {
+    const target = host('h1', { lastDiscoveryAt: '2020-01-01T00:00:00.000Z' });
+    const service = createService({});
+    const poller = new ParallelSnmpPoller(createRepository([target]), service, 1_000, {
+      concurrency: 1,
+      separateDiscovery: true,
+      separateAuxiliary: false,
+      trafficIntervalMs: 200,
+      discoveryIntervalMs: 3_600,
+      jitterRatio: 0,
+      now: () => 1_000,
+      random: () => 0,
+    });
+    await poller.runOnce();
+    expect(service.discoverAndPersistInterfaces).toHaveBeenCalledTimes(1);
+    const snapshot = poller.snapshot().hosts[0]!;
+    expect(snapshot.tasks.DISCOVERY.nextDueAt).toBe(4_600);
+    expect(snapshot.tasks.POLL.nextDueAt).toBe(1_200);
+  });
+
   it('prioriza hosts críticos e respeita a concorrência', async () => {
     const hosts = [host('h1'), host('h2'), host('critical')];
     const order: string[] = [];
