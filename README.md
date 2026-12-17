@@ -248,6 +248,14 @@ sudo bash deploy/update.sh
 
 O atualizador mostra o estado do Git e aborta se houver alterações locais não commitadas. Em seguida usa apenas `git pull --ff-only`, reinstala dependências, gera o Prisma Client, aplica migrations existentes, recompila e reinicia a API e o frontend. Ele nunca executa `git reset --hard`, não remove arquivos locais e não altera o `.env`.
 
+## GRÁFICOS, interfaces virtuais e consolidação
+
+- [Operação dos dashboards e interfaces virtuais](docs/GRAFICOS_OPERACAO.md)
+- [Correção de ifIndex BIGINT (OLT)](docs/IFINDEX_BIGINT.md) — preparada, aguardando aprovação
+- [Estudo de cadência SNMP 380 s → 180 s](docs/SNMP_POLLING_CADENCE_STUDY.md) — somente estudo
+- [Revisão dos painéis UNKNOWN](docs/UNKNOWN_INTERFACE_PANELS.md)
+- [Consolidação IMPLANTAR e rollback](docs/CONSOLIDACAO_IMPLANTAR.md)
+
 ## Qualidade
 
 ```bash
