@@ -1,0 +1,84 @@
+# Segurança — credenciais, RBAC, isolamento e checklist de publicação
+
+Este guia consolida as regras de segurança do GMJ-NetVision e o checklist obrigatório antes de qualquer commit/publicação. Documento complementar de infraestrutura histórica: [`deploy/security/README-SEGURANCA.md`](../deploy/security/README-SEGURANCA.md).
+
+## 1. Princípios
+
+1. **Menor privilégio**: utilizadores/serviços recebem somente o necessário; operações administrativas exigem `ADMIN`; leitura/consulta usa contas de leitura; ferramentas administrativas não são expostas no gateway de produção.
+2. **Isolamento por operadora**: toda consulta, dashboard, variável, interface virtual, coleta e credencial pertence a uma operadora; IDs de outra instalação são rejeitados ainda que enviados pelo cliente. `operator` autenticado nunca vem do modelo/payload não confiável.
+3. **Segredos fora do Git**: senhas, tokens, chaves SSH privadas, secrets HMAC, credenciais de banco, comunidades SNMP, `.env` reais, dumps de produção e dados sensíveis de clientes nunca são versionados, logados ou incluídos em prompts.
+4. **Fail-closed**: ausência/invalidez de credencial, RBAC, lease, flag de segurança ou configuração obrigatória resulta em negação, não em fallback inseguro.
+5. **Somente leitura por padrão**: coleta SNMP/SSH, MCP read-only, PPPoE summary e diagnóstico VSI não alteram equipamentos nem desconectam sessões.
+
+## 2. Credenciais e criptografia
+
+- **Credenciais de equipamentos/fontes** (`SnmpCredential`, `SshCredential`, tokens Zabbix etc.): armazenadas como `encryptedPayload` com **AES-256-GCM** (`CredentialVault`, IV aleatório, autenticação). A chave `CREDENTIAL_ENCRYPTION_KEY` é base64 de exatamente 32 bytes, fica fora do banco/Git (secret manager/arquivo restrito) e deve ter rotação planejada.
+- A API rejeita salvar novos segredos se `CREDENTIAL_ENCRYPTION_KEY` estiver ausente/inválida. DTOs de leitura expõem apenas `credentialConfigured: boolean`; community, senhas SNMPv3, senha SSH e token Zabbix nunca aparecem em respostas, query strings ou erros públicos.
+- **Zabbix**: token somente no backend; `AUTH_FIELD` (padrão Zabbix 6.0) ou `BEARER` conforme ambiente; nunca no frontend (`NEXT_PUBLIC_*`).
+- **MCP/MCP-VSI**: credenciais/token em arquivos/volumes restritos; MCP-VSI usa conta de serviço dedicada e socket/allowlist; não reutilizar sessão ADMIN de utilizador. Rotacionar tokens de serviço e revisar permissões.
+- **n8n/Telegram**: tokens fora do repositório; firewall restrito por origem (`NETVISION_N8N_ALLOWED_SOURCE_IPS` é defesa em profundidade, não autenticação); TLS/túnel entre n8n e NetVision conforme [`deploy/security/README-SEGURANCA.md`](../deploy/security/README-SEGURANCA.md).
+- **Boas práticas**: nunca imprimir segredos em logs/terminais; usar `read -rs`/secret files; remover cópias temporárias; não usar `git add -A` sem revisar; não commitar `.env`, dumps, `*.pem`, `id_*`, `*.key`.
+
+## 3. RBAC, autenticação e operadora
+
+- Sessões com `SESSION_TTL_DAYS` (default 7) e cookie seguro; rotas de API autenticadas por sessão/RBAC. Papéis: `ADMIN`, `OPERATOR`, `VIEWER` (conforme módulo).
+- **GRÁFICOS**: `ADMIN` cria/edita/remove dashboards compartilhados e gerencia virtuais/conversões; `VIEWER` consulta e pode alterar período/atualização localmente sem persistir; toda query filtrada por operadora.
+- **Mitigação/DDoS**: escrita exige `ADMIN`/`OPERATOR` conforme política; `VIEWER` só status/simulação; `MITIGATION_LIVE_WRITE_ENABLED=true` exige `MITIGATION_MANUAL_ALLOWED_PROFILE_IDS`; `MITIGATION_AUTO_EXECUTION_ENABLED` é kill switch global fail-closed; `MITIGATION_AUTO_REMOVE_ENABLED=0`.
+- **PPPoE/MCP**: `get_pppoe_summary` é somente leitura e usa apenas contagem já coletada, com classificação explícita (`CONCENTRATOR`/`OTHER`/`UNKNOWN`, nunca inferida por nome); `search_pppoe_sessions` e histórico só são registrados com `NETVISION_MCP_PPPOE_SESSIONS=1` e coleta real comprovada — ausência de dados é `available=false`, nunca “zero sessões”. Dados de assinante/IP/MAC são mascarados na resposta.
+- **AION**: `AION_CHARTS_ALLOWED_USERS` obrigatória com provedor `gmj-aion`; apenas `ADMIN` autorizado; `OPERATOR`/`VIEWER` 403; status degrada para `enabled:false` para não autorizados; `NEXT_PUBLIC_AION_CHARTS_UI` não é controle de segurança (é feature flag de build).
+
+## 4. Segurança AION/HERMES
+
+- **Credenciais separadas**: Bearer (identidade de serviço) e HMAC-SHA256 do corpo são segredos independentes, arquivos distintos (`AION_CHARTS_GMJ_AION_KEY_FILE`, `AION_CHARTS_GMJ_AION_HMAC_KEY_FILE`), fora do repositório/`.env`, `0400/0600`, caminhos proibidos (`hermes`, `gmj-ai`, `aion-agent`, `n8n`). Rotação com até duas chaves por credencial; 401 genérico; bloqueio persistente do provider só por incidente de identidade (401), libertado explicitamente por administrador.
+- **Sem segredos no prompt**: o worker recebe apenas skill, envelope, rascunho, seleções, limites e `toolResults` sanitizados; `userSubject` é opaco (`nv-<32hex>`), nunca username/ID interno; guardrails são instruções do servidor, não autoridade de segurança; prompts/resultados não incluem tokens, comunidades, IPs de gestão ou dados de outros módulos.
+- **Execução local**: o HERMES só propõe chamadas `charts_*`; o NetVision valida allowlist + Zod + `validateChartDashboard` + inventário da operadora e executa localmente. Sem SSH/SQL/mitigação/escrita de dashboard no worker; rascunho é autoridade local; `draftDigest` obrigatório em `final_draft`; gravação somente com confirmação humana.
+- **Quotas/orçamento/kill switch**: limites de ferramentas/voltas/operações/tokens/mensagens; ledger/governador SQLite no worker (reserva conservadora, reconciliação, overrun trava); governador/kill switch no NetVision verificados antes de cada volta; `AION_CHARTS_DISABLED` 503; sem fallback entre provedores; sem downgrade 0.1.0→0.2.0.
+- **Rede**: worker sem rede (`--network none`, read-only, não-root, caps zeradas, seccomp); broker/relay isolados via socket Unix; WireGuard privado IMPLANTAR↔HERMES com listener restrito à interface/IP e regra de retorno exata; sem porta pública/wildcard/Docker publish; firewall/WireGuard só mudam em janela autorizada.
+- **Gate/janela**: worker/gate pausado por padrão; `AION_ALLOW_CONTINUOUS=0`; janela `window N` com prazo absoluto e fechamento automático; `503 worker_paused` fora da janela; qualquer janela real/modelo pago exige autorização específica e é registrada.
+- **G08-A**: candidatos do resolvedor de contexto são **candidatos**, nunca autorização; NetVision deve revalidar cada ID na fonte real de gráficos sob RBAC da sessão, exigir `(deviceId, interfaceId)` e suprimir enlace inteiro se uma ponta não puder ser lida; `resolvedContext` só em versão negociada (0.3.0 proposto), assinado, limitado a 16 KiB; **NO-GO** para injetar candidatos diretamente no worker.
+
+## 5. MCP, ferramentas administrativas e PPPoE
+
+- O gateway MCP de produção expõe ferramentas de consulta/leitura conforme RBAC; ferramentas de desenvolvimento/administração (`repo_write_file`, `run_build`, migrações, etc.) não devem ser publicadas no gateway externo. Validar lista de ferramentas expostas em cada publicação.
+- MCP-VSI dedicado roda com socket/allowlist própria e conta de serviço; não compartilha sessão ADMIN; valida escopo/expiração.
+- `get_pppoe_summary`: somente leitura, limite ≤ 200/página, offset limitado pela API, nunca aciona SNMP/SSH, `totals.onlineTotal` soma apenas `CONCENTRATOR` confirmado com leitura fresca (Huawei/MikroTik 180 s; Juniper 660 s); leituras antigas/UNKNOWN/OTHER são rotuladas e não entram no total.
+- `search_pppoe_sessions`: código existe, mas registro desligado por padrão; quando indisponível retorna `available=false` com motivo (`SESSION_INVENTORY_DISABLED`/`SESSION_INVENTORY_MIGRATION_PENDING`) e lista vazia, nunca “nenhuma sessão”. Quando habilitado, mascara assinante/IP/MAC e é somente leitura; nunca desconecta sessões.
+
+## 6. Infraestrutura, rede e banco
+
+- **Portas internas**: API `3333` e Web `3000` apenas loopback; nginx `80`/TLS; painéis expostos somente às redes autorizadas; firewall permanente via `deploy/security/netvision-firewall.sh` (quando adotado).
+- **TLS**: obrigatório para acesso externo; HTTPS não faz parte do `nginx.conf` mínimo — configurar certificado/túnel por ambiente; n8n/TLS conforme runbook.
+- **Backups**: dumps de produção fora do Git e com permissão restrita; nunca restaurar dump de produção em ambiente público; validar `sha256`/`pg_restore --list`.
+- **Banco**: não expor PostgreSQL publicamente; credenciais de aplicação com permissão mínima; `connection_limit` configurado; migrations com backup/preflight; nunca `VACUUM FULL`/`DROP` sem autorização.
+- **Logs**: sem segredos/corpo de prompt; redaction na API; revisar logs antes de anexar a relatórios; erros públicos omitem detalhes internos/tokens.
+
+## 7. Checklist obrigatório antes de commit/publicação
+
+Executar na árvore/branch a publicar (o comando é ilustrativo; revisar cada ocorrência, não apenas o exit code):
+
+```bash
+# 1. Revisar o que será commitado
+git status --short
+git diff --cached --stat
+git diff --cached
+
+# 2. Procurar padrões de segredos/artefatos proibidos nos arquivos alterados
+git diff --cached --name-only | grep -Ei '(^|/)(\.env($|\.)|.*\.(pem|key|p12|pfx|dump|sql|bak|log)|id_rsa|id_ed25519|credentials|secrets?)($|/|\.)'
+git diff --cached | grep -Eni '(password|passwd|secret|token|api[_-]?key|hmac|community|authorization:|bearer |BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY|DATABASE_URL=postgres(ql)?://[^<])'
+
+# 3. Confirmar que dumps/logs/.env não estão rastreados
+git ls-files | grep -Ei '(\.env$|\.dump$|\.sql$|\.log$|id_rsa|id_ed25519|\.pem$|\.key$)'
+```
+
+- Verificar também: nenhuma senha/token em docs, fixtures, exemplos ou screenshots; nenhum dump de produção; nenhuma comunidade SNMP; nenhum dado de cliente (login/IP/MAC/nome); nenhuma chave privada/HMAC; nenhum `.env` real; nenhuma configuração privada de operadora incorporada como obrigatória no núcleo.
+- Segredos em exemplos devem ser placeholders (`******`, `<SENHA_FORTE>`, `<TOKEN>`) ou variáveis de ambiente sem valor real.
+- Se um segredo for exposto: revogar/rotacionar imediatamente, remover do histórico se necessário (com autorização), registrar incidente sem registrar o valor.
+- Não fazer force push, não commitar diretamente na `main`, não incluir artefatos de build/logs grandes.
+
+## 8. Resposta a incidentes
+
+1. Conter: acionar kill switch/desabilitar feature flag (`SNMP_POLL_PARALLEL_ENABLED=false`, pausa do worker AION/HERMES, `MITIGATION_AUTO_EXECUTION_ENABLED` ausente/false) conforme o caso; não alterar equipamentos.
+2. Preservar evidências (logs sanitizados, hashes, estado dos serviços) sem copiar segredos.
+3. Rotacionar credenciais afetadas (Bearer/HMAC/DB/token Zabbix/MCP) e revisar permissões.
+4. Restaurar release/schema apenas pelo rollback documentado; após qualquer restart da API, verificar Fast Observer, MCP, MCP-VSI e MCP read-only.
+5. Registrar causa, impacto, correção e ação preventiva em [`HISTORICO_IMPLEMENTACOES.md`](../HISTORICO_IMPLEMENTACOES.md) e atualizar runbooks.

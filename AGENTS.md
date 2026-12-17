@@ -1,0 +1,135 @@
+# AGENTS.md — regras para agentes de desenvolvimento do GMJ-NetVision
+
+Este arquivo é obrigatório para qualquer agente (Copilot, Codex, Claude, IDE ou automação) que altere este repositório. Ele descreve o que pode ser feito, o que exige autorização explícita e onde está a verdade atual do projeto.
+
+## 1. Visão geral do projeto
+
+GMJ-NetVision é uma plataforma ISP map-first para inventário, descoberta de topologia, coleta SNMP/SSH, séries históricas, alarmes, mitigação DDoS, dashboards (`GRÁFICOS`), interfaces virtuais e integração de IA para edição assistida de dashboards (`AION`/`HERMES`).
+
+- **Monorepo npm workspaces**: `apps/api` (Fastify + Prisma), `apps/web` (Next.js), `packages/shared` (contratos/domínio), `packages/ui`, `apps/snapshot-renderer`, `tools/mcp-netvision` (MCP e MCP-VSI dedicado).
+- **Banco**: PostgreSQL 16 + Prisma 6; migrations em `apps/api/prisma/migrations` (55 migrations no estado consolidado de 2026-12-17). Não há dumps de produção no Git.
+- **Documentação central**: [`README.md`](./README.md) é o índice oficial. O estado real está em [`ESTADO_DO_PROJETO.md`](./ESTADO_DO_PROJETO.md); a cronologia em [`HISTORICO_IMPLEMENTACOES.md`](./HISTORICO_IMPLEMENTACOES.md); o plano em [`ROADMAP.md`](./ROADMAP.md).
+- **Guias temáticos**: [`docs/GRAFICOS_MODULO.md`](./docs/GRAFICOS_MODULO.md), [`docs/INTERFACES_VIRTUAIS.md`](./docs/INTERFACES_VIRTUAIS.md), [`docs/INVENTARIO_INTERFACES.md`](./docs/INVENTARIO_INTERFACES.md), [`docs/COLETORES_SNMP.md`](./docs/COLETORES_SNMP.md), [`docs/BANCO_DE_DADOS.md`](./docs/BANCO_DE_DADOS.md), [`docs/AION_HERMES.md`](./docs/AION_HERMES.md), [`docs/INSTALACAO_PORTABILIDADE.md`](./docs/INSTALACAO_PORTABILIDADE.md), [`docs/HOMOLOGACOES_EVIDENCIAS.md`](./docs/HOMOLOGACOES_EVIDENCIAS.md), [`docs/SEGURANCA.md`](./docs/SEGURANCA.md).
+
+## 2. Regras absolutas de segurança e preservação
+
+1. **Não alterar produção sem autorização explícita e específica.** Isto inclui deploy, publicação de release, restart de serviços, migration, rollback, alteração de drop-ins systemd/nginx, banco de dados e qualquer escrita em equipamento.
+2. **Não executar comandos de desconexão de sessões PPPoE, alterações de configuração, ativação/remoção de mitigação ou qualquer comando administrativo em equipamentos.** Coletas devem ser estritamente somente leitura.
+3. **Não alterar outras operadoras** (SPEEDYWAY, VNT, ITOP ou qualquer instalação que não seja o alvo explicitamente autorizado). Isolamento por operadora é requisito de segurança e de contrato.
+4. **Não criar novos laboratórios, não iniciar Docker Desktop e não copiar credenciais/segredos para diretórios de trabalho, staging, logs ou Git.**
+5. **Preservar o checkout oficial `C:\projetos\GMJ-NetVision` e a branch `feature/physical-ne40e-m2k-b` com suas 115 alterações locais.** Nunca executar `git reset --hard`, `git checkout --`, `git clean` ou descarte dessas alterações. O trabalho de integração é feito em worktree/clone separado.
+6. **Não executar force push, merge destrutivo ou merge na `main` sem aprovação.** A branch oficial de consolidação é `consolidation/graficos-implantar-20261217`; o candidato é `prep/integracao-main-20261217`.
+7. **Não publicar segredos**: senhas, tokens, chaves SSH privadas, secrets HMAC, credenciais de banco, comunidades SNMP, `.env` reais, dumps de produção, dados sensíveis de clientes ou chaves de API. Use placeholders ou variáveis de ambiente em exemplos.
+8. **Preservar histórico e referências.** Nunca apagar interfaces, amostras, dashboards, revisões ou backups para “limpar” dados. Reconciliação de inventário marca ausências comprovadas como `UNKNOWN`, não deleta.
+9. **Não executar `VACUUM FULL`** nem descarte de partições/histórico sem política aprovada e backup verificado.
+10. **O piloto SNMP paralelo e a janela de homologação de 24 h só podem ser alterados por instrução explícita.** Não ampliar allowlist, concorrência, frequência ou remover allowlist automaticamente. O default do código permanece `SNMP_POLL_PARALLEL_ENABLED=false`.
+11. **AION/HERMES**: o worker/gate permanece pausado até autorização; nunca ativar janela, abrir porta, usar modelo real pago ou alterar firewall/WireGuard sem janela autorizada. Não duplicar a skill `netvision-graficos` no NetVision nem mover credenciais para o repositório. O fluxo operacional não pode usar inventário sintético de canários G00–G06.
+12. **Ferramentas administrativas do MCP** (quando aplicável) não devem ser expostas no gateway de produção; verificar RBAC e allowlist antes de qualquer publicação.
+
+## 3. Estrutura e pontos de entrada
+
+```text
+apps/api/src/
+  routes.ts                      composição HTTP (hosts, SNMP, BGP, MPLS, PPP, GRÁFICOS, AION)
+  chart-aion-* / infrastructure/chart-aion/   integração AION/HERMES
+  chart-dashboards-routes.ts / charts-routes.ts   dashboards, catálogo, resolve e query
+  infrastructure/charts/         motor de consulta, inventário, agregações e séries
+  infrastructure/virtual-interfaces/              interfaces virtuais, backfill e conversão
+  infrastructure/snmp/           SnmpService, SnmpPoller, ParallelSnmpPoller, perfis, lease
+  infrastructure/ppp/            coleta PPPoE/PPP existente
+  infrastructure/persistence/    repositórios Prisma/demo e reconciliação de inventário
+  infrastructure/mpls/           MPLS/VSI e diagnóstico via MCP dedicado
+  infrastructure/ddos/           FAST e mitigação (não alterar sem autorização)
+apps/web/src/                    Next.js; componentes charts/, uplinks/, clients/, físicos etc.
+packages/shared/src/             contratos de gráficos, editor, AION, métricas e DTOs
+tools/mcp-netvision/             MCP principal e MCP-VSI dedicado (socket)
+deploy/                          install/update, systemd, nginx, retenção SNMP, segurança, pacotes
+docs/                            documentação operacional, arquitetura e evidências
+```
+
+- **Núcleo genérico versus operadora**: o código e os documentos de instalação não devem depender de hostnames, IDs, IPs ou credenciais da IMPLANTAR. Catálogos específicos de operadora ficam em módulos de catálogo por operadora (ex.: `apps/web/src/components/uplinks/catalogs/`), nunca em regras genéricas.
+- **Idioma**: documentação e mensagens operacionais em português; nomes de código/API conforme o padrão existente.
+
+## 4. Regras de alteração de código
+
+- Fazer mudanças cirúrgicas e completas; não misturar refatorações não relacionadas com correções.
+- Respeitar TypeScript strict, Fastify 5, Zod e os padrões de injeção de dependência já existentes.
+- Reutilizar ferramentas e scripts existentes antes de criar novos. Não adicionar dependências sem necessidade comprovada; se adicionar, atualizar o manifesto/lockfile.
+- Em Prisma/PostgreSQL:
+  - migrations devem ser aditivas e reversíveis quando possível; não reescrever migrations aplicadas;
+  - `ifIndex` é `BigInt` em `Interface`, `MplsAc` e `MitigationTrafficObservation`; preservar conversões `BigInt ↔ number` nas bordas e nunca truncar valores altos;
+  - o down SQL de `20261217180000_ifindex_bigint` **nunca** deve ser executado após existirem valores > INT4;
+  - Counter64 sentinela/fora de int8 (`> 9223372036854775807`) deve ser descartado sem virar zero ou tráfego falso;
+  - alterações de schema exigem teste em schema/transação separada, backup e autorização.
+- Em SNMP:
+  - não inventar OIDs, perfis, sessões ou valores; usar perfis e MIBs oficiais já catalogados (`docs/SNMP_PROFILES_AND_ENRICHMENT.md`);
+  - preservar continuidade RX/TX, distinção zero real × ausência de dados, tratamento de reset/wrap e limite de capacidade;
+  - tarefas auxiliares (óptica, MPLS, PPP, BGP) têm cadência própria e não devem herdar automaticamente a cadência de tráfego;
+  - qualquer persistência em modo paralelo precisa do lease válido (`SnmpLeaseGuard`/fence).
+- Em GRÁFICOS/interfaces virtuais:
+  - não alterar tolerâncias de equivalência (5% médio / 12% hora) para forçar conversões;
+  - não converter agregações sem validação e backup; preservar referências, painéis e histórico;
+  - limites do editor (512 painéis, 96 seções, 64 KiB/seção, 1 MiB/dashboard) são diferentes dos limites do AION (64 painéis / 76 operações por mensagem); não confundir.
+- Em AION/HERMES:
+  - contrato vigente `0.2.0` (wire/`targetRelease` `netvision-charts-contract-0.2.0`); Bearer e HMAC são credenciais separadas, com `keyId` e rotação de até duas chaves;
+  - o NetVision valida e executa localmente as ferramentas `charts_*` (allowlist + Zod + validador de dashboard + inventário da operadora); nunca executar ferramenta no HERMES;
+  - `final_draft` exige `draftDigest`; não há fallback entre provedores nem downgrade para 0.1.0;
+  - qualquer mudança de protocolo precisa de compatibilidade explícita e testes cruzados; G08-A é apenas prova de viabilidade, não autorização para injetar contexto no worker.
+
+## 5. Testes, build e validação
+
+Executar o menor comando que cobre a alteração; escalar para a suíte completa apenas quando necessário.
+
+```bash
+# API — arquivo direcionado (exemplo; executar via workspace)
+npm test -w @gmj/api -- --run src/infrastructure/snmp/snmp-parallel-poller.test.ts
+
+# Typecheck e build dos workspaces
+npm run typecheck
+npm run build
+
+# API completa (quando a alteração exigir)
+npm test -w @gmj/api -- --run
+
+# Web
+npm test -w @gmj/web -- --run
+
+# MCP (o script npm padrão roda só server.test.ts; para a suíte completa)
+node --import tsx --test tools/mcp-netvision/src/server.test.ts tools/mcp-netvision/src/vsi-dedicated.test.ts tools/mcp-netvision/src/vsi-tools.test.ts tools/mcp-netvision/src/vsi-dedicated-listen.test.ts
+```
+
+- Testes que dependem de PostgreSQL/laboratório podem ficar `skipped` quando `DATABASE_URL`/fixtures externas não existem; registrar claramente como skipped, nunca como falha de produto.
+- Testes de fixtures externas (ex.: `hermes-endpoint-g04b.cross.test.ts`) devem usar fixtures compatíveis com o contrato atual; não alterar contratos operacionais para satisfazer testes antigos.
+- Para alterações em scripts de deploy/rollback, validar sintaxe (`bash -n`) e testar em ambiente controlado; não executar em produção sem autorização.
+- Verificar `git diff` e `git status` antes de commitar; não incluir artefatos de build, logs, `.env` ou dumps.
+
+## 6. Publicação e rollback (somente com autorização específica)
+
+Procedimento mínimo para qualquer publicação futura na IMPLANTAR (ou outra instalação):
+
+1. Confirmar branch/commit, ler o estado atual e preparar backup completo verificado (`pg_dump -Fc` + `pg_restore --list` + `.sha256` + manifesto) e backup dos drop-ins.
+2. Executar preflight (espaço livre, WAL, locks, serviços, migrations, ausência de operações BGP/mitigação em andamento, allowlist/feature flags).
+3. Publicar em release versionada e drop-in systemd; **após restart da API, reiniciar/validar explicitamente** `netvision-fast-observer`, `netvision-mcp`, `netvision-mcp-vsi.socket`, `netvision-mcp-vsi` e `netvision-mcp-readonly`, porque o restart da API pode derrubá-los (`Requires=`/`PartOf=`).
+4. Validar `/health` da API, Web, MCP/MCP-VSI, Fast Observer, PostgreSQL, amostras recentes, dashboards/interfaces virtuais, ausência de erros level ≥ 50 e serviços ativos.
+5. Manter rollback de aplicação imediatamente disponível (trocar drop-in/release, sem `DROP` de schema). Registrar causa e resultado se acionado.
+6. Não executar rollback destrutivo de schema após BIGINT com valores > INT4.
+
+Detalhes e caminhos da IMPLANTAR estão em [`docs/HOMOLOGACAO_SNMP_PARALELO.md`](./docs/HOMOLOGACAO_SNMP_PARALELO.md), [`docs/CONSOLIDACAO_IMPLANTAR.md`](./docs/CONSOLIDACAO_IMPLANTAR.md) e [`docs/IFINDEX_BIGINT.md`](./docs/IFINDEX_BIGINT.md).
+
+## 7. Obrigação de atualizar a documentação
+
+Toda alteração relevante de código, configuração, schema, procedimento operacional ou lição aprendida deve atualizar a documentação no mesmo commit/PR:
+
+- atualizar [`ESTADO_DO_PROJETO.md`](./ESTADO_DO_PROJETO.md) quando mudar estado, versão publicada, homologação ou pendência;
+- atualizar [`HISTORICO_IMPLEMENTACOES.md`](./HISTORICO_IMPLEMENTACOES.md) com data, commit, decisão, problema, correção e evidência;
+- atualizar o guia temático correspondente (`docs/…`) e o índice [`README.md`](./README.md);
+- Não criar documentos duplicados ou contraditórios; reaproveitar e atualizar os existentes. Relatórios históricos não devem ser apagados, mas devem apontar para o documento atual quando estiverem superados;
+- Nunca registrar segredos, credenciais ou dados sensíveis em documentação, mesmo em exemplos.
+
+## 8. Restrições específicas deste repositório
+
+- **Branch de trabalho atual**: `consolidation/graficos-implantar-20261217`.
+- **Branch de integração candidata**: `prep/integracao-main-20261217` (sem merge automático na `main`).
+- **Checkout oficial protegido**: `C:\projetos\GMJ-NetVision` (branch `feature/physical-ne40e-m2k-b`, 115 alterações locais protegidas fora do repositório).
+- **Produção IMPLANTAR**: somente leitura salvo autorização; releases ativas e rollback em `/opt/netvision-auto-activate/` e `/opt/GMJ-NetVision-web-responsive/`; evidências em `/var/backups/netvision/`.
+- **Não** repetir auditorias já concluídas sem necessidade; consultar os documentos consolidados primeiro.

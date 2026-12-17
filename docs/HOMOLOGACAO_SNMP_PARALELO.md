@@ -126,6 +126,19 @@ Após o restart de `22:29:16 UTC` com `SNMP_POLL_HOST_CONCURRENCY=4`:
 
 O piloto permanece ativo com concorrência 4 e allowlist de 4 hosts para a fase de **24 h**, sem ampliação automática aos demais equipamentos.
 
+## Equipamento preexistente sem coleta — `BHE-VTA-6730-MPLS-02`
+
+- `hostId` `host-1572d1d5-275c-4ccb-b223-f52e82fcd9e4`, origem ZABBIX, SNMP v2c, credencial já existente; **0 interfaces, 0 amostras**, `lastPollingAt`/`lastSuccess` nulos.
+- `DeviceSourceHealth` = `FAILED`, atualizado em `2026-12-17 22:37:15 UTC`, mensagem `Failed to discover interfaces: SNMP error connecting to 10.100.101.1`.
+- Verificação read-only: ping do servidor para `10.100.101.1` com 100% de perda; `10.100.101.0` e `10.100.101.11` respondem ~0,5 ms; não há IP duplicado no cadastro.
+- Conclusão: falha **preexistente** de conectividade/equipamento, anterior ao piloto; não é regressão do coletor paralelo. Nenhuma alteração de configuração/inventário foi feita.
+
+## Monitoramento da janela de 24 h
+
+- Monitoramento read-only ativo desde `2026-12-17 22:40:45 UTC` até `2026-12-18 22:40:45 UTC` em `/var/log/netvision-snmp-pilot-24h/`: `server.csv` (60 s: PID/RSS/CPU/load/memória/disco/WAL/tamanho do banco/leases/conexões/tamanhos de tabelas), `tasks.jsonl` (todos os `snmp_pilot_task` desde `22:29:16 UTC`, com backfill) e `api-errors.log` (level ≥ 50). Script: `/opt/netvision-auto-activate/rollback/snmp-pilot-5cae1eff/monitor-24h.sh`.
+- Releases ativas no período: `snmp-parallel-pilot-5cae1eff`; allowlist 4 hosts; concorrência 4; tráfego 180 s; TTL lease 60 s; 55 migrations; rollback e backup preservados.
+- **A janela de 24 h ainda não estava concluída na consolidação documental de 2026-12-18**; o relatório final deverá ser emitido após `2026-12-18 22:29:16 UTC` (término real) com os 12 indicadores previstos.
+
 ## Parecer GO/NO-GO
 
 - **GO** para manter o piloto em concorrência 4 pelos 24 h e concluir a avaliação de estabilidade e crescimento real do PostgreSQL.

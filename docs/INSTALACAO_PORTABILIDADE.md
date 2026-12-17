@@ -1,0 +1,202 @@
+# Instalação, atualização e portabilidade
+
+**Objetivo:** permitir instalar o GMJ-NetVision em outro servidor, atualizar uma instalação existente e operar/recuperar o sistema usando apenas o repositório oficial e configurações seguras da instalação.
+
+> Este documento descreve o **núcleo genérico**. Equipamentos, hostIds, IPs, comunidades SNMP, credenciais, marcas/ASNs e catálogos de uma operadora específica (como a IMPLANTAR) **não** são configurações obrigatórias para outras instalações. Use placeholders (`<...>`) em exemplos; nunca versionar `.env`, chaves, dumps ou segredos.
+
+## 1. Requisitos e versões
+
+- **Sistema**: Ubuntu/Linux com `systemd`, `nginx` e PostgreSQL 16 já instalados/configurados (o instalador não instala pacotes do sistema nem cria o banco).
+- **Node.js** ≥ 20 (Node 24 LTS testado), **npm** ≥ 10.
+- **PostgreSQL 16**; cliente `psql`/`pg_restore`/`pg_dump` para backup/verificação.
+- **Aplicação**: monorepo npm workspaces (`apps/api`, `apps/web`, `packages/shared`, `packages/ui`, `apps/snapshot-renderer`, `tools/mcp-netvision`); Fastify 5 + Prisma 6 + Zod; Next.js 16/React 19; Vitest.
+- **Serviços opcionais**: MCP principal/MCP-VSI dedicado, Fast Observer, retenção SNMP, snapshot renderer, previews — cada um tem unit/script próprio em `deploy/` e runbook específico; não são pré-requisito para o mapa/API/Web básicos.
+- **Portas padrão**: API `127.0.0.1:3333`; Web `127.0.0.1:3000`; nginx HTTP `80` (HTTPS é configuração adicional por ambiente); MCP-VSI via socket Unix dedicado; MCP gateway atrás de proxy/porta interna conforme instalação.
+
+## 2. Instalação limpa (servidor novo)
+
+```bash
+# 1. Clonar o repositório oficial no caminho de instalação
+sudo git clone <URL_DO_REPOSITORIO> /opt/GMJ-NetVision
+cd /opt/GMJ-NetVision
+
+# 2. Criar e editar o .env (o arquivo é ignorado pelo Git)
+sudo install -m 600 .env.example .env
+sudoedit .env
+
+# 3. Instalar (npm ci, prisma generate, migrate deploy, build, systemd, nginx)
+sudo bash deploy/install.sh
+```
+
+- O `.env` deve ficar fora do Git e com permissão restrita; `deploy/install.sh` valida pré-requisitos, dependências e arquivos de deploy.
+- `install.sh` instala dependências (`npm ci`), gera o Prisma Client, aplica **somente migrations existentes** (`prisma migrate deploy`), compila os workspaces, instala units systemd e ativa o proxy nginx.
+- **Nunca** executar `prisma migrate reset`, `db push --force-reset` ou `DROP` em instalação existente.
+- O banco deve existir previamente; crie um banco vazio e um utilizador com permissões adequadas:
+
+```sql
+CREATE DATABASE netvision;
+CREATE USER netvision_app WITH PASSWORD '<SENHA_FORTE>';
+GRANT ALL PRIVILEGES ON DATABASE netvision TO netvision_app;
+```
+
+- Configure `DATABASE_URL` no `.env` com `postgresql://<usuario>:<senha>@<host>:5432/netvision?schema=public&connection_limit=10&pool_timeout=20` (o `connection_limit` evita esgotar conexões do PostgreSQL com múltiplos serviços).
+- Gere `CREDENTIAL_ENCRYPTION_KEY` (32 bytes em base64) e guarde em secret manager/arquivo restrito; a API recusa salvar segredos sem essa chave:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+### 2.1 Build manual reproduzível
+
+```bash
+npm ci
+npm run db:generate
+npm run typecheck
+npm run build
+# empacotamento standalone, quando aplicável
+bash deploy/package-standalone.sh
+```
+
+Build inclui API, shared, snapshot-renderer, Web e `tools/mcp-netvision`. Para o MCP isoladamente: `npm run build -w mcp-netvision` (ou `npm run build --workspace tools/mcp-netvision`). O Web consome `NEXT_PUBLIC_API_URL` em tempo de build; nunca coloque tokens/Zabbix/senhas em variáveis `NEXT_PUBLIC_*`.
+
+## 3. Configuração do PostgreSQL e migrations
+
+- Variável principal: `DATABASE_URL`.
+- Aplicar migrations: `npx prisma migrate deploy --schema apps/api/prisma/schema.prisma` (ou `npm run db:migrate -- --name <nome>` apenas em desenvolvimento para criar nova migration).
+- Estado de referência: **55 migrations** (últimas: dashboards, seções, interfaces virtuais, `ifindex_bigint`, `snmp_host_lease`); ver [`BANCO_DE_DADOS.md`](./BANCO_DE_DADOS.md).
+- `ifIndex` é BIGINT; nunca reverter para INT4 após valores > INT4; down SQL de `20261217180000_ifindex_bigint` é guardado e só pode ser usado antes de qualquer valor alto, com backup/autorização.
+- **Particionamento/retenção**: `InterfaceMetricSample` é particionada por dia; mantenha a manutenção de partições e o timer de retenção (`deploy/snmp-retention/`). No modelo atual `RETENTION_MAINTAIN_ARGS` vazio mantém descarte desligado; `--allow-drop` só com política aprovada e backup.
+- **Backup**: ver seção 8; o banco de produção deve ter backup completo antes de qualquer migration/upgrade.
+
+## 4. Configuração dos coletores
+
+### 4.1 SNMP/SSH/coleta
+
+- Cadastre hosts, credenciais (SNMP v2c/v3, SSH) e fontes na API/Web; os segredos são criptografados no banco (`CredentialVault`) e nunca retornam em leituras.
+- Perfis de fabricante/modelo em `apps/api/src/infrastructure/snmp/profiles`: Huawei, Juniper, MikroTik e genérico. Para novo modelo, criar perfil com MIB oficial, OIDs candidatos, escala/faixa plausível e testes; não inventar OIDs.
+- Descubra interfaces via SNMP IF-MIB; descoberta completa (`ifNumber` igual a ifIndex únicos + walks completos) libera reconciliação de ausências como `UNKNOWN`; descoberta parcial não reconcilia. Ver [`INVENTARIO_INTERFACES.md`](./INVENTARIO_INTERFACES.md).
+- Coleta sequencial é o default. Para habilitar o coletor paralelo, configurar as flags da seção 5 **somente após autorização/janela**; manter allowlist explícita para pilotos e nunca ampliar automaticamente.
+- Coleta PPPoE/PPP online já suporta contadores Huawei/MikroTik/Juniper (`SNMP_HUAWEI`, `SNMP_MIKROTIK`, `SNMP_JUNIPER`). Sessões individuais não são coletadas por padrão; `search_pppoe_sessions` permanece gated (`NETVISION_MCP_PPPOE_SESSIONS=1` só com coleta real comprovada e autorização).
+- MCPs: principal em `tools/mcp-netvision` (inclui ferramentas de leitura, PPPoE summary, VSI); MCP-VSI dedicado tem units em `deploy/mcp-vsi/` e configuração de credencial/socket; não expor ferramentas administrativas no gateway de produção. Ver [`SEGURANCA.md`](./SEGURANCA.md).
+
+### 4.2 Retenção SNMP
+
+- Units/scripts em `deploy/snmp-retention/` (`netvision-snmp-retention.service`, `.timer`, `snmp-retention.sh`, `retention-release.sh`).
+- Runbook completo: [`SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md`](./SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md); modelo: [`SNMP_RETENCAO_HISTORY_TRENDS.md`](./SNMP_RETENCAO_HISTORY_TRENDS.md).
+- O modelo History+Trends prevê bruto recente + agregados horários para longo prazo; migração/cutover e `drop-legacy` exigem backup e autorização.
+
+## 5. Variáveis de ambiente e feature flags
+
+Use `.env.example` como base; os valores abaixo são os defaults seguros de código/exemplo (a produção pode sobrescrever por drop-in/EnvironmentFile, por operadora).
+
+### 5.1 Núcleo
+
+| Variável | Uso / default |
+| --- | --- |
+| `DEMO_MODE` | `true` no exemplo; `false` em produção real |
+| `PORT` | `3333` |
+| `DATABASE_URL` | conexão PostgreSQL; sem valor real em docs |
+| `CREDENTIAL_ENCRYPTION_KEY` | chave AES-256-GCM (32 bytes base64); obrigatória para salvar segredos |
+| `SESSION_TTL_DAYS` | `7` |
+| `NEXT_PUBLIC_API_URL` | URL pública da API (build-time do Web) |
+| `API_INTERNAL_URL` | `http://127.0.0.1:3333` |
+| `ZABBIX_URL`, `ZABBIX_TOKEN`, `ZABBIX_AUTH_MODE` | integração opcional; `AUTH_FIELD` (Zabbix 6.0) ou `BEARER`; token nunca no frontend/Git |
+| `OPTICAL_POLL_INTERVAL_SECONDS` | `300` (mínimo 60) |
+| `MITIGATION_FAST_POLL_MODE` | `OFF` por padrão |
+| `MITIGATION_AUTO_EXECUTION_ENABLED` | ausente/false = fail-closed; nunca habilitar sem autorização |
+| `MITIGATION_AUTO_REMOVE_ENABLED` | `0`; AUTO REMOVE desabilitado |
+| `MITIGATION_MANUAL_ALLOWED_PROFILE_IDS` | restringe escrita manual; obrigatório se `MITIGATION_LIVE_WRITE_ENABLED=true` |
+| `NETVISION_N8N_ALLOWED_SOURCE_IPS` | opcional (defesa em profundidade; não autentica) |
+| `NETVISION_MCP_PPPOE_SESSIONS` | ausente/`!=1`: não registra `search_pppoe_sessions` |
+| `NETVISION_OPERATOR` / operadora da instalação | identificar a operadora desta instalação; nunca misturar inventários |
+
+### 5.2 Coletor SNMP paralelo
+
+| Variável | Default | Observação |
+| --- | --- | --- |
+| `SNMP_POLLING_ENABLED` | `false` | serviço de polling SNMP |
+| `SNMP_POLL_INTERVAL_SECONDS` | `60` | tick mínimo |
+| `SNMP_POLL_PARALLEL_ENABLED` | `false` | modo paralelo atrás de flag |
+| `SNMP_POLL_HOST_CONCURRENCY` | `4` | 1–8 hosts simultâneos |
+| `SNMP_POLL_TRAFFIC_INTERVAL_SECONDS` | `180` | cadência alvo |
+| `SNMP_POLL_AUX_INTERVAL_SECONDS` | `360` | auxiliares |
+| `SNMP_POLL_DISCOVERY_INTERVAL_SECONDS` | `3600` | descoberta |
+| `SNMP_POLL_HOST_TIMEOUT_MS` | `90000` | timeout por tarefa |
+| `SNMP_POLL_HOST_MAX_BACKOFF_MS` | `900000` | teto de backoff |
+| `SNMP_POLL_HOST_MAX_FAILURES` | `3` | falhas antes do backoff máximo |
+| `SNMP_POLL_JITTER_RATIO` | `0.15` | jitter |
+| `SNMP_POLL_PRIORITY_HOST_IDS` | vazio | prioridade de hosts críticos |
+| `SNMP_POLL_SEPARATE_DISCOVERY` | `true` | descoberta separada |
+| `SNMP_POLL_DISCOVERY_CONCURRENCY` | `1` | concorrência da descoberta |
+| `SNMP_POLL_SEPARATE_AUXILIARY` | `true` | tarefas auxiliares separadas |
+| `SNMP_POLL_LEASE_ENABLED` | `true` | lease PostgreSQL |
+| `SNMP_POLL_LEASE_TTL_SECONDS` | `60` | TTL do lease |
+| `SNMP_POLL_LEASE_RETRY_SECONDS` | `5` | retry de lease |
+| `SNMP_POLL_HOST_ALLOWLIST` | vazio (= todos) | usado para piloto; não ampliar automaticamente |
+
+Detalhes de segurança, lease/fencing e resultados: [`COLETORES_SNMP.md`](./COLETORES_SNMP.md).
+
+### 5.3 AION/HERMES (opcional, por operadora)
+
+O AION não é necessário para o núcleo. Quando configurado para integração com HERMES:
+
+| Variável | Uso |
+| --- | --- |
+| `AION_CHARTS_PROVIDER` | `gmj-aion` (produção); `disabled` sem config |
+| `AION_CHARTS_GMJ_AION_URL` | URL do endpoint do HERMES pelo túnel privado (ex.: `http://10.253.100.1:8643` em laboratório/WireGuard) |
+| `AION_CHARTS_GMJ_AION_KEY_FILE` | arquivo do token Bearer de serviço (fora do repositório, `0600`) |
+| `AION_CHARTS_GMJ_AION_HMAC_KEY_FILE` | arquivo JSON `{keyId, secret}` do HMAC (arquivo distinto, `0600`) |
+| `AION_CHARTS_ALLOWED_USERS` | allowlist obrigatória com provedor `gmj-aion` (apenas ADMIN autorizado) |
+| `AION_CHARTS_DATA_DIR` | diretório de dados do governador/ledger/kill switch (fora do release) |
+| `AION_CHARTS_KILL_SWITCH_FILE` | arquivo de kill switch verificado antes de cada volta |
+| `AION_CHARTS_MAX_OUTPUT_TOKENS`, `_MODEL_TIMEOUT_MS`, `_TURN_TIMEOUT_MS` | limites (defaults do código; G07-C2: 900 s/300 s no envelope operacional) |
+| `NEXT_PUBLIC_AION_CHARTS_UI` | `true` no build Web para habilitar “Criar com AION” (default `false`) |
+
+- O worker/broker/relay/proxy HERMES, WireGuard, volumes SQLite, skill `netvision-graficos` e credencial de modelo ficam no lado HERMES e são operados por `ops.sh` (build/install/status/window/pause/rollback). Não copiar segredos do HERMES para o NetVision.
+- Gate inicia **pausado**; `AION_ALLOW_CONTINUOUS=0`; ativação/janela real exige autorização específica. Detalhes completos em [`AION_HERMES.md`](./AION_HERMES.md).
+
+## 6. systemd e nginx
+
+- Units de referência em `deploy/`: `netvision-api.service`, `netvision-web.service`, `netvision-web-preview.service`, `netvision-fast-observer.service`; MCP-VSI em `deploy/mcp-vsi/` (`netvision-mcp-vsi.service` e `.socket`); retenção em `deploy/snmp-retention/`.
+- A API/Web são serviços systemd com `EnvironmentFile` apontando para o `.env` da instalação; em produção podem ser usados drop-ins versionados para releases e flags (não editar unidades diretamente sem registrar).
+- **Dependências importantes**: `netvision-mcp` tem `Requires=netvision-api` e `netvision-mcp-vsi.socket` tem `PartOf=netvision-api`. Após qualquer `restart/stop` da API, validar e reiniciar explicitamente `netvision-fast-observer`, `netvision-mcp`, `netvision-mcp-vsi.socket`, `netvision-mcp-vsi`, `netvision-mcp-readonly` quando aplicável.
+- **nginx** (`deploy/nginx.conf`): `/api/` e `/health` → `127.0.0.1:3333`; `/media/` → API (snapshot assinado); `/` → `127.0.0.1:3000` com upgrade WebSocket. Rotas longas (AION) exigem timeouts específicos (G07-C2: 960 s) e backup do site antes de alterar.
+- Firewall/TLS: ver `deploy/security/` e [`SEGURANCA.md`](./SEGURANCA.md); não expor portas internas (`3333`, `3000`, MCPs/sockets) diretamente.
+
+## 7. Atualização de instalação existente
+
+```bash
+cd /opt/GMJ-NetVision
+sudo bash deploy/update.sh
+```
+
+- `update.sh` verifica o estado do Git e **aborta se houver alterações locais não commitadas**; usa apenas `git pull --ff-only`; não executa `git reset --hard`; não remove arquivos locais; não altera `.env`.
+- Em seguida: instala dependências, gera Prisma Client, aplica migrations existentes, recompila, para o Web, reinicia API, valida `/health` e reinicia o Web.
+- Em instalações com releases/drop-ins (como a IMPLANTAR), o procedimento é: backup → preflight → instalar release versionada → publicar drop-in → validar serviços/dados → manter rollback de aplicação. Não usar `update.sh` para pular etapas de backup/janela.
+- Após atualizar, revalidar: API `/health`, Web, MCP/MCP-VSI, Fast Observer, PostgreSQL, migrations aplicadas, amostras recentes, dashboards/interfaces virtuais, ausência de erros level ≥ 50.
+
+## 8. Backup e recuperação
+
+- **Antes de qualquer upgrade/migration/publicação**: `pg_dump -Fc`, `.sha256`, manifesto, `pg_restore --list`, backup dos drop-ins/units/releases; confirmar espaço livre suficiente (dump + WAL + índices + operação simultânea).
+- **Restauração**: parar serviços que escrevem, confirmar integridade do dump, preservar o banco atual com dump próprio, restaurar (`pg_restore --clean --if-exists --no-owner ...`) e subir release compatível; validar migrations/health/serviços/dados.
+- **Não armazenar dumps/backups de produção no Git**; manter em `/var/backups/netvision` ou storage seguro com retenção aprovada.
+- **Rollback de aplicação**: preferir troca de release/drop-in mantendo schema aditivo; nunca fazer down destrutivo de BIGINT após valores > INT4 nem `DROP` de tabelas de dashboards/virtuais sem backup e autorização específica.
+- **Recuperação de queries/partições**: seguir [`SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md`](./SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md); não usar `VACUUM FULL`.
+
+## 9. Verificação pós-instalação (checklist)
+
+1. `systemctl is-active` para `postgresql`, `netvision-api`, `netvision-web` e units MCP/Fast/retention aplicáveis; `NRestarts=0`.
+2. `curl -fsS http://127.0.0.1:3333/health` = 200; Web/nginx = 200; MCP/MCP-VSI saudáveis quando instalados.
+3. `npx prisma migrate status --schema apps/api/prisma/schema.prisma` sem pendências; contagem de migrations compatível com a release.
+4. Login ADMIN; RBAC/isolamento de operadora; criar um host de teste/real; verificar fontes (Zabbix/SNMP/SSH) e credenciais mascaradas.
+5. Executar uma coleta SNMP manual/somente leitura e confirmar interfaces, amostras recentes, zero real × ausência de dados e perfis.
+6. Verificar GRÁFICOS: catálogo de métricas, dashboard de catálogo, query de tráfego, período/refresh, comparação 24 h e (se houver) interfaces virtuais/backfill.
+7. Verificar MCP: ferramentas expostas somente leitura, `get_pppoe_summary` (quando houver dados), `search_pppoe_sessions` ausente/indisponível sem coleta comprovada; ferramentas administrativas bloqueadas no gateway.
+8. Verificar ausência de erros `level >= 50` nos logs da API e de segredos em logs/respostas.
+9. Registrar versão/release, hashes dos artefatos, backups e resultado do checklist.
+
+## 10. Separação núcleo × operadora
+
+- **Núcleo compartilhado**: código, schema genérico, catálogo de métricas, perfis SNMP genéricos, motor de gráficos, RBAC, segurança, scripts de deploy. Não contém hostnames/IDs/IPs/credenciais obrigatórias da IMPLANTAR.
+- **Configuração da operadora**: `.env`/drop-ins, banco/credenciais, hosts e fontes, catálogos declarativos por operadora (ex.: `apps/web/src/components/uplinks/catalogs/<operadora>.ts`), allowlists, feature flags e janelas de ativação.
+- **Documentação**: exemplos usam placeholders; evidências históricas podem citar a IMPLANTAR, mas não são pré-requisito de instalação. Ao criar nova instalação, siga apenas este guia e os runbooks genéricos.
