@@ -12,7 +12,7 @@ import type {
   InterfaceStatusUpdate,
 } from '../persistence/host-repository';
 import { SnmpClientImpl } from './snmp-client-impl';
-import { SnmpV2cDiscoveryAdapter } from './snmpv2c-discovery-adapter';
+import { SnmpV2cDiscoveryAdapter, type SnmpInterfaceDiscoveryResult } from './snmpv2c-discovery-adapter';
 import type { SshInterfaceService } from '../ssh/ssh-interface-service';
 import type { OpticalThresholdService } from '../ssh/optical-threshold-service';
 import { SnmpProfileMetricService } from './profile-metric-service';
@@ -227,16 +227,24 @@ export class SnmpService {
   }
 
   async discoverInterfaces(device: HostRecord): Promise<NetworkInterface[]> {
-    if (!device.snmpEnabled || !device.snmp?.host || device.snmp.version !== 'SNMP_V2C') return [];
+    return (await this.discoverInterfacesDetailed(device)).interfaces;
+  }
+
+  private async discoverInterfacesDetailed(device: HostRecord): Promise<SnmpInterfaceDiscoveryResult> {
+    if (!device.snmpEnabled || !device.snmp?.host || device.snmp.version !== 'SNMP_V2C') return { interfaces: [], complete: false };
     const community = await this.requireCommunity(device.id);
-    return this.discoveryAdapter.discoverInterfaces(device, community);
+    return this.discoveryAdapter.discoverInterfacesDetailed(device, community);
   }
 
   /** Igual ao discoverInterfaces, porem 100% metadata (sem entity-extent/optical). */
   async discoverInterfaceMetadata(device: HostRecord): Promise<NetworkInterface[]> {
-    if (!device.snmpEnabled || !device.snmp?.host || device.snmp.version !== 'SNMP_V2C') return [];
+    return (await this.discoverInterfaceMetadataDetailed(device)).interfaces;
+  }
+
+  private async discoverInterfaceMetadataDetailed(device: HostRecord): Promise<SnmpInterfaceDiscoveryResult> {
+    if (!device.snmpEnabled || !device.snmp?.host || device.snmp.version !== 'SNMP_V2C') return { interfaces: [], complete: false };
     const community = await this.requireCommunity(device.id);
-    return this.discoveryAdapter.discoverInterfaceMetadata(device, community);
+    return this.discoveryAdapter.discoverInterfaceMetadataDetailed(device, community);
   }
 
   async discoverAndPersistInterfaces(device: HostRecord): Promise<NetworkInterface[]> {
@@ -258,9 +266,10 @@ export class SnmpService {
     device: HostRecord,
     mode: 'FULL' | 'METADATA_ONLY',
   ): Promise<NetworkInterface[]> {
-    const discovered = mode === 'FULL'
-      ? await this.discoverInterfaces(device)
-      : await this.discoverInterfaceMetadata(device);
+    const discovery = mode === 'FULL'
+      ? await this.discoverInterfacesDetailed(device)
+      : await this.discoverInterfaceMetadataDetailed(device);
+    const discovered = discovery.interfaces;
     if (!discovered.length) throw new Error('SNMP IF-MIB returned no valid interfaces');
     let merged = discovered;
     if (device.sshEnabled && this.sshInterfaces) {
@@ -285,7 +294,7 @@ export class SnmpService {
         });
       }
     }
-    return this.repository.replaceInterfaces(device.id, merged);
+    return this.repository.replaceInterfaces(device.id, merged, { reconcileMissing: discovery.complete });
   }
 
   async pollHost(device: HostRecord, options: SnmpPollOptions = {}): Promise<SnmpPollResult> {

@@ -151,6 +151,14 @@ export interface DetectedPlatform {
   sysDescr: string | null;
 }
 
+export interface ReplaceInterfacesOptions {
+  /**
+   * Somente true quando a descoberta IF-MIB foi completa e bem-sucedida.
+   * Marca como UNKNOWN as interfaces ausentes do snapshot (nunca exclui).
+   */
+  reconcileMissing?: boolean;
+}
+
 export interface HostRepository {
   listHosts(): Promise<HostRecord[]>;
   /** Plataforma detectada por host (ver `DetectedPlatform`). */
@@ -173,7 +181,11 @@ export interface HostRepository {
   updateSourceHealth(hostId: string, result: ConnectionTestResult): Promise<void>;
   getDecryptedSnmpCredentials(hostId: string): Promise<SnmpCredentialSecret | null>;
   getDecryptedSshCredentials(hostId: string): Promise<SshCredentialSecret | null>;
-  replaceInterfaces(hostId: string, interfaces: NetworkInterface[]): Promise<NetworkInterface[]>;
+  replaceInterfaces(
+    hostId: string,
+    interfaces: NetworkInterface[],
+    options?: ReplaceInterfacesOptions,
+  ): Promise<NetworkInterface[]>;
   updateInterfaceStatuses(
     hostId: string,
     statuses: InterfaceStatusUpdate[],

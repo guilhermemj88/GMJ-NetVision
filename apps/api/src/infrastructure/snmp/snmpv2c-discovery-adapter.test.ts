@@ -25,6 +25,9 @@ describe('SNMP IF-MIB interface discovery', () => {
       if (oid === '1.3.6.1.2.1.2.2.1.6') return row(new Uint8Array([0, 17, 34, 51, 68, 85]));
       return [];
     });
+    vi.spyOn(SnmpClientImpl.prototype, 'get').mockResolvedValue([
+      { oid: '1.3.6.1.2.1.2.1.0', value: 1 },
+    ]);
     const repository = {
       getDecryptedSnmpCredentials: vi.fn().mockResolvedValue({ community: 'secret' }),
     } as unknown as HostRepository;
@@ -107,6 +110,9 @@ describe('SNMP IF-MIB interface discovery', () => {
       }
       return [];
     });
+    vi.spyOn(SnmpClientImpl.prototype, 'get').mockResolvedValue([
+      { oid: '1.3.6.1.2.1.2.1.0', value: 1 },
+    ]);
 
     const [networkInterface] = await new SnmpV2cDiscoveryAdapter({} as HostRepository)
       .discoverInterfaces(baseHost, 'secret');
@@ -438,5 +444,37 @@ describe('SNMP IF-MIB interface discovery', () => {
       );
       expect(enriched).toEqual(original);
     });
+  });
+});
+
+describe('SNMP IF-MIB discovery completeness', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function mockIfMib(indices: number[], ifNumber: number | Error) {
+    vi.spyOn(SnmpClientImpl.prototype, 'walk').mockImplementation(async (_host, oid) => {
+      if (oid === '1.3.6.1.2.1.2.2.1.1') return indices.map((index) => ({ oid: `${oid}.${index}`, value: index }));
+      if (oid === '1.3.6.1.2.1.31.1.1.1.1') return indices.map((index) => ({ oid: `${oid}.${index}`, value: `Eth-Trunk${index}` }));
+      return [];
+    });
+    vi.spyOn(SnmpClientImpl.prototype, 'get').mockImplementation(async () => {
+      if (ifNumber instanceof Error) throw ifNumber;
+      return [{ oid: '1.3.6.1.2.1.2.1.0', value: ifNumber }];
+    });
+  }
+
+  it('declara completa somente quando ifNumber confere com a quantidade de ifIndex unicos', async () => {
+    mockIfMib([1, 2, 3], 3);
+    const result = await new SnmpV2cDiscoveryAdapter({} as HostRepository).discoverInterfacesDetailed(baseHost, 'secret');
+    expect(result.complete).toBe(true);
+    expect(result.interfaces).toHaveLength(3);
+  });
+
+  it('declara incompleta quando ifNumber diverge, falha ou nao e numerico', async () => {
+    mockIfMib([1, 2], 5);
+    expect((await new SnmpV2cDiscoveryAdapter({} as HostRepository).discoverInterfacesDetailed(baseHost, 'secret')).complete).toBe(false);
+    mockIfMib([1, 2], new Error('timeout'));
+    const failed = await new SnmpV2cDiscoveryAdapter({} as HostRepository).discoverInterfacesDetailed(baseHost, 'secret');
+    expect(failed.complete).toBe(false);
+    expect(failed.interfaces).toHaveLength(2);
   });
 });

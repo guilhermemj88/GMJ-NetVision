@@ -29,6 +29,7 @@ import type { SnmpProfileIdentity } from './profiles/types';
 import { decodeSnmpText } from './snmp-text';
 
 const IF_MIB_OIDS = {
+  ifNumber: '1.3.6.1.2.1.2.1.0',
   ifIndex: '1.3.6.1.2.1.2.2.1.1',
   ifDescr: '1.3.6.1.2.1.2.2.1.2',
   ifType: '1.3.6.1.2.1.2.2.1.3',
@@ -55,6 +56,12 @@ const ENTITY_MIB_OIDS = {
 } as const;
 
 type VarBind = { oid: string; value: string | number | Uint8Array };
+
+export interface SnmpInterfaceDiscoveryResult {
+  interfaces: NetworkInterface[];
+  /** True somente quando o walk IF-MIB terminou e ifNumber confere com os ifIndex unicos. */
+  complete: boolean;
+}
 
 type OpticalReading = {
   rxPowerDbm: number | null;
@@ -164,6 +171,15 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
   }
 
   async discoverInterfaces(device: Device, community?: string): Promise<NetworkInterface[]> {
+    return (await this.discoverInterfacesDetailed(device, community)).interfaces;
+  }
+
+  /**
+   * Descoberta completa de IF-MIB (inclui optica) com sinal explicito de
+   * completude: `complete` so e verdadeiro quando o walk de ifIndex terminou
+   * sem erro E a quantidade de ifIndex unicos confere com ifNumber.
+   */
+  async discoverInterfacesDetailed(device: Device, community?: string): Promise<SnmpInterfaceDiscoveryResult> {
     return this.discoverIfMib(device, community, true);
   }
 
@@ -174,6 +190,10 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
    * DESCOBRIR CLIENTES.
    */
   async discoverInterfaceMetadata(device: Device, community?: string): Promise<NetworkInterface[]> {
+    return (await this.discoverInterfaceMetadataDetailed(device, community)).interfaces;
+  }
+
+  async discoverInterfaceMetadataDetailed(device: Device, community?: string): Promise<SnmpInterfaceDiscoveryResult> {
     return this.discoverIfMib(device, community, false);
   }
 
@@ -181,25 +201,36 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
     device: Device,
     community: string | undefined,
     includeOptical: boolean,
-  ): Promise<NetworkInterface[]> {
+  ): Promise<SnmpInterfaceDiscoveryResult> {
     const hostRecord = device as HostRecord;
-    if (!hostRecord.snmp?.host || !hostRecord.snmp.port) return [];
+    if (!hostRecord.snmp?.host || !hostRecord.snmp.port) return { interfaces: [], complete: false };
 
     const snmpCommunity = community ?? (await this.getSnmpCommunity(device.id));
-    if (!snmpCommunity) return [];
+    if (!snmpCommunity) return { interfaces: [], complete: false };
 
     try {
       const indices = await this.walk(hostRecord, IF_MIB_OIDS.ifIndex, snmpCommunity);
-      if (!indices.length) return [];
-
-      const names = await this.safeWalk(hostRecord, IF_MIB_OIDS.ifName, snmpCommunity);
-      const descrs = await this.safeWalk(hostRecord, IF_MIB_OIDS.ifDescr, snmpCommunity);
-      const adminStates = await this.safeWalk(hostRecord, IF_MIB_OIDS.ifAdminStatus, snmpCommunity);
-      const operStates = await this.safeWalk(hostRecord, IF_MIB_OIDS.ifOperStatus, snmpCommunity);
-      const highSpeeds = await this.safeWalk(hostRecord, IF_MIB_OIDS.ifHighSpeed, snmpCommunity);
-      const speeds = await this.safeWalk(hostRecord, IF_MIB_OIDS.ifSpeed, snmpCommunity);
-      const aliases = await this.safeWalk(hostRecord, IF_MIB_OIDS.ifAlias, snmpCommunity);
-      const physAddrs = await this.safeWalk(hostRecord, IF_MIB_OIDS.ifPhysAddress, snmpCommunity);
+      if (!indices.length) return { interfaces: [], complete: false };
+      let metadataWalksOk = true;
+      const trackedWalk = async (oid: string): Promise<VarBind[]> => {
+        try {
+          return await this.walk(hostRecord, oid, snmpCommunity);
+        } catch {
+          metadataWalksOk = false;
+          return [];
+        }
+      };
+      const names = await trackedWalk(IF_MIB_OIDS.ifName);
+      const descrs = await trackedWalk(IF_MIB_OIDS.ifDescr);
+      const adminStates = await trackedWalk(IF_MIB_OIDS.ifAdminStatus);
+      const operStates = await trackedWalk(IF_MIB_OIDS.ifOperStatus);
+      const highSpeeds = await trackedWalk(IF_MIB_OIDS.ifHighSpeed);
+      const speeds = await trackedWalk(IF_MIB_OIDS.ifSpeed);
+      const aliases = await trackedWalk(IF_MIB_OIDS.ifAlias);
+      const physAddrs = await trackedWalk(IF_MIB_OIDS.ifPhysAddress);
+      // Reconciliacao de inventario so vale com todas as tabelas IF-MIB
+      // essenciais lidas sem erro + ifNumber coerente com os ifIndex.
+      const complete = metadataWalksOk && await this.confirmCompleteIfMib(hostRecord, snmpCommunity, indices);
 
       // Huawei exposes optical DDM through HUAWEI-ENTITY-EXTENT-MIB. The index
       // is entPhysicalIndex, so correlate it to the IF-MIB interface by
@@ -224,7 +255,7 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
       const aliasByIndex = this.indexMap(aliases, IF_MIB_OIDS.ifAlias);
       const now = new Date().toISOString();
 
-      return indices.flatMap((indexVb) => {
+      const interfaces = indices.flatMap((indexVb) => {
         const ifIndex = parseInt(decodeSnmpText(indexVb.value), 10);
         if (!Number.isInteger(ifIndex) || ifIndex <= 0) return [];
         const suffix = String(ifIndex);
@@ -269,10 +300,39 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
           dataSources: ['SNMP'],
         } satisfies NetworkInterface];
       });
+      return { interfaces, complete };
     } catch (error) {
       throw new Error(
         `Failed to discover interfaces: ${error instanceof Error ? error.message : String(error)}`,
       );
+    }
+  }
+
+  /**
+   * IF-MIB completo: ifNumber (escalar MIB-II) precisa ser conhecido e igual
+   * ao numero de ifIndex unicos caminhados. Qualquer falha/timeout/valor
+   * ausente => incompleto (nunca reconcilia inventario por descoberta parcial).
+   */
+  private async confirmCompleteIfMib(
+    hostRecord: HostRecord,
+    community: string,
+    indices: VarBind[],
+  ): Promise<boolean> {
+    try {
+      const values = await this.client.get(hostRecord.snmp!.host, [IF_MIB_OIDS.ifNumber], {
+        community,
+        version: 'v2c',
+        port: hostRecord.snmp!.port,
+      });
+      const declared = Number(decodeSnmpText(values[0]?.value));
+      const unique = new Set<number>();
+      for (const indexVb of indices) {
+        const ifIndex = parseInt(decodeSnmpText(indexVb.value), 10);
+        if (Number.isInteger(ifIndex) && ifIndex > 0) unique.add(ifIndex);
+      }
+      return Number.isInteger(declared) && declared > 0 && unique.size === declared;
+    } catch {
+      return false;
     }
   }
 

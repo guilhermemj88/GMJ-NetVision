@@ -22,6 +22,7 @@ import type {
   InterfaceOpticalWindowRow,
   InterfaceStatusTransition,
   InterfaceStatusUpdate,
+  ReplaceInterfacesOptions,
   SnmpCredentialSecret,
   SshCredentialSecret,
 } from './host-repository';
@@ -124,7 +125,11 @@ export class DemoHostRepositoryAdapter implements HostRepository {
     return this.repository.getDecryptedSshCredentials(hostId);
   }
 
-  async replaceInterfaces(_hostId: string, interfaces: NetworkInterface[]): Promise<NetworkInterface[]> {
+  async replaceInterfaces(
+    _hostId: string,
+    interfaces: NetworkInterface[],
+    _options?: ReplaceInterfacesOptions,
+  ): Promise<NetworkInterface[]> {
     return interfaces;
   }
 

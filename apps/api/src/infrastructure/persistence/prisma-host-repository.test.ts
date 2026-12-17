@@ -2,6 +2,26 @@ import { describe, expect, it, vi } from 'vitest';
 import type { HostRecord, NetworkInterface } from '@gmj/shared';
 import { PrismaHostRepository } from './prisma-host-repository';
 
+function existingRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'iface-1', ifIndex: 1, name: 'Eth-Trunk1', alias: null, description: null,
+    mac: null, mtu: 1500, speedBps: 1_000_000_000n, adminStatus: 'UP', operStatus: 'UP',
+    rxPowerDbm: null, txPowerDbm: null, opticalLanes: null, opticalLaneSource: null,
+    opticalLanesUpdatedAt: null, opticalSource: null, opticalUpdatedAt: null,
+    dataSources: ['SNMP'], ...overrides,
+  };
+}
+
+function networkInterface(overrides: Partial<NetworkInterface> = {}): NetworkInterface {
+  return {
+    id: 'temp-id', deviceId: 'device-1', name: 'Eth-Trunk1', alias: '', description: '',
+    ifIndex: 1, mac: '', mtu: 1500, speedBps: 1_000_000_000,
+    adminStatus: 'UP', operStatus: 'UP', rxBps: 0, txBps: 0,
+    rxUtilization: 0, txUtilization: 0, rxErrors: 0, txErrors: 0,
+    rxDiscards: 0, txDiscards: 0, dataSources: ['SNMP'], ...overrides,
+  };
+}
+
 function opticalInterface(): NetworkInterface {
   return {
     id: 'if-40ge', deviceId: 'device-1', name: '40GE0/0/1', alias: '', description: '',
@@ -280,5 +300,124 @@ describe('PrismaHostRepository interface replacement persistence', () => {
       where: { deviceId_ifIndex: { deviceId: 'device-1', ifIndex: 2193 } },
     }));
     expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('marks interfaces absent from a complete discovery as UNKNOWN without deleting them', async () => {
+    const upsert = vi.fn().mockResolvedValue({ id: 'iface-23', ifIndex: 23 });
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const deleteMany = vi.fn();
+    const findMany = vi.fn().mockResolvedValue([
+      existingRow({ id: 'iface-23', ifIndex: 23, name: 'Eth-Trunk23', operStatus: 'UP', adminStatus: 'UP' }),
+      existingRow({ id: 'iface-309', ifIndex: 309, name: 'Eth-Trunk1.2193', operStatus: 'UP', adminStatus: 'UP' }),
+    ]);
+    const transactionClient = {
+      interface: { findMany, upsert, updateMany, deleteMany },
+      device: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) => operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [networkInterface({ ifIndex: 23, name: 'Eth-Trunk23' })], { reconcileMissing: true });
+
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['iface-309'] } },
+      data: { operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' },
+    });
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('does not reconcile when discovery is incomplete or not confirmed', async () => {
+    const upsert = vi.fn().mockResolvedValue({ id: 'iface-23', ifIndex: 23 });
+    const updateMany = vi.fn();
+    const findMany = vi.fn().mockResolvedValue([
+      existingRow({ id: 'iface-309', ifIndex: 309, name: 'Eth-Trunk1.2193', operStatus: 'UP', adminStatus: 'UP' }),
+    ]);
+    const transactionClient = {
+      interface: { findMany, upsert, updateMany },
+      device: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) => operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [networkInterface({ ifIndex: 23, name: 'Eth-Trunk23' })]);
+    await repository.replaceInterfaces('device-1', [networkInterface({ ifIndex: 23, name: 'Eth-Trunk23' })], { reconcileMissing: false });
+
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('recovers a UNKNOWN interface status when it reappears in discovery', async () => {
+    const upsert = vi.fn().mockResolvedValue({ id: 'iface-309', ifIndex: 309 });
+    const findMany = vi.fn().mockResolvedValue([
+      existingRow({ id: 'iface-309', ifIndex: 309, name: 'Eth-Trunk1.2193', operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' }),
+    ]);
+    const transactionClient = {
+      interface: { findMany, upsert },
+      device: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) => operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [networkInterface({ ifIndex: 309, name: 'Eth-Trunk1.2193', operStatus: 'UP', adminStatus: 'UP' })], { reconcileMissing: true });
+
+    const update = upsert.mock.calls[0]?.[0]?.update;
+    expect(update).toMatchObject({ operStatus: 'UP', adminStatus: 'UP' });
+  });
+
+  it('does not treat a fallback if<index> name as ifIndex reuse', async () => {
+    const upsert = vi.fn().mockResolvedValue({ id: 'iface-1', ifIndex: 1 });
+    const findMany = vi.fn().mockResolvedValue([
+      existingRow({ id: 'iface-1', ifIndex: 1, name: '100GE0/0/1', operStatus: 'UP', adminStatus: 'UP' }),
+    ]);
+    const transactionClient = { interface: { findMany, upsert }, device: { update: vi.fn() } };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) => operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [networkInterface({ ifIndex: 1, name: 'if1' })]);
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a reused ifIndex inherit history from a different interface identity', async () => {
+    const upsert = vi.fn();
+    const update = vi.fn().mockResolvedValue({ id: 'old-id' });
+    const create = vi.fn().mockResolvedValue({ id: 'new-id' });
+    const updateMany = vi.fn();
+    const findMany = vi.fn().mockResolvedValue([
+      existingRow({ id: 'old-id', ifIndex: 309, name: 'Eth-Trunk1.2193', operStatus: 'UP', adminStatus: 'UP' }),
+    ]);
+    const transactionClient = {
+      interface: { findMany, upsert, update, create, updateMany },
+      device: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) => operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [networkInterface({ ifIndex: 309, name: 'Eth-Trunk100.2193', operStatus: 'DOWN', adminStatus: 'DOWN' })], { reconcileMissing: true });
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'old-id' },
+      data: expect.objectContaining({ ifIndex: expect.any(Number), operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' }),
+    });
+    expect(update.mock.calls[0]?.[0]?.data.ifIndex).toBeLessThan(0);
+    expect(create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ deviceId: 'device-1', ifIndex: 309, name: 'Eth-Trunk100.2193', operStatus: 'DOWN' }),
+    });
   });
 });

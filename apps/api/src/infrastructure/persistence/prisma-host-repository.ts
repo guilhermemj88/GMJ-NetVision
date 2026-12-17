@@ -43,6 +43,7 @@ import type {
   InterfaceOpticalWindowRow,
   InterfaceStatusTransition,
   InterfaceStatusUpdate,
+  ReplaceInterfacesOptions,
   SnmpCredentialSecret,
   SshCredentialSecret,
   DetectedPlatform,
@@ -67,6 +68,24 @@ function statusFromDb(value: string): InterfaceStatus {
   return ['UP', 'DOWN', 'DISABLED', 'WARNING'].includes(value)
     ? (value as InterfaceStatus)
     : 'UNKNOWN';
+}
+
+/** Nome que identifica a interface; descarta fallback `if<ifIndex>` e texto numerico invalido. */
+function hasMeaningfulInterfaceName(name: unknown, ifIndex: number): name is string {
+  if (typeof name !== 'string') return false;
+  const normalized = normalizeLegacySnmpText(name).trim();
+  if (!normalized || normalized === `if${ifIndex}`) return false;
+  return !/^\d+(?:,\d+)+$/.test(normalized);
+}
+
+/**
+ * ifIndex igual com nome valido diferente indica reuso do indice por outra
+ * interface (nao renomeacao de enriquecimento): o historico antigo nao pode
+ * ser herdado pela nova identidade.
+ */
+function interfaceIdentityChanged(existingName: unknown, discoveredName: unknown, ifIndex: number): boolean {
+  if (!hasMeaningfulInterfaceName(existingName, ifIndex) || !hasMeaningfulInterfaceName(discoveredName, ifIndex)) return false;
+  return normalizeLegacySnmpText(existingName).trim() !== normalizeLegacySnmpText(discoveredName).trim();
 }
 
 function opticalLanesFromDb(value: unknown): NetworkInterface['opticalLanes'] {
@@ -623,16 +642,52 @@ export class PrismaHostRepository implements HostRepository {
     }
   }
 
-  async replaceInterfaces(hostId: string, interfaces: NetworkInterface[]): Promise<NetworkInterface[]> {
+  async replaceInterfaces(
+    hostId: string,
+    interfaces: NetworkInterface[],
+    options: ReplaceInterfacesOptions = {},
+  ): Promise<NetworkInterface[]> {
     await this.prisma.$transaction(async (tx) => {
       const existing = await tx.interface.findMany({ where: { deviceId: hostId } });
       const existingByIndex = new Map(existing.map((item) => [item.ifIndex, item]));
+      const usedIfIndexes = new Set(existing.map((item) => item.ifIndex));
+      const presentIfIndexes = new Set<number>();
       for (const item of interfaces) {
+        presentIfIndexes.add(item.ifIndex);
+        const previous = existingByIndex.get(item.ifIndex);
+        if (previous && interfaceIdentityChanged(previous.name, item.name, item.ifIndex)) {
+          // Reuso de ifIndex por outra identidade: preserva a linha e o
+          // historico antigos (id, nome e amostras) num ifIndex sintetico
+          // negativo fora do espaco SNMP e cria uma linha nova sem historico.
+          let retiredIfIndex = -(Math.abs(item.ifIndex) + 1);
+          while (usedIfIndexes.has(retiredIfIndex)) retiredIfIndex -= 1;
+          usedIfIndexes.add(retiredIfIndex);
+          await tx.interface.update({
+            where: { id: previous.id },
+            data: { ifIndex: retiredIfIndex, operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' },
+          });
+          await tx.interface.create({ data: { deviceId: hostId, ...this.interfaceCreateData(item) } });
+          existingByIndex.delete(item.ifIndex);
+          continue;
+        }
         await tx.interface.upsert({
           where: { deviceId_ifIndex: { deviceId: hostId, ifIndex: item.ifIndex } },
           create: { deviceId: hostId, ...this.interfaceCreateData(item) },
-          update: this.interfaceUpdateData(item, existingByIndex.get(item.ifIndex)),
+          update: this.interfaceUpdateData(item, previous),
         });
+      }
+      if (options.reconcileMissing && interfaces.length > 0) {
+        const missingIds = existing
+          .filter((item) => item.ifIndex > 0
+            && !presentIfIndexes.has(item.ifIndex)
+            && (item.operStatus !== 'UNKNOWN' || item.adminStatus !== 'UNKNOWN'))
+          .map((item) => item.id);
+        if (missingIds.length > 0) {
+          await tx.interface.updateMany({
+            where: { id: { in: missingIds } },
+            data: { operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' },
+          });
+        }
       }
       await tx.device.update({ where: { id: hostId }, data: { lastDiscoveryAt: new Date() } });
     });
@@ -1414,10 +1469,14 @@ export class PrismaHostRepository implements HostRepository {
     const existingOpticalLanes = opticalLanesFromDb(existing?.opticalLanes);
     return {
       ...this.interfaceCreateData(item),
-      // Discovery refreshes metadata but must never overwrite the operStatus
-      // baseline: transitions are detected by comparing the previous persisted
-      // status against the fresh poll in `updateInterfaceStatuses`.
-      operStatus: existing?.operStatus ?? item.operStatus,
+      // Discovery refreshes metadata but must never overwrite a valid
+      // operStatus baseline: transitions are detected by comparing the
+      // previous persisted status against the fresh poll in
+      // `updateInterfaceStatuses`. UNKNOWN (interface reconciliada ausente)
+      // pode ser recuperado pela descoberta quando a interface reaparece.
+      operStatus: existing?.operStatus && existing.operStatus !== 'UNKNOWN'
+        ? existing.operStatus
+        : item.operStatus,
       name: validText(item.name) ? item.name : existing?.name ?? item.name,
       alias: validText(item.alias) ? item.alias : existing?.alias ?? null,
       description: validText(item.description) ? item.description : existing?.description ?? null,
