@@ -505,4 +505,24 @@ describe('PrismaHostRepository SNMP host lease', () => {
     await repository.releaseSnmpHostLease('host-1', 'owner-1');
     expect(deleteMany).toHaveBeenCalledWith({ where: { hostId: 'host-1', ownerId: 'owner-1' } });
   });
+
+  it('renova somente lease válido do mesmo dono e falha fechado se a tabela não existir', async () => {
+    const updateMany = vi.fn();
+    const repository = new PrismaHostRepository({ snmpHostLease: { updateMany } } as never, null);
+
+    updateMany.mockResolvedValueOnce({ count: 1 });
+    await expect(repository.renewSnmpHostLease('host-1', 'owner-1', 60_000)).resolves.toBe(true);
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { hostId: 'host-1', ownerId: 'owner-1', expiresAt: { gt: expect.any(Date) } },
+        data: expect.objectContaining({ expiresAt: expect.any(Date), updatedAt: expect.any(Date) }),
+      }),
+    );
+
+    updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(repository.renewSnmpHostLease('host-1', 'owner-2', 60_000)).resolves.toBe(false);
+
+    updateMany.mockRejectedValueOnce({ code: 'P2021' });
+    await expect(repository.renewSnmpHostLease('host-1', 'owner-1', 60_000)).resolves.toBe(false);
+  });
 });

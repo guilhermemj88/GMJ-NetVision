@@ -123,6 +123,10 @@ export class DemoHostRepositoryAdapter implements HostRepository {
     return true;
   }
 
+  async renewSnmpHostLease(_hostId: string, _ownerId: string, _ttlMs: number): Promise<boolean> {
+    return true;
+  }
+
   async releaseSnmpHostLease(_hostId: string, _ownerId: string): Promise<void> {}
 
   async updateSourceHealth(hostId: string, result: ConnectionTestResult): Promise<void> {

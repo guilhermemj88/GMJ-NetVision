@@ -9,10 +9,40 @@ import type { SnmpClient, SnmpVarBind } from '../../domain/ports';
 export class SnmpClientImpl implements SnmpClient {
   private readonly timeout: number;
   private readonly retries: number;
+  private readonly activeSessions = new Map<string, Set<() => void>>();
 
   constructor(timeout: number = 5000, retries: number = 2) {
     this.timeout = timeout;
     this.retries = retries;
+  }
+
+  private trackSession(host: string, cancel: () => void): () => void {
+    let sessions = this.activeSessions.get(host);
+    if (!sessions) {
+      sessions = new Set();
+      this.activeSessions.set(host, sessions);
+    }
+    sessions.add(cancel);
+    return () => {
+      sessions!.delete(cancel);
+      if (sessions!.size === 0) this.activeSessions.delete(host);
+    };
+  }
+
+  /** Cancela sessões SNMP ativas do host (timeout/lease perdido) e retorna quantas foram encerradas. */
+  cancelHost(host: string): number {
+    const sessions = this.activeSessions.get(host);
+    if (!sessions) return 0;
+    const cancels = [...sessions];
+    this.activeSessions.delete(host);
+    for (const cancel of cancels) {
+      try {
+        cancel();
+      } catch {
+        // Sessão já encerrada.
+      }
+    }
+    return cancels.length;
   }
 
   async get(
@@ -36,10 +66,22 @@ export class SnmpClientImpl implements SnmpClient {
       });
 
       let settled = false;
-      const deadline = setTimeout(
+      let deadline: NodeJS.Timeout | undefined;
+      let untrack: () => void = () => undefined;
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        if (deadline) clearTimeout(deadline);
+        untrack();
+        session.close();
+        reject(new Error('SNMP operation cancelled'));
+      };
+      untrack = this.trackSession(host, cancel);
+      deadline = setTimeout(
         () => {
           if (settled) return;
           settled = true;
+          untrack();
           session.close();
           reject(new Error('SNMP request deadline exceeded'));
         },
@@ -49,7 +91,8 @@ export class SnmpClientImpl implements SnmpClient {
       session.get(oids, (error: Error | null, varbinds: snmp.VarBind[]) => {
         if (settled) return;
         settled = true;
-        clearTimeout(deadline);
+        if (deadline) clearTimeout(deadline);
+        untrack();
         session.close();
         if (error) {
           reject(this.normalizeError(error, host, port));
@@ -100,10 +143,20 @@ export class SnmpClientImpl implements SnmpClient {
       const subtreePrefix = `${oid}.`;
       const maxVarbinds = options?.maxVarbinds ?? 4096;
       let finished = false;
+      let untrack: () => void = () => undefined;
+      const cancel = () => {
+        if (finished) return;
+        finished = true;
+        untrack();
+        session.close();
+        reject(new Error('SNMP operation cancelled'));
+      };
+      untrack = this.trackSession(host, cancel);
 
       const doneCb = (error?: Error) => {
         if (finished) return;
         finished = true;
+        untrack();
         session.close();
         if (error) {
           reject(this.normalizeError(error, host, port));

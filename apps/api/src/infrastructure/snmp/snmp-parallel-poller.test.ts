@@ -19,15 +19,18 @@ function host(id: string, overrides: Record<string, unknown> = {}): HostRecord {
 
 function createRepository(hosts: HostRecord[]): HostRepository & {
   acquireSnmpHostLease: ReturnType<typeof vi.fn>;
+  renewSnmpHostLease: ReturnType<typeof vi.fn>;
   releaseSnmpHostLease: ReturnType<typeof vi.fn>;
 } {
   return {
     listHosts: vi.fn(async () => hosts),
     updateSourceHealth: vi.fn(async () => undefined),
     acquireSnmpHostLease: vi.fn(async () => true),
+    renewSnmpHostLease: vi.fn(async () => true),
     releaseSnmpHostLease: vi.fn(async () => undefined),
   } as unknown as HostRepository & {
     acquireSnmpHostLease: ReturnType<typeof vi.fn>;
+    renewSnmpHostLease: ReturnType<typeof vi.fn>;
     releaseSnmpHostLease: ReturnType<typeof vi.fn>;
   };
 }
@@ -36,12 +39,13 @@ function createService(handlers: {
   pollHost?: (...args: unknown[]) => Promise<unknown>;
   discoverAndPersistInterfaces?: (...args: unknown[]) => Promise<unknown>;
   pollAuxiliaryTask?: (...args: unknown[]) => Promise<unknown>;
-}): SnmpService {
+}): SnmpService & { cancelHost: ReturnType<typeof vi.fn> } {
   return {
     pollHost: vi.fn(handlers.pollHost ?? (async () => ({}))),
     discoverAndPersistInterfaces: vi.fn(handlers.discoverAndPersistInterfaces ?? (async () => [])),
     pollAuxiliaryTask: vi.fn(handlers.pollAuxiliaryTask ?? (async () => null)),
-  } as unknown as SnmpService;
+    cancelHost: vi.fn(),
+  } as unknown as SnmpService & { cancelHost: ReturnType<typeof vi.fn> };
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -115,18 +119,20 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     expect(poller.snapshot().hosts[0]!.lastOutcome).toBe('OK');
   });
 
-  it('isola host lento por timeout mantendo o lease até o poll bruto terminar', async () => {
+  it('isola host lento por timeout, cancela a tarefa e libera o lease com fence de persistência', async () => {
     let clock = 1_000;
     let releaseSlow: (() => void) | null = null;
+    let slowGuard: { assertHeld(): Promise<void> } | undefined;
     const calls = new Map<string, number>();
     const hosts = [host('slow'), host('fast')];
     const repo = createRepository(hosts);
     const service = createService({
-      pollHost: async (item) => {
+      pollHost: async (item, options) => {
         const target = item as HostRecord;
         const attempt = (calls.get(target.id) ?? 0) + 1;
         calls.set(target.id, attempt);
         if (target.id === 'slow' && attempt === 1) {
+          slowGuard = (options as { leaseGuard?: { assertHeld(): Promise<void> } }).leaseGuard;
           await new Promise<void>((resolve) => {
             releaseSlow = resolve;
           });
@@ -147,23 +153,79 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     await poller.runOnce();
     expect(calls.get('fast')).toBe(1);
     expect(calls.get('slow')).toBe(1);
-    expect(repo.releaseSnmpHostLease).not.toHaveBeenCalledWith('slow', expect.any(String));
+    const slowOwner = repo.releaseSnmpHostLease.mock.calls.find((call) => call[0] === 'slow')?.[1];
+    expect(slowOwner).toEqual(expect.stringContaining(':POLL:'));
+    expect(service.cancelHost).toHaveBeenCalledWith(expect.objectContaining({ id: 'slow' }));
     expect(poller.snapshot().hosts.find((item) => item.hostId === 'slow')).toMatchObject({
       lastOutcome: 'TIMEOUT',
       failures: 1,
       busy: true,
     });
     expect(repo.updateSourceHealth).toHaveBeenCalledWith('slow', expect.objectContaining({ state: 'TIMEOUT' }));
+    await expect(slowGuard!.assertHeld()).rejects.toThrow();
 
     releaseSlow!();
     await tick();
-    expect(repo.releaseSnmpHostLease).toHaveBeenCalledWith('slow', expect.any(String));
     const slow = poller.snapshot().hosts.find((item) => item.hostId === 'slow')!;
     expect(slow.busy).toBe(false);
     clock = 5_000;
     await poller.pollDue(clock);
     await poller.waitForIdle();
     expect(calls.get('slow')).toBe(2);
+    const owners = repo.acquireSnmpHostLease.mock.calls
+      .filter((call) => call[0] === 'slow')
+      .map((call) => call[1]);
+    expect(new Set(owners).size).toBe(2);
+  });
+
+  it('renova o lease por heartbeat durante tarefa longa', async () => {
+    const repo = createRepository([host('h1')]);
+    const service = createService({
+      pollHost: async (_item, options) => {
+        await delay(70);
+        await (options as { leaseGuard?: { assertHeld(): Promise<void> } }).leaseGuard?.assertHeld();
+        return {};
+      },
+    });
+    const poller = new ParallelSnmpPoller(repo, service, 1_000, {
+      concurrency: 1,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      leaseRenewIntervalMs: 20,
+      leaseTtlMs: 5_000,
+      jitterRatio: 0,
+    });
+    await poller.runOnce();
+    expect(repo.renewSnmpHostLease.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(service.cancelHost).not.toHaveBeenCalled();
+    expect(poller.snapshot().hosts[0]!.lastOutcome).toBe('OK');
+  });
+
+  it('lease recusado/perdido no meio da tarefa cancela a coleta e bloqueia a persistência', async () => {
+    const repo = createRepository([host('h1')]);
+    repo.renewSnmpHostLease.mockResolvedValue(false);
+    const service = createService({
+      pollHost: async (_item, options) => {
+        await delay(30);
+        await (options as { leaseGuard?: { assertHeld(): Promise<void> } }).leaseGuard?.assertHeld();
+        return {};
+      },
+    });
+    const poller = new ParallelSnmpPoller(repo, service, 1_000, {
+      concurrency: 1,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      leaseRenewIntervalMs: 10,
+      leaseTtlMs: 5_000,
+      jitterRatio: 0,
+      hostTimeoutMs: 200,
+    });
+    await poller.runOnce();
+    expect(service.cancelHost).toHaveBeenCalledWith(expect.objectContaining({ id: 'h1' }));
+    const snapshot = poller.snapshot().hosts[0]!;
+    expect(snapshot.lastOutcome).toBe('ERROR');
+    expect(snapshot.failures).toBe(1);
+    expect(repo.releaseSnmpHostLease).toHaveBeenCalledTimes(1);
   });
 
   it('separa descoberta e tarefas auxiliares do poll de contadores', async () => {
@@ -177,7 +239,9 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
       },
       pollHost: async (_item, options) => {
         order.push('POLL');
-        expect(options).toEqual({ skipInterfaceDiscovery: true, skipAuxiliary: true });
+        expect(options).toEqual(
+          expect.objectContaining({ skipInterfaceDiscovery: true, skipAuxiliary: true }),
+        );
         await delay(1);
         return {};
       },

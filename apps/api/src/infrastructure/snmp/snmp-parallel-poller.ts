@@ -1,6 +1,7 @@
 import type { ConnectionTestResult, HostRecord } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import type { SnmpAuxiliaryTask, SnmpService } from './snmp-service';
+import { SnmpLeaseLostError, type SnmpLeaseGuard } from './snmp-lease';
 
 export type SnmpPollTaskKind = 'POLL' | 'DISCOVERY' | SnmpAuxiliaryTask;
 const TASK_ORDER: readonly SnmpPollTaskKind[] = ['POLL', 'DISCOVERY', 'OPTICAL', 'MPLS', 'PPP', 'BGP'];
@@ -25,6 +26,8 @@ export interface ParallelSnmpPollerOptions {
   leaseEnabled?: boolean;
   leaseTtlMs?: number;
   leaseRetryMs?: number;
+  /** Intervalo do heartbeat de renovação; default min(30s, ttl/3). */
+  leaseRenewIntervalMs?: number;
   ownerId?: string;
   now?: () => number;
   random?: () => number;
@@ -113,7 +116,9 @@ export class ParallelSnmpPoller {
   private readonly leaseEnabled: boolean;
   private readonly leaseTtlMs: number;
   private readonly leaseRetryMs: number;
+  private readonly leaseRenewIntervalMs: number;
   private readonly ownerId: string;
+  private leaseSequence = 0;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly log: ParallelSnmpPollerOptions['log'];
@@ -147,6 +152,12 @@ export class ParallelSnmpPoller {
     this.leaseEnabled = options.leaseEnabled !== false;
     this.leaseTtlMs = clamp(Math.floor(options.leaseTtlMs ?? 600_000), 100, 3_600_000);
     this.leaseRetryMs = clamp(Math.floor(options.leaseRetryMs ?? Math.min(5_000, this.trafficIntervalMs)), 10, 60_000);
+    const defaultRenewMs = Math.max(1_000, Math.min(30_000, Math.floor(this.leaseTtlMs / 3)));
+    this.leaseRenewIntervalMs = clamp(
+      Math.floor(options.leaseRenewIntervalMs ?? defaultRenewMs),
+      10,
+      60_000,
+    );
     this.ownerId = options.ownerId ?? `snmp-poller:${process.pid}:${Math.random().toString(36).slice(2, 10)}`;
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
@@ -384,10 +395,78 @@ export class ParallelSnmpPoller {
     const startedAt = this.now();
     const delayMs = Math.max(0, startedAt - taskState.nextDueAt);
     let leaseHeld = false;
+    let leaseValid = !this.leaseEnabled;
+    let leaseOwnerId: string | null = null;
+    let leaseHeartbeat: NodeJS.Timeout | undefined;
+    let renewInFlight = false;
+    let leaseLostLogged = false;
+
+    const cancelActiveSnmp = (): void => {
+      try {
+        if (typeof this.service.cancelHost === 'function') this.service.cancelHost(host);
+      } catch {
+        // Cancelamento é best-effort; o fence de persistência continua bloqueando.
+      }
+    };
+
+    const markLeaseLost = (reason: string): void => {
+      if (!leaseHeld || !leaseValid) return;
+      leaseValid = false;
+      if (!leaseLostLogged) {
+        leaseLostLogged = true;
+        this.log?.('lease SNMP perdido; cancelando coleta do host', {
+          hostId: host.id,
+          task: taskKind,
+          reason,
+        });
+      }
+      cancelActiveSnmp();
+    };
+
+    const renewLease = async (): Promise<boolean> => {
+      if (!leaseOwnerId || !leaseHeld || !leaseValid) return false;
+      try {
+        const ok = await this.repository.renewSnmpHostLease(host.id, leaseOwnerId, this.leaseTtlMs);
+        if (!ok) markLeaseLost('renew-rejected');
+        return ok;
+      } catch (error) {
+        this.log?.('falha ao renovar lease SNMP', {
+          hostId: host.id,
+          task: taskKind,
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+        markLeaseLost('renew-error');
+        return false;
+      }
+    };
+
+    const releaseLease = async (): Promise<void> => {
+      if (leaseHeartbeat) {
+        clearInterval(leaseHeartbeat);
+        leaseHeartbeat = undefined;
+      }
+      if (!leaseHeld || !leaseOwnerId) return;
+      leaseHeld = false;
+      leaseValid = false;
+      const owner = leaseOwnerId;
+      try {
+        await this.repository.releaseSnmpHostLease(host.id, owner);
+      } catch (error) {
+        this.log?.('falha ao liberar lease SNMP', {
+          hostId: host.id,
+          task: taskKind,
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+      }
+    };
+
     if (this.leaseEnabled) {
+      // Dono único por tarefa: um poll antigo que termina depois do timeout
+      // nunca libera o lease de uma tarefa nova do mesmo processo.
+      leaseOwnerId = `${this.ownerId}:${taskKind}:${++this.leaseSequence}`;
       let acquired = false;
       try {
-        acquired = await this.repository.acquireSnmpHostLease(host.id, this.ownerId, this.leaseTtlMs);
+        acquired = await this.repository.acquireSnmpHostLease(host.id, leaseOwnerId, this.leaseTtlMs);
       } catch (error) {
         this.log?.('falha ao adquirir lease SNMP', { hostId: host.id, task: taskKind, error: error instanceof Error ? error.name : 'unknown' });
         acquired = false;
@@ -404,31 +483,47 @@ export class ParallelSnmpPoller {
         return;
       }
       leaseHeld = true;
+      leaseValid = true;
+      leaseHeartbeat = setInterval(() => {
+        if (!leaseValid || renewInFlight) return;
+        renewInFlight = true;
+        void renewLease().finally(() => {
+          renewInFlight = false;
+        });
+      }, this.leaseRenewIntervalMs);
+      leaseHeartbeat.unref?.();
     }
 
-    const options = taskKind === 'POLL' && (this.separateDiscovery || this.separateAuxiliary)
+    const leaseGuard: SnmpLeaseGuard | undefined = this.leaseEnabled
       ? {
-          ...(this.separateDiscovery ? { skipInterfaceDiscovery: true } : {}),
-          ...(this.separateAuxiliary ? { skipAuxiliary: true } : {}),
+          assertHeld: async () => {
+            if (!leaseValid || !leaseHeld) throw new SnmpLeaseLostError();
+            const ok = await renewLease();
+            if (!ok) throw new SnmpLeaseLostError();
+          },
         }
-      : {};
+      : undefined;
+    const options = {
+      ...(taskKind === 'POLL' && this.separateDiscovery ? { skipInterfaceDiscovery: true } : {}),
+      ...(taskKind === 'POLL' && this.separateAuxiliary ? { skipAuxiliary: true } : {}),
+      ...(leaseGuard ? { leaseGuard } : {}),
+    };
     const raw: Promise<void> =
       taskKind === 'POLL'
         ? Promise.resolve().then(() => this.service.pollHost(host, options)).then(() => undefined)
         : taskKind === 'DISCOVERY'
-          ? Promise.resolve().then(() => this.service.discoverAndPersistInterfaces(host)).then(() => undefined)
-          : Promise.resolve().then(() => this.service.pollAuxiliaryTask(host, taskKind)).then(() => undefined);
+          ? Promise.resolve()
+              .then(() => this.service.discoverAndPersistInterfaces(host, leaseGuard ? { leaseGuard } : {}))
+              .then(() => undefined)
+          : Promise.resolve()
+              .then(() => this.service.pollAuxiliaryTask(host, taskKind, leaseGuard ? { leaseGuard } : {}))
+              .then(() => undefined);
     const settled = raw.then(
       () => ({ ok: true as const }),
       (error: unknown) => ({ ok: false as const, error }),
     );
     void settled.then(() => {
       state.busy = false;
-      if (leaseHeld) {
-        void this.repository.releaseSnmpHostLease(host.id, this.ownerId).catch((error) => {
-          this.log?.('falha ao liberar lease SNMP', { hostId: host.id, task: taskKind, error: error instanceof Error ? error.name : 'unknown' });
-        });
-      }
     });
     let timeoutHandle: NodeJS.Timeout | undefined;
     const timeout = new Promise<{ timedOut: true }>((resolve) => {
@@ -442,42 +537,61 @@ export class ParallelSnmpPoller {
     taskState.lastRunAt = finishedAt;
     taskState.lastDurationMs = durationMs;
     taskState.lastDelayMs = delayMs;
+
     if ('timedOut' in outcome) {
+      let leaseStillOwned = !this.leaseEnabled;
+      if (this.leaseEnabled && leaseHeld && leaseValid && leaseOwnerId) {
+        try {
+          leaseStillOwned = await this.repository.renewSnmpHostLease(host.id, leaseOwnerId, this.leaseTtlMs);
+        } catch {
+          leaseStillOwned = false;
+        }
+      }
+      // Invalida o fence antes de cancelar: o poll bruto que ainda está
+      // terminando não pode mais persistir nada; libera o lease para recuperação.
+      leaseValid = false;
+      cancelActiveSnmp();
+      await releaseLease();
       taskState.lastOutcome = 'TIMEOUT';
       taskState.failures += 1;
       taskState.nextDueAt = finishedAt + this.backoffMs(taskKind, taskState.failures);
       this.log?.('timeout de coleta SNMP por host', { hostId: host.id, task: taskKind, durationMs, timeoutMs: this.hostTimeoutMs });
-      if (taskKind === 'POLL') {
+      if (taskKind === 'POLL' && leaseStillOwned) {
         await this.recordSourceHealth(host, { state: 'TIMEOUT', message: `Timeout de polling SNMP (${this.hostTimeoutMs} ms)` });
       }
       this.emitMetric(host, taskState, taskKind, startedAt, durationMs, delayMs, 'TIMEOUT');
       return;
     }
-    if (outcome.ok) {
-      taskState.lastOutcome = 'OK';
-      taskState.failures = 0;
-      taskState.nextDueAt = finishedAt + this.jittered(this.baseIntervalMs(taskKind));
-      if (taskKind === 'DISCOVERY') {
-        state.tasks.POLL.nextDueAt = Math.min(state.tasks.POLL.nextDueAt, finishedAt);
+
+    try {
+      if (outcome.ok) {
+        taskState.lastOutcome = 'OK';
+        taskState.failures = 0;
+        taskState.nextDueAt = finishedAt + this.jittered(this.baseIntervalMs(taskKind));
+        if (taskKind === 'DISCOVERY') {
+          state.tasks.POLL.nextDueAt = Math.min(state.tasks.POLL.nextDueAt, finishedAt);
+        }
+        if (durationMs > this.baseIntervalMs(taskKind)) {
+          this.log?.('ciclo SNMP lento', { hostId: host.id, task: taskKind, durationMs, intervalMs: this.baseIntervalMs(taskKind) });
+        }
+        this.emitMetric(host, taskState, taskKind, startedAt, durationMs, delayMs, 'OK');
+        return;
       }
-      if (durationMs > this.baseIntervalMs(taskKind)) {
-        this.log?.('ciclo SNMP lento', { hostId: host.id, task: taskKind, durationMs, intervalMs: this.baseIntervalMs(taskKind) });
+      taskState.lastOutcome = 'ERROR';
+      taskState.failures += 1;
+      taskState.nextDueAt = finishedAt + this.backoffMs(taskKind, taskState.failures);
+      const message = outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+      if (taskKind === 'POLL' && (leaseValid || !this.leaseEnabled)) {
+        await this.recordSourceHealth(host, {
+          state: message.toLowerCase().includes('timeout') ? 'TIMEOUT' : 'FAILED',
+          message,
+        });
       }
-      this.emitMetric(host, taskState, taskKind, startedAt, durationMs, delayMs, 'OK');
-      return;
+      this.log?.('falha de coleta SNMP por host', { hostId: host.id, task: taskKind, failures: taskState.failures });
+      this.emitMetric(host, taskState, taskKind, startedAt, durationMs, delayMs, 'ERROR');
+    } finally {
+      await releaseLease();
     }
-    taskState.lastOutcome = 'ERROR';
-    taskState.failures += 1;
-    taskState.nextDueAt = finishedAt + this.backoffMs(taskKind, taskState.failures);
-    const message = outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
-    if (taskKind === 'POLL') {
-      await this.recordSourceHealth(host, {
-        state: message.toLowerCase().includes('timeout') ? 'TIMEOUT' : 'FAILED',
-        message,
-      });
-    }
-    this.log?.('falha de coleta SNMP por host', { hostId: host.id, task: taskKind, failures: taskState.failures });
-    this.emitMetric(host, taskState, taskKind, startedAt, durationMs, delayMs, 'ERROR');
   }
 
   private emitMetric(
