@@ -11,7 +11,6 @@ import {
   suggestVirtualInterfaceName,
   virtualMembersKey,
   virtualProviderPriority,
-  virtualSeriesInsideEpsilon,
   type ChartDashboardDefinition,
   type ChartDashboardRecord,
   type ChartPanelDefinition,
@@ -237,7 +236,7 @@ export class VirtualInterfaceConversionService {
     if (metrics.length === 0) {
       return { ok: false, candidateKey: candidate.key, virtualInterfaceId: existing?.id ?? null, checks: [], message: 'Nenhuma agregação de tráfego RX/TX para validar.' };
     }
-    const toMs = this.now();
+    const toMs = Math.floor(this.now() / HOUR_MS) * HOUR_MS;
     const fromMs = toMs - VALIDATION_SPAN_MS;
     const aggregates = metrics.map((side) => ({
       refId: `AGG_${side}`,
@@ -324,7 +323,6 @@ export class VirtualInterfaceConversionService {
         continue;
       }
       let virtualPoints: Array<[number, number]> = [];
-      let virtualBucketMs = 0;
       if (existing) {
         const virtualResult = aggregateResponse.results.find((result) => result.refId === `VIRTUAL_${side}`);
         if (!virtualResult || virtualResult.status !== 'OK' || virtualResult.points.length === 0) {
@@ -339,12 +337,10 @@ export class VirtualInterfaceConversionService {
           continue;
         }
         virtualPoints = virtualResult.points;
-        virtualBucketMs = (virtualResult.bucketSeconds ?? 0) * 1000;
       } else if (preview) {
         virtualPoints = preview.buckets
           .filter((bucket) => bucket.bucketStart >= fromMs && bucket.bucketStart < toMs)
           .map((bucket) => [bucket.bucketStart, side === 'RX' ? bucket.rxBps : bucket.txBps]);
-        virtualBucketMs = preview.cadenceSeconds * 1000;
       }
       if (virtualPoints.length === 0) {
         checks.push({
@@ -357,8 +353,7 @@ export class VirtualInterfaceConversionService {
         });
         continue;
       }
-      const aggregateBucketMs = (aggregateResult.bucketSeconds ?? 0) * 1000;
-      const comparison = compareSeries(virtualPoints, virtualBucketMs, aggregateResult.points, aggregateBucketMs);
+      const comparison = compareConversionSeries(virtualPoints, aggregateResult.points, fromMs, toMs);
       checks.push({ metric, refId: side, ...comparison });
     }
     const ok = checks.length > 0 && checks.every((check) => check.status === 'OK');
@@ -464,81 +459,96 @@ export class VirtualInterfaceConversionService {
   }
 }
 
-function aggregateIntoContainers(points: ReadonlyArray<[number, number]>, bucketMs: number, containerMs: number): Map<number, number> {
-  const out = new Map<number, number>();
-  if (bucketMs === containerMs) {
-    for (const [t, value] of points) out.set(t, value);
-    return out;
-  }
+/** Médias por hora cheia: independem da resolução bruta (60 s × 380 s) e absorvem o hold dentro da cadência. */
+function hourlyMeans(points: ReadonlyArray<[number, number]>, fromMs: number, toMs: number): Map<number, { sum: number; count: number }> {
   const grouped = new Map<number, { sum: number; count: number }>();
   for (const [t, value] of points) {
-    const key = Math.floor(t / containerMs) * containerMs;
+    if (!Number.isFinite(t) || !Number.isFinite(value) || t < fromMs || t >= toMs) continue;
+    const key = Math.floor(t / HOUR_MS) * HOUR_MS;
     const current = grouped.get(key) ?? { sum: 0, count: 0 };
     current.sum += value;
     current.count += 1;
     grouped.set(key, current);
   }
-  for (const [key, item] of grouped) if (item.count > 0) out.set(key, item.sum / item.count);
-  return out;
+  return grouped;
 }
 
-function compareSeries(
+const EQUIVALENCE_MAX_OVERALL_RELATIVE = 0.05;
+const EQUIVALENCE_MAX_HOURLY_RELATIVE = 0.12;
+
+function relativeDiff(left: number, right: number): number {
+  const denominator = Math.max(Math.abs(left), Math.abs(right), 1);
+  return Math.abs(left - right) / denominator;
+}
+
+/**
+ * Equivalência numérica entre a agregação atual (resolução de poll, com hold) e a interface virtual
+ * (cadência real dos membros): compara médias horárias cheias em vez de exigir igualdade ponto a ponto
+ * entre resoluções incomensuráveis. O teto por hora absorve a diferença de alinhamento/cadência; o teto
+ * geral impede desvios sistemáticos. Lacunas em qualquer lado reprovam.
+ */
+export function compareConversionSeries(
   virtualPoints: ReadonlyArray<[number, number]>,
-  virtualBucketMs: number,
   aggregatePoints: ReadonlyArray<[number, number]>,
-  aggregateBucketMs: number,
+  fromMs: number,
+  toMs: number,
 ): Pick<VirtualInterfaceConversionValidation['checks'][number], 'status' | 'message' | 'pointsCompared' | 'maxAbsDifference'> {
-  if (!(virtualBucketMs > 0) || !(aggregateBucketMs > 0)) {
-    return { status: 'SKIPPED', message: 'Resolução desconhecida para comparação.', pointsCompared: 0, maxAbsDifference: null };
+  const virtualHours = hourlyMeans(virtualPoints, fromMs, toMs);
+  const aggregateHours = hourlyMeans(aggregatePoints, fromMs, toMs);
+  if (virtualHours.size === 0 || aggregateHours.size === 0) {
+    return { status: 'NO_DATA', message: 'As séries não têm dados no período de validação.', pointsCompared: 0, maxAbsDifference: null };
   }
-  const larger = Math.max(virtualBucketMs, aggregateBucketMs);
-  const smaller = Math.min(virtualBucketMs, aggregateBucketMs);
-  let containerMs = larger;
-  if (larger % smaller !== 0) {
-    if (HOUR_MS % virtualBucketMs === 0 && HOUR_MS % aggregateBucketMs === 0) containerMs = HOUR_MS;
-    else {
-      return {
-        status: 'SKIPPED',
-        message: `Resoluções incompatíveis para equivalência direta (${Math.round(virtualBucketMs / 1000)}s × ${Math.round(aggregateBucketMs / 1000)}s).`,
-        pointsCompared: 0,
-        maxAbsDifference: null,
-      };
-    }
-  }
-  const virtualContainers = aggregateIntoContainers(virtualPoints, virtualBucketMs, containerMs);
-  const aggregateContainers = aggregateIntoContainers(aggregatePoints, aggregateBucketMs, containerMs);
-  const keys = [...new Set([...virtualContainers.keys(), ...aggregateContainers.keys()])].sort((left, right) => left - right);
-  if (keys.length === 0) return { status: 'NO_DATA', message: 'Nenhum intervalo em comum para comparar.', pointsCompared: 0, maxAbsDifference: null };
+  const keys = [...new Set([...virtualHours.keys(), ...aggregateHours.keys()])].sort((left, right) => left - right);
   let pointsCompared = 0;
   let missing = 0;
   let mismatched = 0;
+  let maxHourlyRelative = 0;
   let maxAbsDifference = 0;
+  let virtualSum = 0;
+  let aggregateSum = 0;
   for (const key of keys) {
-    const left = virtualContainers.get(key);
-    const right = aggregateContainers.get(key);
-    if (left === undefined || right === undefined) {
+    const virtualHour = virtualHours.get(key);
+    const aggregateHour = aggregateHours.get(key);
+    if (!virtualHour || !aggregateHour) {
       missing += 1;
       continue;
     }
+    const left = virtualHour.sum / virtualHour.count;
+    const right = aggregateHour.sum / aggregateHour.count;
     pointsCompared += 1;
-    const diff = Math.abs(left - right);
-    if (diff > maxAbsDifference) maxAbsDifference = diff;
-    if (!virtualSeriesInsideEpsilon(left, right)) mismatched += 1;
+    virtualSum += left;
+    aggregateSum += right;
+    const absDifference = Math.abs(left - right);
+    if (absDifference > maxAbsDifference) maxAbsDifference = absDifference;
+    const relative = relativeDiff(left, right);
+    if (relative > maxHourlyRelative) maxHourlyRelative = relative;
+    if (relative > EQUIVALENCE_MAX_HOURLY_RELATIVE) mismatched += 1;
   }
   if (pointsCompared === 0) {
-    return { status: 'NO_DATA', message: 'As séries não têm intervalos coincidentes no período de validação.', pointsCompared: 0, maxAbsDifference: null };
+    return { status: 'NO_DATA', message: 'As séries não têm horas coincidentes no período de validação.', pointsCompared: 0, maxAbsDifference: null };
   }
-  if (mismatched > 0 || missing > 0) {
+  const overallRelative = relativeDiff(virtualSum / pointsCompared, aggregateSum / pointsCompared);
+  const pct = (value: number): string => `${(value * 100).toFixed(2).replace('.', ',')}%`;
+  const summary = `${pointsCompared} hora(s) completa(s) comparada(s): diferença média ${pct(overallRelative)}, máxima por hora ${pct(maxHourlyRelative)} (limites ${pct(EQUIVALENCE_MAX_OVERALL_RELATIVE)} / ${pct(EQUIVALENCE_MAX_HOURLY_RELATIVE)}).`;
+  if (missing > 0) {
     return {
       status: 'MISMATCH',
-      message: `${mismatched} intervalo(s) com valor divergente e ${missing} intervalo(s) presente(s) em apenas uma série.`,
+      message: `${missing} hora(s) com dados em apenas uma das séries; ${summary}`,
+      pointsCompared,
+      maxAbsDifference,
+    };
+  }
+  if (mismatched > 0 || overallRelative > EQUIVALENCE_MAX_OVERALL_RELATIVE) {
+    return {
+      status: 'MISMATCH',
+      message: `${mismatched} hora(s) acima do limite por hora; ${summary}`,
       pointsCompared,
       maxAbsDifference,
     };
   }
   return {
     status: 'OK',
-    message: `${pointsCompared} intervalo(s) equivalentes dentro da tolerância.`,
+    message: `Equivalência validada: ${summary}`,
     pointsCompared,
     maxAbsDifference,
   };
