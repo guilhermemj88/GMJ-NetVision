@@ -126,6 +126,10 @@ export class ParallelSnmpPoller {
   private hostsCache: { at: number; hosts: HostRecord[] } | null = null;
   private readonly hostStates = new Map<string, HostState>();
   private readonly runningTasks = new Set<Promise<void>>();
+  private readonly activeLeaseContexts = new Map<
+    string,
+    { ownerId: string; invalidate: () => void; cancel: () => void; release: () => Promise<void> }
+  >();
   private active = 0;
   private activeDiscovery = 0;
   private tickBusy = false;
@@ -150,7 +154,7 @@ export class ParallelSnmpPoller {
     this.discoveryConcurrency = clamp(Math.floor(options.discoveryConcurrency ?? 1), 1, this.concurrency);
     this.separateAuxiliary = options.separateAuxiliary !== false;
     this.leaseEnabled = options.leaseEnabled !== false;
-    this.leaseTtlMs = clamp(Math.floor(options.leaseTtlMs ?? 600_000), 100, 3_600_000);
+    this.leaseTtlMs = clamp(Math.floor(options.leaseTtlMs ?? 60_000), 100, 3_600_000);
     this.leaseRetryMs = clamp(Math.floor(options.leaseRetryMs ?? Math.min(5_000, this.trafficIntervalMs)), 10, 60_000);
     const defaultRenewMs = Math.max(1_000, Math.min(30_000, Math.floor(this.leaseTtlMs / 3)));
     this.leaseRenewIntervalMs = clamp(
@@ -179,10 +183,17 @@ export class ParallelSnmpPoller {
     this.timer.unref?.();
   }
 
-  stop(): void {
-    if (!this.timer) return;
-    clearInterval(this.timer);
-    this.timer = null;
+  async stop(): Promise<void> {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    const contexts = [...this.activeLeaseContexts.values()];
+    for (const context of contexts) {
+      context.invalidate();
+      context.cancel();
+    }
+    await Promise.all(contexts.map((context) => context.release().catch(() => undefined)));
   }
 
   /** Uma passagem completa (todos os hosts/tarefas elegíveis), respeitando pool/lease. */
@@ -449,6 +460,9 @@ export class ParallelSnmpPoller {
       leaseHeld = false;
       leaseValid = false;
       const owner = leaseOwnerId;
+      if (this.activeLeaseContexts.get(host.id)?.ownerId === owner) {
+        this.activeLeaseContexts.delete(host.id);
+      }
       try {
         await this.repository.releaseSnmpHostLease(host.id, owner);
       } catch (error) {
@@ -484,6 +498,16 @@ export class ParallelSnmpPoller {
       }
       leaseHeld = true;
       leaseValid = true;
+      this.activeLeaseContexts.set(host.id, {
+        ownerId: leaseOwnerId,
+        invalidate: () => {
+          leaseValid = false;
+        },
+        cancel: cancelActiveSnmp,
+        release: async () => {
+          await releaseLease();
+        },
+      });
       leaseHeartbeat = setInterval(() => {
         if (!leaseValid || renewInFlight) return;
         renewInFlight = true;
