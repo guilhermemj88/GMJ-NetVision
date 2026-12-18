@@ -1,7 +1,7 @@
 # ESTADO_DO_PROJETO.md — estado real do GMJ-NetVision
 
 **Última consolidação documental:** 2026-12-18 (branch `consolidation/graficos-implantar-20261217`).  
-**Aviso de homologação:** o piloto SNMP paralelo de 24 h foi iniciado em **2026-12-17 22:29:16 UTC** e termina em **2026-12-18 22:29:16 UTC**. Este documento **não declara** essa janela concluída; os resultados finais de 24 h devem ser apurados após o término real.
+**Piloto SNMP paralelo:** avaliação consolidada **encerrada antecipadamente em 2026-12-18 12:27 UTC** (~13 h 58 min desde `2026-12-17 22:29:16 UTC`), com parecer **GO para expansão progressiva em lotes de 4**. A allowlist **permanece com os 4 hosts do piloto**; os lotes estão preparados, **não aplicados**, e dependem de autorização. Detalhes em [`docs/HOMOLOGACAO_SNMP_PARALELO.md`](./docs/HOMOLOGACAO_SNMP_PARALELO.md).
 
 > Fontes canônicas: este arquivo para estado; [`HISTORICO_IMPLEMENTACOES.md`](./HISTORICO_IMPLEMENTACOES.md) para cronologia; [`ROADMAP.md`](./ROADMAP.md) para próximos passos; guias temáticos em `docs/` (índice em [`README.md`](./README.md)). Relatórios históricos na raiz e em `docs/` são evidências, não instruções operacionais atuais.
 
@@ -29,7 +29,7 @@ A **produção alterada neste ciclo** foi exclusivamente a operadora **IMPLANTAR
 | Dashboards | `CLIENTES` versão **30** (115 painéis); `UPLINKS BGP` versão **4** (372 painéis); catálogo/templates nativos protegidos com cópias editáveis |
 | Interfaces virtuais | **31 ativas** e 4 arquivadas (35 registros); 25 painéis convertidos; 5 candidatos pendentes sem flexibilização de critérios |
 | OLT Huawei MA5800-X15 | `IIE-VSR-X15-OLT-01` com **76 interfaces** coletadas, **64 GPON** com ifIndex alto, 16 DISABLED sem amostra falsa, 48 com contadores válidos e 12 interfaces baixas |
-| Coletor SNMP | **piloto paralelo ativo** com allowlist de 4 hosts, concorrência **4**, tráfego **180 s**, auxiliares **360 s**, descoberta **3600 s**, lease TTL **60 s**/heartbeat **20 s**; demais 14 hosts no coletor sequencial |
+| Coletor SNMP | **piloto paralelo ativo** com allowlist de 4 hosts, concorrência **4**, tráfego **180 s**, auxiliares **360 s**, descoberta **3600 s**, lease TTL **60 s**/heartbeat **20 s**; demais 14 hosts ativos no coletor sequencial; **avaliação consolidada GO para expansão em lotes de 4 (preparados, não aplicados)**; `BHE-VTA-6730-MPLS-02` segue `FAILED` (preexistente) |
 | Backups | pré-BIGINT `20261217T192945Z-pre-ifindex-bigint.*`; pré-piloto SNMP `20261217T211358Z-pre-snmp-pilot.*`; pré-conversão virtual `20261217T184937Z-virtual-pre-conversion-dashboards.dump`; evidência de limpeza `20261217T194021Z-cleanup-evidence.tar.gz` |
 | Rollback | pacote `/opt/netvision-auto-activate/rollback/snmp-pilot-5cae1eff/`; BIGINT app-only em `/opt/netvision-auto-activate/rollback/ifindex-bigint-e34a0103/`; Web rollback `33d2499a…` |
 | MCP | `get_pppoe_summary` disponível somente leitura (contagem PPPoE já coletada por SNMP); `search_pppoe_sessions` e histórico permanecem indisponíveis por ausência de coleta real comprovada; MCP-VSI dedicado ativo via socket |
@@ -46,7 +46,7 @@ Evidências de produção, comandos de verificação e resultados da janela de 6
 | Interfaces virtuais: revisões, backfill 48 h, retenção, validação 5%/12%, gestão Web | **Publicado e homologado**; 31 ativas | [`docs/INTERFACES_VIRTUAIS.md`](./docs/INTERFACES_VIRTUAIS.md) |
 | Reconciliação de inventário e proteção de reutilização de ifIndex | **Publicado** (`b84e58bc`); 43 interfaces fantasmas reconciliadas como `UNKNOWN` | [`docs/INVENTARIO_INTERFACES.md`](./docs/INVENTARIO_INTERFACES.md) |
 | ifIndex BIGINT + hotfix Counter64 | **Publicado e validado** na OLT X15 | [`docs/IFINDEX_BIGINT.md`](./docs/IFINDEX_BIGINT.md) |
-| Coletor SNMP paralelo com lease PostgreSQL | **Piloto ativo** na IMPLANTAR; homologação de 24 h em andamento; default do código `false` | [`docs/COLETORES_SNMP.md`](./docs/COLETORES_SNMP.md), [`docs/HOMOLOGACAO_SNMP_PARALELO.md`](./docs/HOMOLOGACAO_SNMP_PARALELO.md) |
+| Coletor SNMP paralelo com lease PostgreSQL | **Piloto ativo** na IMPLANTAR; avaliação consolidada encerrada antecipadamente com **GO para expansão progressiva em lotes de 4**; allowlist de 4 hosts e lotes preparados (não aplicados); default do código `false` | [`docs/COLETORES_SNMP.md`](./docs/COLETORES_SNMP.md), [`docs/HOMOLOGACAO_SNMP_PARALELO.md`](./docs/HOMOLOGACAO_SNMP_PARALELO.md) |
 | AION/HERMES G00–G07-C2 | **Publicado no código consolidado / homologado em laboratório e janela controlada**; worker pausado; ativação permanente exige autorização | [`docs/AION_HERMES.md`](./docs/AION_HERMES.md) |
 | Resolvedor de contexto G08-A | **Preparado (prova de viabilidade em laboratório)**; não instalado no worker nem publicado no NetVision; GO apenas para integração em staging | [`docs/AION_HERMES.md`](./docs/AION_HERMES.md) |
 | Sessões PPPoE individuais (`search_pppoe_sessions`) | **Indisponível por decisão**: aguarda coleta real comprovada (Huawei PPPoX, Juniper Subscriber Management, MikroTik PPP Active ou RADIUS Accounting); sem OIDs/sessões inventados | [`docs/SEGURANCA.md`](./docs/SEGURANCA.md), histórico do MCP |
@@ -77,19 +77,20 @@ Evidências de produção, comandos de verificação e resultados da janela de 6
 
 Flags completas de instalação e exemplos sem segredos: [`docs/INSTALACAO_PORTABILIDADE.md`](./docs/INSTALACAO_PORTABILIDADE.md) e [`.env.example`](./.env.example).
 
-## 5. Homologação em andamento
+## 5. Piloto SNMP — avaliação consolidada e expansão
 
-1. **Piloto SNMP paralelo — janela de 24 h** (início `2026-12-17 22:29:16 UTC`, fim `2026-12-18 22:29:16 UTC`).
-   - Status: monitoramento read-only ativo em `/var/log/netvision-snmp-pilot-24h/` (`server.csv`, `tasks.jsonl`, `api-errors.log`); script de monitor em `/opt/netvision-auto-activate/rollback/snmp-pilot-5cae1eff/monitor-24h.sh`.
-   - Janela de 60 min em concorrência 2: **224/224 tarefas OK**, cadência 181–183 s, 0 sobreposições/erros/timeouts; 60 min de referência já documentados.
-   - Concorrência 4: restart gracioso em `22:29:16 UTC` com **0 SKIPPED**; primeiro ciclo 4/4 POLL OK.
-   - **Não declarar concluída** até apurar os 12 indicadores finais após o término.
-2. **Comparação com Zabbix/Grafana**: pendente de credencial válida; o token Zabbix configurado retornou `Not authorized` (Zabbix 6.0.33) e não há Grafana configurado no servidor. A validação da janela de 60 min usou amostras brutas do banco e comparação com a mesma hora do dia anterior.
-3. **`BHE-VTA-6730-MPLS-02`**: falha **preexistente** de coleta (IP de gestão inalcançável; `DeviceSourceHealth` = `FAILED`; 0 interfaces/amostras), não causada pelo piloto. Investigação somente leitura registrada em [`docs/HOMOLOGACAO_SNMP_PARALELO.md`](./docs/HOMOLOGACAO_SNMP_PARALELO.md).
+1. **Piloto SNMP paralelo — avaliação encerrada antecipadamente em `2026-12-18 12:27 UTC`** (janela de ~13 h 58 min, início `2026-12-17 22:29:16 UTC`):
+   - **3.085/3.086 tarefas OK (99,97%)**: POLL 1.090/1.091 OK (99,91%), OPTICAL 549, MPLS 555, PPP 556, BGP 279, DISCOVERY 56; 0 timeouts, 0 skips; 1 erro de POLL no MX204 (`12:05:58–12:06:24 UTC`) coincidente com warning transitório do PostgreSQL, sem perda de dados.
+   - Cadência 183–187 s médios por host (p95 207–209 s, máx 217–225 s, 0 gaps > 300 s); 0 sobreposição; leases máx 3 (≤ 4), sem perda/órfãos.
+   - API RSS p95 1.092 MB, CPU p95 40,8%, memória disponível mín 4.641 MB, disco mín 15,72 GB, WAL máx 160 MB, banco +16,47 MB/h, 0 transações longas; 0 resets/negativos de contador; 31 virtuais ativas/READY; 0 alarmes novos nos hosts do piloto; 1 alarme novo fora do piloto (`BHE-MQT-6730-MPLS-01`, RX errors); 14 hosts sequenciais ativos (~375 s médios, 0 gaps > 600 s).
+   - **Parecer: GO para expansão progressiva em lotes de 4**, mantendo concorrência 4, 180 s, allowlist explícita, leases/fencing, monitoramento e rollback. **Allowlist permanece com os 4 hosts do piloto**; lotes preparados em [`docs/HOMOLOGACAO_SNMP_PARALELO.md`](./docs/HOMOLOGACAO_SNMP_PARALELO.md), não aplicados. Ressalvas não bloqueantes: load1 máx 3,48 em 2 amostras (p95 2,15/média 0,61) e comparação Zabbix/Grafana pendente de credencial.
+   - Monitor read-only continua registrando até `2026-12-18 22:40:45 UTC` em `/var/log/netvision-snmp-pilot-24h/` como evidência adicional; o snapshot da avaliação é de `12:27 UTC`.
+2. **Comparação com Zabbix/Grafana**: pendente de credencial válida; o token Zabbix configurado retornou `Not authorized` (Zabbix 6.0.33) e não há Grafana configurado no servidor. A validação usou amostras brutas do banco, cadência real, limites de capacidade e comparação com a mesma janela do dia anterior.
+3. **`BHE-VTA-6730-MPLS-02`**: falha **preexistente** de coleta (IP de gestão inalcançável; `DeviceSourceHealth` = `FAILED`; 0 interfaces/amostras), não causada pelo piloto; permanece fora do plano de lotes até restabelecer conectividade. Investigação somente leitura registrada em [`docs/HOMOLOGACAO_SNMP_PARALELO.md`](./docs/HOMOLOGACAO_SNMP_PARALELO.md).
 
 ## 6. Pendências reais
 
-- Concluir a janela de 24 h e emitir parecer GO/NO-GO para ampliação progressiva (sem ampliar automaticamente allowlist/concorrência).
+- Aplicar a expansão progressiva em lotes de 4 **somente após autorização explícita**, com preflight/backup, acompanhamento por lote e rollback disponível; não ampliar allowlist/concorrência automaticamente.
 - Obter credencial Zabbix válida (ou outra fonte) para comparação direta com Zabbix/Grafana.
 - Decidir sobre os **4 bancos QA inativos** (`netvision_trends_qa`, `netvision_autoall_qa`, `netvision_predeploy_qa`, `nv_l3_dbg`): exigem `pg_dump -Fc` verificado e aprovação específica antes de qualquer remoção.
 - Revisar os **9 painéis / 8 interfaces UNKNOWN** preservados; não há substituta comprovada e não se deve trocar automaticamente.

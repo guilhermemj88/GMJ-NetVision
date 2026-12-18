@@ -1,6 +1,6 @@
 # Coletores SNMP — arquitetura, operação e evolução
 
-**Estado:** coletor sequencial é o caminho default (`SNMP_POLL_PARALLEL_ENABLED=false`). Na IMPLANTAR, o **piloto paralelo** está ativo apenas para 4 equipamentos em allowlist, concorrência 4, tráfego 180 s, auxiliares 360 s, descoberta 3600 s e lease PostgreSQL com TTL 60 s/heartbeat 20 s. A janela de homologação de 24 h iniciou em **2026-12-17 22:29:16 UTC** e termina em **2026-12-18 22:29:16 UTC**; **não está concluída** nesta consolidação.
+**Estado:** coletor sequencial é o caminho default (`SNMP_POLL_PARALLEL_ENABLED=false`). Na IMPLANTAR, o **piloto paralelo** está ativo apenas para 4 equipamentos em allowlist, concorrência 4, tráfego 180 s, auxiliares 360 s, descoberta 3600 s e lease PostgreSQL com TTL 60 s/heartbeat 20 s. A avaliação do piloto foi **encerrada antecipadamente em 2026-12-18 12:27 UTC** (janela de ~13 h 58 min desde `2026-12-17 22:29:16 UTC`), com parecer **GO para expansão progressiva em lotes de 4**, ainda não aplicada: a allowlist continua restrita aos 4 hosts do piloto. Resultados consolidados e plano de lotes em [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md).
 
 Detalhes de estudo, flags e resultados: [`SNMP_POLLING_CADENCE_STUDY.md`](./SNMP_POLLING_CADENCE_STUDY.md), [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md), [`SNMP_COUNTERS.md`](./SNMP_COUNTERS.md), [`SNMP_PROFILES_AND_ENRICHMENT.md`](./SNMP_PROFILES_AND_ENRICHMENT.md). Retenção/partições: [`SNMP_RETENCAO_HISTORY_TRENDS.md`](./SNMP_RETENCAO_HISTORY_TRENDS.md) e [`BANCO_DE_DADOS.md`](./BANCO_DE_DADOS.md).
 
@@ -86,12 +86,15 @@ Valores padrão no `.env.example` (o default do código permanece seguro):
 
 - **Antes (24 h anteriores ao piloto)**: 4 hosts do piloto com médias ~407–413 s (p50 ~400–403 s, p95 ~538–542 s); demais hosts ~378–413 s.
 - **Janela de 60 min (concorrência 2, release `b84f98ab`)**: 224/224 tarefas OK; cadência 181–183 s (p50 173–184 s, p95 203–207 s, mín–máx 155–209 s); POLL duração p50 1,98 s/p95 4,28 s/máx 7,01 s; delay p50 0,72 s/p95 4,96 s/máx 13,63 s; 0 sobreposições; 0 erros/timeouts; 0 baselines; RX/TX sem regressão (±4,3% vs mesma hora do dia anterior); banco +14,0 MB/58,8 min (~13,8 MB/h); WAL pico 480 MB; API RSS p95 1.060 MB; CPU API p95 44,8%; 0 erros level ≥ 50; 31 virtuais ativas; OLT 76/64; BGP 0 eventos; sem alarmes novos no piloto.
-- **Concorrência 4 (release `5cae1eff`)**: restart gracioso às `22:29:16 UTC` com **0 SKIPPED**; primeiro ciclo 4/4 POLL OK; janela de 24 h em andamento.
+- **Concorrência 4 (release `5cae1eff`)**: restart gracioso às `22:29:16 UTC` com **0 SKIPPED**; primeiro ciclo 4/4 POLL OK.
+- **Avaliação consolidada (13 h 58 min, 2026-12-17 22:29:16 → 2026-12-18 12:27 UTC)**: **3.085/3.086 tarefas OK (99,97%)**, sendo 1.090/1.091 POLL OK (99,91%), 0 timeouts, 0 skips; 1 erro de POLL no MX204 coincidente com warning transitório do PostgreSQL, sem perda de dados; cadência 183–187 s médios (p95 207–209 s, máx 217–225 s, 0 gaps > 300 s); 0 sobreposição; leases máx 3 (≤4), sem perda; API RSS p95 1.092 MB, CPU p95 40,8%, memória disponível mín 4.641 MB, disco mín 15,72 GB, WAL máx 160 MB, banco +16,47 MB/h; 0 resets/negativos de contador, 31 virtuais ativas, 0 alarmes novos nos hosts do piloto; 14 hosts sequenciais ativos (~375 s médios, 0 gaps > 600 s); `BHE-VTA-6730-MPLS-02` segue `FAILED` (preexistente). Desvio pontual de load1 (máx 3,48 em 2 amostras, p95 2,15) registrado como ressalva não bloqueante. **Allowlist não ampliada.**
 - **Demais 14 hosts**: permanecem no sequencial (média ~367,8 s na janela de 60 min; p95 ~417,5 s; máximo 440,2 s), sem paralelismo adicional.
 - **Limitações/achados**:
-  - `BHE-VTA-6730-MPLS-02` sem coleta por falha preexistente de conectividade com `10.100.101.1` (ping 100% de perda; `DeviceSourceHealth=FAILED`; 0 interfaces/0 amostras; mensagem `SNMP error connecting`). Não é regressão do piloto.
+  - `BHE-VTA-6730-MPLS-02` sem coleta por falha preexistente de conectividade com `10.100.101.1` (ping 100% de perda; `DeviceSourceHealth=FAILED`; 0 interfaces/0 amostras; mensagem `SNMP error connecting`). Não é regressão do piloto e está fora do plano de lotes até restabelecer a conectividade.
   - CPU dos equipamentos: apenas `BHE-VTA-F1A-BGP-01` expõe `cpuPercent` no profile atual (10% antes/depois); os demais modelos não retornam CPU.
   - Comparação Zabbix/Grafana do piloto pendente de token válido (Zabbix `Not authorized`; sem Grafana configurado).
+  - MPLS: apenas `SPO-EQUINIX-6750-MPLS-01` é suportado no piloto (19 VSI/18 AC); F1A, NE40 e MX204 não têm MPLS suportado (condição preexistente, sem erro de coleta).
+- **Expansão progressiva**: plano de lotes de 4 preparado em [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md) (lotes 1–4 + `BHE-VTA-6730-MPLS-02` fora até corrigir conectividade), mantendo concorrência 4, 180 s, allowlist explícita, leases/fencing, monitoramento e rollback; **não aplicado** aguardando autorização.
 
 ## 6. Testes e rollback
 

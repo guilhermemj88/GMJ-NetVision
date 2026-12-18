@@ -1,6 +1,6 @@
-# Homologação do piloto SNMP paralelo — IMPLANTAR (2026-12-17)
+# Homologação do piloto SNMP paralelo — IMPLANTAR (2026-12-17/18)
 
-Status: **piloto em andamento (fase de 24 h)**. A janela inicial de 60 minutos foi concluída com sucesso em concorrência 2; após aceite, a concorrência foi elevada a 4 e a release foi corrigida para liberar leases no shutdown e usar TTL de 60 s. A allowlist permanece restrita a 4 equipamentos; não houve ampliação automática.
+Status: **avaliação consolidada encerrada antecipadamente em 2026-12-18 12:27 UTC (janela de ~13 h 58 min); parecer GO para expansão progressiva em lotes de 4, ainda não aplicada**. A janela inicial de 60 minutos foi concluída com sucesso em concorrência 2; após aceite, a concorrência foi elevada a 4 e a release foi corrigida para liberar leases no shutdown e usar TTL de 60 s. A allowlist **permanece restrita aos 4 equipamentos do piloto**; não houve ampliação automática e os lotes abaixo estão apenas preparados. O monitor read-only continua registrando até `2026-12-18 22:40:45 UTC` como evidência adicional, mas o parecer usa o corte de `2026-12-18 12:27 UTC`.
 
 ## Autorização e versões
 
@@ -124,7 +124,7 @@ Após o restart de `22:29:16 UTC` com `SNMP_POLL_HOST_CONCURRENCY=4`:
 - segundo ciclo: 4/4 `OK` (duração 1,05–4,51 s), 24/24 tarefas `OK` até `22:35 UTC`, 0 `SKIPPED`;
 - serviços, API/Web/MCP-VSI/FAST 200, 31 virtuais ativas, banco 15,34 GB, WAL 160 MB, memória disponível 5,35 GB.
 
-O piloto permanece ativo com concorrência 4 e allowlist de 4 hosts para a fase de **24 h**, sem ampliação automática aos demais equipamentos.
+O piloto permaneceu ativo com concorrência 4 e allowlist de 4 hosts; a avaliação consolidada dessa configuração está na seção de encerramento antecipado abaixo. Não houve ampliação automática aos demais equipamentos.
 
 ## Equipamento preexistente sem coleta — `BHE-VTA-6730-MPLS-02`
 
@@ -137,16 +137,122 @@ O piloto permanece ativo com concorrência 4 e allowlist de 4 hosts para a fase 
 
 - Monitoramento read-only ativo desde `2026-12-17 22:40:45 UTC` até `2026-12-18 22:40:45 UTC` em `/var/log/netvision-snmp-pilot-24h/`: `server.csv` (60 s: PID/RSS/CPU/load/memória/disco/WAL/tamanho do banco/leases/conexões/tamanhos de tabelas), `tasks.jsonl` (todos os `snmp_pilot_task` desde `22:29:16 UTC`, com backfill) e `api-errors.log` (level ≥ 50). Script: `/opt/netvision-auto-activate/rollback/snmp-pilot-5cae1eff/monitor-24h.sh`.
 - Releases ativas no período: `snmp-parallel-pilot-5cae1eff`; allowlist 4 hosts; concorrência 4; tráfego 180 s; TTL lease 60 s; 55 migrations; rollback e backup preservados.
-- **A janela de 24 h ainda não estava concluída na consolidação documental de 2026-12-18**; o relatório final deverá ser emitido após `2026-12-18 22:29:16 UTC` (término real) com os 12 indicadores previstos.
+- O monitor continua em execução até `2026-12-18 22:40:45 UTC`; a avaliação abaixo foi encerrada antecipadamente a pedido do responsável e usa o snapshot de `2026-12-18 12:27:31 UTC` (`tasks.jsonl` 3.086 tarefas / 941.983 bytes; `server.csv` 822 amostras / 112.717 bytes; `api-errors.log` 1 linha).
 
-## Parecer GO/NO-GO
+## Encerramento antecipado — avaliação consolidada (2026-12-18 12:27 UTC)
 
-- **GO** para manter o piloto em concorrência 4 pelos 24 h e concluir a avaliação de estabilidade e crescimento real do PostgreSQL.
-- **GO**, após as 24 h e aprovação específica, para iniciar a ampliação progressiva em lotes pequenos, mantendo allowlist, lease, limites e monitoramento.
-- **NO-GO** para ampliar automaticamente para os demais 14 equipamentos, remover a allowlist, elevar concorrência acima de 4 ou ativar a flag no `.env` padrão sem nova aprovação e sem a janela de 24 h.
-- **Pendências**: comparação Zabbix/Grafana depende de token Zabbix válido; os 4 bancos QA inativos não foram removidos; integração à `main` permanece aguardando aprovação.
+**Janela avaliada:** `2026-12-17 22:29:16 UTC` → `2026-12-18 12:27:31 UTC` (~13 h 58 min; `server.csv` cobre 13 h 47 min a partir de `22:40:45 UTC`). Release `snmp-parallel-pilot-5cae1eff` (PID API `1167245` constante), allowlist de 4 hosts, concorrência 4, tráfego 180 s, auxiliares 360 s, descoberta 3600 s, lease TTL 60 s/heartbeat 20 s, 55 migrations. **A allowlist não foi alterada.**
+
+### Tarefas, erros, timeouts e skips
+
+| Tipo | OK | Erro | Timeout | Skipped | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| POLL | 1090 | 1 | 0 | 0 | 1091 |
+| OPTICAL | 549 | 0 | 0 | 0 | 549 |
+| MPLS | 555 | 0 | 0 | 0 | 555 |
+| PPP | 556 | 0 | 0 | 0 | 556 |
+| BGP | 279 | 0 | 0 | 0 | 279 |
+| DISCOVERY | 56 | 0 | 0 | 0 | 56 |
+| **Total** | **3085** | **1** | **0** | **0** | **3086** |
+
+- **99,97% OK no total; 99,91% OK em POLL**; 0 timeouts, 0 skips.
+- **Único erro:** `VTA-MX204-BGP-01`, `POLL` iniciado em `2026-12-18 12:05:58 UTC`, duração 16,09 s, `failures=1`. Concorrente com warnings transitórios do PostgreSQL `there is no transaction in progress` em três conexões às `12:06:24 UTC` e com o aviso já recorrente `durable mitigation outbox failed` (4 ocorrências desde `2026-12-16`, não específico do piloto). As 604 interfaces dessa coleta foram persistidas (`timestamp` `12:06:02.951`); a coleta seguinte ocorreu 187 s depois e o próximo POLL do host foi `OK` (failures voltou a 0). **Não houve lacuna de dados.**
+
+### Cadência real por equipamento
+
+| Host | POLLs OK | Média | p50 | p95 | mín–máx | Gaps > 300 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SPO-EQUINIX-6750-MPLS-01 | 275 | 183,0 s | 183,2 s | 207,8 s | 155,1–224,9 s | 0 |
+| BHE-VTA-F1A-BGP-01 | 274 | 184,2 s | 185,2 s | 207,4 s | 157,0–217,2 s | 0 |
+| BHE-VTA-NE40-BRAS-01 | 273 | 184,3 s | 184,2 s | 208,4 s | 155,0–220,3 s | 0 |
+| VTA-MX204-BGP-01 | 268 (+1 erro) | 187,0 s | 187,3 s | 209,0 s | 158,2–222,3 s | 0 |
+
+- Valores de `tasks.jsonl` e `DeviceMetricSample` (banco) coincidem; **antes do piloto: 407–413 s médios** (ganho de ~2,2×). Nenhum intervalo de 5 minutos sem coleta nos 4 hosts; amostras de todas as interfaces em todos os ciclos (196/196, 140/140, 93/93, 604/604; 280.812 amostras no período).
+
+### Duração do POLL e espera na fila (delay)
+
+| Host | Duração p50 / p95 / máx | Delay p50 / p95 / máx |
+| --- | --- | --- |
+| SPO-EQUINIX-6750-MPLS-01 | 1,91 / 2,18 / 4,03 s | 0,50 / 9,82 / 19,68 s |
+| BHE-VTA-F1A-BGP-01 | 1,10 / 1,75 / 8,12 s | 0,69 / 7,46 / 23,52 s |
+| BHE-VTA-NE40-BRAS-01 | 2,13 / 3,72 / 5,76 s | 0,60 / 8,04 / 19,93 s |
+| VTA-MX204-BGP-01 | 4,04 / 7,20 / 22,75 s | 0,58 / 10,34 / 20,89 s |
+
+- Limites: POLL p95 ≤ 30 s; delay p95 ≤ 60 s; máximo ≤ 120 s — **atendidos**. Consolidado POLL: duração p95 4,68 s/máx 22,75 s; delay p95 9,36 s/máx 23,52 s.
+- Auxiliares: `OPTICAL` p95 19,4 s/máx 24,73 s; `DISCOVERY` p95 24,23 s/máx 24,73 s; `MPLS` p95 2,94 s; `PPP` p95 0,89 s; `BGP` p95 1,00 s; delays máximos de 24,6 s (`OPTICAL`) a 32,8 s (`PPP`); **0 erros/timeouts** em todas as tarefas auxiliares.
+
+### Sobreposição, leases e heartbeats
+
+- Concorrência máxima observada: **4 tarefas e 4 POLL simultâneos**; **0 sobreposição por host** (0 pares sobrepostos), 0 `SKIPPED`, 0 coleta duplicada.
+- `SnmpHostLease` no `server.csv`: 0 linhas em 681/822 amostras, 1 em 138, 2 em 2, 3 em 1 — **máximo 3 leases (≤ 4)**, sem duplicidade por host (`hostId` PK). O número baixo reflete a liberação imediata após cada tarefa curta.
+- Sem warnings de perda/expiração de lease no journal (apenas o registro informativo do monitor); heartbeat de 20 s e TTL de 60 s ativos; a tarefa mais longa (24,73 s, `DISCOVERY`) atravessou o intervalo de heartbeat sem falha; `stop()` gracioso, cancelamento e fencing mantidos. Nenhum lease órfão.
+
+### Servidor, PostgreSQL e WAL
+
+| Métrica (822 amostras, 60 s) | Resultado | Limite | Situação |
+| --- | --- | --- | --- |
+| RSS da API | média 1.053 MB; p50 1.069 MB; p95 1.092 MB; máx 1.106 MB | p95 ≤ 1,5 GB; máx ≤ 1,8 GB | OK |
+| CPU do processo API | média 40,3%; p50 40,4%; p95 40,8%; máx 42,4% | p95 ≤ 70% | OK |
+| Load average 1 min | média 0,61; p50 0,35; p95 2,15; **máx 3,48** | ≤ 3,0 | **desvio pontual** (2 amostras em 00:16–00:18 UTC, ver observação) |
+| Memória disponível | mín 4.641 MB; p50 4.827 MB | ≥ 1,5 GB | OK |
+| Disco livre | mín 15,72 GB | ≥ 8 GB | OK |
+| WAL (`pg_ls_waldir`) | p50 112 MB; p95 128 MB; máx 160 MB | ≤ 2 GB | OK |
+| Conexões PostgreSQL | 31–35 | — | OK; 0 transações > 5 min |
+| Tamanho do banco | 15 GB; **+226,9 MB em 13,78 h = 16,47 MB/h** | ≤ 100 MB/h | OK |
+| `InterfaceMetricSample` | +158,7 MB = 11,52 MB/h | — | OK |
+| `InterfaceMetricHourly` / `InterfaceOpticalSample` / `DeviceMetricSample` | +11,7 MB (0,85 MB/h) / +4,9 MB (0,35 MB/h) / +0,4 MB (0,03 MB/h) | — | OK |
+| Erros API nível ≥ 50 no monitor | 0 novos (1 linha em `api-errors.log`, outbox pré-existente) | 0 | OK (ressalva do aviso recorrente) |
+| Serviços | API 200, Web 200, MCP-VSI 200, FAST 200; units ativas; `NRestarts=0` | — | OK |
+
+**Observação sobre o load1:** o pico de 3,48 (e 3,30 em 00:18 UTC) ocorreu em duas amostras isoladas no início da madrugada, coincidindo com a manutenção horária (`netvision-snmp-retention.service` às 00:18:03–00:18:20 UTC) e atividade do sistema; a CPU da API permaneceu em ~40,5% e não houve falha de coleta nessas amostras. Fica registrado como desvio pontual a monitorar na expansão; p95 de 2,15 e média de 0,61 ficaram dentro do limite.
+
+### RX/TX, zeros e continuidade
+
+- **0 negativos, 0 resets de contador** (`inOctets`/`outOctets`) nos 4 hosts em todo o período; **0 amostras acima de 120% da capacidade** da interface. No dia anterior, a mesma janela registrou 36/34 resets no SPO-6750 e 604 amostras negativas no MX204 — no piloto não houve nenhum.
+- Proporção de zeros reais estável em relação à mesma janela do dia anterior: F1A 88,3% vs 88,2%; NE40 53,7% vs 53,6%; SPO-6750 80,6% vs 80,0%; MX204 17,3% vs 17,7% — zero real preservado, ausência de dados não virou zero.
+- Tráfego médio por ciclo (soma das interfaces) 7,2%–13,9% acima da mesma janela do dia anterior, compatível com tráfego real e com a melhor resolução de picos (F1A 111,7 vs 104,2 Gbps RX; NE40 159,4 vs 148,7; SPO-6750 111,8 vs 99,5; MX204 381,5 vs 334,9); máximos por ciclo dentro da capacidade (F1A 232,7/244,0; NE40 326,5/286,6; SPO-6750 218,9/207,6; MX204 704,0/699,8 Gbps). **Sem regressão de RX/TX.**
+
+### Alarmes, ocorrências, interface virtual e tarefas auxiliares
+
+- **Alarmes:** 0 alarmes novos nos 4 hosts do piloto. **1 novo alarme fora do piloto**: `BHE-MQT-6730-MPLS-01`, `INTERFACE_ERRORS` MAJOR em `2026-12-18 10:26:51 UTC` (`Eth-Trunk3` RX errors 13,4/min, limite 10/min) — host do coletor sequencial, não relacionado ao piloto. Havia 20 alarmes abertos pré-existentes; total aberto agora 21. Nenhuma mitigação ativa (`BgpMitigationRuntime`: 17 `DISABLED`, 25 `NORMAL`; 0 `MitigationAutomationRecord` nas últimas 24 h).
+- **Ocorrências:** apenas `DISCARDS` (2 no `SPO-EQUINIX-6750-MPLS-01`, 0 nos demais hosts do piloto; distribuição habitual fora do piloto).
+- **Interfaces virtuais:** **31 ativas / 4 arquivadas**, todas `READY`, último sucesso `12:29:19 UTC`; 4.077 amostras desde o início, 465 agregados horários, última amostra de virtual `12:22:50 UTC` (cadência ~380 s preservada). Dashboards `CLIENTES` v30/115 painéis e `UPLINKS BGP` v4/372 painéis; OLT X15 76/64 preservados.
+- **Auxiliares:** `OPTICAL` 549 OK (F1A 810 amostras, NE40 280, SPO-6750 5.762; MX204 sem linhas ópticas no perfil atual); `BGP` 279 OK (F1A 6.768 amostras/48 peers; MX204 11.178/81; NE40/SPO sem BGP habilitado); `MPLS` 555 OK (SPO-6750 suportado: 19 VSI/18 AC atualizados; F1A/NE40/MX204 sem MPLS suportado — condição preexistente); `PPP` 556 OK (NE40 22.919 online `SNMP_HUAWEI` atualizado `12:26:02 UTC`; F1A/MX204 com 0); `DISCOVERY` 56 OK.
+
+### Demais equipamentos e serviços
+
+- 14 hosts SNMP ativos fora da allowlist continuam no coletor sequencial: média ~375 s, p95 407–442 s, máx 445 s, **0 gaps > 600 s**, todos com amostras recentes; a cadência melhorou em relação a ~407–413 s apenas porque o laço sequencial passou a ter 4 hosts a menos.
+- `BHE-VTA-6730-MPLS-02` (`host-1572d1d5-275c-4ccb-b223-f52e82fcd9e4`) permanece `FAILED` (conectividade a `10.100.101.1`; 0 interfaces/0 amostras) — falha preexistente, sem alteração.
+- 18 de 19 hosts SNMP estão `CONNECTED`; API, Web, Fast Observer, MCP, MCP-VSI, MCP read-only, PostgreSQL e Nginx ativos com `NRestarts=0`; nenhuma alteração em equipamentos ou outras operadoras.
+
+### Parecer
+
+- **GO para expansão progressiva em lotes de 4**, mantendo concorrência máxima de **4 workers**, cadência de **180 s**, allowlist explícita, leases/fencing, monitoramento de recursos e rollback imediato.
+- **Ressalvas registradas (não bloqueiam o GO):** (1) 1 erro de POLL em 1.091 (0,09%) no MX204 em `12:05:58–12:06:24 UTC`, coincidente com warnings transitórios do PostgreSQL e com o mesmo padrão do evento de outbox de `2026-12-16`, sem perda de dados e com recuperação imediata; (2) load1 máximo de 3,48 em duas amostras isoladas às `00:16–00:18 UTC` (limite 3,0), p95 2,15/média 0,61, sem impacto em CPU/RAM/coletas; (3) comparação Zabbix/Grafana continua pendente de credencial válida; (4) a avaliação cobre ~13 h 58 min (encerramento antecipado autorizado), não as 24 h completas.
+- **NO-GO** para ampliar automaticamente a allowlist, remover a allowlist, elevar a concorrência acima de 4, ativar a flag no `.env` padrão ou alterar a cadência sem nova aprovação.
+
+## Plano de expansão progressiva — lotes de 4 (preparado, não aplicado)
+
+**A allowlist atual permanece inalterada (4 hosts do piloto).** Nenhum host foi adicionado. Cada lote só deve ser aplicado após autorização explícita, janela controlada, backup/preflight, confirmação de ausência de operações críticas (BGP runtime apenas `DISABLED`/`NORMAL`, sem mitigação/automação em andamento) e com os mesmos parâmetros do piloto.
+
+| Lote | Equipamentos (hostId) | Interfaces (inventário) | Justificativa |
+| --- | --- | ---: | --- |
+| **1** | `IIE-VSR-X15-OLT-01` (`host-deddf2ed-8676-4e03-a34d-182ae0a28d1c`), `NE8-IXBR` (`host-1ffa8377-aa93-4e0f-aeb7-3a0c2c6884c3`), `RNS-UAY-6720-MPLS-01` (`host-9fc0de13-3f66-47e1-975e-da4d00ea00a5`), `BHE-VTA-S6750-MPLS-01` (`host-f995bc3c-1ffa-4f1b-adf5-ffb0578528b4`) | 76 + 37 + 42 + 286 = **441** | Todos sem alarme aberto; cobre a OLT X15 validada com BIGINT/GPON (76/64), um NE8000 com BGP, um 6720 e um S6750; porte moderado |
+| **2** | `BHE-VTA-6730-MPLS-01` (`host-fd85f870-8f1c-4ff8-9b3c-e8077b10cf3c`), `BHE-VTA-6730-MPLS-03` (`host-22ee80f0-bd4d-42e6-aa48-8823ecec2640`), `IIE-VSR-6730-MPLS-01` (`host-17341ed0-2785-475f-8ec6-e4efd843cd69`), `RNS-FLOR-6730-MPLS-01` (`host-feb52fc5-2ddc-41f3-b3d0-69f9eb177a90`) | 395 + 191 + 178 + 115 = **879** | Todos sem alarme aberto; lote mais pesado em interfaces, aplicado somente após o lote 1 estável |
+| **3** | `CEM-CEASA-6730-MPLS-01` (`host-231a1257-59fa-4b37-8e21-40dce8467364`), `CEM-CEN-6730-MPLS-01` (`host-d9061db8-e177-455b-bd38-e9ef7f0d007b`), `SBA-GEN-6730-MPLS-01` (`host-3099dfc6-dc99-4865-9df4-c6399ebb6ad6`), `BHE-LIKEE-6730-MPLS-01` (`host-57c13918-ec93-4421-9163-54b698751bde`) | 170 + 138 + 120 + 141 = **569** | Alarmes ópticos antigos (out) e ocorrências de descarte, sem mitigação ativa; observar após os lotes 1–2 |
+| **4** | `SPO-EQUINIX-6730-MPLS-01` (`host-a28518f8-7ad8-4b74-95b8-69fdcd292da6`), `BHE-MQT-6730-MPLS-01` (`host-03936cbb-85a0-4ab8-9ec9-97424d3cd9f4`) | 76 + 89 = **165** | `BHE-MQT` aguarda resolução/ack do alarme novo de `18/12 10:26 UTC`; `SPO-6730` tem 2 alarmes antigos de interface down; fecha os 14 hosts ativos |
+| Fora | `BHE-VTA-6730-MPLS-02` (`host-1572d1d5-275c-4ccb-b223-f52e82fcd9e4`) | 0 | `FAILED` por conectividade a `10.100.101.1`; incluir somente após restabelecer e validar descoberta/coleta |
+
+**Procedimento por lote (somente com autorização):**
+
+1. Preflight: estado de serviços, banco (55 migrations), `SnmpHostLease`, BGP runtime, alarmes/incidentes, espaço/WAL, allowlist atual; backup dos drop-ins/env; confirmar release `snmp-parallel-pilot-5cae1eff`.
+2. Adicionar somente os 4 hostIds do lote a `SNMP_POLL_HOST_ALLOWLIST` em `/etc/netvision-snmp-pilot/pilot.env`, mantendo `SNMP_POLL_PARALLEL_ENABLED=true`, `SNMP_POLL_HOST_CONCURRENCY=4`, `SNMP_POLL_TRAFFIC_INTERVAL_SECONDS=180`, `SNMP_POLL_AUX_INTERVAL_SECONDS=360`, `SNMP_POLL_DISCOVERY_INTERVAL_SECONDS=3600`, `SNMP_POLL_LEASE_ENABLED=true`, `SNMP_POLL_LEASE_TTL_SECONDS=60`, `SNMP_POLL_LEASE_RETRY_SECONDS=5`, jitter 15% e `SNMP_POLL_HOST_TIMEOUT_MS=90000`.
+3. Reiniciar apenas `netvision-api` na janela e reiniciar/validar `netvision-fast-observer`, `netvision-mcp`, `netvision-mcp-vsi.socket`, `netvision-mcp-vsi`, `netvision-mcp-readonly`; confirmar `/health`, Web, MCP-VSI, Fast, PostgreSQL.
+4. Monitorar no mínimo 60 min por lote (e manter acompanhamento até 24 h): cadência 160–200 s médios/p95 ≤ 230 s; POLL/auxiliares sem erros/timeouts/skips; 0 sobreposição/duplicidade; leases ≤ 4; CPU/RAM/disco/WAL/banco dentro dos limites; 31 virtuais/OLT/dashboards; alarmes sem regressão; RX/TX sem resets/negativos.
+5. Avançar ao lote seguinte somente se os critérios forem atendidos e houver nova autorização. **Rollback de lote:** remover os hostIds do lote da allowlist (ou `patch-snmp-pilot.sh rollback`/`disable`) e reiniciar a API + dependentes; leases dos hosts removidos expiram em ≤ 60 s ou são liberados no shutdown gracioso; sem DDL e sem perda de histórico. Não alterar concorrência acima de 4 nem o default do código (`SNMP_POLL_PARALLEL_ENABLED=false`).
 
 ## Evidências
 
-- Remotas: `/var/backups/netvision/20261217T211358Z-pre-snmp-pilot.*`, `/var/log/netvision-snmp-pilot-monitor.csv`, `/opt/netvision-auto-activate/rollback/snmp-pilot-5cae1eff/`, `/etc/netvision-snmp-pilot/pilot.env`.
+- Remotas: `/var/backups/netvision/20261217T211358Z-pre-snmp-pilot.*`, `/var/log/netvision-snmp-pilot-24h/{server.csv,tasks.jsonl,api-errors.log}` (snapshot de avaliação em 2026-12-18 12:27 UTC: 822/3.086/1 linhas), `/opt/netvision-auto-activate/rollback/snmp-pilot-5cae1eff/`, `/etc/netvision-snmp-pilot/pilot.env`.
 - Locais (`C:\projetos\_virtual-publish`): `snmp-pilot-baseline-server.txt`, `snmp-pilot-check.log`, `snmp-pilot-backup.log`, `snmp-pilot-publish.log`, `snmp-pilot-tasks-60m.jsonl`, `snmp-pilot-analysis-60m.json`, `snmp-pilot-monitor.csv`, `snmp-pilot-sql-60m.txt`, `snmp-pilot-health-60m.txt`, `snmp-pilot-set-concurrency-4.log`, `snmp-pilot-graceful-restart-test.log`, `snmp-pilot-activate-r3.log`, `snmp-pilot-final-test-api.log`.
+- A avaliação consolidada usou diretamente os arquivos remotos `/var/log/netvision-snmp-pilot-24h/{server.csv,tasks.jsonl,api-errors.log}` (snapshot de leitura em 2026-12-18 12:27 UTC, não persistido no Git); as consultas SQL foram estritamente somente leitura (`default_transaction_read_only=on`).
