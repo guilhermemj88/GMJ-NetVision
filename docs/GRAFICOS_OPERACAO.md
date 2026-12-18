@@ -86,3 +86,9 @@ Os painéis foram preservados e nenhuma tolerância global foi alterada.
 - Rollback de aplicação (API/Web para `b84e58bc`/`4cc0de90` ou releases anteriores) não remove as tabelas V2 nem as personalizações.
 - Não executar rollback destrutivo das novas tabelas sem backup e autorização específica.
 - O down da migration de ifIndex está em `apps/api/prisma/rollback/20261217180000_ifindex_bigint.down.sql` e recusa converter se existir qualquer valor fora do intervalo INT4.
+
+### Validação na expansão SNMP (2026-12-18)
+
+- Lote 1 (12:57:46–13:58:10 UTC): dashboards `CLIENTES` v30 e `UPLINKS BGP` v4 preservados sem alteração de aparência; 31 virtuais ativas/READY; 259 amostras de virtual na janela; validação independente **262/262 amostras** contra a soma dos membros (0 divergências, 0 zeros artificiais, 0 lacunas >1,6×, 0 membros duplicados); validador de conversão (5%/12%) não foi alterado. Rotas de gráficos/virtuais presentes e protegidas por autenticação (401 sem sessão); edição não foi exercitada para evitar alteração de produção.
+- Incidente do Lote 2 (~14:38–15:26 UTC): com a falha de coleta SNMP, as 31 virtuais ficaram `DEGRADED`; após o rollback do Lote 2 a coleta ainda se recuperava parcialmente às 15:21 UTC e as 31 virtuais permaneciam `DEGRADED` no snapshot final de 15:26:42 UTC. Nenhum dashboard, painel, virtual ou histórico foi alterado/apagado.
+- **Cadência AUTO:** não recalculou automaticamente (permaneceu 378–392 s) quando membros do Lote 1 passaram a ~185–200 s; continuou íntegra (buckets com 2 amostras de membro em média, quality `COMPLETE`), sem duplicação/zeros artificiais. A decisão sobre revisão de cadência/código está no [`ROADMAP.md`](../ROADMAP.md) e detalhes em [`INTERFACES_VIRTUAIS.md`](./INTERFACES_VIRTUAIS.md).

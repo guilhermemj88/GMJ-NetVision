@@ -136,6 +136,10 @@ Use `.env.example` como base; os valores abaixo são os defaults seguros de cód
 
 Detalhes de segurança, lease/fencing e resultados: [`COLETORES_SNMP.md`](./COLETORES_SNMP.md).
 
+- **Portabilidade do coletor paralelo (confirmada em 18/12/2026):** `ParallelSnmpPoller`, `SnmpHostLease`, fencing/cancelamento e flag `SNMP_POLL_PARALLEL_ENABLED` (default `false`) estão no código oficial (`apps/api/src/infrastructure/snmp/`, `config.ts`, migration `20261217193000_snmp_host_lease`); a operação não depende de scripts, diretórios de laboratório ou caminhos pessoais. Cada operadora configura sua própria allowlist/concorrência/cadência por `.env`/drop-in, sem compartilhar inventário; `SNMP_POLL_HOST_ALLOWLIST` vazio no código.
+- **Estado na IMPLANTAR (evidência operacional, não obrigatório para outras instalações):** allowlist de 8 hosts (4 piloto + Lote 1); Lote 1 homologado, Lote 2 revertido após incidente de conectividade SNMP/rede; Lotes 3–4 não aplicados; rollback por lote em `/opt/netvision-auto-activate/rollback/snmp-expansion-20261218/rollback-batch.sh` com snapshots `pilot.env.batch0..4`. Após restart/rollback da API, validar e reiniciar explicitamente Fast Observer, MCP, MCP-VSI e MCP read-only (ver §6).
+- **Coleta seletiva de 60 s:** apenas proposta documental em [`PROPOSTA_COLETA_SELETIVA_60S.md`](./PROPOSTA_COLETA_SELETIVA_60S.md); nenhuma flag/perfil/migration foi criada. Qualquer implementação futura deve manter defaults seguros (`SNMP_POLL_SELECTIVE_ENABLED=false`), isolamento por operadora e não duplicar a coleta normal.
+
 ### 5.3 AION/HERMES (opcional, por operadora)
 
 O AION não é necessário para o núcleo. Quando configurado para integração com HERMES:
