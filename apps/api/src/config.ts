@@ -72,6 +72,13 @@ export const envSchema = z.object({
   SNMP_BUDGET_DISCOVERY_PERCENT: z.coerce.number().min(0).max(100).default(10),
   SNMP_BUDGET_FAST_PERCENT: z.coerce.number().min(0).max(100).default(25),
   SNMP_RATE_LIMIT_BUDGET_FILE: z.string().optional(),
+  /** Em produção com arquivo compartilhado, falha do arquivo falha fechado (sem fallback local). */
+  SNMP_RATE_LIMIT_BUDGET_REQUIRED: z
+    .string()
+    .optional()
+    .transform((value) => (value === undefined ? undefined : !['0', 'false', 'no', 'off'].includes(value.trim().toLowerCase()))),
+  /** TTL das reservas em voo no arquivo compartilhado (recupera slots de processos encerrados). */
+  SNMP_RATE_LIMIT_RESERVATION_TTL_MS: z.coerce.number().int().min(5_000).max(600_000).default(30_000),
   /** Piloto: lista de hostIds (vírgula) permitidos no modo paralelo; vazio = todos os hosts elegíveis. */
   SNMP_POLL_HOST_ALLOWLIST: z
     .string()

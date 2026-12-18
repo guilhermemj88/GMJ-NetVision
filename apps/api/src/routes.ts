@@ -103,6 +103,7 @@ import { SnmpClientImpl } from './infrastructure/snmp/snmp-client-impl';
 import { SnmpPoller } from './infrastructure/snmp/snmp-poller';
 import { ParallelSnmpPoller } from './infrastructure/snmp/snmp-parallel-poller';
 import { HostSlotLimiter } from './infrastructure/snmp/snmp-host-limiter';
+import { getDefaultSnmpGovernor } from './infrastructure/snmp/snmp-governor';
 import { FastTrafficPoller, fastPollerConfig } from './infrastructure/snmp/fast-traffic-poller';
 import { FastGrowthNotifications } from './application/fast-growth-notifications';
 import { fastGrowthEnabled, fastGrowthProfile } from './infrastructure/snmp/fast-growth-profile';
@@ -2901,7 +2902,11 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       }
     }
     const startup = startupReconciler?.getState() ?? null;
-    const degraded = Boolean(lifecycleSettings.enabled && !lifecycleReady);
+    const governor = getDefaultSnmpGovernor().snapshot();
+    const governorDegraded = Boolean(
+      config.SNMP_POLLING_ENABLED && governor.enabled && governor.budgetFileRequired && governor.lastSharedError,
+    );
+    const degraded = Boolean(lifecycleSettings.enabled && !lifecycleReady) || governorDegraded;
     const status = !database ? 'unavailable' : degraded ? 'degraded' : 'ready';
     reply.code(database ? 200 : 503);
     return {
@@ -2913,6 +2918,12 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       lifecycleEnabled: lifecycleSettings.enabled,
       lifecycleReady,
       startupReconcile: startup,
+      snmpGovernor: {
+        enabled: governor.enabled,
+        sharedBudgetRequired: governor.budgetFileRequired,
+        degraded: governorDegraded,
+        lastError: governor.lastSharedError,
+      },
     };
   });
 
