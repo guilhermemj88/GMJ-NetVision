@@ -2,6 +2,7 @@ import type { ConnectionTestResult, HostRecord } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import type { SnmpAuxiliaryTask, SnmpService } from './snmp-service';
 import { SnmpLeaseLostError, type SnmpLeaseGuard } from './snmp-lease';
+import type { HostSlotLimiter } from './snmp-host-limiter';
 
 export type SnmpPollTaskKind = 'POLL' | 'DISCOVERY' | SnmpAuxiliaryTask;
 const TASK_ORDER: readonly SnmpPollTaskKind[] = ['POLL', 'DISCOVERY', 'OPTICAL', 'MPLS', 'PPP', 'BGP'];
@@ -14,11 +15,19 @@ export interface ParallelSnmpPollerOptions {
   discoveryIntervalMs?: number;
   hostTimeoutMs?: number;
   maxBackoffMs?: number;
+  /** Base do backoff curto de erro/timeout (15 s em produção; proporcional em testes). */
+  errorBackoffBaseMs?: number;
   maxFailures?: number;
   jitterRatio?: number;
   priorityHostIds?: readonly string[];
   /** Piloto: quando não vazio, apenas estes hostIds são coletados pelo modo paralelo. */
   hostAllowlist?: readonly string[];
+  /** Hosts reservados a outro poller (ex.: allowlist no coletor legado). */
+  hostExcludeIds?: readonly string[];
+  /** Limite global de workers compartilhado entre pollers do processo. */
+  hostLimiter?: HostSlotLimiter;
+  /** Compatibilidade: chama pollHost(host, {}) mesmo sem opções (SnmpPoller paralelo). */
+  alwaysPassPollOptions?: boolean;
   separateDiscovery?: boolean;
   discoveryConcurrency?: number;
   separateAuxiliary?: boolean;
@@ -50,6 +59,8 @@ export interface SnmpHostRunMetric {
 
 export interface SnmpTaskSnapshot {
   nextDueAt: number;
+  plannedDueAt: number;
+  originAt: number;
   failures: number;
   lastOutcome: SnmpTaskOutcome | null;
   lastDurationMs: number | null;
@@ -73,9 +84,7 @@ export interface ParallelSnmpPollerHostSnapshot {
   tasks: Record<SnmpPollTaskKind, SnmpTaskSnapshot>;
 }
 
-interface TaskState extends SnmpTaskSnapshot {
-  nextDueAt: number;
-}
+type TaskState = SnmpTaskSnapshot;
 
 interface HostState {
   busy: boolean;
@@ -87,15 +96,28 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function emptyTaskState(nextDueAt: number): TaskState {
+function emptyTaskState(nextDueAt: number, plannedDueAt = nextDueAt, originAt = nextDueAt): TaskState {
   return {
     nextDueAt,
+    plannedDueAt,
+    originAt,
     failures: 0,
     lastOutcome: null,
     lastDurationMs: null,
     lastDelayMs: null,
     lastRunAt: null,
   };
+}
+
+/** Fase determinística em [0, interval) para distribuir o primeiro ciclo entre hosts/tarefas. */
+export function deterministicPhaseMs(seed: string, intervalMs: number): number {
+  let hash = 2_166_136_261;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 16_777_619) >>> 0;
+  }
+  const fraction = hash / 0x1_0000_0000;
+  return Math.floor(fraction * Math.max(1, intervalMs));
 }
 
 export class ParallelSnmpPoller {
@@ -106,10 +128,14 @@ export class ParallelSnmpPoller {
   private readonly discoveryIntervalMs: number;
   private readonly hostTimeoutMs: number;
   private readonly maxBackoffMs: number;
+  private readonly errorBackoffBaseMs: number;
   private readonly maxFailures: number;
   private readonly jitterRatio: number;
   private readonly priorityHostIds: Set<string>;
   private readonly hostAllowlist: Set<string>;
+  private readonly hostExcludeIds: Set<string>;
+  private readonly hostLimiter: HostSlotLimiter | null;
+  private readonly alwaysPassPollOptions: boolean;
   private readonly separateDiscovery: boolean;
   private readonly discoveryConcurrency: number;
   private readonly separateAuxiliary: boolean;
@@ -146,10 +172,22 @@ export class ParallelSnmpPoller {
     this.discoveryIntervalMs = clamp(Math.floor(options.discoveryIntervalMs ?? 3_600_000), this.trafficIntervalMs, 24 * 3_600_000);
     this.hostTimeoutMs = clamp(Math.floor(options.hostTimeoutMs ?? 90_000), 10, 600_000);
     this.maxBackoffMs = clamp(Math.floor(options.maxBackoffMs ?? 900_000), 100, 3_600_000);
+    const computedErrorBackoff = Math.min(
+      15_000,
+      Math.max(1_000, Math.round(this.trafficIntervalMs / 12)),
+    );
+    this.errorBackoffBaseMs = clamp(
+      Math.floor(options.errorBackoffBaseMs ?? computedErrorBackoff),
+      100,
+      this.maxBackoffMs,
+    );
     this.maxFailures = clamp(Math.floor(options.maxFailures ?? 3), 1, 20);
     this.jitterRatio = clamp(options.jitterRatio ?? 0.15, 0, 0.5);
     this.priorityHostIds = new Set(options.priorityHostIds ?? []);
     this.hostAllowlist = new Set(options.hostAllowlist ?? []);
+    this.hostExcludeIds = new Set(options.hostExcludeIds ?? []);
+    this.hostLimiter = options.hostLimiter ?? null;
+    this.alwaysPassPollOptions = options.alwaysPassPollOptions === true;
     this.separateDiscovery = options.separateDiscovery !== false;
     this.discoveryConcurrency = clamp(Math.floor(options.discoveryConcurrency ?? 1), 1, this.concurrency);
     this.separateAuxiliary = options.separateAuxiliary !== false;
@@ -206,7 +244,10 @@ export class ParallelSnmpPoller {
       if (!this.isEligible(host)) continue;
       const state = this.hostStates.get(host.id)!;
       for (const task of TASK_ORDER) {
-        if (this.isTaskEnabled(host, task)) state.tasks[task].nextDueAt = now;
+        if (!this.isTaskEnabled(host, task)) continue;
+        state.tasks[task].nextDueAt = now;
+        state.tasks[task].plannedDueAt = now;
+        state.tasks[task].originAt = now;
       }
     }
     await this.dispatchDue(now, true);
@@ -279,6 +320,7 @@ export class ParallelSnmpPoller {
 
   private isEligible(host: HostRecord): boolean {
     if (this.hostAllowlist.size > 0 && !this.hostAllowlist.has(host.id)) return false;
+    if (this.hostExcludeIds.has(host.id)) return false;
     return host.snmpEnabled && Boolean(host.snmp?.credentialConfigured);
   }
 
@@ -297,20 +339,32 @@ export class ParallelSnmpPoller {
       if (!this.isEligible(host)) continue;
       if (this.hostStates.has(host.id)) continue;
       const lastDiscoveryAt = host.lastDiscoveryAt ? Date.parse(host.lastDiscoveryAt) : Number.NaN;
-      const discoveryDueAt =
-        this.separateDiscovery && Number.isFinite(lastDiscoveryAt) && now - lastDiscoveryAt < this.discoveryIntervalMs
-          ? lastDiscoveryAt + this.discoveryIntervalMs
-          : now;
+      const taskState = (task: SnmpPollTaskKind): TaskState => {
+        const interval = this.baseIntervalMs(task);
+        if (
+          task === 'DISCOVERY' &&
+          this.separateDiscovery &&
+          Number.isFinite(lastDiscoveryAt) &&
+          now - lastDiscoveryAt < this.discoveryIntervalMs
+        ) {
+          const planned = lastDiscoveryAt + this.discoveryIntervalMs;
+          return emptyTaskState(planned, planned, lastDiscoveryAt);
+        }
+        // Fase inicial determinística: espalha os hosts/tarefas no intervalo,
+        // eliminando a rajada de startup e mantendo a grade ancorada no slot.
+        const planned = now + deterministicPhaseMs(`${host.id}:${task}`, interval);
+        return emptyTaskState(planned, planned, now);
+      };
       this.hostStates.set(host.id, {
         busy: false,
         activeTask: null,
         tasks: {
-          POLL: emptyTaskState(now),
-          DISCOVERY: emptyTaskState(discoveryDueAt),
-          OPTICAL: emptyTaskState(now),
-          MPLS: emptyTaskState(now),
-          PPP: emptyTaskState(now),
-          BGP: emptyTaskState(now),
+          POLL: taskState('POLL'),
+          DISCOVERY: taskState('DISCOVERY'),
+          OPTICAL: taskState('OPTICAL'),
+          MPLS: taskState('MPLS'),
+          PPP: taskState('PPP'),
+          BGP: taskState('BGP'),
         },
       });
     }
@@ -319,10 +373,8 @@ export class ParallelSnmpPoller {
     }
   }
 
-  private jittered(baseMs: number, allowNegative = true): number {
-    const span = this.jitterRatio * baseMs;
-    const offset = allowNegative ? (this.random() * 2 - 1) * span : this.random() * span;
-    return Math.max(1, Math.round(baseMs + offset));
+  private jitterOffset(intervalMs: number): number {
+    return Math.round((this.random() * 2 - 1) * this.jitterRatio * intervalMs);
   }
 
   private baseIntervalMs(task: SnmpPollTaskKind): number {
@@ -331,9 +383,9 @@ export class ParallelSnmpPoller {
     return this.auxiliaryIntervalMs;
   }
 
-  private backoffMs(task: SnmpPollTaskKind, failures: number): number {
+  private backoffMs(_task: SnmpPollTaskKind, failures: number): number {
     const exponent = Math.max(0, Math.min(failures - 1, this.maxFailures + 2));
-    return Math.min(this.maxBackoffMs, this.baseIntervalMs(task) * 2 ** exponent);
+    return Math.min(this.maxBackoffMs, this.errorBackoffBaseMs * 2 ** exponent);
   }
 
   private pickDue(
@@ -373,20 +425,27 @@ export class ParallelSnmpPoller {
   private async dispatchDue(now: number, waitForAll: boolean): Promise<void> {
     const launch = (): void => {
       while (this.active < this.concurrency) {
+        if (this.hostLimiter && !this.hostLimiter.hasCapacity()) break;
         const candidate = this.pickDue(now, this.activeDiscovery < this.discoveryConcurrency);
         if (!candidate) break;
-        this.launchHost(candidate.host, candidate.state, candidate.task);
+        if (!this.launchHost(candidate.host, candidate.state, candidate.task)) break;
       }
     };
     launch();
     if (!waitForAll) return;
-    while (this.runningTasks.size > 0) {
-      await Promise.race([...this.runningTasks].map((task) => task.catch(() => undefined)));
+    while (this.runningTasks.size > 0 || (this.hostLimiter && !this.hostLimiter.hasCapacity())) {
+      if (this.runningTasks.size > 0) {
+        await Promise.race([...this.runningTasks].map((task) => task.catch(() => undefined)));
+      } else if (this.hostLimiter) {
+        await this.hostLimiter.waitForCapacity();
+      }
       launch();
     }
   }
 
-  private launchHost(host: HostRecord, state: HostState, taskKind: SnmpPollTaskKind): void {
+  private launchHost(host: HostRecord, state: HostState, taskKind: SnmpPollTaskKind): boolean {
+    const releaseSlot = this.hostLimiter?.tryAcquire() ?? null;
+    if (this.hostLimiter && !releaseSlot) return false;
     state.busy = true;
     state.activeTask = taskKind;
     this.active += 1;
@@ -396,9 +455,11 @@ export class ParallelSnmpPoller {
       if (taskKind === 'DISCOVERY') this.activeDiscovery -= 1;
       if (state.activeTask === taskKind) state.activeTask = null;
       this.runningTasks.delete(taskPromise);
+      releaseSlot?.();
     });
     this.runningTasks.add(taskPromise);
     void taskPromise.catch(() => undefined);
+    return true;
   }
 
   private async runHostTask(host: HostRecord, state: HostState, taskKind: SnmpPollTaskKind): Promise<void> {
@@ -532,9 +593,12 @@ export class ParallelSnmpPoller {
       ...(taskKind === 'POLL' && this.separateAuxiliary ? { skipAuxiliary: true } : {}),
       ...(leaseGuard ? { leaseGuard } : {}),
     };
+    const hasPollOptions = this.alwaysPassPollOptions || Object.keys(options).length > 0;
     const raw: Promise<void> =
       taskKind === 'POLL'
-        ? Promise.resolve().then(() => this.service.pollHost(host, options)).then(() => undefined)
+        ? Promise.resolve()
+            .then(() => (hasPollOptions ? this.service.pollHost(host, options) : this.service.pollHost(host)))
+            .then(() => undefined)
         : taskKind === 'DISCOVERY'
           ? Promise.resolve()
               .then(() => this.service.discoverAndPersistInterfaces(host, leaseGuard ? { leaseGuard } : {}))
@@ -546,7 +610,11 @@ export class ParallelSnmpPoller {
       () => ({ ok: true as const }),
       (error: unknown) => ({ ok: false as const, error }),
     );
+    let rawSettled = false;
+    let hardReleaseTimer: NodeJS.Timeout | undefined;
     void settled.then(() => {
+      rawSettled = true;
+      if (hardReleaseTimer) clearTimeout(hardReleaseTimer);
       state.busy = false;
     });
     let timeoutHandle: NodeJS.Timeout | undefined;
@@ -579,6 +647,20 @@ export class ParallelSnmpPoller {
       taskState.lastOutcome = 'TIMEOUT';
       taskState.failures += 1;
       taskState.nextDueAt = finishedAt + this.backoffMs(taskKind, taskState.failures);
+      // Se a operação bruta ignorar o cancelamento, libera o host após uma
+      // carência (o fence já está inválido e nada poderá ser persistido).
+      const graceMs = Math.max(1_000, Math.min(10_000, this.hostTimeoutMs));
+      hardReleaseTimer = setTimeout(() => {
+        if (rawSettled) return;
+        cancelActiveSnmp();
+        state.busy = false;
+        this.log?.('operação SNMP bruta não encerrou após o timeout; host liberado com fence invalidado', {
+          hostId: host.id,
+          task: taskKind,
+          graceMs,
+        });
+      }, graceMs);
+      hardReleaseTimer.unref?.();
       this.log?.('timeout de coleta SNMP por host', { hostId: host.id, task: taskKind, durationMs, timeoutMs: this.hostTimeoutMs });
       if (taskKind === 'POLL' && leaseStillOwned) {
         await this.recordSourceHealth(host, { state: 'TIMEOUT', message: `Timeout de polling SNMP (${this.hostTimeoutMs} ms)` });
@@ -591,9 +673,15 @@ export class ParallelSnmpPoller {
       if (outcome.ok) {
         taskState.lastOutcome = 'OK';
         taskState.failures = 0;
-        taskState.nextDueAt = finishedAt + this.jittered(this.baseIntervalMs(taskKind));
-        if (durationMs > this.baseIntervalMs(taskKind)) {
-          this.log?.('ciclo SNMP lento', { hostId: host.id, task: taskKind, durationMs, intervalMs: this.baseIntervalMs(taskKind) });
+        const interval = this.baseIntervalMs(taskKind);
+        const guard = Math.min(1_000, Math.max(0, Math.floor(interval / 10)));
+        let nextSlot = taskState.plannedDueAt + interval;
+        // Descarta slots perdidos (ciclo lento/ocupado) sem rajada de recuperação.
+        while (nextSlot <= finishedAt + guard) nextSlot += interval;
+        taskState.plannedDueAt = nextSlot;
+        taskState.nextDueAt = Math.max(finishedAt + 1, nextSlot + this.jitterOffset(interval));
+        if (durationMs > interval) {
+          this.log?.('ciclo SNMP lento', { hostId: host.id, task: taskKind, durationMs, intervalMs: interval });
         }
         this.emitMetric(host, taskState, taskKind, startedAt, durationMs, delayMs, 'OK');
         return;

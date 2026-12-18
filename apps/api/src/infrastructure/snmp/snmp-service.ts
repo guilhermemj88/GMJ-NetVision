@@ -22,6 +22,7 @@ import { calculateCounterDelta, calculateFcsErrorsDelta } from './counter-delta'
 import { ETHERLIKE_FCS_OIDS } from './etherlike-oids';
 import { BASELINE_ONLY_RATE_BPS, evaluateTrafficRate } from './traffic-rate';
 import { resolveInterfaceCapacityEvidence } from './interface-capacity';
+import { runWithSnmpCategory } from './snmp-governor';
 import { decodeSnmpText } from './snmp-text';
 import {
   mergeOpticalThresholds,
@@ -271,7 +272,9 @@ export class SnmpService {
   ): Promise<NetworkInterface[]> {
     // Rediscovery explicito: a capability optica pode ter mudado (view/versao).
     this.discoveryAdapter.invalidateOpticalCapability(device.id);
-    return this.discoverAndPersist(device, 'FULL', options.leaseGuard);
+    return runWithSnmpCategory('DISCOVERY', () =>
+      this.discoverAndPersist(device, 'FULL', options.leaseGuard),
+    );
   }
 
   /**
@@ -280,7 +283,7 @@ export class SnmpService {
    * nome/descricao/alias/velocidade frescos sem pagar DDM nem route lookup.
    */
   async discoverAndPersistInterfaceMetadata(device: HostRecord): Promise<NetworkInterface[]> {
-    return this.discoverAndPersist(device, 'METADATA_ONLY');
+    return runWithSnmpCategory('DISCOVERY', () => this.discoverAndPersist(device, 'METADATA_ONLY'));
   }
 
   private async assertLease(guard?: SnmpLeaseGuard): Promise<void> {
@@ -345,7 +348,7 @@ export class SnmpService {
     const running = this.activePolls.get(device.id);
     if (running) return running;
 
-    const poll = this.pollHostUnlocked(device, options).finally(() => {
+    const poll = runWithSnmpCategory('POLL', () => this.pollHostUnlocked(device, options)).finally(() => {
       if (this.activePolls.get(device.id) === poll) this.activePolls.delete(device.id);
     });
     this.activePolls.set(device.id, poll);
@@ -369,7 +372,7 @@ export class SnmpService {
     if (this.activePolls.has(device.id) || this.activeAuxiliary.has(device.id)) return null;
     if (task === 'BGP' && device.bgpMonitoringEnabled !== true) return null;
 
-    const work = (async (): Promise<SnmpPollOpticalFeedback | null> => {
+    const work = runWithSnmpCategory('AUXILIARY', async (): Promise<SnmpPollOpticalFeedback | null> => {
       const community = await this.requireCommunity(device.id);
       let system: DeviceMetricSampleInput | undefined;
       const cached = this.lastSystemByHost.get(device.id);
@@ -397,7 +400,7 @@ export class SnmpService {
           await this.refreshBgp(device, community, options.leaseGuard);
           return null;
       }
-    })();
+    });
     const tracked = work.finally(() => {
       if (this.activeAuxiliary.get(device.id) === tracked) this.activeAuxiliary.delete(device.id);
     });

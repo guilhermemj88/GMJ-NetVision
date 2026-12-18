@@ -236,7 +236,7 @@ describe('SnmpPoller', () => {
 
   it('expõe opções default seguras: paralelo desligado e concorrência limitada', () => {
     const poller = new SnmpPoller(createRepository([]), createService({}), 60_000);
-    expect(poller.snapshot()).toMatchObject({ parallelEnabled: false, concurrency: 4, active: 0 });
+    expect(poller.snapshot()).toMatchObject({ parallelEnabled: false, concurrency: 1, active: 0 });
   });
 
   it('ignora hosts sem SNMP habilitado ou credencial', async () => {

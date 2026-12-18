@@ -3,6 +3,11 @@ import { PrismaClient } from './generated/prisma/index.js';
 import { CredentialVault } from './application/credential-vault';
 import { FastTrafficPoller, fastPollerConfig } from './infrastructure/snmp/fast-traffic-poller';
 import { FastSnmpReader, type FastSnmpHostPort } from './infrastructure/snmp/fast-snmp-reader';
+import {
+  ApiObservationMirrorReader,
+  fastObserverMirrorConfig,
+  type ApiObservationMirrorRow,
+} from './infrastructure/snmp/fast-observation-mirror-reader';
 import { SnmpClientImpl } from './infrastructure/snmp/snmp-client-impl';
 import { PrismaObserverTrafficStore } from './infrastructure/snmp/prisma-observer-traffic-store';
 import {
@@ -90,10 +95,42 @@ async function main(): Promise<void> {
     },
   };
   const store = new PrismaObserverTrafficStore(storage);
+  const snmpReader = new FastSnmpReader(hosts, new SnmpClientImpl(config.timeoutMs, config.retries));
+  const mirrorConfig = fastObserverMirrorConfig(process.env);
+  const mirrorReader = mirrorConfig.enabled
+    ? new ApiObservationMirrorReader(
+        {
+          findLatest: (interfaceId) =>
+            source.mitigationTrafficObservation.findFirst({
+              where: { interfaceId },
+              orderBy: { collectedAt: 'desc' },
+              select: {
+                deviceId: true,
+                interfaceId: true,
+                ifIndex: true,
+                interfaceName: true,
+                requestStartedAt: true,
+                collectedAt: true,
+                inOctets: true,
+                outOctets: true,
+                uptimeTicks: true,
+                discontinuityTicks: true,
+                lastChangeTicks: true,
+                adminStatus: true,
+                operStatus: true,
+                speedBps: true,
+                quality: true,
+              },
+            }) as Promise<ApiObservationMirrorRow | null>,
+        },
+        snmpReader,
+        { maxAgeMs: mirrorConfig.maxAgeMs },
+      )
+    : null;
   const poller = new FastTrafficPoller({
     config,
     store,
-    reader: new FastSnmpReader(hosts, new SnmpClientImpl(config.timeoutMs, config.retries)),
+    reader: mirrorReader ?? snmpReader,
     listTargets: () =>
       listFastTrafficTargets({
         profileIds: config.profileIds,
@@ -159,6 +196,7 @@ async function main(): Promise<void> {
           at: new Date().toISOString(),
           message: 'observer summary',
           ...poller.status(),
+          ...(mirrorReader ? { mirror: mirrorReader.status() } : {}),
         }) + '\n',
       ),
     60000,

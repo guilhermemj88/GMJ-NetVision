@@ -1,6 +1,8 @@
 import type { ConnectionTestResult, HostRecord } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import type { SnmpService } from './snmp-service';
+import { ParallelSnmpPoller } from './snmp-parallel-poller';
+import type { HostSlotLimiter } from './snmp-host-limiter';
 
 export interface SnmpPollerOptions {
   /** Feature flag SNMP_POLL_PARALLEL_ENABLED; ausente/false preserva a varredura sequencial original. */
@@ -17,6 +19,13 @@ export interface SnmpPollerOptions {
   separateDiscovery?: boolean;
   discoveryIntervalMs?: number;
   discoveryConcurrency?: number;
+  /** Lease PostgreSQL por host no caminho legado (default: habilitado se o repositório suportar). */
+  leaseEnabled?: boolean;
+  leaseTtlMs?: number;
+  leaseRetryMs?: number;
+  ownerId?: string;
+  /** Limite global de workers compartilhado com o ParallelSnmpPoller. */
+  hostLimiter?: HostSlotLimiter;
   now?: () => number;
   random?: () => number;
   log?: (message: string, meta: Record<string, unknown>) => void;
@@ -84,6 +93,12 @@ export class SnmpPoller {
   private readonly separateDiscovery: boolean;
   private readonly discoveryIntervalMs: number;
   private readonly discoveryConcurrency: number;
+  private readonly leaseEnabled: boolean;
+  private readonly leaseTtlMs: number | undefined;
+  private readonly leaseRetryMs: number | undefined;
+  private readonly ownerId: string | undefined;
+  private readonly hostLimiter: HostSlotLimiter | undefined;
+  private scheduler: ParallelSnmpPoller | null = null;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly log: SnmpPollerOptions['log'];
@@ -116,100 +131,131 @@ export class SnmpPoller {
       24 * 3_600_000,
     );
     this.discoveryConcurrency = clamp(Math.floor(options.discoveryConcurrency ?? 1), 1, this.concurrency);
+    this.leaseEnabled =
+      options.leaseEnabled ??
+      typeof (repository as unknown as { acquireSnmpHostLease?: unknown }).acquireSnmpHostLease === 'function';
+    this.leaseTtlMs = options.leaseTtlMs;
+    this.leaseRetryMs = options.leaseRetryMs;
+    this.ownerId = options.ownerId;
+    this.hostLimiter = options.hostLimiter;
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
     this.log = options.log;
     this.onHostRun = options.onHostRun;
   }
 
-  start(): void {
-    if (this.timer) return;
-    if (!this.parallelEnabled) {
-      void this.runLegacyOnce();
-      this.timer = setInterval(() => {
-        void this.runLegacyOnce();
-      }, this.intervalMs);
-      this.timer.unref?.();
-      return;
-    }
-    void this.pollDue().catch((error) => {
-      this.log?.('falha no disparo do poller SNMP paralelo', { error: error instanceof Error ? error.name : 'unknown' });
-    });
-    const tickMs = clamp(Math.floor(this.intervalMs / 10), 100, 1_000);
-    this.timer = setInterval(() => {
-      void this.pollDue().catch((error) => {
-        this.log?.('falha no tick do poller SNMP paralelo', { error: error instanceof Error ? error.name : 'unknown' });
-      });
-    }, tickMs);
-    this.timer.unref?.();
+  private getScheduler(): ParallelSnmpPoller {
+    if (this.scheduler) return this.scheduler;
+    const onHostRun = this.onHostRun
+      ? (metric: {
+          hostId: string;
+          hostname: string;
+          task: 'POLL' | 'DISCOVERY' | 'OPTICAL' | 'MPLS' | 'PPP' | 'BGP';
+          startedAt: number;
+          durationMs: number;
+          delayMs: number;
+          outcome: 'OK' | 'ERROR' | 'TIMEOUT' | 'SKIPPED';
+          failures: number;
+        }) => {
+          if (metric.task === 'OPTICAL' || metric.task === 'MPLS' || metric.task === 'PPP' || metric.task === 'BGP') {
+            return;
+          }
+          this.onHostRun?.({
+            hostId: metric.hostId,
+            hostname: metric.hostname,
+            task: metric.task,
+            startedAt: metric.startedAt,
+            durationMs: metric.durationMs,
+            outcome: metric.outcome === 'SKIPPED' ? 'ERROR' : metric.outcome,
+            failures: metric.failures,
+          });
+        }
+      : undefined;
+    this.scheduler = new ParallelSnmpPoller(
+      this.repository,
+      this.service,
+      this.intervalMs,
+      {
+        // O caminho legado mantém um único worker (varredura sequencial) e não
+        // separa tarefas auxiliares; a cadência é individual por host.
+        concurrency: this.parallelEnabled ? this.concurrency : 1,
+        trafficIntervalMs: this.intervalMs,
+        auxiliaryIntervalMs: this.intervalMs,
+        discoveryIntervalMs: this.discoveryIntervalMs,
+        hostTimeoutMs: this.hostTimeoutMs,
+        maxBackoffMs: this.maxBackoffMs,
+        maxFailures: this.maxFailures,
+        jitterRatio: this.jitterRatio,
+        priorityHostIds: [...this.priorityHostIds],
+        hostExcludeIds: [...this.hostExcludeIds],
+        ...(this.hostLimiter ? { hostLimiter: this.hostLimiter } : {}),
+        separateDiscovery: this.parallelEnabled && this.separateDiscovery,
+        discoveryConcurrency: this.discoveryConcurrency,
+        separateAuxiliary: false,
+        leaseEnabled: this.leaseEnabled,
+        ...(this.leaseTtlMs !== undefined ? { leaseTtlMs: this.leaseTtlMs } : {}),
+        ...(this.leaseRetryMs !== undefined ? { leaseRetryMs: this.leaseRetryMs } : {}),
+        ...(this.ownerId ? { ownerId: this.ownerId } : {}),
+        alwaysPassPollOptions: this.parallelEnabled,
+        now: this.now,
+        random: this.random,
+        ...(this.log ? { log: this.log } : {}),
+        ...(onHostRun ? { onHostRun } : {}),
+      },
+    );
+    return this.scheduler;
   }
 
-  stop(): void {
-    if (!this.timer) return;
-    clearInterval(this.timer);
-    this.timer = null;
+  start(): void {
+    this.getScheduler().start();
+  }
+
+  async stop(): Promise<void> {
+    await this.scheduler?.stop();
   }
 
   /**
-   * Compatibilidade: no modo padrão executa a varredura sequencial original.
-   * No modo paralelo executa uma passagem completa (todos os hosts elegíveis), respeitando o pool.
+   * Compatibilidade: sempre usa o agendador por host (cadência explícita,
+   * timeout, lease, backoff e proteção contra sobreposição). No modo legado a
+   * concorrência é 1 e as tarefas auxiliares continuam inline no poll.
    */
   async runOnce(): Promise<void> {
-    if (!this.parallelEnabled) return this.runLegacyOnce();
-    const now = this.now();
-    const hosts = await this.repository.listHosts();
-    this.hostsCache = { at: now, hosts };
-    this.ensureStates(hosts, now);
-    for (const host of hosts) {
-      if (!this.isEligible(host)) continue;
-      const state = this.hostStates.get(host.id)!;
-      state.nextDueAt = now;
-      if (this.separateDiscovery) state.discoveryDueAt = now;
-    }
-    await this.dispatchDue(now, true);
+    await this.getScheduler().runOnce();
   }
 
   /** Dispara os hosts cujo prazo venceu sem esperar os que continuam em voo (usado pelo ticker). */
   async pollDue(now = this.now()): Promise<void> {
-    if (!this.parallelEnabled) return this.runLegacyOnce();
-    if (this.tickBusy) return;
-    this.tickBusy = true;
-    try {
-      let hosts = this.hostsCache?.hosts;
-      if (!hosts || now - this.hostsCache!.at >= this.intervalMs) {
-        hosts = await this.repository.listHosts();
-        this.hostsCache = { at: now, hosts };
-      }
-      this.ensureStates(hosts, now);
-      await this.dispatchDue(now, false);
-    } finally {
-      this.tickBusy = false;
-    }
+    await this.getScheduler().pollDue(now);
   }
 
   async waitForIdle(): Promise<void> {
-    while (this.runningTasks.size > 0) {
-      await Promise.race([...this.runningTasks].map((task) => task.catch(() => undefined)));
-    }
+    await this.scheduler?.waitForIdle();
   }
 
   snapshot(): { parallelEnabled: boolean; concurrency: number; active: number; hosts: SnmpPollerHostSnapshot[] } {
+    const inner = this.scheduler?.snapshot();
     return {
       parallelEnabled: this.parallelEnabled,
-      concurrency: this.concurrency,
-      active: this.active,
-      hosts: [...this.hostStates.entries()].map(([hostId, state]) => ({
-        hostId,
-        hostname: this.hostsCache?.hosts.find((host) => host.id === hostId)?.hostname ?? hostId,
-        nextDueAt: state.nextDueAt,
-        discoveryDueAt: state.discoveryDueAt,
-        busy: state.busy,
-        failures: state.failures,
-        discoveryFailures: state.discoveryFailures,
-        lastOutcome: state.lastOutcome,
-        lastTask: state.lastTask,
-        lastDurationMs: state.lastDurationMs,
-        lastRunAt: state.lastRunAt,
+      concurrency: inner?.concurrency ?? (this.parallelEnabled ? this.concurrency : 1),
+      active: inner?.active ?? 0,
+      hosts: (inner?.hosts ?? []).map((host) => ({
+        hostId: host.hostId,
+        hostname: host.hostname,
+        nextDueAt: host.tasks.POLL.nextDueAt,
+        discoveryDueAt: host.tasks.DISCOVERY.nextDueAt,
+        busy: host.busy,
+        failures: host.failures,
+        discoveryFailures: host.discoveryFailures,
+        lastOutcome:
+          host.lastOutcome === 'SKIPPED' ? 'ERROR' : (host.lastOutcome as SnmpHostRunMetric['outcome'] | null),
+        lastTask:
+          host.lastTask === 'DISCOVERY' || host.lastTask === 'POLL'
+            ? host.lastTask
+            : host.lastTask === null
+              ? null
+              : 'POLL',
+        lastDurationMs: host.lastDurationMs,
+        lastRunAt: host.lastRunAt,
       })),
     };
   }
