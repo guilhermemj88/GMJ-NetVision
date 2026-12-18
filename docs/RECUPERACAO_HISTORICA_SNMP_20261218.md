@@ -1,10 +1,11 @@
 # Recuperação histórica do incidente SNMP — procedimento e dry-run (2026-12-18)
 
-**Status:** procedimento implementado e **dry-run executado somente leitura em produção**; **nenhuma quarentena, reagregação, backup ou migration foi aplicada em produção**. A execução de `--apply` depende de aprovação explícita e da aplicação prévia da migration aditiva `20261218120000_snmp_counter_integrity`.
+**Status:** procedimento implementado; a migration aditiva `20261218120000_snmp_counter_integrity` foi aplicada em produção em 2026-12-18 (56ª migration, antes do novo binário), e o **dry-run pós-migration foi executado somente leitura** em `2026-12-18T18:51:42Z` (`capabilities.hasQuarantine/hasHourlyBackup/hasRecoveryRun = true`). **Nenhuma quarentena, reagregação ou `--apply` foi executado** (`quarantinedAt` = 0, `InterfaceMetricHourlyBackup` = 0, `SnmpRecoveryRun` = 0); `--apply` permanece bloqueado até aprovação específica.
 
 - Script: `apps/api/src/scripts/recover-snmp-counter-incident.ts`
 - Comando npm: `snmp:recover` em `@gmj/api`
-- Auditoria/dry-run: executado em `2026-12-18T17:56:11Z` contra o banco operacional da IMPLANTAR em transação `READ ONLY` (schema ainda sem a migration; `hasQuarantine=false`, `hasHourlyBackup=false`, `hasRecoveryRun=false`). O JSON completo do dry-run não é versionado (contém identificadores operacionais); os totais estão abaixo.
+- Auditoria/dry-run pré-migration: executado em `2026-12-18T17:56:11Z` contra o banco operacional da IMPLANTAR em transação `READ ONLY` (schema ainda sem a migration; `hasQuarantine=false`, `hasHourlyBackup=false`, `hasRecoveryRun=false`).
+- Dry-run pós-migration: executado em `2026-12-18T18:51:42Z` contra o banco operacional (transação `READ ONLY`), com as três capacidades habilitadas; mesmos totais do pré-migration. JSON preservado fora do Git em `/var/backups/netvision/20261218-snmp-p0-p1-homolog/recovery-dryrun-post-migration.json` (contém identificadores operacionais). Detalhes adicionais de classificação em §1.2.
 
 ## 1. Critério determinístico
 
@@ -21,6 +22,23 @@ O manifesto é reconstruído por SQL a partir das amostras brutas, sem depender 
 - Confirmado: **25 polls**, **3.131 linhas não-sentinela** (1.436/1.520/175), **48 sentinelas**, **47 amostras usáveis inválidas**, **612 baselines pós-fallback** e **19 nomes de virtuais afetadas** (com a ressalva de 18 ativas + MUVVI arquivada).
 - O número preliminar de **201 buckets / 178 interfaces** do diagnóstico **não é reproduzido** por um critério SQL determinístico único. Dependendo do recorte: 29 buckets contêm diretamente as 47 amostras inválidas; 131 buckets contêm taxas positivas de fallback; 1.812 buckets contêm alguma linha candidata; e, ao excluir todos os candidatos, **937 buckets** mudam de estatística (937 de `sampleCount`, 166 de taxas, 21 de erros/discards). O dry-run adota o escopo reproduzível de 1.812 buckets candidatos e informa exatamente os 937 que mudariam; a divergência está registrada para decisão antes do `--apply`, sem flexibilizar critérios.
 - Máximos antes/depois no dry-run: `rxBpsMax` 49.152.493.914.086,88 → 106.361.406.324,97 bps; `txBpsMax` 86.258.636.887.822,44 → 106.522.342.423,68 bps. O teto residual ~106 Gbps está dentro da tolerância de 10 % de interfaces de 100 Gbps já existente na regra de validade; não é um valor de 49 Tbps.
+
+### 1.2 Classificação detalhada dos candidatos (dry-run pós-migration, 18:51:42 UTC)
+
+| Origem / motivo | Linhas | Taxa zero (`rx=tx=0`) | Baseline (`-1`) | Taxa positiva | Linhas com delta de erros/descartes ≠ 0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `FALLBACK` / `SNMP_FALLBACK_COUNTER32_20261218` | 3.131 | 1.520 | 1.436 | 175 | 74 |
+| `FALLBACK` / `SNMP_FALLBACK_SENTINEL_20261218` | 48 | 48 | 0 | 0 | 16 |
+| `POST_FALLBACK` / `SNMP_POST_FALLBACK_BASELINE_20261218` | 612 | 0 | 612 | 0 | 58 |
+| `POST_FALLBACK` / `SNMP_POST_FALLBACK_INVALID_20261218` | 47 | 0 | 0 | 47 | 3 |
+| **Total** | **3.838** | **1.568** | **2.048** | **222** | **151** |
+
+- **Comprovadamente inválidos:** 48 sentinelas (`inOctets`/`outOctets = 4294967295`) + 175 linhas de fallback com taxa positiva + 47 amostras pós-fallback usáveis inválidas (taxas fisicamente impossíveis/resets) = **270 linhas**; as duas amostras de 49,15 Tbps e 86,26 Tbps estão nesse grupo.
+- **Baselines de transição:** 1.436 baselines de fallback (`rxBps=-1`) + 612 baselines pós-fallback (`rxBps=-1`/`txBps=-1`); não são picos de tráfego, mas pertencem a polls/transições afetados e são separados por motivo próprio. Os 2.480 `-1/-1` observados nas amostras novas após o deploy (baseline inicial de proveniência 64 bits) são baselines legítimos do novo código e não se confundem com estes candidatos históricos.
+- **Zeros eventualmente legítimos:** 1.520 linhas de fallback com `rxBps=txBps=0` + 48 sentinelas com taxa zero. O manifesto mantém o motivo `SNMP_FALLBACK_COUNTER32_20261218` por poll (fallback de largura de contador), mas o recorte de zeros está explicitado para decisão; não se deve tratar zero como pico nem ampliar quarentena além do critério determinístico aprovado.
+- **Erros/descartes:** 151 linhas candidatas possuem deltas de erros/descartes ≠ 0 e, se a quarentena atual (por linha inteira) for aplicada, **21 buckets horários** terão também a estatística de erros/descartes recalculada (parte dos 937 buckets que mudam). Isso está separado no dry-run (`hourly.bucketsErrorsChanged=21`) para que a aprovação do `--apply` decida explicitamente se essas métricas devem ser preservadas/tratadas à parte, em vez de invalidar métricas válidas indiscriminadamente.
+- **Interfaces virtuais:** 18 virtuais ativas + MUVVI arquivada (19 nomes; 3 registros arquivados). Contaminação encontrada: **0 amostras** e **0 agregados horários virtuais** no recorte; nenhuma reescrita virtual é proposta pelo script.
+- **Estado do banco:** após a migration, `quarantinedAt=0`, `InterfaceMetricHourlyBackup=0`, `SnmpRecoveryRun=0` e 56 migrations ativas; nenhum `--apply` foi executado.
 
 ## 2. Execução
 
@@ -58,4 +76,4 @@ Pré-requisitos: backup verificado do banco; migration `20261218120000_snmp_coun
 - Para desfazer apenas a quarentena de um conjunto autorizado: `UPDATE "InterfaceMetricSample" SET "quarantinedAt"=NULL, "quarantineReason"=NULL WHERE ...` (não executar sem aprovação; não há script destrutivo).
 - Para restaurar um agregado horário: copiar de `InterfaceMetricHourlyBackup` (contém os valores anteriores à reagregação). Nenhum backup é apagado.
 - A migration é aditiva e não exige rollback destrutivo; o código anterior continua compatível com as colunas extras.
-- Não houve execução de `--apply`, migration, restart ou qualquer escrita em produção nesta etapa.
+- A migration aditiva `20261218120000_snmp_counter_integrity` foi aplicada em produção em `2026-12-18 18:47:11 UTC` (56ª migration) e o dry-run pós-migration foi executado em `18:51:42Z` em transação `READ ONLY`; **não houve execução de `--apply`, quarentena, reagregação ou escrita de recuperação** (`quarantinedAt=0`, `InterfaceMetricHourlyBackup=0`, `SnmpRecoveryRun=0`).
