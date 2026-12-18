@@ -6,9 +6,9 @@
 
 ## 1. Requisitos e versões
 
-- **Sistema**: Ubuntu/Linux com `systemd`, `nginx` e PostgreSQL 16 já instalados/configurados (o instalador não instala pacotes do sistema nem cria o banco).
+- **Sistema**: Ubuntu/Linux com `systemd`, `nginx` e PostgreSQL 16+ já instalados/configurados (18.7 validado na IMPLANTAR; o instalador não instala pacotes do sistema nem cria o banco).
 - **Node.js** ≥ 20 (Node 24 LTS testado), **npm** ≥ 10.
-- **PostgreSQL 16**; cliente `psql`/`pg_restore`/`pg_dump` para backup/verificação.
+- **PostgreSQL 16+** (18.7 na IMPLANTAR); cliente `psql`/`pg_restore`/`pg_dump` para backup/verificação.
 - **Aplicação**: monorepo npm workspaces (`apps/api`, `apps/web`, `packages/shared`, `packages/ui`, `apps/snapshot-renderer`, `tools/mcp-netvision`); Fastify 5 + Prisma 6 + Zod; Next.js 16/React 19; Vitest.
 - **Serviços opcionais**: MCP principal/MCP-VSI dedicado, Fast Observer, retenção SNMP, snapshot renderer, previews — cada um tem unit/script próprio em `deploy/` e runbook específico; não são pré-requisito para o mapa/API/Web básicos.
 - **Portas padrão**: API `127.0.0.1:3333`; Web `127.0.0.1:3000`; nginx HTTP `80` (HTTPS é configuração adicional por ambiente); MCP-VSI via socket Unix dedicado; MCP gateway atrás de proxy/porta interna conforme instalação.
@@ -63,7 +63,8 @@ Build inclui API, shared, snapshot-renderer, Web e `tools/mcp-netvision`. Para o
 
 - Variável principal: `DATABASE_URL`.
 - Aplicar migrations: `npx prisma migrate deploy --schema apps/api/prisma/schema.prisma` (ou `npm run db:migrate -- --name <nome>` apenas em desenvolvimento para criar nova migration).
-- Estado de referência: **55 migrations** (últimas: dashboards, seções, interfaces virtuais, `ifindex_bigint`, `snmp_host_lease`); ver [`BANCO_DE_DADOS.md`](./BANCO_DE_DADOS.md).
+- Estado de referência: **56 migrations** (últimas: dashboards, seções, interfaces virtuais, `ifindex_bigint`, `snmp_host_lease`, `snmp_counter_integrity`); ver [`BANCO_DE_DADOS.md`](./BANCO_DE_DADOS.md).
+- A migration `20261218120000_snmp_counter_integrity` é aditiva e foi aplicada na IMPLANTAR em 2026-12-18 18:47:11 UTC; instalações existentes devem aplicar backup verificado + `prisma migrate deploy` antes do binário que grava `counterWidth`/`counterSource`/`quarantinedAt`. A recuperação histórica (`snmp:recover`) permanece dry-run por padrão e exige aprovação para `--apply`.
 - `ifIndex` é BIGINT; nunca reverter para INT4 após valores > INT4; down SQL de `20261217180000_ifindex_bigint` é guardado e só pode ser usado antes de qualquer valor alto, com backup/autorização.
 - **Particionamento/retenção**: `InterfaceMetricSample` é particionada por dia; mantenha a manutenção de partições e o timer de retenção (`deploy/snmp-retention/`). No modelo atual `RETENTION_MAINTAIN_ARGS` vazio mantém descarte desligado; `--allow-drop` só com política aprovada e backup.
 - **Backup**: ver seção 8; o banco de produção deve ter backup completo antes de qualquer migration/upgrade.
@@ -78,6 +79,18 @@ Build inclui API, shared, snapshot-renderer, Web e `tools/mcp-netvision`. Para o
 - Coleta sequencial é o default. Para habilitar o coletor paralelo, configurar as flags da seção 5 **somente após autorização/janela**; manter allowlist explícita para pilotos e nunca ampliar automaticamente.
 - Coleta PPPoE/PPP online já suporta contadores Huawei/MikroTik/Juniper (`SNMP_HUAWEI`, `SNMP_MIKROTIK`, `SNMP_JUNIPER`). Sessões individuais não são coletadas por padrão; `search_pppoe_sessions` permanece gated (`NETVISION_MCP_PPPOE_SESSIONS=1` só com coleta real comprovada e autorização).
 - MCPs: principal em `tools/mcp-netvision` (inclui ferramentas de leitura, PPPoE summary, VSI); MCP-VSI dedicado tem units em `deploy/mcp-vsi/` e configuração de credencial/socket; não expor ferramentas administrativas no gateway de produção. Ver [`SEGURANCA.md`](./SEGURANCA.md).
+
+### 4.1.1 Governador SNMP compartilhado entre API e Fast Observer
+
+- Em instalações com **API (`root`) e Fast Observer (`DynamicUser`) em usuários distintos**, o orçamento compartilhado exige diretório e grupo comuns (validado na IMPLANTAR em 2026-12-18):
+  1. criar grupo de sistema `netvision-snmp` (`groupadd --system netvision-snmp`);
+  2. instalar `deploy/snmp-governor/netvision-snmp-budget.tmpfiles.conf` em `/etc/tmpfiles.d/` e executar `systemd-tmpfiles --create /etc/tmpfiles.d/netvision-snmp-budget.conf` (diretório `/run/netvision-snmp` `2770 root:netvision-snmp`);
+  3. adicionar o arquivo de ambiente da API (`SNMP_RATE_LIMIT_BUDGET_FILE=/run/netvision-snmp/governor-budget.json`, `SNMP_RATE_LIMIT_BUDGET_REQUIRED=true`, `SNMP_RATE_LIMIT_BUDGET_FILE_MODE=0660`, limites explícitos) em `EnvironmentFile=` posterior;
+  4. instalar `deploy/snmp-governor/netvision-fast-observer-snmp-governor.conf` em `/etc/systemd/system/netvision-fast-observer.service.d/zz-snmp-governor.conf` (`SupplementaryGroups=netvision-snmp`, `ReadWritePaths=/run/netvision-snmp`, mesmos limites);
+  5. confirmar em `/proc/<pid>/environ` que API e observer têm as mesmas chaves e que `/run/netvision-snmp/governor-budget.json` é criado com `0660` no grupo comum.
+- O governador é **fail-closed** por padrão quando há arquivo em produção (`budgetFileRequired=true`); falha de arquivo/trava/limites divergentes degrada `/ready` e impede a requisição SNMP, sem fallback local silencioso. Para desligar o compartilhamento (somente em teste/diagnóstico) usar `SNMP_RATE_LIMIT_BUDGET_REQUIRED=false` explicitamente.
+- **Privilégios do Fast Observer (somente leitura):** o papel read-only usado em `MITIGATION_FAST_SOURCE_DATABASE_URL` precisa de `SELECT` em `Device`, `Interface`, `SnmpCredential`, `BgpMitigationProfile` e **`MitigationTrafficObservation`**. Sem o `SELECT` nesta última, o `ApiObservationMirrorReader` cai em `SOURCE_UNAVAILABLE` e o observer volta a fazer GETs SNMP duplicados com o Fast polling da API (validado e corrigido na IMPLANTAR em 18/12). Use o template `deploy/snmp-governor/50-fast-observer-read-grants.sql`, mantendo o papel sem escrita e com transação read-only.
+- O Fast Observer pode ser empacotado pelo script canônico `deploy/build-fast-observer.mjs` (requer diretório `rc-<commit>/build` e `--mode OBSERVE`; gera `runtime/dist`, `node_modules` mínimos e `release.json` com hash). Ver [`PUBLICACAO_CORRECOES_SNMP_P0_P1_20261218.md`](./PUBLICACAO_CORRECOES_SNMP_P0_P1_20261218.md).
 
 ### 4.2 Retenção SNMP
 
@@ -138,7 +151,10 @@ Use `.env.example` como base; os valores abaixo são os defaults seguros de cód
 | `SNMP_MAX_REQUESTS_PER_SECOND` / `SNMP_MAX_BURST` | `12` / `24` | taxa/rajada globais |
 | `SNMP_MAX_IN_FLIGHT_GLOBAL` / `SNMP_MAX_IN_FLIGHT_PER_HOST` | `8` / `2` | concorrência em voo global e por host |
 | `SNMP_BUDGET_POLL_PERCENT` / `_AUXILIARY_` / `_DISCOVERY_` / `_FAST_` | `45` / `20` / `10` / `25` | orçamento por categoria (normalizado, piso 1 %) |
-| `SNMP_RATE_LIMIT_BUDGET_FILE` | `/run/netvision-snmp-request-budget.json` (prod) / `none` desliga | bucket compartilhado entre API e Fast Observer |
+| `SNMP_RATE_LIMIT_BUDGET_FILE` | `/run/netvision-snmp-request-budget.json` (prod) / `none` desliga; IMPLANTAR usa `/run/netvision-snmp/governor-budget.json` | bucket compartilhado entre API e Fast Observer |
+| `SNMP_RATE_LIMIT_BUDGET_REQUIRED` | `true` com arquivo em produção | falha fechada sem fallback local se o arquivo estiver indisponível/corrompido |
+| `SNMP_RATE_LIMIT_BUDGET_FILE_MODE` | `0600` (use `0660` com grupo comum) | permissão do arquivo compartilhado |
+| `SNMP_RATE_LIMIT_RESERVATION_TTL_MS` | `30000` (5 s–600 s) | expiração de reservas de processos encerrados |
 | `MITIGATION_FAST_OBSERVER_MIRROR_ENABLED` | `true` | observer reutiliza observação fresca da API sem duplicar SNMP |
 | `MITIGATION_FAST_OBSERVER_MIRROR_MAX_AGE_MS` | `20000` | idade máxima da amostra espelhada (1–120 s) |
 

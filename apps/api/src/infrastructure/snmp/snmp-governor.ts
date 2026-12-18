@@ -14,7 +14,19 @@
  * por concorrência de 4 workers), com margem conservadora.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { promises as fs } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  chmodSync,
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 
 export type SnmpRequestCategory = 'POLL' | 'AUXILIARY' | 'DISCOVERY' | 'FAST';
@@ -28,6 +40,22 @@ export interface SnmpGovernorConfig {
   maxInFlightPerHost: number;
   categoryShares: Record<SnmpRequestCategory, number>;
   budgetFile: string | null;
+  /** Em produção com arquivo compartilhado, falha do arquivo é fail-closed (nunca fallback local). */
+  budgetFileRequired: boolean;
+  /** Permissão do arquivo compartilhado (0600 privado ou 0660 para grupo compartilhado). */
+  budgetFileMode: number;
+  /** TTL das reservas em voo no arquivo compartilhado (processo encerrado é recolhido por PID/TTL). */
+  reservationTtlMs: number;
+}
+
+export class SnmpGovernorUnavailableError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SnmpGovernorUnavailableError';
+  }
 }
 
 const CATEGORIES: readonly SnmpRequestCategory[] = ['POLL', 'AUXILIARY', 'DISCOVERY', 'FAST'];
@@ -89,6 +117,19 @@ export function snmpGovernorConfig(
         (process.platform !== 'win32' && !isTest && env.DEMO_MODE !== 'true'
           ? '/run/netvision-snmp-request-budget.json'
           : null);
+  const requiredRaw = env.SNMP_RATE_LIMIT_BUDGET_REQUIRED?.trim().toLowerCase();
+  const defaultRequired = budgetFile !== null && !isTest && env.DEMO_MODE !== 'true';
+  const budgetFileRequired =
+    budgetFile !== null &&
+    (requiredRaw === undefined ? defaultRequired : !['0', 'false', 'no', 'off'].includes(requiredRaw));
+  const reservationTtlMs = Math.round(
+    parseNumber(env.SNMP_RATE_LIMIT_RESERVATION_TTL_MS, 30_000, 5_000, 600_000),
+  );
+  const modeRaw = env.SNMP_RATE_LIMIT_BUDGET_FILE_MODE?.trim();
+  const budgetFileMode =
+    modeRaw && /^0?[0-7]{3}$/.test(modeRaw) && [0o600, 0o660].includes(Number.parseInt(modeRaw, 8))
+      ? Number.parseInt(modeRaw, 8)
+      : 0o600;
   return {
     enabled,
     maxRequestsPerSecond,
@@ -97,6 +138,9 @@ export function snmpGovernorConfig(
     maxInFlightPerHost,
     categoryShares: normalizedShares,
     budgetFile,
+    budgetFileRequired,
+    budgetFileMode,
+    reservationTtlMs,
   };
 }
 
@@ -106,8 +150,63 @@ interface BucketState {
   categories: Record<SnmpRequestCategory, number>;
 }
 
+interface SharedReservation {
+  id: string;
+  host: string;
+  pid: number;
+  expiresAt: number;
+}
+
 interface PersistedBucketState extends BucketState {
-  version: 1;
+  version: 1 | 2;
+  reservations?: SharedReservation[];
+  limitsKey?: string;
+}
+
+interface SharedState extends BucketState {
+  reservations: SharedReservation[];
+  limitsKey: string;
+}
+
+const LOCK_STALE_MS = 2_000;
+const LOCK_TIMEOUT_MS = 100;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+function limitsKeyOf(config: SnmpGovernorConfig): string {
+  return JSON.stringify({
+    maxRequestsPerSecond: config.maxRequestsPerSecond,
+    maxBurst: config.maxBurst,
+    maxInFlightGlobal: config.maxInFlightGlobal,
+    maxInFlightPerHost: config.maxInFlightPerHost,
+    categoryShares: {
+      POLL: Math.round(config.categoryShares.POLL * 1e6) / 1e6,
+      AUXILIARY: Math.round(config.categoryShares.AUXILIARY * 1e6) / 1e6,
+      DISCOVERY: Math.round(config.categoryShares.DISCOVERY * 1e6) / 1e6,
+      FAST: Math.round(config.categoryShares.FAST * 1e6) / 1e6,
+    },
+  });
 }
 
 function emptyBucketState(now: number, config: SnmpGovernorConfig): BucketState {
@@ -180,17 +279,23 @@ export interface SnmpGovernorSnapshot {
   maxInFlightPerHost: number;
   categoryShares: Record<SnmpRequestCategory, number>;
   budgetFile: string | null;
+  budgetFileRequired: boolean;
+  budgetFileMode: number;
+  reservationTtlMs: number;
+  lastSharedError: string | null;
 }
 
 export class SnmpRequestGovernor {
   private readonly config: SnmpGovernorConfig;
   private readonly now: () => number;
+  private readonly limitsKey: string;
   private bucket: BucketState;
   private activeGlobal = 0;
   private readonly activeByHost = new Map<string, number>();
   private readonly waiters: Array<() => void> = [];
-  private fileFallbackLogged = false;
+  private lastSharedError: string | null = null;
   private totalRequests = 0;
+  private tmpSequence = 0;
 
   constructor(
     config: Partial<SnmpGovernorConfig> = {},
@@ -216,35 +321,13 @@ export class SnmpRequestGovernor {
       ) as Record<SnmpRequestCategory, number>;
     }
     this.config = { ...merged, categoryShares: shares };
+    this.limitsKey = limitsKeyOf(this.config);
     this.now = options.now ?? Date.now;
     this.bucket = emptyBucketState(this.now(), this.config);
   }
 
   getConfig(): SnmpGovernorConfig {
     return { ...this.config, categoryShares: { ...this.config.categoryShares } };
-  }
-
-  /** Adquire um slot de concorrência e um token de taxa; retorna a função de liberação. */
-  async acquire(
-    host: string,
-    category: SnmpRequestCategory = currentSnmpCategory(),
-    _kind: SnmpRequestKind = 'GET',
-  ): Promise<() => void> {
-    if (!this.config.enabled) return () => undefined;
-    await this.acquireInFlight(host);
-    try {
-      await this.acquireTokens(category);
-    } catch (error) {
-      this.releaseInFlight(host);
-      throw error;
-    }
-    this.totalRequests += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.releaseInFlight(host);
-    };
   }
 
   snapshot(): SnmpGovernorSnapshot {
@@ -258,11 +341,406 @@ export class SnmpRequestGovernor {
       maxInFlightPerHost: this.config.maxInFlightPerHost,
       categoryShares: { ...this.config.categoryShares },
       budgetFile: this.config.budgetFile,
+      budgetFileRequired: this.config.budgetFileRequired,
+      budgetFileMode: this.config.budgetFileMode,
+      reservationTtlMs: this.config.reservationTtlMs,
+      lastSharedError: this.lastSharedError,
     };
   }
 
   get requestsGranted(): number {
     return this.totalRequests;
+  }
+
+  /** Adquire slot de concorrência e token de taxa; retorna a função de liberação. */
+  async acquire(
+    host: string,
+    category: SnmpRequestCategory = currentSnmpCategory(),
+    _kind: SnmpRequestKind = 'GET',
+  ): Promise<() => void> {
+    if (!this.config.enabled) return () => undefined;
+    const normalizedHost = host.trim().toLowerCase();
+    if (this.config.budgetFile) {
+      if (this.config.budgetFileRequired) {
+        return this.acquireSharedRequired(this.config.budgetFile, normalizedHost, category);
+      }
+      const shared = await this.acquireSharedOptional(this.config.budgetFile, normalizedHost, category);
+      if (shared) return shared;
+    }
+    await this.acquireInFlight(normalizedHost);
+    try {
+      await this.acquireTokens(category);
+    } catch (error) {
+      this.releaseInFlight(normalizedHost);
+      throw error;
+    }
+    this.totalRequests += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.releaseInFlight(normalizedHost);
+    };
+  }
+
+  private errorText(error: unknown): string {
+    if (error instanceof SnmpGovernorUnavailableError) return `${error.code}: ${error.message}`;
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  private async acquireSharedRequired(
+    file: string,
+    host: string,
+    category: SnmpRequestCategory,
+  ): Promise<() => void> {
+    let lockRetries = 0;
+    while (true) {
+      try {
+        const result = this.trySharedAcquire(file, host, category);
+        if (result.kind === 'granted') {
+          this.lastSharedError = null;
+          return this.grantShared(file, host, result.id);
+        }
+        lockRetries = 0;
+        await sleep(result.waitMs);
+      } catch (error) {
+        if (error instanceof SnmpGovernorUnavailableError && error.code === 'SNMP_GOVERNOR_BUDGET_LOCK_TIMEOUT') {
+          // Contenção transitória da trava: espera assincronamente, sem fallback
+          // para orçamento local; após ~2 s persistindo, falha fechado.
+          lockRetries += 1;
+          if (lockRetries <= 100) {
+            await sleep(20);
+            continue;
+          }
+        }
+        this.lastSharedError = this.errorText(error);
+        throw error instanceof SnmpGovernorUnavailableError
+          ? error
+          : new SnmpGovernorUnavailableError('SNMP_GOVERNOR_BUDGET_UNAVAILABLE', this.errorText(error));
+      }
+    }
+  }
+
+  private async acquireSharedOptional(
+    file: string,
+    host: string,
+    category: SnmpRequestCategory,
+  ): Promise<(() => void) | null> {
+    while (true) {
+      try {
+        const result = this.trySharedAcquire(file, host, category);
+        if (result.kind === 'granted') {
+          this.lastSharedError = null;
+          return this.grantShared(file, host, result.id);
+        }
+        await sleep(result.waitMs);
+      } catch (error) {
+        this.lastSharedError = this.errorText(error);
+        return null;
+      }
+    }
+  }
+
+  private grantShared(file: string, host: string, reservationId: string): () => void {
+    this.activeGlobal += 1;
+    this.activeByHost.set(host, (this.activeByHost.get(host) ?? 0) + 1);
+    this.totalRequests += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      try {
+        this.releaseSharedReservation(file, reservationId);
+      } catch (error) {
+        this.lastSharedError = this.errorText(error);
+      } finally {
+        this.releaseInFlight(host);
+      }
+    };
+  }
+
+  private ensureSharedDirectory(file: string): void {
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+    } catch (error) {
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_BUDGET_UNAVAILABLE',
+        `diretório do orçamento indisponível: ${(error as NodeJS.ErrnoException).code ?? 'erro'}`,
+      );
+    }
+  }
+
+  private tryLock(lock: string, timeoutMs: number): 'ok' | 'timeout' | 'error' {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      try {
+        mkdirSync(lock);
+        return 'ok';
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        const transientRace = code === 'ENOENT' || (process.platform === 'win32' && code === 'EPERM');
+        if (code !== 'EEXIST' && !transientRace) return 'error';
+        if (transientRace) {
+          if (Date.now() >= deadline) return 'timeout';
+          sleepSync(1);
+          continue;
+        }
+        try {
+          const stat = statSync(lock);
+          if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+            rmSync(lock, { recursive: true, force: true });
+            continue;
+          }
+        } catch {
+          // trava desapareceu: tenta de novo
+        }
+        if (Date.now() >= deadline) return 'timeout';
+        sleepSync(2);
+      }
+    }
+  }
+
+  private readSharedState(file: string, now: number): SharedState {
+    let raw: string;
+    try {
+      raw = readFileSync(file, 'utf8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        return {
+          ...emptyBucketState(now, this.config),
+          reservations: [],
+          limitsKey: this.limitsKey,
+        };
+      }
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_BUDGET_UNAVAILABLE',
+        `leitura do orçamento compartilhado falhou (${code ?? 'erro'})`,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_BUDGET_CORRUPT',
+        'arquivo de orçamento compartilhado não é JSON válido',
+      );
+    }
+    if (!isRecord(parsed)) {
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_BUDGET_CORRUPT',
+        'estado do orçamento compartilhado inválido',
+      );
+    }
+    const version = parsed.version;
+    if (version !== 1 && version !== 2) {
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_BUDGET_CORRUPT',
+        'versão desconhecida do estado do orçamento compartilhado',
+      );
+    }
+    const at = finiteNumber(parsed.at);
+    const global = finiteNumber(parsed.global);
+    const categoriesRaw = parsed.categories;
+    if (at === null || global === null || global < 0 || !isRecord(categoriesRaw)) {
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_BUDGET_CORRUPT',
+        'bucket do orçamento compartilhado inválido',
+      );
+    }
+    const categories = {} as Record<SnmpRequestCategory, number>;
+    for (const category of CATEGORIES) {
+      const value = finiteNumber(categoriesRaw[category]);
+      if (value === null || value < 0) {
+        throw new SnmpGovernorUnavailableError(
+          'SNMP_GOVERNOR_BUDGET_CORRUPT',
+          `categoria ${category} do orçamento compartilhado inválida`,
+        );
+      }
+      categories[category] = value;
+    }
+    if (version === 1) {
+      return { at, global, categories, reservations: [], limitsKey: this.limitsKey };
+    }
+    if (typeof parsed.limitsKey !== 'string' || parsed.limitsKey.length === 0) {
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_BUDGET_CORRUPT',
+        'limites ausentes no estado do orçamento compartilhado',
+      );
+    }
+    if (parsed.limitsKey !== this.limitsKey) {
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_CONFIG_MISMATCH',
+        'processos usam limites SNMP diferentes para o mesmo arquivo de orçamento',
+      );
+    }
+    if (!Array.isArray(parsed.reservations)) {
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_BUDGET_CORRUPT',
+        'reservas ausentes no estado do orçamento compartilhado',
+      );
+    }
+    const reservations: SharedReservation[] = [];
+    for (const item of parsed.reservations) {
+      if (!isRecord(item)) {
+        throw new SnmpGovernorUnavailableError('SNMP_GOVERNOR_BUDGET_CORRUPT', 'reserva inválida');
+      }
+      const id = typeof item.id === 'string' && item.id.length > 0 ? item.id : null;
+      const host = typeof item.host === 'string' && item.host.length > 0 ? item.host : null;
+      const pid = finiteNumber(item.pid);
+      const expiresAt = finiteNumber(item.expiresAt);
+      if (
+        id === null ||
+        host === null ||
+        pid === null ||
+        !Number.isInteger(pid) ||
+        pid <= 0 ||
+        expiresAt === null ||
+        expiresAt <= 0
+      ) {
+        throw new SnmpGovernorUnavailableError('SNMP_GOVERNOR_BUDGET_CORRUPT', 'reserva inválida');
+      }
+      reservations.push({ id, host, pid, expiresAt });
+    }
+    return { at, global, categories, reservations, limitsKey: parsed.limitsKey };
+  }
+
+  private writeSharedState(file: string, state: SharedState): void {
+    const persisted: PersistedBucketState = {
+      version: 2,
+      at: state.at,
+      global: state.global,
+      categories: state.categories,
+      reservations: state.reservations,
+      limitsKey: this.limitsKey,
+    };
+    const tmp = `${file}.${process.pid}.${this.tmpSequence += 1}.tmp`;
+    try {
+      const fd = openSync(tmp, 'w', 0o600);
+      try {
+        writeSync(fd, JSON.stringify(persisted));
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      chmodSync(tmp, this.config.budgetFileMode);
+      renameSync(tmp, file);
+    } catch (error) {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // temporário pode não existir
+      }
+      throw new SnmpGovernorUnavailableError(
+        'SNMP_GOVERNOR_BUDGET_WRITE_FAILED',
+        `escrita do orçamento compartilhado falhou (${(error as NodeJS.ErrnoException).code ?? 'erro'})`,
+      );
+    }
+  }
+
+  private trySharedAcquire(
+    file: string,
+    host: string,
+    category: SnmpRequestCategory,
+  ): { kind: 'granted'; id: string } | { kind: 'wait'; waitMs: number } {
+    this.ensureSharedDirectory(file);
+    const lock = `${file}.lock`;
+    const locked = this.tryLock(lock, LOCK_TIMEOUT_MS);
+    if (locked !== 'ok') {
+      throw new SnmpGovernorUnavailableError(
+        locked === 'timeout' ? 'SNMP_GOVERNOR_BUDGET_LOCK_TIMEOUT' : 'SNMP_GOVERNOR_BUDGET_UNAVAILABLE',
+        'não foi possível obter a trava do orçamento compartilhado',
+      );
+    }
+    try {
+      const now = this.now();
+      const state = this.readSharedState(file, now);
+      const beforeReservations = state.reservations.length;
+      state.reservations = state.reservations.filter(
+        (reservation) => reservation.expiresAt > now && isPidAlive(reservation.pid),
+      );
+      let dirty = state.reservations.length !== beforeReservations;
+      const globalActive = state.reservations.length;
+      const hostActive = state.reservations.filter((reservation) => reservation.host === host).length;
+      if (globalActive >= this.config.maxInFlightGlobal || hostActive >= this.config.maxInFlightPerHost) {
+        if (dirty) this.writeSharedState(file, state);
+        return { kind: 'wait', waitMs: 25 };
+      }
+      const refilled = refill(state, now, this.config);
+      state.at = refilled.at;
+      state.global = refilled.global;
+      state.categories = refilled.categories;
+      const waitMs = waitMsFor(state, category, this.config);
+      if (waitMs > 0) {
+        if (dirty) this.writeSharedState(file, state);
+        return { kind: 'wait', waitMs: Math.min(Math.max(1, waitMs), 100) };
+      }
+      const consumed = consume(state, category);
+      const id = randomUUID();
+      this.writeSharedState(file, {
+        ...consumed,
+        reservations: [
+          ...state.reservations,
+          { id, host, pid: process.pid, expiresAt: now + this.config.reservationTtlMs },
+        ],
+        limitsKey: this.limitsKey,
+      });
+      return { kind: 'granted', id };
+    } finally {
+      rmSync(lock, { recursive: true, force: true });
+    }
+  }
+
+  private releaseSharedReservation(file: string, reservationId: string): void {
+    const lock = `${file}.lock`;
+    const locked = this.tryLock(lock, LOCK_TIMEOUT_MS);
+    if (locked !== 'ok') {
+      throw new SnmpGovernorUnavailableError(
+        locked === 'timeout' ? 'SNMP_GOVERNOR_BUDGET_LOCK_TIMEOUT' : 'SNMP_GOVERNOR_BUDGET_UNAVAILABLE',
+        'não foi possível liberar reserva do orçamento compartilhado',
+      );
+    }
+    try {
+      let text: string;
+      try {
+        text = readFileSync(file, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw new SnmpGovernorUnavailableError(
+          'SNMP_GOVERNOR_BUDGET_UNAVAILABLE',
+          `leitura na liberação falhou (${(error as NodeJS.ErrnoException).code ?? 'erro'})`,
+        );
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new SnmpGovernorUnavailableError(
+          'SNMP_GOVERNOR_BUDGET_CORRUPT',
+          'arquivo de orçamento corrompido na liberação',
+        );
+      }
+      if (!isRecord(parsed) || (parsed.version !== 1 && parsed.version !== 2)) {
+        throw new SnmpGovernorUnavailableError(
+          'SNMP_GOVERNOR_BUDGET_CORRUPT',
+          'estado inválido na liberação',
+        );
+      }
+      if (parsed.version === 1) return;
+      const now = this.now();
+      const state = this.readSharedState(file, now);
+      const before = state.reservations.length;
+      state.reservations = state.reservations.filter(
+        (reservation) =>
+          reservation.id !== reservationId &&
+          reservation.expiresAt > now &&
+          isPidAlive(reservation.pid),
+      );
+      if (state.reservations.length !== before) this.writeSharedState(file, state);
+    } finally {
+      rmSync(lock, { recursive: true, force: true });
+    }
   }
 
   private async acquireInFlight(host: string): Promise<void> {
@@ -290,16 +768,6 @@ export class SnmpRequestGovernor {
   }
 
   private async acquireTokens(category: SnmpRequestCategory): Promise<void> {
-    const file = this.config.budgetFile;
-    if (file) {
-      const waitMs = await this.tryConsumeFile(file, category);
-      if (waitMs === 0) return;
-      if (waitMs !== null) {
-        await sleep(waitMs);
-        return this.acquireTokens(category);
-      }
-      // Arquivo indisponível: fallback in-process (nunca bloqueia coleta).
-    }
     while (true) {
       const now = this.now();
       this.bucket = refill(this.bucket, now, this.config);
@@ -311,90 +779,7 @@ export class SnmpRequestGovernor {
       await sleep(Math.min(waitMs, 250));
     }
   }
-
-  /**
-   * Tenta consumir um token no arquivo compartilhado. Retorna 0 quando
-   * consumiu, ms de espera quando falta token, ou null quando o arquivo não
-   * está disponível (fallback local).
-   */
-  private async tryConsumeFile(file: string, category: SnmpRequestCategory): Promise<number | null> {
-    try {
-      await fs.mkdir(dirname(file), { recursive: true });
-    } catch {
-      return null;
-    }
-    const lock = `${file}.lock`;
-    let locked = false;
-    for (let attempt = 0; attempt < 80 && !locked; attempt += 1) {
-      try {
-        await fs.mkdir(lock);
-        locked = true;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'EEXIST') return null;
-        try {
-          const stat = await fs.stat(lock);
-          if (Date.now() - stat.mtimeMs > 2_000) {
-            await fs.rm(lock, { recursive: true, force: true });
-            continue;
-          }
-        } catch {
-          // trava desapareceu: tenta novamente
-        }
-        await sleep(5);
-      }
-    }
-    if (!locked) return null;
-    try {
-      const now = this.now();
-      let state = emptyBucketState(now, this.config);
-      try {
-        const raw = await fs.readFile(file, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<PersistedBucketState>;
-        if (parsed && typeof parsed.at === 'number' && parsed.categories) {
-          state = {
-            at: parsed.at,
-            global: Number(parsed.global ?? this.config.maxBurst),
-            categories: {
-              POLL: Number(parsed.categories.POLL ?? 0),
-              AUXILIARY: Number(parsed.categories.AUXILIARY ?? 0),
-              DISCOVERY: Number(parsed.categories.DISCOVERY ?? 0),
-              FAST: Number(parsed.categories.FAST ?? 0),
-            },
-          };
-        }
-      } catch {
-        // arquivo novo/corrompido: inicia cheio
-      }
-      state = refill(state, now, this.config);
-      const waitMs = waitMsFor(state, category, this.config);
-      if (waitMs > 0) {
-        await this.writeFileState(file, state);
-        return waitMs;
-      }
-      state = consume(state, category);
-      await this.writeFileState(file, state);
-      return 0;
-    } catch (error) {
-      if (!this.fileFallbackLogged) {
-        this.fileFallbackLogged = true;
-        // Sem logger aqui (camada de infraestrutura); a ausência de arquivo é
-        // observável em snapshot().budgetFile e nos testes.
-      }
-      return null;
-    } finally {
-      await fs.rm(lock, { recursive: true, force: true }).catch(() => undefined);
-    }
-  }
-
-  private async writeFileState(file: string, state: BucketState): Promise<void> {
-    const persisted: PersistedBucketState = { version: 1, ...state };
-    const tmp = `${file}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(persisted), { mode: 0o600 });
-    await fs.rename(tmp, file);
-  }
 }
-
 let defaultGovernor: SnmpRequestGovernor | null = null;
 let defaultGovernorConfigKey: string | null = null;
 

@@ -1,3 +1,4 @@
+import { mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,9 +8,25 @@ import {
   currentSnmpCategory,
   runWithSnmpCategory,
   snmpGovernorConfig,
+  type SnmpGovernorConfig,
 } from './snmp-governor';
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function sharedGovernor(file: string, overrides: Partial<SnmpGovernorConfig> = {}) {
+  return new SnmpRequestGovernor({
+    enabled: true,
+    maxRequestsPerSecond: 1_000,
+    maxBurst: 100,
+    maxInFlightGlobal: 2,
+    maxInFlightPerHost: 1,
+    categoryShares: { POLL: 70, AUXILIARY: 10, DISCOVERY: 10, FAST: 10 },
+    budgetFile: file,
+    budgetFileRequired: true,
+    reservationTtlMs: 30_000,
+    ...overrides,
+  });
+}
 
 function governor(overrides: Partial<ConstructorParameters<typeof SnmpRequestGovernor>[0]> = {}) {
   return new SnmpRequestGovernor({
@@ -129,5 +146,236 @@ describe('SnmpRequestGovernor', () => {
       maxInFlightPerHost: 2,
     });
     expect(snmpGovernorConfig({ NODE_ENV: 'test' }).enabled).toBe(false);
+  });
+
+  it('em produção com arquivo explícito o orçamento compartilhado é obrigatório por padrão', () => {
+    const config = snmpGovernorConfig({
+      NODE_ENV: 'production',
+      DEMO_MODE: 'false',
+      SNMP_RATE_LIMIT_BUDGET_FILE: '/tmp/netvision-snmp-budget.json',
+    });
+    expect(config).toMatchObject({
+      budgetFile: '/tmp/netvision-snmp-budget.json',
+      budgetFileRequired: true,
+      budgetFileMode: 0o600,
+      reservationTtlMs: 30_000,
+    });
+    expect(
+      snmpGovernorConfig({
+        NODE_ENV: 'production',
+        DEMO_MODE: 'false',
+        SNMP_RATE_LIMIT_BUDGET_FILE: '/run/netvision-snmp/budget.json',
+        SNMP_RATE_LIMIT_BUDGET_FILE_MODE: '0660',
+      }).budgetFileMode,
+    ).toBe(0o660);
+    expect(
+      snmpGovernorConfig({
+        NODE_ENV: 'production',
+        DEMO_MODE: 'false',
+        SNMP_RATE_LIMIT_BUDGET_FILE: '/run/netvision-snmp/budget.json',
+        SNMP_RATE_LIMIT_BUDGET_FILE_MODE: '0777',
+      }).budgetFileMode,
+    ).toBe(0o600);
+    expect(
+      snmpGovernorConfig({
+        NODE_ENV: 'production',
+        DEMO_MODE: 'false',
+        SNMP_RATE_LIMIT_BUDGET_FILE: '/tmp/netvision-snmp-budget.json',
+        SNMP_RATE_LIMIT_BUDGET_REQUIRED: 'false',
+        SNMP_RATE_LIMIT_RESERVATION_TTL_MS: '45000',
+      }),
+    ).toMatchObject({ budgetFileRequired: false, reservationTtlMs: 45_000 });
+    expect(
+      snmpGovernorConfig({
+        NODE_ENV: 'test',
+        DEMO_MODE: 'false',
+        SNMP_RATE_LIMIT_BUDGET_FILE: '/tmp/netvision-snmp-budget.json',
+      }).budgetFileRequired,
+    ).toBe(false);
+  });
+
+  it('compartilha global e por host entre instâncias e libera slots sincronamente', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netvision-snmp-shared-'));
+    const file = join(dir, 'budget.json');
+    try {
+      const a = sharedGovernor(file, { maxInFlightGlobal: 2, maxInFlightPerHost: 1 });
+      const b = sharedGovernor(file, { maxInFlightGlobal: 2, maxInFlightPerHost: 1 });
+      const r1 = await a.acquire('h1', 'POLL');
+      let sameHost: (() => void) | null = null;
+      const pSameHost = b.acquire('h1', 'POLL').then((release) => {
+        sameHost = release;
+        return release;
+      });
+      await delay(40);
+      expect(sameHost).toBeNull();
+      const rOtherHost = await b.acquire('h2', 'POLL');
+      expect(rOtherHost).toBeTypeOf('function');
+      r1();
+      await pSameHost;
+      expect(sameHost).toBeTypeOf('function');
+      rOtherHost();
+      sameHost!();
+      const state = JSON.parse(readFileSync(file, 'utf8')) as { reservations: unknown[] };
+      expect(state.reservations).toHaveLength(0);
+      if (process.platform !== 'win32') {
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('aplica permissão 0660 quando o arquivo compartilhado usa grupo comum', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netvision-snmp-mode-'));
+    const file = join(dir, 'budget.json');
+    try {
+      const governor = sharedGovernor(file, { budgetFileMode: 0o660 });
+      const release = await governor.acquire('h1', 'POLL');
+      release();
+      if (process.platform !== 'win32') {
+        expect(statSync(file).mode & 0o777).toBe(0o660);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('mantém concorrência global atômica sob corrida de várias instâncias', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netvision-snmp-race-'));
+    const file = join(dir, 'budget.json');
+    try {
+      const config = {
+        maxInFlightGlobal: 3,
+        maxInFlightPerHost: 10,
+        maxRequestsPerSecond: 5_000,
+        maxBurst: 10_000,
+      };
+      const governors = [sharedGovernor(file, config), sharedGovernor(file, config), sharedGovernor(file, config)];
+      let active = 0;
+      let maxActive = 0;
+      const tasks = Array.from({ length: 24 }, (_, index) => async () => {
+        const governor = governors[index % governors.length]!;
+        const release = await governor.acquire(`h${index}`, 'POLL');
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await delay(5);
+        active -= 1;
+        release();
+      });
+      await Promise.all(tasks.map((task) => task()));
+      expect(maxActive).toBe(3);
+      const state = JSON.parse(readFileSync(file, 'utf8')) as { reservations: unknown[] };
+      expect(state.reservations).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recolhe reservas abandonadas por processo encerrado e por TTL expirado', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netvision-snmp-abandoned-'));
+    const file = join(dir, 'budget.json');
+    try {
+      const a = sharedGovernor(file, { maxInFlightGlobal: 1 });
+      const release = await a.acquire('h1', 'POLL');
+      // Simula processo encerrado: PID inexistente ainda dentro do TTL.
+      const state = JSON.parse(readFileSync(file, 'utf8')) as {
+        reservations: Array<{ id: string; host: string; pid: number; expiresAt: number }>;
+      };
+      state.reservations[0]!.pid = 2_000_000_000;
+      writeFileSync(file, JSON.stringify(state));
+      const b = sharedGovernor(file, { maxInFlightGlobal: 1 });
+      const afterDeadPid = await b.acquire('h2', 'POLL');
+      expect(afterDeadPid).toBeTypeOf('function');
+      afterDeadPid();
+      // Simula TTL expirado para o PID atual (rodada anterior).
+      const state2 = JSON.parse(readFileSync(file, 'utf8')) as {
+        reservations: Array<{ id: string; host: string; pid: number; expiresAt: number }>;
+      };
+      state2.reservations.push({ id: 'expired', host: 'h3', pid: process.pid, expiresAt: Date.now() - 1 });
+      writeFileSync(file, JSON.stringify(state2));
+      const c = sharedGovernor(file, { maxInFlightGlobal: 1 });
+      const afterExpired = await c.acquire('h4', 'POLL');
+      expect(afterExpired).toBeTypeOf('function');
+      release();
+      afterExpired();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('falha fechado com arquivo corrompido ou indisponível sem cair para o orçamento local total', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netvision-snmp-corrupt-'));
+    const file = join(dir, 'budget.json');
+    const asDirectory = join(dir, 'budget-dir');
+    try {
+      writeFileSync(file, '{corrompido');
+      const g = sharedGovernor(file, { budgetFileRequired: true });
+      await expect(g.acquire('h1', 'POLL')).rejects.toMatchObject({
+        code: 'SNMP_GOVERNOR_BUDGET_CORRUPT',
+      });
+      expect(g.requestsGranted).toBe(0);
+      expect(g.snapshot()).toMatchObject({ activeGlobal: 0, lastSharedError: expect.stringContaining('SNMP_GOVERNOR_BUDGET_CORRUPT') });
+      expect(readFileSync(file, 'utf8')).toBe('{corrompido');
+
+      mkdirSync(asDirectory);
+      const h = sharedGovernor(asDirectory, { budgetFileRequired: true });
+      await expect(h.acquire('h1', 'POLL')).rejects.toMatchObject({
+        code: expect.stringMatching(/^SNMP_GOVERNOR_BUDGET_(UNAVAILABLE|CORRUPT|READ|WRITE)/),
+      });
+      expect(h.requestsGranted).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('só usa fallback local quando o modo compartilhado não é obrigatório', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netvision-snmp-fallback-'));
+    const file = join(dir, 'budget.json');
+    try {
+      writeFileSync(file, '{corrompido');
+      const g = sharedGovernor(file, { budgetFileRequired: false });
+      const release = await g.acquire('h1', 'POLL');
+      expect(release).toBeTypeOf('function');
+      expect(g.snapshot()).toMatchObject({
+        activeGlobal: 1,
+        lastSharedError: expect.stringContaining('SNMP_GOVERNOR_BUDGET_CORRUPT'),
+      });
+      release();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejeita processos com limites diferentes no mesmo arquivo compartilhado', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netvision-snmp-limits-'));
+    const file = join(dir, 'budget.json');
+    try {
+      const a = sharedGovernor(file, { maxRequestsPerSecond: 100 });
+      const release = await a.acquire('h1', 'POLL');
+      release();
+      const b = sharedGovernor(file, { maxRequestsPerSecond: 200 });
+      await expect(b.acquire('h1', 'POLL')).rejects.toMatchObject({
+        code: 'SNMP_GOVERNOR_CONFIG_MISMATCH',
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recupera trava órfã com mtime acima do limite de staleness', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netvision-snmp-lock-'));
+    const file = join(dir, 'budget.json');
+    try {
+      const lock = `${file}.lock`;
+      mkdirSync(lock);
+      const old = new Date(Date.now() - 10_000);
+      utimesSync(lock, old, old);
+      const g = sharedGovernor(file);
+      const release = await g.acquire('h1', 'POLL');
+      release();
+      expect(g.requestsGranted).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
