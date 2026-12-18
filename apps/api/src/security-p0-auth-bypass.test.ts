@@ -80,6 +80,7 @@ describe('P0-3: nenhuma forma de escrever o caminho contorna a autenticacao', ()
 
   it('rotas publicas continuam publicas (acesso legitimo preservado)', async () => {
     expect(await raw('GET', '/health')).toBe(200);
+    expect(await raw('GET', '/ready')).toBe(200);
     expect([400, 401]).toContain(await raw('POST', '/api/auth/login', '{"usernameOrEmail":"nao","password":"existe"}'));
     expect(await raw('GET', '/api/public/view/token-inexistente')).toBe(404);
     expect([400, 401, 403, 503]).toContain(await raw('POST', '/api/integrations/n8n/mitigation-command', '{}'));
@@ -132,6 +133,6 @@ describe('P0-3: escrita e RBAC por caminho ambiguo', () => {
       const status = (await app.inject({ method: r.method as 'GET', url: r.pattern.replace(/:[A-Za-z0-9_]+/g, 'x1').replace(/\*/g, 'x') })).statusCode;
       if (status !== 401) open.push(`${r.method} ${r.pattern}`);
     }
-    expect(open.sort()).toEqual(['GET /api/public/snapshot/:token', 'GET /api/public/view/:token', 'GET /api/public/view/:token/hosts/:hostId/mpls', 'GET /api/public/view/:token/hosts/:hostId/mpls/events', 'GET /health', 'GET /media/snapshot/:token', 'POST /api/auth/login', 'POST /api/integrations/n8n/mitigation-command'].sort());
+    expect(open.sort()).toEqual(['GET /api/public/snapshot/:token', 'GET /api/public/view/:token', 'GET /api/public/view/:token/hosts/:hostId/mpls', 'GET /api/public/view/:token/hosts/:hostId/mpls/events', 'GET /health', 'GET /ready', 'GET /media/snapshot/:token', 'POST /api/auth/login', 'POST /api/integrations/n8n/mitigation-command'].sort());
   });
 });

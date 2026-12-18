@@ -5,6 +5,7 @@
  */
 export const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
   'GET /health',
+  'GET /ready',
   'POST /api/auth/login',
   'GET /api/public/view/:token',
   'GET /api/public/view/:token/hosts/:hostId/mpls',

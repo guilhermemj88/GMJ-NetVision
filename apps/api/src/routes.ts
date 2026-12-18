@@ -331,6 +331,7 @@ import { LldpSnmpDiscoveryAdapter } from './infrastructure/topology/lldp-snmp-ad
 import { LldpSshDiscoveryAdapter } from './infrastructure/topology/lldp-ssh-adapter';
 import { registerHttpDrain } from './graceful-shutdown';
 import { settleBeforeClose } from './worker/mitigation/shutdown-settle';
+import { MitigationStartupReconciler, startupReconcileConfig } from './worker/mitigation/startup-reconciler';
 import {
   AUTO_TICK_LOCK_TIMEOUT_MS,
   InMemoryPolicyScopeLock,
@@ -1160,12 +1161,14 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   let lifecycle: AutoMitigationLifecycle | null = null;
   let observeTargets: (decisions: MitigationAutoDecision[]) => Promise<void> = async () => undefined;
   let lifecycleReady = false;
+  let startupReconciler: MitigationStartupReconciler | null = null;
   const autoEngineInFlight: { current: (() => string[]) | null } = { current: null };
   app.get('/api/bgp/mitigation/auto/lifecycle', async () => ({
     pilot: lifecycle?.pilotStatus() ?? null,
     installation: lifecycleSettings.installation,
     persistenceEnabled,
     lifecycleReady,
+    startupReconcile: startupReconciler?.getState() ?? null,
     lifecycleEnabled: lifecycleSettings.enabled,
     runtimePath: usePilotRuntime ? 'EXTERNAL_PILOT' : 'CANONICAL_ENGINE',
     telemetrySource: physicalEvidenceSource(autoAllWiring),
@@ -2070,12 +2073,32 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     });
     if (usePilotRuntime) autoEngineRef.current = lifecycle;
     app.addHook('onReady', async () => {
-      if (lifecycleSettings.enabled) {
-        const hydration = await mitigationService.rehydrateSnapshots();
-        if (hydration.failed || !hydration.succeeded) throw Error('PILOT_SNAPSHOT_UNAVAILABLE');
-      }
-      await lifecycle!.reconcile();
-      lifecycleReady = true;
+      if (!lifecycleSettings.enabled) return;
+      // O boot HTTP NUNCA aguarda SSH/SNMP/descoberta. A reconciliação roda em
+      // background com timeout/retry; enquanto não conclui, lifecycleReady=false
+      // mantém AUTO/execução fail-closed e a API responde DEGRADED em /ready.
+      startupReconciler = new MitigationStartupReconciler({
+        rehydrate: async () => {
+          const hydration = await mitigationService.rehydrateSnapshots();
+          if (hydration.failed || !hydration.succeeded) throw Error('PILOT_SNAPSHOT_UNAVAILABLE');
+        },
+        reconcile: async () => {
+          await lifecycle!.reconcile();
+        },
+        ...startupReconcileConfig(),
+        log: (message, meta) => app.log.warn({ mitigationStartup: meta }, message),
+        onState: (state) => {
+          lifecycleReady = state.ready;
+          app.log.info(
+            { lifecycleReady: state.ready, phase: state.phase, attempts: state.attempts },
+            'mitigação AUTO: estado da reconciliação de inicialização',
+          );
+        },
+      });
+      startupReconciler.start();
+    });
+    app.addHook('onClose', async () => {
+      startupReconciler?.stop();
     });
   }
   let outboxRunning = false;
@@ -2835,6 +2858,42 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     demoMode: config.DEMO_MODE,
     snmpPolling: !config.DEMO_MODE && config.SNMP_POLLING_ENABLED,
   }));
+
+  // Readiness separada de liveness: /health é o processo vivo; /ready informa
+  // banco e reconciliação de inicialização. Falha externa (SSH/SNMP) mantém a
+  // API pronta para servir, porém DEGRADED e com automação fail-closed.
+  app.get('/ready', async (_request, reply) => {
+    let database = true;
+    let databaseError: string | null = null;
+    if (!config.DEMO_MODE) {
+      try {
+        await Promise.race([
+          prismaClient.$queryRaw`SELECT 1`,
+          new Promise<never>((_resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error('DATABASE_READY_TIMEOUT')), 1_500);
+            timeout.unref?.();
+          }),
+        ]);
+      } catch (error) {
+        database = false;
+        databaseError = error instanceof Error ? error.message : 'DATABASE_UNAVAILABLE';
+      }
+    }
+    const startup = startupReconciler?.getState() ?? null;
+    const degraded = Boolean(lifecycleSettings.enabled && !lifecycleReady);
+    const status = !database ? 'unavailable' : degraded ? 'degraded' : 'ready';
+    reply.code(database ? 200 : 503);
+    return {
+      status,
+      database,
+      databaseError,
+      demoMode: config.DEMO_MODE,
+      snmpPolling: !config.DEMO_MODE && config.SNMP_POLLING_ENABLED,
+      lifecycleEnabled: lifecycleSettings.enabled,
+      lifecycleReady,
+      startupReconcile: startup,
+    };
+  });
 
   // ---- Authentication ----
   app.addHook('preHandler', async (request, reply) => {
