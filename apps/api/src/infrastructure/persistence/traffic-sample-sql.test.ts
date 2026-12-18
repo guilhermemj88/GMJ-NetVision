@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ACCEPTED_TRAFFIC_RATE_FACTOR,
+  USABLE_TRAFFIC_SAMPLE_BASE_SQL,
   USABLE_TRAFFIC_SAMPLE_SQL,
 } from './traffic-sample-sql';
 import {
@@ -40,5 +41,11 @@ describe('predicado SQL do guard read-side', () => {
     const open = (USABLE_TRAFFIC_SAMPLE_SQL.match(/\(/g) ?? []).length;
     const close = (USABLE_TRAFFIC_SAMPLE_SQL.match(/\)/g) ?? []).length;
     expect(open).toBe(close);
+  });
+
+  it('separa a validade base (métricas não-tráfego) do filtro de quarentena do tráfego', () => {
+    expect(USABLE_TRAFFIC_SAMPLE_BASE_SQL).not.toContain('quarantinedAt');
+    expect(USABLE_TRAFFIC_SAMPLE_BASE_SQL).toContain('m."rxBps" > -1');
+    expect(USABLE_TRAFFIC_SAMPLE_SQL).toBe(`m."quarantinedAt" IS NULL AND ${USABLE_TRAFFIC_SAMPLE_BASE_SQL}`);
   });
 });

@@ -17,12 +17,13 @@ export interface ChartWindow {
 export interface TrafficBucket {
   t: number;
   samples: number;
-  rxAvg: number;
-  rxMin: number;
-  rxMax: number;
-  txAvg: number;
-  txMin: number;
-  txMax: number;
+  /** Nulos quando o intervalo tem apenas métricas não-tráfego (erros/descartes) preservadas pela quarentena. */
+  rxAvg: number | null;
+  rxMin: number | null;
+  rxMax: number | null;
+  txAvg: number | null;
+  txMin: number | null;
+  txMax: number | null;
   rxErrors: number;
   txErrors: number;
   rxDiscards: number;

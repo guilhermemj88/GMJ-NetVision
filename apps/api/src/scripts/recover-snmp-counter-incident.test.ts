@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildIncidentCtes,
+  buildRecoveryHourlySelectSql,
   parseRecoveryArgs,
   RECOVERY_REASON_FALLBACK,
   RECOVERY_REASON_POST_BASELINE,
@@ -8,6 +9,10 @@ import {
   RECOVERY_REASON_SENTINEL,
   recoveryCapabilities,
 } from './recover-snmp-counter-incident';
+import {
+  USABLE_TRAFFIC_SAMPLE_BASE_SQL,
+  USABLE_TRAFFIC_SAMPLE_SQL,
+} from '../infrastructure/persistence/traffic-sample-sql';
 
 describe('recover-snmp-counter-incident', () => {
   it('default é dry-run e preserva janelas do incidente', () => {
@@ -67,5 +72,18 @@ describe('recover-snmp-counter-incident', () => {
       hasHourlyBackup: false,
       hasRecoveryRun: false,
     });
+  });
+
+  it('reagrega tráfego com quarentena e preserva erros/descartes pela validade base', () => {
+    const sql = buildRecoveryHourlySelectSql(
+      'InterfaceMetricSample',
+      USABLE_TRAFFIC_SAMPLE_SQL,
+      USABLE_TRAFFIC_SAMPLE_BASE_SQL,
+      'm."timestamp" >= $1::timestamp',
+    );
+    expect(sql).toContain(`count(*) FILTER (WHERE ${USABLE_TRAFFIC_SAMPLE_SQL})`);
+    expect(sql).toContain(`sum(m."inErrorsDelta") FILTER (WHERE ${USABLE_TRAFFIC_SAMPLE_BASE_SQL})`);
+    expect(USABLE_TRAFFIC_SAMPLE_BASE_SQL).not.toContain('quarantinedAt');
+    expect(USABLE_TRAFFIC_SAMPLE_SQL).toContain('quarantinedAt');
   });
 });

@@ -1,4 +1,4 @@
-import { USABLE_TRAFFIC_SAMPLE_SQL } from '../persistence/traffic-sample-sql';
+import { USABLE_TRAFFIC_SAMPLE_BASE_SQL, USABLE_TRAFFIC_SAMPLE_SQL } from '../persistence/traffic-sample-sql';
 import { num, type RetentionDb } from './retention-db';
 import {
   DAY_MS,
@@ -96,6 +96,8 @@ export interface PartitionInfo {
 const ADVISORY_KEY = 726_150_001; // chave fixa do job de retenção SNMP
 
 const USABLE = `(${USABLE_TRAFFIC_SAMPLE_SQL})`;
+/** Erros/descartes não são afetados pela quarentena de tráfego (Counter32→64); preservam a validade base. */
+const USABLE_ERROR_METRICS = `(${USABLE_TRAFFIC_SAMPLE_BASE_SQL})`;
 
 /** Colunas do agregado horário, na ordem do INSERT. */
 const HOURLY_COLUMNS = [
@@ -104,18 +106,22 @@ const HOURLY_COLUMNS = [
 ] as const;
 
 /**
- * Agregação por (interface, hora). Mesma regra de validade da leitura (`USABLE_TRAFFIC_SAMPLE_SQL`): a estatística de RX/TX e as somas de erros
- * usam só amostras utilizáveis; `rawCount` conta TODAS as linhas da hora (base da verificação). Hora com amostras mas nenhuma utilizável
- * gera linha com estatística NULL — ausência de dado nunca vira valor. Reexecutar substitui a linha (idempotente); nunca REDUZ rawCount.
+ * Agregação por (interface, hora). RX/TX, contagem e limites de amostra usam a validade de tráfego
+ * (`USABLE_TRAFFIC_SAMPLE_SQL`, com quarentena); erros/descartes usam a validade base sem o filtro de
+ * quarentena (`USABLE_TRAFFIC_SAMPLE_BASE_SQL`), pois a contaminação do incidente foi apenas nos
+ * contadores de octetos. `rawCount` conta TODAS as linhas da hora (base da verificação). Hora com
+ * amostras mas nenhuma utilizável gera linha com estatística de tráfego NULL — ausência de dado nunca
+ * vira valor. Reexecutar substitui a linha (idempotente); nunca REDUZ rawCount.
  */
 export function hourlySelectSql(sourceTable: string, where: string): string {
   const t = quoteIdent(sourceTable);
   const f = (expr: string) => `${expr} FILTER (WHERE ${USABLE})`;
+  const fe = (expr: string) => `${expr} FILTER (WHERE ${USABLE_ERROR_METRICS})`;
   return `SELECT m."interfaceId", date_trunc('hour', m."timestamp") AS "bucketStart", count(*)::int AS "rawCount", (count(*) FILTER (WHERE ${USABLE}))::int AS "sampleCount",
   ${f('avg(m."rxBps")')} AS "rxBpsAvg", ${f('min(m."rxBps")')} AS "rxBpsMin", ${f('max(m."rxBps")')} AS "rxBpsMax",
   ${f('avg(m."txBps")')} AS "txBpsAvg", ${f('min(m."txBps")')} AS "txBpsMin", ${f('max(m."txBps")')} AS "txBpsMax",
-  COALESCE(${f('sum(m."inErrorsDelta")')}, 0)::bigint AS "rxErrors", COALESCE(${f('sum(m."outErrorsDelta")')}, 0)::bigint AS "txErrors",
-  COALESCE(${f('sum(m."inDiscardsDelta")')}, 0)::bigint AS "rxDiscards", COALESCE(${f('sum(m."outDiscardsDelta")')}, 0)::bigint AS "txDiscards",
+  COALESCE(${fe('sum(m."inErrorsDelta")')}, 0)::bigint AS "rxErrors", COALESCE(${fe('sum(m."outErrorsDelta")')}, 0)::bigint AS "txErrors",
+  COALESCE(${fe('sum(m."inDiscardsDelta")')}, 0)::bigint AS "rxDiscards", COALESCE(${fe('sum(m."outDiscardsDelta")')}, 0)::bigint AS "txDiscards",
   ${f('min(m."timestamp")')} AS "firstSampleAt", ${f('max(m."timestamp")')} AS "lastSampleAt", now() AT TIME ZONE 'UTC' AS "aggregatedAt"
 FROM ${t} m JOIN "Interface" i ON i."id" = m."interfaceId"
 WHERE ${where}

@@ -97,6 +97,7 @@ Build inclui API, shared, snapshot-renderer, Web e `tools/mcp-netvision`. Para o
 - Units/scripts em `deploy/snmp-retention/` (`netvision-snmp-retention.service`, `.timer`, `snmp-retention.sh`, `retention-release.sh`).
 - Runbook completo: [`SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md`](./SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md); modelo: [`SNMP_RETENCAO_HISTORY_TRENDS.md`](./SNMP_RETENCAO_HISTORY_TRENDS.md).
 - O modelo History+Trends prevê bruto recente + agregados horários para longo prazo; migração/cutover e `drop-legacy` exigem backup e autorização.
+- **Separação de métricas (release `55d8cb3b…`):** a retenção/agregador e os leitores de GRÁFICOS usam `USABLE_TRAFFIC_SAMPLE_SQL` (tráfego com `quarantinedAt IS NULL`) para taxas/`sampleCount` e `USABLE_TRAFFIC_SAMPLE_BASE_SQL` (sem quarentena) para erros/descartes; taxas ficam nulas quando não há tráfego válido (sem zero artificial). O CLI de retenção é empacotado por `apps/api/tsup.config.ts` (`snmp-retention-main.cjs` + catálogo); instalar com `deploy/snmp-retention/retention-release.sh` (valida `health`/`plan`, normaliza scripts para LF e mantém `previous` para rollback). Não há configuração específica da IMPLANTAR nesse mecanismo — qualquer operadora usa as mesmas migrations/colunas e variáveis.
 
 ## 5. Variáveis de ambiente e feature flags
 
@@ -203,7 +204,9 @@ sudo bash deploy/update.sh
 - `update.sh` verifica o estado do Git e **aborta se houver alterações locais não commitadas**; usa apenas `git pull --ff-only`; não executa `git reset --hard`; não remove arquivos locais; não altera `.env`.
 - Em seguida: instala dependências, gera Prisma Client, aplica migrations existentes, recompila, para o Web, reinicia API, valida `/health` e reinicia o Web.
 - Em instalações com releases/drop-ins (como a IMPLANTAR), o procedimento é: backup → preflight → instalar release versionada → publicar drop-in → validar serviços/dados → manter rollback de aplicação. Não usar `update.sh` para pular etapas de backup/janela.
-- Após atualizar, revalidar: API `/health`, Web, MCP/MCP-VSI, Fast Observer, PostgreSQL, migrations aplicadas, amostras recentes, dashboards/interfaces virtuais, ausência de erros level ≥ 50.
+- Após atualizar, revalidar: API `/health`, `/ready`, Web, MCP/MCP-VSI, Fast Observer, PostgreSQL, migrations aplicadas, amostras recentes, dashboards/interfaces virtuais, ausência de erros level ≥ 50.
+- **Publicação com release versionada + drop-ins (padrão da IMPLANTAR):** o procedimento é genérico e portável — instalar a release em diretório próprio (`/opt/netvision-auto-activate/releases/<nome>/`, preservando a anterior), publicar drop-in `EnvironmentFile=` posterior apontando para a release, `daemon-reload`, reiniciar `netvision-api`, aguardar `/ready` `ready`, reiniciar/validar explicitamente Fast Observer, MCP, MCP-VSI (`reset-failed` se necessário) e MCP-readonly, e manter o rollback de aplicação. A release `snmp-metric-separation-55d8cb3b` inclui a separação de métricas de tráfego × erros/descartes; a release `snmp-counter-integrity-c71fd0e1` (anterior) foi preservada para rollback. Em caso de reinstalação de drop-ins, usar backup próprio por instalação e nunca copiar IDs/credenciais da IMPLANTAR.
+- **Recuperação histórica em outra instalação:** o script `snmp:recover` é dry-run por padrão; quando houver incidente equivalente, exige backup direcionado verificado, migration `20261218120000_snmp_counter_integrity`, `--apply` apenas com aprovação específica e validação pós-apply (0 buckets de erros/descartes alterados, originais preservados em `InterfaceMetricHourlyBackup`, idempotência comprovada). A execução na IMPLANTAR está em [`RECUPERACAO_HISTORICA_SNMP_20261218.md`](./RECUPERACAO_HISTORICA_SNMP_20261218.md) §4; o mecanismo não contém hostnames/IPs/IDs de operadora.
 
 ## 8. Backup e recuperação
 
@@ -211,6 +214,7 @@ sudo bash deploy/update.sh
 - **Restauração**: parar serviços que escrevem, confirmar integridade do dump, preservar o banco atual com dump próprio, restaurar (`pg_restore --clean --if-exists --no-owner ...`) e subir release compatível; validar migrations/health/serviços/dados.
 - **Não armazenar dumps/backups de produção no Git**; manter em `/var/backups/netvision` ou storage seguro com retenção aprovada.
 - **Rollback de aplicação**: preferir troca de release/drop-in mantendo schema aditivo; nunca fazer down destrutivo de BIGINT após valores > INT4 nem `DROP` de tabelas de dashboards/virtuais sem backup e autorização específica.
+- **Rollback de recuperação histórica:** manter `InterfaceMetricHourlyBackup` e os CSVs de backup; para reverter um apply autorizado, restaurar os buckets a partir do backup e limpar `quarantinedAt`/`quarantineReason` somente das linhas aprovadas — sem `DROP` e sem apagar histórico. O procedimento é genérico por instalação.
 - **Recuperação de queries/partições**: seguir [`SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md`](./SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md); não usar `VACUUM FULL`.
 - **Recuperação histórica SNMP:** `npm run snmp:recover --workspace @gmj/api -- --json --installation <OPERADORA> --operator <OPERADORA>` é dry-run read-only por padrão; `--apply` exige migration `20261218120000_snmp_counter_integrity` aplicada, backup verificado e aprovação. Ver [`RECUPERACAO_HISTORICA_SNMP_20261218.md`](./RECUPERACAO_HISTORICA_SNMP_20261218.md).
 

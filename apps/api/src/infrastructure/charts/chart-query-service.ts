@@ -713,18 +713,20 @@ function virtualInfo(target: VirtualInterfaceTarget): ChartVirtualInfo {
 const pick = (bucket: GaugeBucket, reducer: ChartReducer): number | null =>
   reducer === 'min' ? bucket.min : reducer === 'max' ? bucket.max : bucket.avg;
 
-function trafficValue(metric: ChartMetricId, reducer: ChartReducer, bucket: TrafficBucket, speedBps: number | null): number {
+function trafficValue(metric: ChartMetricId, reducer: ChartReducer, bucket: TrafficBucket, speedBps: number | null): number | null {
   const rx = reducer === 'min' ? bucket.rxMin : reducer === 'max' ? bucket.rxMax : bucket.rxAvg;
   const tx = reducer === 'min' ? bucket.txMin : reducer === 'max' ? bucket.txMax : bucket.txAvg;
+  const utilization = (value: number | null): number | null =>
+    value === null || speedBps === null || !Number.isFinite(speedBps) || speedBps <= 0 ? null : (value / speedBps) * 100;
   switch (metric) {
     case 'interface.traffic.rx_bps':
       return rx;
     case 'interface.traffic.tx_bps':
       return tx;
     case 'interface.utilization.rx_percent':
-      return (rx / speedBps!) * 100;
+      return utilization(rx);
     case 'interface.utilization.tx_percent':
-      return (tx / speedBps!) * 100;
+      return utilization(tx);
     case 'interface.errors.rx':
       return bucket.rxErrors;
     case 'interface.errors.tx':
@@ -754,10 +756,14 @@ function extract(
   const family = FAMILY[metric];
   if (family === 'traffic') {
     const traffic = value as { buckets: TrafficBucket[]; skipped: Array<{ fromMs: number; toMs: number }> };
-    return {
-      skipped: traffic.skipped,
-      buckets: traffic.buckets.map((bucket) => ({ t: bucket.t, samples: bucket.samples, value: trafficValue(metric, reducer, bucket, iface?.speedBps ?? null) })),
-    };
+    const buckets: ChartBucketValue[] = [];
+    for (const bucket of traffic.buckets) {
+      const value = trafficValue(metric, reducer, bucket, iface?.speedBps ?? null);
+      if (value !== null && Number.isFinite(value) && bucket.samples > 0) {
+        buckets.push({ t: bucket.t, samples: bucket.samples, value });
+      }
+    }
+    return { skipped: traffic.skipped, buckets };
   }
   if (family === 'virtual-traffic') {
     const result = value as VirtualTrafficResult;

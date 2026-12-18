@@ -1,5 +1,7 @@
 # Consolidação no repositório oficial — status em 2026-12-17/18
 
+> **Atualização de 2026-12-18 (continuidade após P0/P1 e Fases 1–4):** API ativa `snmp-metric-separation-55d8cb3b` (bundle `d8742dc8…`) e retenção `55d8cb3b…` (`08060885…`); recuperação histórica aplicada e homologada (3.838 linhas quarentenadas, 1.812 buckets em backup, 937 buckets alterados, 0 alteração em erros/descartes, 2 `SnmpRecoveryRun`); diagnóstico de rede da Fase 2 com 0 % de perda em gateway/hops/18 hosts acessíveis (causa raiz do incidente de 18/12 não confirmada); nova tentativa do Lote 2 (12 hosts) com 642/642 tarefas OK, 620/620 virtuais validadas e governador sem starvation, mas **NO-GO estrito** por p95 de cadência >230 s em 2 hosts (`BHE-VTA-6730-MPLS-03` 239,07 s; `BHE-VTA-NE40-BRAS-01` 230,68 s) e **rollback individual às 23:11:07 UTC para 8 hosts**; Lotes 3–4 e coleta de 60 s não aplicados. Estado detalhado em [`ESTADO_DO_PROJETO.md`](../ESTADO_DO_PROJETO.md) e [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md) §Continuidade 2026-12-18; evidências em `/var/backups/netvision/20261218-snmp-recovery-expansion/`.
+
 > Atualização de 2026-12-18 12:27 UTC: o piloto SNMP paralelo teve avaliação consolidada encerrada antecipadamente (~13 h 58 min) com parecer **GO para expansão progressiva em lotes de 4**; a allowlist permanece com os 4 hosts do piloto e os lotes estão preparados, não aplicados. Detalhes em [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md).
 
 ## Escopo e estado
