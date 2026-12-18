@@ -115,3 +115,20 @@ npm test -w @gmj/api -- --run src/infrastructure/persistence/prisma-host-reposit
 
 - Testes que exigem PostgreSQL/laboratório devem ser executados em ambiente preparado; registrar skipped como skipped, nunca como aprovação de produção.
 - Evidências de produção não devem ser reproduzidas por tentativa e erro em produção: seguir preflight, backup, janela e rollback documentados.
+
+## 8. Correções P0/P1 SNMP — homologação local e dry-run (2026-12-18)
+
+| Verificação | Resultado | Classificação |
+| --- | --- | --- |
+| API completa (`npm test -w @gmj/api -- --run`) após correções P0/P1 | **350 arquivos / 5.388 testes passaram**; 0 falhas; **21 arquivos / 132 testes skipped** (PostgreSQL/laboratório ausentes no host local) | Aprovado localmente; skipped não é aprovação de produção |
+| Direcionados SNMP/startup/Fast/virtuais/recuperação | **166 passaram, 1 skipped** (167): `snmp-service` 61, `snmp-parallel-poller` 18, `snmp-poller` 8, `snmp-governor` 6, `fast-traffic` 30, `fast-observation-mirror-reader` 15, startup reconciler 5, virtuais AUTO/serviço/rotas, script de recuperação 4 | Aprovado localmente |
+| Segurança/rotas públicas | `security-p0-auth-bypass.test.ts` **25/25** (inclui `GET /ready` na lista pública permitida) | Aprovado |
+| Shared | **30 arquivos / 353 testes** passaram (`virtual-interfaces.test.ts` 12/12) | Aprovado |
+| Web direcionado | `chart-editor-virtual`, `chart-panel-virtual`, `virtual-interfaces-manager` **9/9** | Aprovado |
+| Typecheck/build | `typecheck` API/shared/Web sem erros; `npm run build -w apps/api` OK (bundle do observer sem engine/SSH/comando; integração real skipped) | Aprovado localmente |
+| Recuperação — dry-run read-only em produção (`2026-12-18T17:56:11Z`, `READ ONLY`, sem migration) | 25 polls/11 hosts; 3.179 fallback (3.131 não-sentinela = 1.436 baselines + 1.520 zeros + 175 positivas; 48 sentinelas); 659 pós-fallback (612 baselines + 47 inválidas); 3.838 candidatos/1.344 interfaces/1.812 buckets; 937 buckets mudariam (937 sampleCount, 166 taxas, 21 erros); máx. 49,15 Tbps/86,26 Tbps → 106,36/106,52 Gbps; 19 nomes de virtuais (18 ativas + MUVVI arquivada; 3 registros arquivados incl. 2 duplicatas SAM02), 0 amostras/0 agregados virtuais contaminados | **Dry-run executado; nenhuma escrita**; `--apply` bloqueado sem migration/aprovação |
+| Configuração systemd | Leitura read-only de `EnvironmentFiles`/`Environment`/`/proc`; regra `EnvironmentFile=` > `Environment=` documentada; nenhuma unidade alterada | Investigação concluída |
+| Produção | Release `5cae1eff`, 55 migrations, allowlist 8 hosts, Lotes 3–4 não aplicados, 60 s não implementado; **nenhum deploy/migration/restart/escrita** nesta etapa | Inalterada |
+
+- O valor preliminar de **201 buckets / 178 interfaces** do diagnóstico não foi reproduzido por um critério SQL determinístico único; o dry-run de 1.812 buckets candidatos/937 alterações é o escopo reproduzível registrado em [`RECUPERACAO_HISTORICA_SNMP_20261218.md`](./RECUPERACAO_HISTORICA_SNMP_20261218.md), sem flexibilização de critérios. Pendente de aprovação antes de qualquer `--apply`.
+- Commits locais: `b15b7701`, `507fb518`, `bccf0539`, `49d128b3`, `9125efa8` + documentação; publicados nas branches oficiais de consolidação/integração, sem force push e sem merge na `main`.
