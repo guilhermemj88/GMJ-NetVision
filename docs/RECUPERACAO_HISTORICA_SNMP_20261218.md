@@ -1,6 +1,6 @@
 # Recuperação histórica do incidente SNMP — procedimento e dry-run (2026-12-18)
 
-**Status:** procedimento implementado; a migration aditiva `20261218120000_snmp_counter_integrity` foi aplicada em produção em 2026-12-18 (56ª migration, antes do novo binário), e o **dry-run pós-migration foi executado somente leitura** em `2026-12-18T18:51:42Z` (`capabilities.hasQuarantine/hasHourlyBackup/hasRecoveryRun = true`). **Nenhuma quarentena, reagregação ou `--apply` foi executado** (`quarantinedAt` = 0, `InterfaceMetricHourlyBackup` = 0, `SnmpRecoveryRun` = 0); `--apply` permanece bloqueado até aprovação específica.
+**Status (atualizado após a Fase 1 autorizada em 2026-12-18):** procedimento implementado e **executado com sucesso na IMPLANTAR**, com separação entre contadores de tráfego e métricas de erros/descartes (commits `55d8cb3b` e `6f4247b8`), backup direcionado verificado, `--apply` idempotente e validação pós-apply em **§4**. Resultado final: **3.838 linhas quarentenadas** em 1.344 interfaces, **1.812 buckets preservados** em `InterfaceMetricHourlyBackup`, **937 buckets** com estatística de tráfego alterada (937 `sampleCount`, 166 taxas), **0 buckets de erros/descartes alterados** (21 linhas/95 buckets não nulos preservados) e **2 registros** em `SnmpRecoveryRun` (apply + prova de idempotência). As seções §1–§3 preservam o critério determinístico, o procedimento e os dry-runs que antecederam a aprovação; a migration aditiva `20261218120000_snmp_counter_integrity` (56ª) continua aplicada.
 
 - Script: `apps/api/src/scripts/recover-snmp-counter-incident.ts`
 - Comando npm: `snmp:recover` em `@gmj/api`
@@ -76,4 +76,35 @@ Pré-requisitos: backup verificado do banco; migration `20261218120000_snmp_coun
 - Para desfazer apenas a quarentena de um conjunto autorizado: `UPDATE "InterfaceMetricSample" SET "quarantinedAt"=NULL, "quarantineReason"=NULL WHERE ...` (não executar sem aprovação; não há script destrutivo).
 - Para restaurar um agregado horário: copiar de `InterfaceMetricHourlyBackup` (contém os valores anteriores à reagregação). Nenhum backup é apagado.
 - A migration é aditiva e não exige rollback destrutivo; o código anterior continua compatível com as colunas extras.
-- A migration aditiva `20261218120000_snmp_counter_integrity` foi aplicada em produção em `2026-12-18 18:47:11 UTC` (56ª migration) e o dry-run pós-migration foi executado em `18:51:42Z` em transação `READ ONLY`; **não houve execução de `--apply`, quarentena, reagregação ou escrita de recuperação** (`quarantinedAt=0`, `InterfaceMetricHourlyBackup=0`, `SnmpRecoveryRun=0`).
+- Na etapa anterior à aprovação (18/12, 18:47–18:52 UTC), a migration aditiva foi aplicada e o dry-run pós-migration foi executado em `READ ONLY`, sem `--apply` (`quarantinedAt=0`, `InterfaceMetricHourlyBackup=0`, `SnmpRecoveryRun=0`). A execução autorizada da Fase 1 está registrada em §4; ela preservou os registros originais e não apagou históricos ou backups.
+
+## 4. Execução autorizada na IMPLANTAR (Fase 1 — 2026-12-18)
+
+### 4.1 Código e implantação
+
+- **Separação tráfego × erros/descartes (commit `55d8cb3b`):** `USABLE_TRAFFIC_SAMPLE_BASE_SQL` (validade base, sem quarentena) foi separada de `USABLE_TRAFFIC_SAMPLE_SQL` (tráfego, com `quarantinedAt IS NULL`). A agregação horária (`retention-service.ts`), a leitura bruta dos GRÁFICOS (`prisma-chart-series-source.ts` / `chart-query-service.ts`) e o script de recuperação passaram a usar a validade base para erros/descartes e a regra com quarentena apenas para tráfego; taxas anuláveis evitam zeros artificiais em buckets sem tráfego válido.
+- **Correção de lock/idempotência (commit `6f4247b8`):** o advisory lock passou a retornar `::text` (o Prisma não desserializa a coluna `void` de `pg_advisory_xact_lock`), e o upsert horário usa a mesma tolerância de deriva (`driftExpr`) do dry-run para não reescrever buckets por ruído de ponto flutuante.
+- **Releases na IMPLANTAR:** API `/opt/netvision-auto-activate/releases/snmp-metric-separation-55d8cb3b/` (bundle `server.cjs` SHA-256 `d8742dc8…`), retenção `/opt/netvision-snmp-retention/releases/55d8cb3b2856f13cc450d1af5e521933335aeaec` (bundle `snmp-retention-main.cjs` SHA-256 `08060885…`; anterior `102a5475…` preservada), com backup de drop-ins/env em `…/pre-separation-deploy/` e scripts normalizados para LF.
+- **Testes:** typecheck API 0 erros; suíte API completa **350 arquivos / 5.399 testes passaram, 132 skipped** (skipped por ausência de PostgreSQL/laboratório local); testes direcionados do script de recuperação, retenção e gráficos cobrindo separação de erros/descartes e ausência de zero artificial.
+
+### 4.2 Backup pré-apply e comando executado
+
+- Diretório oficial: `/var/backups/netvision/20261218-snmp-recovery-expansion/`.
+- **Backup direcionado verificado:** `backup-candidates-raw-20261218.csv.gz` (3.838 linhas + cabeçalho), `backup-candidates-hourly-20261218.csv.gz` (1.812 linhas + cabeçalho) e `backup-manifest.json` com SHA-256; conferidas 3.839/1.813 linhas.
+- Dry-run antes do apply (com a separação): **3.838 candidatos**, **1.812 buckets candidatos**, **937 buckets mudariam** (937 `sampleCount`, 166 taxas), `bucketsErrorsChanged=0`, `nonTrafficRowsPreserved=21`, `nonTrafficDeltaPreserved=2.006.784.522`; JSON em `dryrun-before-apply.json`.
+- Primeira tentativa de `--apply` falhou no advisory lock (coluna `void`) **sem escrita**; corrigido, o apply foi executado em uma transação com `statement_timeout`/lock e concluiu.
+
+### 4.3 Resultado do apply e prova de idempotência
+
+- `apply-result.json`: `backupRowsInserted=1812`, `quarantinedRows=3838`, `hourlyRowsUpserted=1086`, `auditRunId=57748342-63a5-4fa5-b8a7-a49a2cc06c25`. Dos 1.086 upserts iniciais, 149 buckets eram apenas ruído de ponto flutuante (mesmo `sampleCount`, erros/descartes e timestamps); foram restaurados do backup e o upsert passou a usar `driftExpr`, deixando **exatamente 937 buckets alterados vs. backup** (937 `sampleCount`, 166 taxas, `rawCount` 0, erros/descartes 0).
+- `apply-idempotence-result.json` (segunda execução): `backupRowsInserted=0`, `quarantinedRows=0`, `hourlyRowsUpserted=0`, `auditRunId=bd5a166d-0998-468f-8752-008afb4b66aa`. Dry-run pós-apply (`dryrun-after-apply.json`): `alreadyQuarantined=3838`, `bucketsChanged=0`, `bucketsErrorsChanged=0`. Total de **2** registros em `SnmpRecoveryRun`.
+- **Classificação final das 3.838 linhas quarentenadas:** 3.131 fallback não-sentinela + 48 sentinelas + 612 baselines pós-fallback + 47 amostras inválidas pós-fallback. `InterfaceMetricHourlyBackup` com **1.812** linhas (originais preservados para auditoria/rollback). Nenhum registro bruto foi apagado ou teve contadores alterados.
+
+### 4.4 Validação pós-apply
+
+- **Integridade bruta:** CSV das 3.838 linhas recalculado após o apply é byte-idêntico ao backup; nenhum histórico ou backup removido.
+- **Tráfego visível:** máximo no incidente caiu de 49.152,49 Gbps para **169,22 Gbps** (dentro de capacidade); hora 15:00 UTC com máx. 106,36/106,52 Gbps; **0** amostras >1 Tbps e **0** acima de 110 % da `speedBps` em 24 h (1.036.230 amostras brutas); 72.328 linhas horárias, 0 >1 Tbps; **0** buckets `>1 Tbps`.
+- **Erros/descartes preservados:** `hourly_error_diff_vs_backup=0`; 95 buckets com erros/descartes não nulos mantidos; 21 linhas candidatas com delta de erros/descartes diferente de zero não foram invalidadas.
+- **Interfaces virtuais:** janela recente 1.147/1.147 amostras conferidas; janela do incidente com cadência observada 271/274 (3 diferenças pequenas em 15:56–15:58), 0 `persisted_without_expected`, 0 `zero_bad`, 0 qualidade inválida; 18 virtuais ativas afetadas com 9 amostras cada (17 com 9/9 e `DOS-LINKS-TOTAL` 8/9), MUVVI arquivada 0/0; nenhuma contaminação física 0/0.
+- **Dashboards e estado:** `CLIENTES` v30/6 seções/115 painéis e `UPLINKS BGP` v4/78/372 inalterados; 35 virtuais totais, **31 ativas/READY a 180 s**; `post-recovery-integrity.txt`, `virtual-validation-{recent,incident}-post-recovery*.txt` e `dryrun-*.json` em `/var/backups/netvision/20261218-snmp-recovery-expansion/`.
+- **Rollback da recuperação:** manter `InterfaceMetricHourlyBackup` e os CSVs; para reverter, restaurar os buckets a partir do backup e limpar `quarantinedAt`/`quarantineReason` das linhas autorizadas — procedimento não destrutivo, sem `DROP` e sem apagar histórico.
