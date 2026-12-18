@@ -30,6 +30,9 @@ export interface InterfaceCounterSnapshot {
   timestamp: Date;
   inOctets: bigint;
   outOctets: bigint;
+  /** Proveniencia do contador IF-MIB; ausente/null em linhas historicas. */
+  counterWidth?: 32 | 64 | null | undefined;
+  counterSource?: string | null | undefined;
   inErrors: bigint;
   outErrors: bigint;
   inDiscards: bigint;

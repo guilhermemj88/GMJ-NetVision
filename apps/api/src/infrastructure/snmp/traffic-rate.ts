@@ -51,7 +51,17 @@ export const STALE_COUNTER_SAMPLE_SECONDS = 15 * 60;
  */
 export const COUNTER_RATE_TOLERANCE_RATIO = 0.1;
 
-export type TrafficRateInvalidReason = 'DISCONTINUITY' | 'ABOVE_CAPACITY' | 'STALE_INTERVAL';
+export type TrafficRateInvalidReason =
+  | 'DISCONTINUITY'
+  | 'ABOVE_CAPACITY'
+  | 'STALE_INTERVAL'
+  | 'COUNTER_WIDTH_CHANGED'
+  | 'COUNTER_SOURCE_CHANGED'
+  | 'COUNTER_PROVENANCE_UNKNOWN'
+  | 'INVALID_INTERVAL'
+  | 'INVALID_COUNTER';
+
+export type CounterWidth = 32 | 64;
 
 export interface TrafficRateInput {
   currentInOctets: bigint;
@@ -62,6 +72,13 @@ export interface TrafficRateInput {
   seconds: number;
   /** Capacidade da interface (`Interface.speedBps`), quando conhecida. */
   speedBps?: bigint | number | null | undefined;
+  /** Limite aceito absoluto (evidência de capacidade já resolvida); sobrepõe speedBps. */
+  capacityLimitBps?: number | null | undefined;
+  /** Proveniência do contador atual. Quando informada, precisa ser compatível com a anterior. */
+  counterWidth?: CounterWidth | null | undefined;
+  counterSource?: string | null | undefined;
+  previousCounterWidth?: CounterWidth | null | undefined;
+  previousCounterSource?: string | null | undefined;
 }
 
 export interface TrafficRateResult {
@@ -80,6 +97,33 @@ function toPositiveNumber(value: bigint | number | null | undefined): number | n
   if (value === null || value === undefined) return null;
   const numeric = typeof value === 'bigint' ? Number(value) : value;
   return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
+}
+
+const COUNTER_32_MAX = 0xffff_ffffn;
+const COUNTER_64_MAX = 0xffff_ffff_ffff_ffffn;
+const COUNTER_32_WRAP_HIGH = (COUNTER_32_MAX * 3n) / 4n;
+const COUNTER_32_WRAP_LOW = COUNTER_32_MAX / 4n;
+
+function counterDelta(
+  current: bigint,
+  previous: bigint,
+  width: CounterWidth | null | undefined,
+): { delta: bigint | null; discontinuity: boolean; invalid: boolean } {
+  if (width === 32 && (current > COUNTER_32_MAX || previous > COUNTER_32_MAX)) {
+    return { delta: null, discontinuity: false, invalid: true };
+  }
+  if (width === 64 && (current > COUNTER_64_MAX || previous > COUNTER_64_MAX)) {
+    return { delta: null, discontinuity: false, invalid: true };
+  }
+  if (current >= previous) return { delta: current - previous, discontinuity: false, invalid: false };
+  if (width === 32 && previous >= COUNTER_32_WRAP_HIGH && current <= COUNTER_32_WRAP_LOW) {
+    return {
+      delta: COUNTER_32_MAX - previous + 1n + current,
+      discontinuity: false,
+      invalid: false,
+    };
+  }
+  return { delta: null, discontinuity: true, invalid: false };
 }
 
 function octetsToBps(octets: bigint, seconds: number): number {
@@ -142,11 +186,60 @@ export function pickLatestUsableTrafficSample<T extends { rxBps: number; txBps: 
 }
 
 export function evaluateTrafficRate(input: TrafficRateInput): TrafficRateResult {
-  const limitBps = acceptedTrafficLimitBps(input.speedBps);
+  const explicitLimit =
+    input.capacityLimitBps === undefined
+      ? undefined
+      : toPositiveNumber(input.capacityLimitBps);
+  const limitBps = explicitLimit !== undefined ? explicitLimit : acceptedTrafficLimitBps(input.speedBps);
   const { previousInOctets, previousOutOctets, seconds } = input;
+  const hasPrevious = previousInOctets !== undefined && previousOutOctets !== undefined;
+  const provenanceProvided =
+    input.counterWidth !== undefined ||
+    input.counterSource !== undefined ||
+    input.previousCounterWidth !== undefined ||
+    input.previousCounterSource !== undefined;
 
-  // Sem baseline ou sem intervalo: nada a comparar (o próprio poll estabelece o baseline).
-  if (previousInOctets === undefined || previousOutOctets === undefined || seconds <= 0) {
+  const invalidProvenance = (reason: TrafficRateInvalidReason): TrafficRateResult => ({
+    rxBps: 0,
+    txBps: 0,
+    limitBps,
+    discontinuity: false,
+    aboveCapacity: false,
+    usable: false,
+    reason,
+  });
+
+  if (provenanceProvided) {
+    const currentSpecified = input.counterWidth !== undefined || input.counterSource !== undefined;
+    if (currentSpecified) {
+      if (
+        (input.counterWidth !== 32 && input.counterWidth !== 64) ||
+        typeof input.counterSource !== 'string' ||
+        input.counterSource.trim().length === 0
+      ) {
+        return invalidProvenance('COUNTER_PROVENANCE_UNKNOWN');
+      }
+    }
+    if (hasPrevious) {
+      if (
+        (input.previousCounterWidth !== 32 && input.previousCounterWidth !== 64) ||
+        typeof input.previousCounterSource !== 'string' ||
+        input.previousCounterSource.trim().length === 0 ||
+        !currentSpecified
+      ) {
+        return invalidProvenance('COUNTER_PROVENANCE_UNKNOWN');
+      }
+      if (input.previousCounterWidth !== input.counterWidth) {
+        return invalidProvenance('COUNTER_WIDTH_CHANGED');
+      }
+      if (input.previousCounterSource !== input.counterSource) {
+        return invalidProvenance('COUNTER_SOURCE_CHANGED');
+      }
+    }
+  }
+
+  // Sem baseline: o próprio poll estabelece o baseline (comportamento historico).
+  if (!hasPrevious) {
     return {
       rxBps: 0,
       txBps: 0,
@@ -158,24 +251,42 @@ export function evaluateTrafficRate(input: TrafficRateInput): TrafficRateResult 
     };
   }
 
-  const discontinuity =
-    input.currentInOctets < previousInOctets || input.currentOutOctets < previousOutOctets;
-  const rxBps = octetsToBps(input.currentInOctets - previousInOctets, seconds);
-  const txBps = octetsToBps(input.currentOutOctets - previousOutOctets, seconds);
-  const aboveCapacity = limitBps !== null && (rxBps > limitBps || txBps > limitBps);
-  const staleInterval = seconds > STALE_COUNTER_SAMPLE_SECONDS;
+  // Há baseline, mas o intervalo não permite calcular taxa; nunca vira zero utilizável.
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return invalidProvenance('INVALID_INTERVAL');
+  }
 
-  if (discontinuity) {
+  if (
+    input.currentInOctets < 0n ||
+    input.currentOutOctets < 0n ||
+    previousInOctets! < 0n ||
+    previousOutOctets! < 0n
+  ) {
+    return invalidProvenance('INVALID_COUNTER');
+  }
+
+  const width = provenanceProvided ? (input.counterWidth as CounterWidth) : undefined;
+  const inDelta = counterDelta(input.currentInOctets, previousInOctets!, width);
+  const outDelta = counterDelta(input.currentOutOctets, previousOutOctets!, width);
+  if (inDelta.invalid || outDelta.invalid) {
+    return invalidProvenance('INVALID_COUNTER');
+  }
+  if (inDelta.discontinuity || outDelta.discontinuity) {
     return {
-      rxBps,
-      txBps,
+      rxBps: 0,
+      txBps: 0,
       limitBps,
       discontinuity: true,
-      aboveCapacity,
+      aboveCapacity: false,
       usable: false,
       reason: 'DISCONTINUITY',
     };
   }
+
+  const rxBps = octetsToBps(inDelta.delta ?? 0n, seconds);
+  const txBps = octetsToBps(outDelta.delta ?? 0n, seconds);
+  const aboveCapacity = limitBps !== null && (rxBps > limitBps || txBps > limitBps);
+  const staleInterval = seconds > STALE_COUNTER_SAMPLE_SECONDS;
 
   if (aboveCapacity) {
     return {

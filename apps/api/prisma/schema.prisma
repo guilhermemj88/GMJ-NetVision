@@ -1141,8 +1141,17 @@ model InterfaceMetricSample {
   outOctets        BigInt
   rxBps            Float
   txBps            Float
+  /// Proveniencia do contador IF-MIB: largura (32/64 bits) e origem (HC/LEGACY).
+  /// Linhas historicas anteriores a migration ficam NULL e nunca sao comparadas
+  /// com contadores de proveniencia conhecida.
+  counterWidth     Int?
+  counterSource    String?
+  /// Quarentena aditiva: preserva os valores originais para auditoria e exclui
+  /// a linha dos consumidores/agregacoes via predicado de leitura.
+  quarantinedAt    DateTime?
+  quarantineReason String?
   inErrors         BigInt          @default(0)
-  outErrors        BigInt          @default(0)
+  outErrors         BigInt          @default(0)
   inDiscards       BigInt          @default(0)
   outDiscards      BigInt          @default(0)
   inErrorsDelta    BigInt          @default(0)
@@ -1193,6 +1202,41 @@ model InterfaceMetricRetentionDay {
   trendRows    Int
   aggregatedAt DateTime  @default(now())
   verifiedAt   DateTime?
+}
+
+/// Backup direcionado dos agregados horarios antes de uma correcao historica (auditoria).
+model InterfaceMetricHourlyBackup {
+  interfaceId   String
+  bucketStart   DateTime
+  rawCount      Int
+  sampleCount   Int
+  rxBpsAvg      Float?
+  rxBpsMin      Float?
+  rxBpsMax      Float?
+  txBpsAvg      Float?
+  txBpsMin      Float?
+  txBpsMax      Float?
+  rxErrors      BigInt
+  txErrors      BigInt
+  rxDiscards    BigInt
+  txDiscards    BigInt
+  firstSampleAt DateTime?
+  lastSampleAt  DateTime?
+  aggregatedAt  DateTime
+  backedUpAt    DateTime @default(now())
+  reason        String
+
+  @@id([interfaceId, bucketStart])
+}
+
+/// Auditoria das execucoes (dry-run/aplicacao) do procedimento de recuperacao historica.
+model SnmpRecoveryRun {
+  id           String    @id
+  mode         String
+  installation String
+  startedAt    DateTime  @default(now())
+  finishedAt   DateTime?
+  summary      Json?
 }
 
 /// Isolated stream for priority mitigation polling. No conventional-poller baseline reuse.

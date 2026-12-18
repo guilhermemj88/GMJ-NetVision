@@ -21,6 +21,7 @@ import type { SnmpProfileDiagnostic } from './profiles/types';
 import { calculateCounterDelta, calculateFcsErrorsDelta } from './counter-delta';
 import { ETHERLIKE_FCS_OIDS } from './etherlike-oids';
 import { BASELINE_ONLY_RATE_BPS, evaluateTrafficRate } from './traffic-rate';
+import { resolveInterfaceCapacityEvidence } from './interface-capacity';
 import { decodeSnmpText } from './snmp-text';
 import {
   mergeOpticalThresholds,
@@ -78,6 +79,9 @@ interface CounterRow {
   ifIndex: number;
   inOctets: bigint;
   outOctets: bigint;
+  /** Proveniencia do contador IF-MIB usada neste poll (HC=64 bits, LEGACY=32 bits). */
+  counterWidth?: 32 | 64;
+  counterSource?: 'HC' | 'LEGACY';
   inErrors: bigint;
   outErrors: bigint;
   inDiscards: bigint;
@@ -477,6 +481,12 @@ export class SnmpService {
     }
 
     const byIndex = new Map(currentDevice.interfaces.map((item) => [item.ifIndex, item]));
+    const capacityByIndex = new Map(
+      currentDevice.interfaces.map((item) => [
+        item.ifIndex,
+        resolveInterfaceCapacityEvidence(item, { interfaces: currentDevice.interfaces }),
+      ]),
+    );
     const samples: InterfaceMetricSampleInput[] = [];
     const occurrenceSamples: OperationalOccurrenceIngestSample[] = [];
     let skippedByInterval = 0;
@@ -510,6 +520,16 @@ export class SnmpService {
        * o novo baseline, então o próximo poll não continua comparando com um
        * valor antigo — e a linha de rebase é filtrada dos consumidores.
        */
+      const capacity = capacityByIndex.get(counter.ifIndex);
+      const currentHasProvenance = counter.counterWidth === 32 || counter.counterWidth === 64;
+      const provenance = currentHasProvenance
+        ? {
+            counterWidth: counter.counterWidth,
+            counterSource: counter.counterSource ?? null,
+            previousCounterWidth: prior?.counterWidth ?? null,
+            previousCounterSource: prior?.counterSource ?? null,
+          }
+        : {};
       const rate = evaluateTrafficRate({
         currentInOctets: counter.inOctets,
         currentOutOctets: counter.outOctets,
@@ -517,6 +537,8 @@ export class SnmpService {
         previousOutOctets: prior?.outOctets,
         seconds,
         speedBps: networkInterface.speedBps,
+        capacityLimitBps: capacity?.limitBps ?? undefined,
+        ...provenance,
       });
       const fcsErrorsDelta = calculateFcsErrorsDelta(counter.fcsErrors ?? null, prior?.fcsErrors);
       const inDiscardsDelta = calculateCounterDelta(counter.inDiscards, prior?.inDiscards);
@@ -528,6 +550,8 @@ export class SnmpService {
         timestamp: counter.timestamp,
         inOctets: counter.inOctets,
         outOctets: counter.outOctets,
+        counterWidth: counter.counterWidth ?? null,
+        counterSource: counter.counterSource ?? null,
         rxBps: rate.usable ? rate.rxBps : BASELINE_ONLY_RATE_BPS,
         txBps: rate.usable ? rate.txBps : BASELINE_ONLY_RATE_BPS,
         inErrors: counter.inErrors,
@@ -908,21 +932,43 @@ export class SnmpService {
     const snmpCommunity = community ?? (await this.requireCommunity(device.id));
     const options = { community: snmpCommunity, version: 'v2c' as const, port: device.snmp.port };
 
-    let hcIn = await this.safeWalk(device.snmp.host, INTERFACE_OIDS.hcInOctets, options);
-    let hcOut = await this.safeWalk(device.snmp.host, INTERFACE_OIDS.hcOutOctets, options);
-
-    let inOctets = this.toBigIntIndexMap(hcIn);
-    let outOctets = this.toBigIntIndexMap(hcOut);
-    if (!inOctets.size || !outOctets.size) {
-      hcIn = [];
-      hcOut = [];
-      const legacyIn = await this.client.walk(device.snmp.host, INTERFACE_OIDS.inOctets, options);
-      const legacyOut = await this.client.walk(device.snmp.host, INTERFACE_OIDS.outOctets, options);
-      inOctets = this.toBigIntIndexMap(legacyIn);
-      outOctets = this.toBigIntIndexMap(legacyOut);
+    // IF-MIB HC (Counter64) e obrigatorio quando disponivel. Erro de walk NAO
+    // pode virar fallback silencioso para 32 bits: apenas tabelas ausentes
+    // (ambos os sentidos vazios, sem erro) usam o caminho legado, e a
+    // proveniencia viaja ate a persistencia para nunca comparar larguras
+    // diferentes.
+    let hcInRows: VarBind[];
+    let hcOutRows: VarBind[];
+    try {
+      [hcInRows, hcOutRows] = await Promise.all([
+        this.client.walk(device.snmp.host, INTERFACE_OIDS.hcInOctets, options),
+        this.client.walk(device.snmp.host, INTERFACE_OIDS.hcOutOctets, options),
+      ]);
+    } catch {
+      throw new Error('SNMP HC counter walk failed');
     }
 
-    if (!inOctets.size && !outOctets.size) return counters;
+    let inOctets = this.toBigIntIndexMap(hcInRows, 64);
+    let outOctets = this.toBigIntIndexMap(hcOutRows, 64);
+    let counterWidth: 32 | 64 = 64;
+    let counterSource: 'HC' | 'LEGACY' = 'HC';
+
+    if (hcInRows.length === 0 && hcOutRows.length === 0) {
+      // Equipamento sem tabela HC: fallback legado explicito (32 bits).
+      const [legacyInRows, legacyOutRows] = await Promise.all([
+        this.client.walk(device.snmp.host, INTERFACE_OIDS.inOctets, options),
+        this.client.walk(device.snmp.host, INTERFACE_OIDS.outOctets, options),
+      ]);
+      const legacyIn = this.toBigIntIndexMap(legacyInRows, 32);
+      const legacyOut = this.toBigIntIndexMap(legacyOutRows, 32);
+      if (!legacyIn.size && !legacyOut.size) return counters;
+      inOctets = legacyIn;
+      outOctets = legacyOut;
+      counterWidth = 32;
+      counterSource = 'LEGACY';
+    } else if (!inOctets.size || !outOctets.size) {
+      throw new Error('SNMP HC counter table incomplete');
+    }
 
     const inErrors = await this.safeWalk(device.snmp.host, INTERFACE_OIDS.inErrors, options);
     const outErrors = await this.safeWalk(device.snmp.host, INTERFACE_OIDS.outErrors, options);
@@ -943,12 +989,17 @@ export class SnmpService {
     const outDiscardsMap = this.toBigIntIndexMap(outDiscards);
     const now = new Date();
 
-    const indexes = new Set<number>([...inOctets.keys(), ...outOctets.keys()]);
-    for (const ifIndex of indexes) {
+    // Somente ifIndex com os DOIS sentidos presentes: nunca inventar zero para
+    // uma direcao ausente.
+    for (const ifIndex of inOctets.keys()) {
+      const out = outOctets.get(ifIndex);
+      if (out === undefined) continue;
       counters.set(ifIndex, {
         ifIndex,
-        inOctets: inOctets.get(ifIndex) ?? 0n,
-        outOctets: outOctets.get(ifIndex) ?? 0n,
+        inOctets: inOctets.get(ifIndex)!,
+        outOctets: out,
+        counterWidth,
+        counterSource,
         inErrors: inErrorsMap.get(ifIndex) ?? 0n,
         outErrors: outErrorsMap.get(ifIndex) ?? 0n,
         inDiscards: inDiscardsMap.get(ifIndex) ?? 0n,
@@ -999,15 +1050,17 @@ export class SnmpService {
     return credentials.community;
   }
 
-  private toBigIntIndexMap(varbinds: VarBind[]): Map<number, bigint> {
+  private toBigIntIndexMap(varbinds: VarBind[], maxWidth?: 32 | 64): Map<number, bigint> {
     const result = new Map<number, bigint>();
     for (const varbind of varbinds) {
       const index = this.extractIfIndex(varbind.oid);
       if (index === null) continue;
-      const value = this.parseCounter(varbind.value);
+      const value = this.tryParseCounter(varbind.value);
+      if (value === null) continue;
       // Counter64 acima de int8 (tipicamente 2^64-1 em interfaces sem contador)
       // é indisponível: não persistir, não truncar e não inventar zero/tráfego.
       if (value < 0n || value > MAX_PERSISTABLE_COUNTER) continue;
+      if (maxWidth === 32 && value > 0xffff_ffffn) continue;
       result.set(index, value);
     }
     return result;
@@ -1027,22 +1080,30 @@ export class SnmpService {
     return Number.isInteger(value) && value > 0 ? value : null;
   }
 
-  private parseCounter(value: string | number | Uint8Array): bigint {
+  private tryParseCounter(value: string | number | Uint8Array): bigint | null {
     if (typeof value === 'number') {
-      if (!Number.isFinite(value) || value < 0) return 0n;
-      return BigInt(Math.trunc(value));
+      if (!Number.isFinite(value) || value < 0 || !Number.isInteger(value)) return null;
+      return BigInt(value);
     }
     if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!/^\d+$/.test(trimmed)) return null;
       try {
-        const parsed = BigInt(value.trim());
-        return parsed >= 0n ? parsed : 0n;
+        return BigInt(trimmed);
       } catch {
-        return 0n;
+        return null;
       }
     }
-    let result = 0n;
-    for (const byte of value) result = (result << 8n) | BigInt(byte);
-    return result;
+    if (value instanceof Uint8Array) {
+      let result = 0n;
+      for (const byte of value) result = (result << 8n) | BigInt(byte);
+      return result;
+    }
+    return null;
+  }
+
+  private parseCounter(value: string | number | Uint8Array): bigint {
+    return this.tryParseCounter(value) ?? 0n;
   }
 
   private parseAdminStatus(

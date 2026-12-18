@@ -15,7 +15,8 @@ describe('predicado SQL do guard read-side', () => {
     expect(USABLE_TRAFFIC_SAMPLE_SQL).toContain(String(ACCEPTED_TRAFFIC_RATE_FACTOR));
   });
 
-  it('exclui a sentinela de baseline e aplica o teto por capacidade', () => {
+  it('exclui a sentinela de baseline, linhas em quarentena e aplica o teto por capacidade', () => {
+    expect(USABLE_TRAFFIC_SAMPLE_SQL).toContain('m."quarantinedAt" IS NULL');
     expect(USABLE_TRAFFIC_SAMPLE_SQL).toContain('m."rxBps" > -1');
     expect(USABLE_TRAFFIC_SAMPLE_SQL).toContain('m."txBps" > -1');
     expect(USABLE_TRAFFIC_SAMPLE_SQL).toContain('i."speedBps" IS NULL');
@@ -31,7 +32,7 @@ describe('predicado SQL do guard read-side', () => {
    */
   it('gera SQL válido (texto exato, sem "OR ( AND", parênteses balanceados)', () => {
     expect(USABLE_TRAFFIC_SAMPLE_SQL).toBe(
-      'm."rxBps" > -1 AND m."txBps" > -1 AND ' +
+      'm."quarantinedAt" IS NULL AND m."rxBps" > -1 AND m."txBps" > -1 AND ' +
         '(i."speedBps" IS NULL OR i."speedBps" <= 0 OR ' +
         '(m."rxBps" <= i."speedBps" * 1.1 AND m."txBps" <= i."speedBps" * 1.1))',
     );
