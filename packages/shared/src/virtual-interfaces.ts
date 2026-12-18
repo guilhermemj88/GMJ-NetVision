@@ -79,10 +79,28 @@ export interface VirtualInterfaceBackfillSummary {
   finishedAt: string | null;
 }
 
+export interface VirtualInterfaceAutoCadenceAudit {
+  status: 'STABLE' | 'CANDIDATE' | 'CHANGED' | 'DATA_GAP' | 'CONFLICT';
+  observedMemberSeconds: Record<string, number | null>;
+  observedSeconds: number | null;
+  proposedSeconds: number | null;
+  candidateSeconds: number | null;
+  candidateConfirmations: number;
+  evaluations: number;
+  windowMs: number;
+  lastEvaluatedAt: string | null;
+  lastChangedAt: string | null;
+  /** Primeiro bucket da nova grade; buckets anteriores pertencem ao histórico e não são reescritos. */
+  effectiveFrom: string | null;
+  currentSeconds: number;
+}
+
 export interface VirtualInterfaceStatusView {
   state: VirtualInterfaceState;
   fresh: boolean;
   cadenceSeconds: number;
+  observedCadenceSeconds?: number | null;
+  cadenceAuto?: VirtualInterfaceAutoCadenceAudit | null;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;
   lastComputedBucketStart: string | null;
@@ -221,7 +239,44 @@ export function virtualInterfaceCadenceMs(cadenceSeconds: number): number {
   return Math.max(1, Math.round(cadenceSeconds)) * 1000;
 }
 
-/** Mediana do espaçamento efetivo (segundos) a partir de timestamps válidos; null se houver menos de 2. */
+/** Escada canônica da cadência das interfaces virtuais; inclui 60 s para a futura coleta seletiva. */
+export const VIRTUAL_CADENCE_LADDER = [15, 30, 60, 120, 180, 240, 300, 360, 600, 900, 1_800, 3_600] as const;
+
+export const VIRTUAL_AUTO_CADENCE_DEFAULTS = {
+  /** Intervalo mínimo entre reavaliações da cadência automática. */
+  evaluationIntervalMs: 10 * 60_000,
+  /** Número de avaliações consecutivas com a mesma proposta antes de aplicar. */
+  confirmations: 3,
+  /** Variação mínima para considerar mudança entre degraus canônicos. */
+  minChangeRatio: 0.15,
+  /** Cooldown após uma mudança para evitar oscilações. */
+  cooldownMs: 60 * 60_000,
+  minWindowMs: 2 * 60 * 60_000,
+  maxWindowMs: 24 * 60 * 60_000,
+} as const;
+
+/** Normaliza uma cadência para o degrau canônico mais próximo (empate favorece o menor). */
+export function snapVirtualCadenceSeconds(seconds: number): number {
+  const clamped = Math.min(
+    VIRTUAL_INTERFACE_LIMITS.maxCadenceSeconds,
+    Math.max(VIRTUAL_INTERFACE_LIMITS.minCadenceSeconds, seconds),
+  );
+  let best: number = VIRTUAL_CADENCE_LADDER[0];
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const step of VIRTUAL_CADENCE_LADDER) {
+    const distance = Math.abs(step - clamped);
+    if (distance < bestDistance) {
+      best = step;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/**
+ * Mediana robusta do espaçamento efetivo (segundos) a partir de timestamps válidos; null se houver menos de 2.
+ * Lacunas maiores que 2,5x a mediana inicial (paradas/restarts) são descartadas para não distorcer a cadência.
+ */
 export function observedCadenceSeconds(timestamps: readonly number[]): number | null {
   const unique = [...new Set(timestamps.filter((value) => Number.isFinite(value)).map((value) => Math.round(value)))].sort((left, right) => left - right);
   if (unique.length < 2) return null;
@@ -231,14 +286,21 @@ export function observedCadenceSeconds(timestamps: readonly number[]): number | 
     if (delta > 0) deltas.push(delta);
   }
   if (deltas.length === 0) return null;
-  deltas.sort((left, right) => left - right);
-  const median = deltas[Math.floor((deltas.length - 1) / 2)]!;
+  const medianOf = (values: number[]): number => {
+    const sorted = [...values].sort((left, right) => left - right);
+    return sorted[Math.floor((sorted.length - 1) / 2)]!;
+  };
+  const initial = medianOf(deltas);
+  const filtered = deltas.filter((delta) => delta <= initial * 2.5);
+  // A mediana é sempre um dos deltas, portanto `filtered` nunca fica vazio.
+  const median = medianOf(filtered);
   return Math.max(VIRTUAL_INTERFACE_LIMITS.minCadenceSeconds, Math.ceil(median / 1000));
 }
 
 /**
- * Cadência automática: usa a cadência efetiva mais lenta entre os membros para não criar pontos artificiais
- * quando um membro coleta a cada 5 min, por exemplo. Sem histórico observado, usa a cadência configurada do poller.
+ * Cadência automática: usa a cadência efetiva mais lenta entre os membros (snap para a escada canônica)
+ * para não criar pontos artificiais quando um membro coleta a cada 5 min, por exemplo.
+ * Sem histórico observado, usa a cadência configurada do poller.
  */
 export function chooseVirtualCadenceSeconds(
   memberEffectiveSeconds: ReadonlyArray<number | null | undefined>,
@@ -246,7 +308,7 @@ export function chooseVirtualCadenceSeconds(
 ): number {
   const known = memberEffectiveSeconds.filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0);
   const raw = known.length > 0 ? Math.max(...known) : fallbackSeconds;
-  return Math.min(VIRTUAL_INTERFACE_LIMITS.maxCadenceSeconds, Math.max(VIRTUAL_INTERFACE_LIMITS.minCadenceSeconds, Math.ceil(raw)));
+  return snapVirtualCadenceSeconds(Math.ceil(raw));
 }
 
 /** Tolerância de alinhamento justificada pela cadência real do membro e limitada a 15 min. */

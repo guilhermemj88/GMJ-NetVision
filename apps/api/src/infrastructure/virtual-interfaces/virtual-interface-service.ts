@@ -12,6 +12,7 @@ import {
   virtualInterfaceCadenceMs,
   virtualMembersKey,
   virtualMembersKeyFromSnapshot,
+  type VirtualInterfaceAutoCadenceAudit,
   type VirtualInterfaceBackfillSummary,
   type VirtualInterfaceCadenceMode,
   type VirtualInterfaceMemberInput,
@@ -215,10 +216,17 @@ export class VirtualInterfaceService {
     else state = 'READY';
     const quality = record.lastQuality ?? {};
     const numeric = (key: string): number | null => (typeof quality[key] === 'number' && Number.isFinite(quality[key]) ? quality[key] : null);
+    const autoRaw = quality.cadenceAuto;
+    const cadenceAuto =
+      autoRaw && typeof autoRaw === 'object' && !Array.isArray(autoRaw) && typeof (autoRaw as { status?: unknown }).status === 'string'
+        ? (autoRaw as unknown as VirtualInterfaceAutoCadenceAudit)
+        : null;
     return {
       state,
       fresh,
       cadenceSeconds: record.cadenceSeconds,
+      observedCadenceSeconds: cadenceAuto?.observedSeconds ?? null,
+      cadenceAuto,
       lastAttemptAt: record.lastAttemptAt?.toISOString() ?? null,
       lastSuccessAt: record.lastSuccessAt?.toISOString() ?? null,
       lastComputedBucketStart: record.lastComputedBucketStart?.toISOString() ?? null,
