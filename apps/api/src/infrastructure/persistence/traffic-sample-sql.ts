@@ -23,10 +23,21 @@ export const ACCEPTED_TRAFFIC_RATE_FACTOR = 1 + COUNTER_RATE_TOLERANCE_RATIO;
  * `OR ( AND m."rxBps" ...` — `syntax error at or near "AND"` no Postgres, que
  * derrubava `loadLatestMetrics` e deixava o mapa vazio. O texto abaixo é
  * validado byte a byte em `traffic-sample-sql.test.ts`.
+ *
+ * `USABLE_TRAFFIC_SAMPLE_BASE_SQL` é a regra de validade de tráfego SEM o
+ * filtro de quarentena. Ele é usado somente para métricas que não são de
+ * tráfego (erros/descartes) nos agregados e séries: a quarentena do incidente
+ * de 18/12 marca apenas a contaminação dos contadores de octetos (32→64 bits);
+ * os deltas de erros/descartes dessas linhas continuam legítimos e não podem
+ * desaparecer dos leitores não-tráfego.
  */
-export const USABLE_TRAFFIC_SAMPLE_SQL = [
-  `m."quarantinedAt" IS NULL`,
+export const USABLE_TRAFFIC_SAMPLE_BASE_SQL = [
   `m."rxBps" > ${BASELINE_ONLY_RATE_BPS}`,
   `m."txBps" > ${BASELINE_ONLY_RATE_BPS}`,
   `(i."speedBps" IS NULL OR i."speedBps" <= 0 OR (m."rxBps" <= i."speedBps" * ${ACCEPTED_TRAFFIC_RATE_FACTOR} AND m."txBps" <= i."speedBps" * ${ACCEPTED_TRAFFIC_RATE_FACTOR}))`,
+].join(' AND ');
+
+export const USABLE_TRAFFIC_SAMPLE_SQL = [
+  `m."quarantinedAt" IS NULL`,
+  USABLE_TRAFFIC_SAMPLE_BASE_SQL,
 ].join(' AND ');

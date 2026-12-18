@@ -67,5 +67,7 @@ describe('acesso somente leitura ao banco', () => {
 
   it('SQL do tráfego aplica a mesma regra de amostra utilizável dos demais leitores', () => {
     expect(CHART_SQL.trafficRaw).toContain('m."rxBps" > -1');
+    expect(CHART_SQL.trafficRaw).toContain('m."quarantinedAt" IS NULL');
+    expect(CHART_SQL.trafficRaw).toContain('sum(m."inErrorsDelta") FILTER (WHERE (m."rxBps" > -1');
   });
 });

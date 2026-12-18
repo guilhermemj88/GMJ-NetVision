@@ -8,7 +8,7 @@
  */
 import { readHourlyRange } from '../metrics-retention/history-reader';
 import { tsParam } from '../metrics-retention/retention-calendar';
-import { USABLE_TRAFFIC_SAMPLE_SQL } from '../persistence/traffic-sample-sql';
+import { USABLE_TRAFFIC_SAMPLE_BASE_SQL, USABLE_TRAFFIC_SAMPLE_SQL } from '../persistence/traffic-sample-sql';
 import type { ChartDb } from './chart-db';
 import type {
   BgpBucket,
@@ -26,15 +26,26 @@ import type {
 /** $1 = id, $2 = início, $3 = fim (exclusivo), $4 = intervalo em segundos, $5 = origem. */
 const BUCKET = `date_bin($4::int * interval '1 second', m."timestamp", $5::timestamp)`;
 const WINDOW = `m."timestamp" >= $2::timestamp AND m."timestamp" < $3::timestamp`;
+const TRAFFIC_USABLE = `(${USABLE_TRAFFIC_SAMPLE_SQL})`;
+const NON_TRAFFIC_USABLE = `(${USABLE_TRAFFIC_SAMPLE_BASE_SQL})`;
 
 export const CHART_SQL = {
-  trafficRaw: `SELECT ${BUCKET} AS "t", count(*)::int AS "samples",
-  avg(m."rxBps")::float8 AS "rxAvg", min(m."rxBps")::float8 AS "rxMin", max(m."rxBps")::float8 AS "rxMax",
-  avg(m."txBps")::float8 AS "txAvg", min(m."txBps")::float8 AS "txMin", max(m."txBps")::float8 AS "txMax",
-  sum(m."inErrorsDelta")::float8 AS "rxErrors", sum(m."outErrorsDelta")::float8 AS "txErrors",
-  sum(m."inDiscardsDelta")::float8 AS "rxDiscards", sum(m."outDiscardsDelta")::float8 AS "txDiscards"
+  trafficRaw: `SELECT ${BUCKET} AS "t",
+  (CASE WHEN count(*) FILTER (WHERE ${TRAFFIC_USABLE}) > 0
+        THEN count(*) FILTER (WHERE ${TRAFFIC_USABLE})
+        ELSE count(*) FILTER (WHERE ${NON_TRAFFIC_USABLE}) END)::int AS "samples",
+  (avg(m."rxBps") FILTER (WHERE ${TRAFFIC_USABLE}))::float8 AS "rxAvg",
+  (min(m."rxBps") FILTER (WHERE ${TRAFFIC_USABLE}))::float8 AS "rxMin",
+  (max(m."rxBps") FILTER (WHERE ${TRAFFIC_USABLE}))::float8 AS "rxMax",
+  (avg(m."txBps") FILTER (WHERE ${TRAFFIC_USABLE}))::float8 AS "txAvg",
+  (min(m."txBps") FILTER (WHERE ${TRAFFIC_USABLE}))::float8 AS "txMin",
+  (max(m."txBps") FILTER (WHERE ${TRAFFIC_USABLE}))::float8 AS "txMax",
+  COALESCE(sum(m."inErrorsDelta") FILTER (WHERE ${NON_TRAFFIC_USABLE}), 0)::float8 AS "rxErrors",
+  COALESCE(sum(m."outErrorsDelta") FILTER (WHERE ${NON_TRAFFIC_USABLE}), 0)::float8 AS "txErrors",
+  COALESCE(sum(m."inDiscardsDelta") FILTER (WHERE ${NON_TRAFFIC_USABLE}), 0)::float8 AS "rxDiscards",
+  COALESCE(sum(m."outDiscardsDelta") FILTER (WHERE ${NON_TRAFFIC_USABLE}), 0)::float8 AS "txDiscards"
 FROM "InterfaceMetricSample" m JOIN "Interface" i ON i."id" = m."interfaceId"
-WHERE m."interfaceId" = $1 AND ${WINDOW} AND ${USABLE_TRAFFIC_SAMPLE_SQL}
+WHERE m."interfaceId" = $1 AND ${WINDOW} AND ${NON_TRAFFIC_USABLE}
 GROUP BY 1 ORDER BY 1`,
   optical: `SELECT ${BUCKET} AS "t",
   count(m."rxPowerDbm")::int AS "rxSamples", avg(m."rxPowerDbm")::float8 AS "rxAvg", min(m."rxPowerDbm")::float8 AS "rxMin", max(m."rxPowerDbm")::float8 AS "rxMax",
@@ -86,6 +97,10 @@ type Row = Record<string, unknown>;
 
 const n = (value: unknown): number => (typeof value === 'bigint' ? Number(value) : Number(value ?? 0));
 const nullable = (value: unknown): number | null => (value === null || value === undefined ? null : n(value));
+const nullableRate = (value: unknown): number | null => {
+  const rate = nullable(value);
+  return rate !== null && Number.isFinite(rate) ? rate : null;
+};
 const time = (value: unknown): number => (value instanceof Date ? value.getTime() : Date.parse(`${String(value).replace(' ', 'T')}${String(value).endsWith('Z') ? '' : 'Z'}`));
 
 function params(id: string, window: ChartWindow): unknown[] {
@@ -112,12 +127,12 @@ export class PrismaChartSeriesSource implements ChartSeriesSource {
     return rows.map((row) => ({
       t: time(row.t),
       samples: n(row.samples),
-      rxAvg: n(row.rxAvg),
-      rxMin: n(row.rxMin),
-      rxMax: n(row.rxMax),
-      txAvg: n(row.txAvg),
-      txMin: n(row.txMin),
-      txMax: n(row.txMax),
+      rxAvg: nullableRate(row.rxAvg),
+      rxMin: nullableRate(row.rxMin),
+      rxMax: nullableRate(row.rxMax),
+      txAvg: nullableRate(row.txAvg),
+      txMin: nullableRate(row.txMin),
+      txMax: nullableRate(row.txMax),
       rxErrors: n(row.rxErrors),
       txErrors: n(row.txErrors),
       rxDiscards: n(row.rxDiscards),

@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { PrismaClient } from '../generated/prisma';
-import { USABLE_TRAFFIC_SAMPLE_SQL } from '../infrastructure/persistence/traffic-sample-sql';
+import { USABLE_TRAFFIC_SAMPLE_BASE_SQL, USABLE_TRAFFIC_SAMPLE_SQL } from '../infrastructure/persistence/traffic-sample-sql';
 import { tsParam } from '../infrastructure/metrics-retention/retention-calendar';
 
 export const RECOVERY_INCIDENT_ID = '20261218';
@@ -147,21 +147,27 @@ candidate_buckets AS (
 )`;
 }
 
-function hourlySelectSql(sourceTable: string, usable: string, where: string): string {
-  const f = (expr: string) => `${expr} FILTER (WHERE (${usable}))`;
+export function buildRecoveryHourlySelectSql(
+  sourceTable: string,
+  usableTraffic: string,
+  usableNonTraffic: string,
+  where: string,
+): string {
+  const f = (expr: string) => `${expr} FILTER (WHERE ${usableTraffic})`;
+  const fe = (expr: string) => `${expr} FILTER (WHERE ${usableNonTraffic})`;
   return `SELECT m."interfaceId", date_trunc('hour', m."timestamp") AS "bucketStart",
     count(*)::int AS "rawCount",
-    (count(*) FILTER (WHERE (${usable})))::int AS "sampleCount",
+    (count(*) FILTER (WHERE ${usableTraffic}))::int AS "sampleCount",
     ${f('avg(m."rxBps")')} AS "rxBpsAvg",
     ${f('min(m."rxBps")')} AS "rxBpsMin",
     ${f('max(m."rxBps")')} AS "rxBpsMax",
     ${f('avg(m."txBps")')} AS "txBpsAvg",
     ${f('min(m."txBps")')} AS "txBpsMin",
     ${f('max(m."txBps")')} AS "txBpsMax",
-    COALESCE(${f('sum(m."inErrorsDelta")')}, 0)::bigint AS "rxErrors",
-    COALESCE(${f('sum(m."outErrorsDelta")')}, 0)::bigint AS "txErrors",
-    COALESCE(${f('sum(m."inDiscardsDelta")')}, 0)::bigint AS "rxDiscards",
-    COALESCE(${f('sum(m."outDiscardsDelta")')}, 0)::bigint AS "txDiscards",
+    COALESCE(${fe('sum(m."inErrorsDelta")')}, 0)::bigint AS "rxErrors",
+    COALESCE(${fe('sum(m."outErrorsDelta")')}, 0)::bigint AS "txErrors",
+    COALESCE(${fe('sum(m."inDiscardsDelta")')}, 0)::bigint AS "rxDiscards",
+    COALESCE(${fe('sum(m."outDiscardsDelta")')}, 0)::bigint AS "txDiscards",
     ${f('min(m."timestamp")')} AS "firstSampleAt",
     ${f('max(m."timestamp")')} AS "lastSampleAt",
     now() AT TIME ZONE 'UTC' AS "aggregatedAt"
@@ -211,6 +217,8 @@ export interface RecoverySummary {
     bucketsRateChanged: number;
     bucketsErrorsChanged: number;
     bucketsWithoutHourlyRow: number;
+    nonTrafficRowsPreserved: number;
+    nonTrafficDeltaPreserved: number;
     maxRxBpsBefore: number | null;
     maxTxBpsBefore: number | null;
     maxRxBpsAfter: number | null;
@@ -309,16 +317,30 @@ export async function buildRecoverySummary(
       )
     : 0;
 
-  // Reagregação hipotética: exclui TODOS os candidatos, sem escrever nada.
-  const usableWithoutQuarantine = USABLE_TRAFFIC_SAMPLE_SQL.replace('m."quarantinedAt" IS NULL', 'TRUE');
-  const usableDry = `(${usableWithoutQuarantine}) AND NOT EXISTS (SELECT 1 FROM candidates c WHERE c.id = m.id)`;
-  const expectedSql = `expected AS (${hourlySelectSql('InterfaceMetricSample', usableDry, `m."timestamp" >= $4::timestamp AND m."timestamp" < $5::timestamp AND EXISTS (SELECT 1 FROM candidate_buckets cb WHERE cb."interfaceId" = m."interfaceId" AND cb."bucketStart" = date_trunc('hour', m."timestamp"))`)})`;
+  // Reagregação hipotética: tráfego exclui TODOS os candidatos; erros/descartes usam a validade
+  // base sem quarentena para preservar os deltas legítimos (21 linhas / 21 buckets no incidente).
+  const usableNonTraffic = `(${USABLE_TRAFFIC_SAMPLE_BASE_SQL})`;
+  const usableDryTraffic = `(${USABLE_TRAFFIC_SAMPLE_BASE_SQL}) AND NOT EXISTS (SELECT 1 FROM candidates c WHERE c.id = m.id)`;
+  const expectedSql = `expected AS (${buildRecoveryHourlySelectSql('InterfaceMetricSample', usableDryTraffic, usableNonTraffic, `m."timestamp" >= $4::timestamp AND m."timestamp" < $5::timestamp AND EXISTS (SELECT 1 FROM candidate_buckets cb WHERE cb."interfaceId" = m."interfaceId" AND cb."bucketStart" = date_trunc('hour', m."timestamp"))`)})`;
   const hourlyRows = await query<Record<string, unknown>>(
     `WITH ${ctes}, ${expectedSql}
      SELECT
        (SELECT count(*)::int FROM candidate_buckets) AS "candidateBuckets",
        count(h."interfaceId")::int AS "existingHourlyRows",
        count(*) FILTER (WHERE h."interfaceId" IS NULL)::int AS "bucketsWithoutHourlyRow",
+       (SELECT count(*)::int
+          FROM "InterfaceMetricSample" m
+          JOIN "Interface" i ON i.id = m."interfaceId"
+          JOIN candidates c ON c.id = m.id
+         WHERE (${USABLE_TRAFFIC_SAMPLE_BASE_SQL})
+           AND (COALESCE(m."inErrorsDelta", 0) <> 0 OR COALESCE(m."outErrorsDelta", 0) <> 0
+             OR COALESCE(m."inDiscardsDelta", 0) <> 0 OR COALESCE(m."outDiscardsDelta", 0) <> 0)) AS "nonTrafficRowsPreserved",
+       (SELECT COALESCE(sum(COALESCE(m."inErrorsDelta", 0) + COALESCE(m."outErrorsDelta", 0)
+                          + COALESCE(m."inDiscardsDelta", 0) + COALESCE(m."outDiscardsDelta", 0)), 0)::bigint
+          FROM "InterfaceMetricSample" m
+          JOIN "Interface" i ON i.id = m."interfaceId"
+          JOIN candidates c ON c.id = m.id
+         WHERE (${USABLE_TRAFFIC_SAMPLE_BASE_SQL})) AS "nonTrafficDeltaPreserved",
        count(*) FILTER (WHERE h."interfaceId" IS NOT NULL AND (
          e."sampleCount" <> h."sampleCount"
          OR ${driftExpr('e."rxBpsAvg"', 'h."rxBpsAvg"')}
@@ -408,6 +430,9 @@ export async function buildRecoverySummary(
   notes.push(
     'O número de buckets horários afetados pelo critério determinístico difere do valor preliminar 201/178 do diagnóstico; o dry-run lista o escopo exato antes de qualquer escrita.',
   );
+  notes.push(
+    'Separação de métricas: a quarentena exclui somente a estatística de tráfego (RX/TX, sampleCount, first/lastSampleAt); erros/descartes continuam pela validade base sem filtro de quarentena, preservando as linhas candidatas com deltas legítimos (nonTrafficRowsPreserved/nonTrafficDeltaPreserved) e bucketsErrorsChanged=0.',
+  );
 
   const summary: RecoverySummary = {
     mode,
@@ -439,6 +464,8 @@ export async function buildRecoverySummary(
       bucketsRateChanged: Number(h.bucketsRateChanged ?? 0),
       bucketsErrorsChanged: Number(h.bucketsErrorsChanged ?? 0),
       bucketsWithoutHourlyRow: Number(h.bucketsWithoutHourlyRow ?? 0),
+      nonTrafficRowsPreserved: Number(h.nonTrafficRowsPreserved ?? 0),
+      nonTrafficDeltaPreserved: Number(h.nonTrafficDeltaPreserved ?? 0),
       maxRxBpsBefore: numOrNull(h.maxRxBefore),
       maxTxBpsBefore: numOrNull(h.maxTxBefore),
       maxRxBpsAfter: numOrNull(h.maxRxAfter),
@@ -510,8 +537,9 @@ export async function applyRecovery(
         ...incidentParams,
       );
 
-      // Reagregação dos buckets candidatos com a regra única de validade (USABLE_TRAFFIC_SAMPLE_SQL,
-      // que agora inclui quarantinedAt IS NULL). rawCount continua contando todas as linhas.
+      // Reagregação dos buckets candidatos: tráfego usa USABLE_TRAFFIC_SAMPLE_SQL (com quarentena);
+      // erros/descartes usam a validade base sem quarentena para preservar os deltas legítimos.
+      // rawCount continua contando todas as linhas.
       const where = `m."timestamp" >= $4::timestamp AND m."timestamp" < $5::timestamp
         AND EXISTS (
           SELECT 1 FROM candidate_buckets cb
@@ -525,7 +553,7 @@ export async function applyRecovery(
            "rxErrors", "txErrors", "rxDiscards", "txDiscards",
            "firstSampleAt", "lastSampleAt", "aggregatedAt"
          )
-         ${hourlySelectSql('InterfaceMetricSample', USABLE_TRAFFIC_SAMPLE_SQL, where)}
+         ${buildRecoveryHourlySelectSql('InterfaceMetricSample', USABLE_TRAFFIC_SAMPLE_SQL, USABLE_TRAFFIC_SAMPLE_BASE_SQL, where)}
          ON CONFLICT ("interfaceId", "bucketStart") DO UPDATE SET
            "rawCount" = EXCLUDED."rawCount", "sampleCount" = EXCLUDED."sampleCount",
            "rxBpsAvg" = EXCLUDED."rxBpsAvg", "rxBpsMin" = EXCLUDED."rxBpsMin", "rxBpsMax" = EXCLUDED."rxBpsMax",
