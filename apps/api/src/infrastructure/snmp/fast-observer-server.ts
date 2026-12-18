@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import type { FastTrafficPoller } from './fast-traffic-poller';
+import { getDefaultSnmpGovernor } from './snmp-governor';
 
 /** Loopback-only diagnostics; no command routes, no engine and no mutation endpoints. */
 export function fastObserverServer(poller: FastTrafficPoller, release: string) {
@@ -39,6 +40,7 @@ export function fastObserverServer(poller: FastTrafficPoller, release: string) {
         observationOnly: true,
         executionAvailable: false,
         healthy,
+        snmpGovernor: getDefaultSnmpGovernor().snapshot(),
         uptimeSeconds: process.uptime(),
         memory: process.memoryUsage(),
         cpu: process.cpuUsage(),

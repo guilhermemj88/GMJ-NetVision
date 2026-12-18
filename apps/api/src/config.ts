@@ -77,6 +77,8 @@ export const envSchema = z.object({
     .string()
     .optional()
     .transform((value) => (value === undefined ? undefined : !['0', 'false', 'no', 'off'].includes(value.trim().toLowerCase()))),
+  /** Permissão do arquivo compartilhado: 0600 (privado) ou 0660 (grupo compartilhado API/Observer). */
+  SNMP_RATE_LIMIT_BUDGET_FILE_MODE: z.string().optional(),
   /** TTL das reservas em voo no arquivo compartilhado (recupera slots de processos encerrados). */
   SNMP_RATE_LIMIT_RESERVATION_TTL_MS: z.coerce.number().int().min(5_000).max(600_000).default(30_000),
   /** Piloto: lista de hostIds (vírgula) permitidos no modo paralelo; vazio = todos os hosts elegíveis. */

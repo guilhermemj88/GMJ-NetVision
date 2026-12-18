@@ -42,6 +42,8 @@ export interface SnmpGovernorConfig {
   budgetFile: string | null;
   /** Em produção com arquivo compartilhado, falha do arquivo é fail-closed (nunca fallback local). */
   budgetFileRequired: boolean;
+  /** Permissão do arquivo compartilhado (0600 privado ou 0660 para grupo compartilhado). */
+  budgetFileMode: number;
   /** TTL das reservas em voo no arquivo compartilhado (processo encerrado é recolhido por PID/TTL). */
   reservationTtlMs: number;
 }
@@ -123,6 +125,11 @@ export function snmpGovernorConfig(
   const reservationTtlMs = Math.round(
     parseNumber(env.SNMP_RATE_LIMIT_RESERVATION_TTL_MS, 30_000, 5_000, 600_000),
   );
+  const modeRaw = env.SNMP_RATE_LIMIT_BUDGET_FILE_MODE?.trim();
+  const budgetFileMode =
+    modeRaw && /^0?[0-7]{3}$/.test(modeRaw) && [0o600, 0o660].includes(Number.parseInt(modeRaw, 8))
+      ? Number.parseInt(modeRaw, 8)
+      : 0o600;
   return {
     enabled,
     maxRequestsPerSecond,
@@ -132,6 +139,7 @@ export function snmpGovernorConfig(
     categoryShares: normalizedShares,
     budgetFile,
     budgetFileRequired,
+    budgetFileMode,
     reservationTtlMs,
   };
 }
@@ -272,6 +280,7 @@ export interface SnmpGovernorSnapshot {
   categoryShares: Record<SnmpRequestCategory, number>;
   budgetFile: string | null;
   budgetFileRequired: boolean;
+  budgetFileMode: number;
   reservationTtlMs: number;
   lastSharedError: string | null;
 }
@@ -333,6 +342,7 @@ export class SnmpRequestGovernor {
       categoryShares: { ...this.config.categoryShares },
       budgetFile: this.config.budgetFile,
       budgetFileRequired: this.config.budgetFileRequired,
+      budgetFileMode: this.config.budgetFileMode,
       reservationTtlMs: this.config.reservationTtlMs,
       lastSharedError: this.lastSharedError,
     };
@@ -614,7 +624,7 @@ export class SnmpRequestGovernor {
       } finally {
         closeSync(fd);
       }
-      chmodSync(tmp, 0o600);
+      chmodSync(tmp, this.config.budgetFileMode);
       renameSync(tmp, file);
     } catch (error) {
       try {

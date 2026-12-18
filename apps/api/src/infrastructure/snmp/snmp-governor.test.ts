@@ -157,8 +157,25 @@ describe('SnmpRequestGovernor', () => {
     expect(config).toMatchObject({
       budgetFile: '/tmp/netvision-snmp-budget.json',
       budgetFileRequired: true,
+      budgetFileMode: 0o600,
       reservationTtlMs: 30_000,
     });
+    expect(
+      snmpGovernorConfig({
+        NODE_ENV: 'production',
+        DEMO_MODE: 'false',
+        SNMP_RATE_LIMIT_BUDGET_FILE: '/run/netvision-snmp/budget.json',
+        SNMP_RATE_LIMIT_BUDGET_FILE_MODE: '0660',
+      }).budgetFileMode,
+    ).toBe(0o660);
+    expect(
+      snmpGovernorConfig({
+        NODE_ENV: 'production',
+        DEMO_MODE: 'false',
+        SNMP_RATE_LIMIT_BUDGET_FILE: '/run/netvision-snmp/budget.json',
+        SNMP_RATE_LIMIT_BUDGET_FILE_MODE: '0777',
+      }).budgetFileMode,
+    ).toBe(0o600);
     expect(
       snmpGovernorConfig({
         NODE_ENV: 'production',
@@ -202,6 +219,21 @@ describe('SnmpRequestGovernor', () => {
       expect(state.reservations).toHaveLength(0);
       if (process.platform !== 'win32') {
         expect(statSync(file).mode & 0o777).toBe(0o600);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('aplica permissão 0660 quando o arquivo compartilhado usa grupo comum', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netvision-snmp-mode-'));
+    const file = join(dir, 'budget.json');
+    try {
+      const governor = sharedGovernor(file, { budgetFileMode: 0o660 });
+      const release = await governor.acquire('h1', 'POLL');
+      release();
+      if (process.platform !== 'win32') {
+        expect(statSync(file).mode & 0o777).toBe(0o660);
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
