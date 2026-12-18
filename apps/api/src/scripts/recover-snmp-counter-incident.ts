@@ -506,7 +506,8 @@ export async function applyRecovery(
       await tx.$executeRawUnsafe(`SET LOCAL TimeZone = 'UTC'`);
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '120s'`);
       await tx.$queryRawUnsafe(
-        `SELECT pg_advisory_xact_lock(hashtext('netvision-snmp-recovery-${RECOVERY_INCIDENT_ID}')::bigint)`,
+        `SELECT pg_advisory_xact_lock(hashtext($1::text)::bigint)::text AS "lock"`,
+        `netvision-snmp-recovery-${RECOVERY_INCIDENT_ID}`,
       );
 
       backupRowsInserted = await tx.$executeRawUnsafe(
@@ -565,12 +566,12 @@ export async function applyRecovery(
          WHERE "InterfaceMetricHourly"."rawCount" <= EXCLUDED."rawCount"
            AND (
              "InterfaceMetricHourly"."sampleCount" IS DISTINCT FROM EXCLUDED."sampleCount"
-             OR "InterfaceMetricHourly"."rxBpsAvg" IS DISTINCT FROM EXCLUDED."rxBpsAvg"
-             OR "InterfaceMetricHourly"."rxBpsMin" IS DISTINCT FROM EXCLUDED."rxBpsMin"
-             OR "InterfaceMetricHourly"."rxBpsMax" IS DISTINCT FROM EXCLUDED."rxBpsMax"
-             OR "InterfaceMetricHourly"."txBpsAvg" IS DISTINCT FROM EXCLUDED."txBpsAvg"
-             OR "InterfaceMetricHourly"."txBpsMin" IS DISTINCT FROM EXCLUDED."txBpsMin"
-             OR "InterfaceMetricHourly"."txBpsMax" IS DISTINCT FROM EXCLUDED."txBpsMax"
+             OR ${driftExpr('"InterfaceMetricHourly"."rxBpsAvg"', 'EXCLUDED."rxBpsAvg"')}
+             OR ${driftExpr('"InterfaceMetricHourly"."rxBpsMin"', 'EXCLUDED."rxBpsMin"')}
+             OR ${driftExpr('"InterfaceMetricHourly"."rxBpsMax"', 'EXCLUDED."rxBpsMax"')}
+             OR ${driftExpr('"InterfaceMetricHourly"."txBpsAvg"', 'EXCLUDED."txBpsAvg"')}
+             OR ${driftExpr('"InterfaceMetricHourly"."txBpsMin"', 'EXCLUDED."txBpsMin"')}
+             OR ${driftExpr('"InterfaceMetricHourly"."txBpsMax"', 'EXCLUDED."txBpsMax"')}
              OR "InterfaceMetricHourly"."rxErrors" IS DISTINCT FROM EXCLUDED."rxErrors"
              OR "InterfaceMetricHourly"."txErrors" IS DISTINCT FROM EXCLUDED."txErrors"
              OR "InterfaceMetricHourly"."rxDiscards" IS DISTINCT FROM EXCLUDED."rxDiscards"
