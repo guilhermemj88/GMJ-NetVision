@@ -54,8 +54,8 @@ Documentos especializados: [`SNMP_RETENCAO_HISTORY_TRENDS.md`](./SNMP_RETENCAO_H
 
 - **Baseline de 2026-12-17**: banco ~15 GB; `MitigationTrafficObservation` ~3,47 GB (maior tabela), `InterfaceOpticalSample` ~2,9 GB, `InterfaceMetricHourly` ~2,2 GB, `BgpPeerSample` ~586 MB, `MitigationFastDecision` ~344 MB, `DeviceMetricSample` ~334 MB; `InterfaceMetricSample` particionado ~5,2 GB.
 - **Piloto SNMP (60 min, concorrência 2)**: banco +14,0 MB/58,8 min (**~13,8 MB/h**); `InterfaceMetricSample` +8,7 MB/h; `InterfaceOpticalSample` +0,38 MB; `DeviceMetricSample` +0,04 MB; LSN +585 MB/h; WAL diretório p50 240 MB/pico 480 MB; sem crescimento descontrolado.
-- **Projeção**: a cadência de 180 s aumenta a taxa de amostras de tráfego em relação aos ~400 s, mas o crescimento real por hora deve ser confirmado na janela de 24 h e na expansão progressiva. Não excluir histórico para compensar crescimento; primeiro medir, depois decidir retenção/particionamento com aprovação.
-- **Monitoramento**: `server.csv` da janela de 24 h registra tamanho do banco, WAL, tabelas, conexões, leases; ver [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md).
+- **Avaliação consolidada do piloto (13 h 58 min, até 2026-12-18 12:27 UTC)**: banco **+226,9 MB em 13,78 h = 16,47 MB/h**; `InterfaceMetricSample` +11,52 MB/h; `InterfaceMetricHourly` +0,85 MB/h; `InterfaceOpticalSample` +0,35 MB/h; `DeviceMetricSample` +0,03 MB/h; WAL p50 112 MB/máx 160 MB; 31–35 conexões; 0 transações longas. A cadência de 180 s aumentou a taxa de amostras em relação aos ~400 s, mas o crescimento permaneceu bem abaixo do limite de 100 MB/h; a expansão progressiva em lotes de 4 deve continuar medindo o crescimento real. Não excluir histórico para compensar crescimento; primeiro medir, depois decidir retenção/particionamento com aprovação.
+- **Monitoramento**: `server.csv` da janela do piloto registra tamanho do banco, WAL, tabelas, conexões e leases; o monitor continua até `2026-12-18 22:40:45 UTC`, mas a avaliação foi encerrada antecipadamente com o snapshot de `12:27 UTC`; ver [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md).
 
 ## 4. Backup, restauração e rollback
 
