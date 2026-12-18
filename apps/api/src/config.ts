@@ -25,7 +25,11 @@ export const envSchema = z.object({
   SNMP_POLL_HOST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(90_000),
   SNMP_POLL_HOST_MAX_BACKOFF_MS: z.coerce.number().int().min(15_000).max(3_600_000).default(900_000),
   SNMP_POLL_HOST_MAX_FAILURES: z.coerce.number().int().min(1).max(20).default(3),
-  SNMP_POLL_JITTER_RATIO: z.coerce.number().min(0).max(0.5).default(0.15),
+  /**
+   * Jitter residual determinístico por slot (fração do intervalo; 0 desliga).
+   * Default 1%; o poller limita o valor efetivo a 5% e ignora valores legados maiores.
+   */
+  SNMP_POLL_JITTER_RATIO: z.coerce.number().min(0).max(0.5).default(0.01),
   /** IDs de host (separados por vírgula) com prioridade no pool; nunca aumenta a concorrência. */
   SNMP_POLL_PRIORITY_HOST_IDS: z
     .string()

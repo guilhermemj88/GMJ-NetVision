@@ -3,10 +3,15 @@ import type { HostRepository } from '../persistence/host-repository';
 import type { SnmpAuxiliaryTask, SnmpService } from './snmp-service';
 import { SnmpLeaseLostError, type SnmpLeaseGuard } from './snmp-lease';
 import type { HostSlotLimiter } from './snmp-host-limiter';
+import { runWithSnmpWaitMetrics, type SnmpGovernorWaitMetrics } from './snmp-governor';
 
 export type SnmpPollTaskKind = 'POLL' | 'DISCOVERY' | SnmpAuxiliaryTask;
 const TASK_ORDER: readonly SnmpPollTaskKind[] = ['POLL', 'DISCOVERY', 'OPTICAL', 'MPLS', 'PPP', 'BGP'];
 const TASK_RANK: Record<SnmpPollTaskKind, number> = { POLL: 0, DISCOVERY: 1, OPTICAL: 2, MPLS: 3, PPP: 4, BGP: 5 };
+const AUXILIARY_TASKS: readonly SnmpPollTaskKind[] = ['OPTICAL', 'MPLS', 'PPP', 'BGP'];
+/** Jitter residual determinístico por slot: pequeno por padrão e limitado a 5% do intervalo. */
+export const DEFAULT_RESIDUAL_JITTER_RATIO = 0.01;
+export const MAX_RESIDUAL_JITTER_RATIO = 0.05;
 
 export interface ParallelSnmpPollerOptions {
   concurrency?: number;
@@ -18,6 +23,7 @@ export interface ParallelSnmpPollerOptions {
   /** Base do backoff curto de erro/timeout (15 s em produção; proporcional em testes). */
   errorBackoffBaseMs?: number;
   maxFailures?: number;
+  /** Jitter residual determinístico por slot (fração do intervalo; default 1%, máx. 5%). */
   jitterRatio?: number;
   priorityHostIds?: readonly string[];
   /** Piloto: quando não vazio, apenas estes hostIds são coletados pelo modo paralelo. */
@@ -39,6 +45,7 @@ export interface ParallelSnmpPollerOptions {
   leaseRenewIntervalMs?: number;
   ownerId?: string;
   now?: () => number;
+  /** @deprecated O agendamento não usa mais jitter aleatório por ciclo; mantido por compatibilidade. */
   random?: () => number;
   log?: (message: string, meta: Record<string, unknown>) => void;
   onHostRun?: (metric: SnmpHostRunMetric) => void;
@@ -51,8 +58,21 @@ export interface SnmpHostRunMetric {
   hostname: string;
   task: SnmpPollTaskKind;
   startedAt: number;
+  /** Slot planejado na grade determinística (estável entre ciclos e reinícios). */
+  plannedDueAt: number;
+  /** Instante em que a tarefa passou a estar elegível (slot + jitter residual). */
+  dueAt: number;
   durationMs: number;
+  /** Atraso de fila (startedAt - dueAt), mantido por compatibilidade. */
   delayMs: number;
+  /** Atraso de fila explícito (igual a delayMs). */
+  queueDelayMs: number;
+  /** Tempo bloqueado aguardando orçamento do governador SNMP. */
+  governorWaitMs: number;
+  /** Duração da coleta sem a espera pelo governador (durationMs - governorWaitMs). */
+  collectionMs: number;
+  /** Intervalo real entre inícios consecutivos da mesma tarefa no mesmo host. */
+  observedIntervalMs: number | null;
   outcome: SnmpTaskOutcome;
   failures: number;
 }
@@ -61,10 +81,15 @@ export interface SnmpTaskSnapshot {
   nextDueAt: number;
   plannedDueAt: number;
   originAt: number;
+  slotIndex: number;
   failures: number;
   lastOutcome: SnmpTaskOutcome | null;
   lastDurationMs: number | null;
   lastDelayMs: number | null;
+  lastGovernorWaitMs: number | null;
+  lastQueueDelayMs: number | null;
+  lastObservedIntervalMs: number | null;
+  lastStartedAt: number | null;
   lastRunAt: number | null;
 }
 
@@ -101,23 +126,64 @@ function emptyTaskState(nextDueAt: number, plannedDueAt = nextDueAt, originAt = 
     nextDueAt,
     plannedDueAt,
     originAt,
+    slotIndex: 0,
     failures: 0,
     lastOutcome: null,
     lastDurationMs: null,
     lastDelayMs: null,
+    lastGovernorWaitMs: null,
+    lastQueueDelayMs: null,
+    lastObservedIntervalMs: null,
+    lastStartedAt: null,
     lastRunAt: null,
   };
 }
 
-/** Fase determinística em [0, interval) para distribuir o primeiro ciclo entre hosts/tarefas. */
-export function deterministicPhaseMs(seed: string, intervalMs: number): number {
+function fnv1aHash(text: string): number {
   let hash = 2_166_136_261;
-  for (let index = 0; index < seed.length; index += 1) {
-    hash ^= seed.charCodeAt(index);
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
     hash = Math.imul(hash, 16_777_619) >>> 0;
   }
-  const fraction = hash / 0x1_0000_0000;
+  return hash;
+}
+
+/** Fase determinística em [0, interval) para distribuir o primeiro ciclo entre hosts/tarefas. */
+export function deterministicPhaseMs(seed: string, intervalMs: number): number {
+  const fraction = fnv1aHash(seed) / 0x1_0000_0000;
   return Math.floor(fraction * Math.max(1, intervalMs));
+}
+
+/**
+ * Próximo slot da grade absoluta `phase + k*interval`, com `phase` derivada do
+ * seed. A grade é ancorada no relógio absoluto: reinícios do processo mantêm a
+ * mesma fase por host/tarefa, sem rajada de startup e sem deriva acumulada.
+ */
+export function nextDeterministicSlot(
+  now: number,
+  seed: string,
+  intervalMs: number,
+  leadMs = 1,
+): { slot: number; slotIndex: number; phase: number } {
+  const interval = Math.max(1, Math.floor(intervalMs));
+  const phase = deterministicPhaseMs(seed, interval);
+  let slotIndex = Math.max(0, Math.ceil((now + leadMs - phase) / interval));
+  let slot = phase + slotIndex * interval;
+  if (slot < now + leadMs) {
+    slotIndex += 1;
+    slot += interval;
+  }
+  return { slot, slotIndex, phase };
+}
+
+/**
+ * Jitter residual determinístico por slot: o mesmo host/tarefa/slot sempre
+ * recebe o mesmo deslocamento, então não há variância entre ciclos nem deriva.
+ */
+export function residualJitterMs(seed: string, slotIndex: number, intervalMs: number, ratio: number): number {
+  if (!(ratio > 0)) return 0;
+  const fraction = fnv1aHash(`${seed}#${slotIndex}`) / 0x1_0000_0000;
+  return Math.round((fraction * 2 - 1) * ratio * Math.max(1, intervalMs));
 }
 
 export class ParallelSnmpPoller {
@@ -146,7 +212,6 @@ export class ParallelSnmpPoller {
   private readonly ownerId: string;
   private leaseSequence = 0;
   private readonly now: () => number;
-  private readonly random: () => number;
   private readonly log: ParallelSnmpPollerOptions['log'];
   private readonly onHostRun: ParallelSnmpPollerOptions['onHostRun'];
   private hostsCache: { at: number; hosts: HostRecord[] } | null = null;
@@ -182,7 +247,11 @@ export class ParallelSnmpPoller {
       this.maxBackoffMs,
     );
     this.maxFailures = clamp(Math.floor(options.maxFailures ?? 3), 1, 20);
-    this.jitterRatio = clamp(options.jitterRatio ?? 0.15, 0, 0.5);
+    this.jitterRatio = clamp(
+      options.jitterRatio ?? DEFAULT_RESIDUAL_JITTER_RATIO,
+      0,
+      MAX_RESIDUAL_JITTER_RATIO,
+    );
     this.priorityHostIds = new Set(options.priorityHostIds ?? []);
     this.hostAllowlist = new Set(options.hostAllowlist ?? []);
     this.hostExcludeIds = new Set(options.hostExcludeIds ?? []);
@@ -202,7 +271,6 @@ export class ParallelSnmpPoller {
     );
     this.ownerId = options.ownerId ?? `snmp-poller:${process.pid}:${Math.random().toString(36).slice(2, 10)}`;
     this.now = options.now ?? Date.now;
-    this.random = options.random ?? Math.random;
     this.log = options.log;
     this.onHostRun = options.onHostRun;
   }
@@ -248,6 +316,7 @@ export class ParallelSnmpPoller {
         state.tasks[task].nextDueAt = now;
         state.tasks[task].plannedDueAt = now;
         state.tasks[task].originAt = now;
+        state.tasks[task].slotIndex = 0;
       }
     }
     await this.dispatchDue(now, true);
@@ -264,7 +333,9 @@ export class ParallelSnmpPoller {
         this.hostsCache = { at: now, hosts };
       }
       this.ensureStates(hosts, now);
-      await this.dispatchDue(now, true);
+      // O ticker não bloqueia em tarefas em voo: novos vencimentos são
+      // despachados a cada tick conforme as vagas de worker forem liberadas.
+      await this.dispatchDue(now, false);
     } finally {
       this.tickBusy = false;
     }
@@ -339,21 +410,62 @@ export class ParallelSnmpPoller {
       if (!this.isEligible(host)) continue;
       if (this.hostStates.has(host.id)) continue;
       const lastDiscoveryAt = host.lastDiscoveryAt ? Date.parse(host.lastDiscoveryAt) : Number.NaN;
+      const pollSeed = `${host.id}:POLL`;
+      const pollPhase = deterministicPhaseMs(pollSeed, this.trafficIntervalMs);
+      const slotFromPhase = (task: SnmpPollTaskKind, interval: number, phase: number): TaskState => {
+        const seed = `${host.id}:${task}`;
+        const slotIndex = Math.max(0, Math.ceil((now + 1 - phase) / interval));
+        let slot = phase + slotIndex * interval;
+        if (slot < now + 1) {
+          const corrected = slotIndex + 1;
+          slot = phase + corrected * interval;
+          const state = emptyTaskState(slot, slot, phase);
+          state.slotIndex = corrected;
+          state.nextDueAt = Math.max(now, slot + residualJitterMs(seed, corrected, interval, this.jitterRatio));
+          return state;
+        }
+        const state = emptyTaskState(slot, slot, phase);
+        state.slotIndex = slotIndex;
+        state.nextDueAt = Math.max(now, slot + residualJitterMs(seed, slotIndex, interval, this.jitterRatio));
+        return state;
+      };
       const taskState = (task: SnmpPollTaskKind): TaskState => {
         const interval = this.baseIntervalMs(task);
-        if (
-          task === 'DISCOVERY' &&
-          this.separateDiscovery &&
-          Number.isFinite(lastDiscoveryAt) &&
-          now - lastDiscoveryAt < this.discoveryIntervalMs
-        ) {
-          const planned = lastDiscoveryAt + this.discoveryIntervalMs;
-          return emptyTaskState(planned, planned, lastDiscoveryAt);
+        const seed = `${host.id}:${task}`;
+        if (task === 'DISCOVERY') {
+          if (
+            this.separateDiscovery &&
+            Number.isFinite(lastDiscoveryAt) &&
+            lastDiscoveryAt <= now &&
+            now - lastDiscoveryAt < this.discoveryIntervalMs
+          ) {
+            const planned = lastDiscoveryAt + this.discoveryIntervalMs;
+            const state = emptyTaskState(planned, planned, lastDiscoveryAt);
+            state.slotIndex = 1;
+            state.nextDueAt = Math.max(now, planned + residualJitterMs(seed, 1, interval, this.jitterRatio));
+            return state;
+          }
+          // Descoberta separada: no meio do intervalo entre polls do host.
+          const half = Math.floor(this.trafficIntervalMs / 2);
+          const phase = (((pollPhase + half) % interval) + interval) % interval;
+          return slotFromPhase(task, interval, phase);
         }
-        // Fase inicial determinística: espalha os hosts/tarefas no intervalo,
-        // eliminando a rajada de startup e mantendo a grade ancorada no slot.
-        const planned = now + deterministicPhaseMs(`${host.id}:${task}`, interval);
-        return emptyTaskState(planned, planned, now);
+        if (task === 'POLL' || !this.separateAuxiliary) {
+          // Grade absoluta ancorada em fase determinística por host/tarefa:
+          // espalha o primeiro ciclo, sobrevive a reinícios e não acumula deriva.
+          const { slot, slotIndex, phase } = nextDeterministicSlot(now, seed, interval);
+          const state = emptyTaskState(slot, slot, phase);
+          state.slotIndex = slotIndex;
+          state.nextDueAt = Math.max(now, slot + residualJitterMs(seed, slotIndex, interval, this.jitterRatio));
+          return state;
+        }
+        // Auxiliares: distribuídas uniformemente no ciclo auxiliar e deslocadas
+        // da grade do POLL (nunca colidem com o vencimento do tráfego).
+        const auxIndex = Math.max(0, AUXILIARY_TASKS.indexOf(task));
+        const spacing = interval / AUXILIARY_TASKS.length;
+        const offset = Math.round(spacing * (auxIndex + 0.5));
+        const phase = (((pollPhase + offset) % interval) + interval) % interval;
+        return slotFromPhase(task, interval, phase);
       };
       this.hostStates.set(host.id, {
         busy: false,
@@ -371,10 +483,6 @@ export class ParallelSnmpPoller {
     for (const id of [...this.hostStates.keys()]) {
       if (!present.has(id)) this.hostStates.delete(id);
     }
-  }
-
-  private jitterOffset(intervalMs: number): number {
-    return Math.round((this.random() * 2 - 1) * this.jitterRatio * intervalMs);
   }
 
   private baseIntervalMs(task: SnmpPollTaskKind): number {
@@ -465,7 +573,11 @@ export class ParallelSnmpPoller {
   private async runHostTask(host: HostRecord, state: HostState, taskKind: SnmpPollTaskKind): Promise<void> {
     const taskState = state.tasks[taskKind];
     const startedAt = this.now();
-    const delayMs = Math.max(0, startedAt - taskState.nextDueAt);
+    const plannedDueAt = taskState.plannedDueAt;
+    const dueAt = taskState.nextDueAt;
+    const delayMs = Math.max(0, startedAt - dueAt);
+    const governorMetrics: SnmpGovernorWaitMetrics = { governorWaitMs: 0 };
+    let observedIntervalMs: number | null = null;
     let leaseHeld = false;
     let leaseValid = !this.leaseEnabled;
     let leaseOwnerId: string | null = null;
@@ -554,7 +666,16 @@ export class ParallelSnmpPoller {
         taskState.lastDurationMs = Math.max(0, now - startedAt);
         taskState.lastDelayMs = delayMs;
         taskState.lastOutcome = 'SKIPPED';
-        this.emitMetric(host, taskState, taskKind, startedAt, taskState.lastDurationMs, delayMs, 'SKIPPED');
+        this.emitMetric(host, taskState, taskKind, {
+          startedAt,
+          plannedDueAt,
+          dueAt,
+          durationMs: taskState.lastDurationMs,
+          delayMs,
+          governorWaitMs: 0,
+          observedIntervalMs: null,
+          outcome: 'SKIPPED',
+        });
         return;
       }
       leaseHeld = true;
@@ -594,7 +715,10 @@ export class ParallelSnmpPoller {
       ...(leaseGuard ? { leaseGuard } : {}),
     };
     const hasPollOptions = this.alwaysPassPollOptions || Object.keys(options).length > 0;
-    const raw: Promise<void> =
+    observedIntervalMs =
+      taskState.lastStartedAt === null ? null : Math.max(0, startedAt - taskState.lastStartedAt);
+    taskState.lastStartedAt = startedAt;
+    const raw: Promise<void> = runWithSnmpWaitMetrics(governorMetrics, () =>
       taskKind === 'POLL'
         ? Promise.resolve()
             .then(() => (hasPollOptions ? this.service.pollHost(host, options) : this.service.pollHost(host)))
@@ -605,7 +729,8 @@ export class ParallelSnmpPoller {
               .then(() => undefined)
           : Promise.resolve()
               .then(() => this.service.pollAuxiliaryTask(host, taskKind, leaseGuard ? { leaseGuard } : {}))
-              .then(() => undefined);
+              .then(() => undefined),
+    );
     const settled = raw.then(
       () => ({ ok: true as const }),
       (error: unknown) => ({ ok: false as const, error }),
@@ -665,7 +790,16 @@ export class ParallelSnmpPoller {
       if (taskKind === 'POLL' && leaseStillOwned) {
         await this.recordSourceHealth(host, { state: 'TIMEOUT', message: `Timeout de polling SNMP (${this.hostTimeoutMs} ms)` });
       }
-      this.emitMetric(host, taskState, taskKind, startedAt, durationMs, delayMs, 'TIMEOUT');
+      this.emitMetric(host, taskState, taskKind, {
+        startedAt,
+        plannedDueAt,
+        dueAt,
+        durationMs,
+        delayMs,
+        governorWaitMs: governorMetrics.governorWaitMs,
+        observedIntervalMs,
+        outcome: 'TIMEOUT',
+      });
       return;
     }
 
@@ -674,16 +808,34 @@ export class ParallelSnmpPoller {
         taskState.lastOutcome = 'OK';
         taskState.failures = 0;
         const interval = this.baseIntervalMs(taskKind);
+        const seed = `${host.id}:${taskKind}`;
         const guard = Math.min(1_000, Math.max(0, Math.floor(interval / 10)));
+        let nextSlotIndex = taskState.slotIndex + 1;
         let nextSlot = taskState.plannedDueAt + interval;
-        // Descarta slots perdidos (ciclo lento/ocupado) sem rajada de recuperação.
-        while (nextSlot <= finishedAt + guard) nextSlot += interval;
+        if (nextSlot <= finishedAt + guard) {
+          // Descarta slots perdidos (ciclo lento/ocupado) sem rajada de recuperação;
+          // a grade continua ancorada em originAt, sem deriva acumulada.
+          const steps = Math.floor((finishedAt + guard - nextSlot) / interval) + 1;
+          nextSlot += steps * interval;
+          nextSlotIndex += steps;
+        }
+        taskState.slotIndex = nextSlotIndex;
         taskState.plannedDueAt = nextSlot;
-        taskState.nextDueAt = Math.max(finishedAt + 1, nextSlot + this.jitterOffset(interval));
+        const residual = residualJitterMs(seed, nextSlotIndex, interval, this.jitterRatio);
+        taskState.nextDueAt = Math.max(finishedAt + 1, nextSlot + residual);
         if (durationMs > interval) {
           this.log?.('ciclo SNMP lento', { hostId: host.id, task: taskKind, durationMs, intervalMs: interval });
         }
-        this.emitMetric(host, taskState, taskKind, startedAt, durationMs, delayMs, 'OK');
+        this.emitMetric(host, taskState, taskKind, {
+          startedAt,
+          plannedDueAt,
+          dueAt,
+          durationMs,
+          delayMs,
+          governorWaitMs: governorMetrics.governorWaitMs,
+          observedIntervalMs,
+          outcome: 'OK',
+        });
         return;
       }
       taskState.lastOutcome = 'ERROR';
@@ -697,7 +849,16 @@ export class ParallelSnmpPoller {
         });
       }
       this.log?.('falha de coleta SNMP por host', { hostId: host.id, task: taskKind, failures: taskState.failures });
-      this.emitMetric(host, taskState, taskKind, startedAt, durationMs, delayMs, 'ERROR');
+      this.emitMetric(host, taskState, taskKind, {
+        startedAt,
+        plannedDueAt,
+        dueAt,
+        durationMs,
+        delayMs,
+        governorWaitMs: governorMetrics.governorWaitMs,
+        observedIntervalMs,
+        outcome: 'ERROR',
+      });
     } finally {
       await releaseLease();
     }
@@ -707,19 +868,37 @@ export class ParallelSnmpPoller {
     host: HostRecord,
     taskState: TaskState,
     task: SnmpPollTaskKind,
-    startedAt: number,
-    durationMs: number,
-    delayMs: number,
-    outcome: SnmpTaskOutcome,
+    input: {
+      startedAt: number;
+      plannedDueAt: number;
+      dueAt: number;
+      durationMs: number;
+      delayMs: number;
+      governorWaitMs: number;
+      observedIntervalMs: number | null;
+      outcome: SnmpTaskOutcome;
+    },
   ): void {
+    const durationMs = Math.max(0, input.durationMs);
+    const governorWaitMs = Math.min(durationMs, Math.max(0, Math.round(input.governorWaitMs)));
+    const queueDelayMs = Math.max(0, input.delayMs);
+    taskState.lastGovernorWaitMs = governorWaitMs;
+    taskState.lastQueueDelayMs = queueDelayMs;
+    taskState.lastObservedIntervalMs = input.observedIntervalMs;
     this.onHostRun?.({
       hostId: host.id,
       hostname: host.hostname,
       task,
-      startedAt,
+      startedAt: input.startedAt,
+      plannedDueAt: input.plannedDueAt,
+      dueAt: input.dueAt,
       durationMs,
-      delayMs,
-      outcome,
+      delayMs: queueDelayMs,
+      queueDelayMs,
+      governorWaitMs,
+      collectionMs: Math.max(0, durationMs - governorWaitMs),
+      observedIntervalMs: input.observedIntervalMs,
+      outcome: input.outcome,
       failures: taskState.failures,
     });
   }

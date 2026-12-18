@@ -7,6 +7,7 @@ import {
   SnmpRequestGovernor,
   currentSnmpCategory,
   runWithSnmpCategory,
+  runWithSnmpWaitMetrics,
   snmpGovernorConfig,
   type SnmpGovernorConfig,
 } from './snmp-governor';
@@ -146,6 +147,56 @@ describe('SnmpRequestGovernor', () => {
       maxInFlightPerHost: 2,
     });
     expect(snmpGovernorConfig({ NODE_ENV: 'test' }).enabled).toBe(false);
+  });
+
+  it('acumula a espera pelo governador no contexto da tarefa, preserva a categoria e não vaza entre tarefas', async () => {
+    const g = governor({
+      maxRequestsPerSecond: 20,
+      maxBurst: 1,
+      maxInFlightGlobal: 8,
+      maxInFlightPerHost: 2,
+    });
+    const metrics = { governorWaitMs: 0 };
+    await runWithSnmpWaitMetrics(metrics, () =>
+      runWithSnmpCategory('AUXILIARY', async () => {
+        expect(currentSnmpCategory()).toBe('AUXILIARY');
+        const first = await g.acquire('h1');
+        first();
+        const second = await g.acquire('h1');
+        second();
+        expect(currentSnmpCategory()).toBe('AUXILIARY');
+      }),
+    );
+    expect(metrics.governorWaitMs).toBeGreaterThanOrEqual(25);
+    const captured = metrics.governorWaitMs;
+    const outside = await g.acquire('h1', 'FAST');
+    outside();
+    expect(metrics.governorWaitMs).toBe(captured);
+    expect(currentSnmpCategory()).toBe('POLL');
+  });
+
+  it('não deixa uma categoria faminta: FAST obtém token mesmo sob rajada de POLL', async () => {
+    const g = governor({
+      maxRequestsPerSecond: 60,
+      maxBurst: 3,
+      maxInFlightGlobal: 8,
+      maxInFlightPerHost: 2,
+      categoryShares: { POLL: 45, AUXILIARY: 20, DISCOVERY: 10, FAST: 25 },
+    });
+    let pollDone = 0;
+    const pollBurst = Array.from({ length: 24 }, async () => {
+      const release = await g.acquire('h1', 'POLL');
+      release();
+      pollDone += 1;
+    });
+    await delay(5);
+    const fastStarted = Date.now();
+    const fastRelease = await g.acquire('h2', 'FAST');
+    const fastWaitMs = Date.now() - fastStarted;
+    fastRelease();
+    await Promise.all(pollBurst);
+    expect(fastWaitMs).toBeLessThan(1_000);
+    expect(pollDone).toBe(24);
   });
 
   it('em produção com arquivo explícito o orçamento compartilhado é obrigatório por padrão', () => {
