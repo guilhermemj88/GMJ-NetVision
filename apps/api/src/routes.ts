@@ -104,6 +104,7 @@ import type { PublicViewRecord } from './infrastructure/persistence/public-view-
 import { SnmpClientImpl } from './infrastructure/snmp/snmp-client-impl';
 import { SnmpPoller } from './infrastructure/snmp/snmp-poller';
 import { ParallelSnmpPoller } from './infrastructure/snmp/snmp-parallel-poller';
+import { HostSlotLimiter } from './infrastructure/snmp/snmp-host-limiter';
 import { FastTrafficPoller, fastPollerConfig } from './infrastructure/snmp/fast-traffic-poller';
 import { FastGrowthNotifications } from './application/fast-growth-notifications';
 import { fastGrowthEnabled, fastGrowthProfile } from './infrastructure/snmp/fast-growth-profile';
@@ -333,6 +334,7 @@ import { LldpSnmpDiscoveryAdapter } from './infrastructure/topology/lldp-snmp-ad
 import { LldpSshDiscoveryAdapter } from './infrastructure/topology/lldp-ssh-adapter';
 import { registerHttpDrain } from './graceful-shutdown';
 import { settleBeforeClose } from './worker/mitigation/shutdown-settle';
+import { MitigationStartupReconciler, startupReconcileConfig } from './worker/mitigation/startup-reconciler';
 import {
   AUTO_TICK_LOCK_TIMEOUT_MS,
   InMemoryPolicyScopeLock,
@@ -922,6 +924,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     opticalThresholds,
     operationalOccurrences,
   );
+  const snmpHostLimiter = new HostSlotLimiter(config.SNMP_POLL_HOST_CONCURRENCY);
   const parallelPollerOptions = {
     concurrency: config.SNMP_POLL_HOST_CONCURRENCY,
     trafficIntervalMs: config.SNMP_POLL_TRAFFIC_INTERVAL_SECONDS * 1000,
@@ -932,6 +935,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     maxFailures: config.SNMP_POLL_HOST_MAX_FAILURES,
     jitterRatio: config.SNMP_POLL_JITTER_RATIO,
     priorityHostIds: config.SNMP_POLL_PRIORITY_HOST_IDS,
+    hostLimiter: snmpHostLimiter,
     separateDiscovery: config.SNMP_POLL_SEPARATE_DISCOVERY,
     discoveryConcurrency: config.SNMP_POLL_DISCOVERY_CONCURRENCY,
     separateAuxiliary: config.SNMP_POLL_SEPARATE_AUXILIARY,
@@ -941,6 +945,22 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     log: (message: string, meta: Record<string, unknown>) => app.log.warn({ snmpPoller: meta }, message),
     onHostRun: (metric: unknown) => app.log.info({ snmpPilot: metric }, 'snmp_pilot_task'),
   };
+  const legacyIntervalSeconds =
+    config.SNMP_POLL_LEGACY_INTERVAL_SECONDS ?? config.SNMP_POLL_TRAFFIC_INTERVAL_SECONDS;
+  const legacyPollerOptions = {
+    parallelEnabled: false,
+    concurrency: 1,
+    hostTimeoutMs: config.SNMP_POLL_HOST_TIMEOUT_MS,
+    maxBackoffMs: config.SNMP_POLL_HOST_MAX_BACKOFF_MS,
+    maxFailures: config.SNMP_POLL_HOST_MAX_FAILURES,
+    jitterRatio: config.SNMP_POLL_JITTER_RATIO,
+    priorityHostIds: config.SNMP_POLL_PRIORITY_HOST_IDS,
+    hostLimiter: snmpHostLimiter,
+    leaseEnabled: config.SNMP_POLL_LEASE_ENABLED,
+    leaseTtlMs: config.SNMP_POLL_LEASE_TTL_SECONDS * 1000,
+    leaseRetryMs: config.SNMP_POLL_LEASE_RETRY_SECONDS * 1000,
+    log: (message: string, meta: Record<string, unknown>) => app.log.warn({ snmpPoller: meta }, message),
+  };
   const poller: { start(): void; stop(): void | Promise<void> } = config.SNMP_POLL_PARALLEL_ENABLED
     ? config.SNMP_POLL_HOST_ALLOWLIST.length > 0
       ? (() => {
@@ -948,17 +968,19 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
             ...parallelPollerOptions,
             hostAllowlist: config.SNMP_POLL_HOST_ALLOWLIST,
           });
-          // Piloto: hosts fora da allowlist continuam no poller sequencial homologado.
-          const legacy = new SnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, {
+          // Hosts fora da allowlist permanecem no coletor legado (agora com
+          // cadência explícita, timeout, lease/fencing e backoff próprios).
+          const legacy = new SnmpPoller(hosts, snmp, legacyIntervalSeconds * 1000, {
+            ...legacyPollerOptions,
             hostExcludeIds: config.SNMP_POLL_HOST_ALLOWLIST,
           });
           return {
             start: () => { parallel.start(); legacy.start(); },
-            stop: async () => { await parallel.stop(); legacy.stop(); },
+            stop: async () => { await parallel.stop(); await legacy.stop(); },
           };
         })()
       : new ParallelSnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, parallelPollerOptions)
-    : new SnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000);
+    : new SnmpPoller(hosts, snmp, legacyIntervalSeconds * 1000, legacyPollerOptions);
   const zabbix =
     config.ZABBIX_URL && config.ZABBIX_TOKEN
       ? new ZabbixAdapter(config.ZABBIX_URL, config.ZABBIX_TOKEN, config.ZABBIX_AUTH_MODE)
@@ -1195,12 +1217,14 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   let lifecycle: AutoMitigationLifecycle | null = null;
   let observeTargets: (decisions: MitigationAutoDecision[]) => Promise<void> = async () => undefined;
   let lifecycleReady = false;
+  let startupReconciler: MitigationStartupReconciler | null = null;
   const autoEngineInFlight: { current: (() => string[]) | null } = { current: null };
   app.get('/api/bgp/mitigation/auto/lifecycle', async () => ({
     pilot: lifecycle?.pilotStatus() ?? null,
     installation: lifecycleSettings.installation,
     persistenceEnabled,
     lifecycleReady,
+    startupReconcile: startupReconciler?.getState() ?? null,
     lifecycleEnabled: lifecycleSettings.enabled,
     runtimePath: usePilotRuntime ? 'EXTERNAL_PILOT' : 'CANONICAL_ENGINE',
     telemetrySource: physicalEvidenceSource(autoAllWiring),
@@ -2105,12 +2129,32 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     });
     if (usePilotRuntime) autoEngineRef.current = lifecycle;
     app.addHook('onReady', async () => {
-      if (lifecycleSettings.enabled) {
-        const hydration = await mitigationService.rehydrateSnapshots();
-        if (hydration.failed || !hydration.succeeded) throw Error('PILOT_SNAPSHOT_UNAVAILABLE');
-      }
-      await lifecycle!.reconcile();
-      lifecycleReady = true;
+      if (!lifecycleSettings.enabled) return;
+      // O boot HTTP NUNCA aguarda SSH/SNMP/descoberta. A reconciliação roda em
+      // background com timeout/retry; enquanto não conclui, lifecycleReady=false
+      // mantém AUTO/execução fail-closed e a API responde DEGRADED em /ready.
+      startupReconciler = new MitigationStartupReconciler({
+        rehydrate: async () => {
+          const hydration = await mitigationService.rehydrateSnapshots();
+          if (hydration.failed || !hydration.succeeded) throw Error('PILOT_SNAPSHOT_UNAVAILABLE');
+        },
+        reconcile: async () => {
+          await lifecycle!.reconcile();
+        },
+        ...startupReconcileConfig(),
+        log: (message, meta) => app.log.warn({ mitigationStartup: meta }, message),
+        onState: (state) => {
+          lifecycleReady = state.ready;
+          app.log.info(
+            { lifecycleReady: state.ready, phase: state.phase, attempts: state.attempts },
+            'mitigação AUTO: estado da reconciliação de inicialização',
+          );
+        },
+      });
+      startupReconciler.start();
+    });
+    app.addHook('onClose', async () => {
+      startupReconciler?.stop();
     });
   }
   let outboxRunning = false;
@@ -2871,6 +2915,42 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     demoMode: config.DEMO_MODE,
     snmpPolling: !config.DEMO_MODE && config.SNMP_POLLING_ENABLED,
   }));
+
+  // Readiness separada de liveness: /health é o processo vivo; /ready informa
+  // banco e reconciliação de inicialização. Falha externa (SSH/SNMP) mantém a
+  // API pronta para servir, porém DEGRADED e com automação fail-closed.
+  app.get('/ready', async (_request, reply) => {
+    let database = true;
+    let databaseError: string | null = null;
+    if (!config.DEMO_MODE) {
+      try {
+        await Promise.race([
+          prismaClient.$queryRaw`SELECT 1`,
+          new Promise<never>((_resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error('DATABASE_READY_TIMEOUT')), 1_500);
+            timeout.unref?.();
+          }),
+        ]);
+      } catch (error) {
+        database = false;
+        databaseError = error instanceof Error ? error.message : 'DATABASE_UNAVAILABLE';
+      }
+    }
+    const startup = startupReconciler?.getState() ?? null;
+    const degraded = Boolean(lifecycleSettings.enabled && !lifecycleReady);
+    const status = !database ? 'unavailable' : degraded ? 'degraded' : 'ready';
+    reply.code(database ? 200 : 503);
+    return {
+      status,
+      database,
+      databaseError,
+      demoMode: config.DEMO_MODE,
+      snmpPolling: !config.DEMO_MODE && config.SNMP_POLLING_ENABLED,
+      lifecycleEnabled: lifecycleSettings.enabled,
+      lifecycleReady,
+      startupReconcile: startup,
+    };
+  });
 
   // ---- Authentication ----
   app.addHook('preHandler', async (request, reply) => {

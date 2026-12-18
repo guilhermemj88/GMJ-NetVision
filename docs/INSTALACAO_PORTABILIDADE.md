@@ -133,6 +133,14 @@ Use `.env.example` como base; os valores abaixo são os defaults seguros de cód
 | `SNMP_POLL_LEASE_TTL_SECONDS` | `60` | TTL do lease |
 | `SNMP_POLL_LEASE_RETRY_SECONDS` | `5` | retry de lease |
 | `SNMP_POLL_HOST_ALLOWLIST` | vazio (= todos) | usado para piloto; não ampliar automaticamente |
+| `SNMP_POLL_LEGACY_INTERVAL_SECONDS` | = `SNMP_POLL_TRAFFIC_INTERVAL_SECONDS` (180) | cadência explícita do coletor legado por host |
+| `SNMP_RATE_LIMIT_ENABLED` | `true` (fora de teste) | governador global de requisições SNMP; `false` desliga |
+| `SNMP_MAX_REQUESTS_PER_SECOND` / `SNMP_MAX_BURST` | `12` / `24` | taxa/rajada globais |
+| `SNMP_MAX_IN_FLIGHT_GLOBAL` / `SNMP_MAX_IN_FLIGHT_PER_HOST` | `8` / `2` | concorrência em voo global e por host |
+| `SNMP_BUDGET_POLL_PERCENT` / `_AUXILIARY_` / `_DISCOVERY_` / `_FAST_` | `45` / `20` / `10` / `25` | orçamento por categoria (normalizado, piso 1 %) |
+| `SNMP_RATE_LIMIT_BUDGET_FILE` | `/run/netvision-snmp-request-budget.json` (prod) / `none` desliga | bucket compartilhado entre API e Fast Observer |
+| `MITIGATION_FAST_OBSERVER_MIRROR_ENABLED` | `true` | observer reutiliza observação fresca da API sem duplicar SNMP |
+| `MITIGATION_FAST_OBSERVER_MIRROR_MAX_AGE_MS` | `20000` | idade máxima da amostra espelhada (1–120 s) |
 
 Detalhes de segurança, lease/fencing e resultados: [`COLETORES_SNMP.md`](./COLETORES_SNMP.md).
 
@@ -164,6 +172,8 @@ O AION não é necessário para o núcleo. Quando configurado para integração 
 - Units de referência em `deploy/`: `netvision-api.service`, `netvision-web.service`, `netvision-web-preview.service`, `netvision-fast-observer.service`; MCP-VSI em `deploy/mcp-vsi/` (`netvision-mcp-vsi.service` e `.socket`); retenção em `deploy/snmp-retention/`.
 - A API/Web são serviços systemd com `EnvironmentFile` apontando para o `.env` da instalação; em produção podem ser usados drop-ins versionados para releases e flags (não editar unidades diretamente sem registrar).
 - **Dependências importantes**: `netvision-mcp` tem `Requires=netvision-api` e `netvision-mcp-vsi.socket` tem `PartOf=netvision-api`. Após qualquer `restart/stop` da API, validar e reiniciar explicitamente `netvision-fast-observer`, `netvision-mcp`, `netvision-mcp-vsi.socket`, `netvision-mcp-vsi`, `netvision-mcp-readonly` quando aplicável.
+- **Precedência de ambiente:** `EnvironmentFile=` sobrepõe `Environment=` de unidades e drop-ins; entre vários `EnvironmentFile=`, o último vence. Para sobrescrever uma flag por drop-in, usar `EnvironmentFile=` posterior ou o arquivo autoritativo; conferir `systemctl show -p Environment -p EnvironmentFiles` e `/proc/<pid>/environ` (somente chaves, sem segredos). Ver [`CONFIGURACAO_SYSTEMD_ENV.md`](./CONFIGURACAO_SYSTEMD_ENV.md).
+- **Readiness:** após o deploy das correções P0/P1, validar `GET /ready` (200 `ready`/`degraded`, 503 se DB indisponível) além de `GET /health` (liveness); `DEGRADED` mantém automações fail-closed.
 - **nginx** (`deploy/nginx.conf`): `/api/` e `/health` → `127.0.0.1:3333`; `/media/` → API (snapshot assinado); `/` → `127.0.0.1:3000` com upgrade WebSocket. Rotas longas (AION) exigem timeouts específicos (G07-C2: 960 s) e backup do site antes de alterar.
 - Firewall/TLS: ver `deploy/security/` e [`SEGURANCA.md`](./SEGURANCA.md); não expor portas internas (`3333`, `3000`, MCPs/sockets) diretamente.
 
@@ -186,6 +196,7 @@ sudo bash deploy/update.sh
 - **Não armazenar dumps/backups de produção no Git**; manter em `/var/backups/netvision` ou storage seguro com retenção aprovada.
 - **Rollback de aplicação**: preferir troca de release/drop-in mantendo schema aditivo; nunca fazer down destrutivo de BIGINT após valores > INT4 nem `DROP` de tabelas de dashboards/virtuais sem backup e autorização específica.
 - **Recuperação de queries/partições**: seguir [`SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md`](./SNMP_RETENCAO_RUNBOOK_IMPLANTACAO.md); não usar `VACUUM FULL`.
+- **Recuperação histórica SNMP:** `npm run snmp:recover --workspace @gmj/api -- --json --installation <OPERADORA> --operator <OPERADORA>` é dry-run read-only por padrão; `--apply` exige migration `20261218120000_snmp_counter_integrity` aplicada, backup verificado e aprovação. Ver [`RECUPERACAO_HISTORICA_SNMP_20261218.md`](./RECUPERACAO_HISTORICA_SNMP_20261218.md).
 
 ## 9. Verificação pós-instalação (checklist)
 

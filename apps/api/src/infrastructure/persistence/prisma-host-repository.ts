@@ -194,6 +194,8 @@ type LatestMetricRow = {
   timestamp: Date;
   inOctets: bigint;
   outOctets: bigint;
+  counterWidth?: number | null;
+  counterSource?: string | null;
   rxBps: number;
   txBps: number;
   inErrors: bigint;
@@ -965,6 +967,8 @@ export class PrismaHostRepository implements HostRepository {
         s."timestamp" AS "timestamp",
         s."inOctets" AS "inOctets",
         s."outOctets" AS "outOctets",
+        s."counterWidth" AS "counterWidth",
+        s."counterSource" AS "counterSource",
         s."rxBps" AS "rxBps",
         s."txBps" AS "txBps",
         s."inErrors" AS "inErrors",
@@ -980,6 +984,8 @@ export class PrismaHostRepository implements HostRepository {
           m."timestamp",
           m."inOctets",
           m."outOctets",
+          m."counterWidth",
+          m."counterSource",
           m."rxBps",
           m."txBps",
           m."inErrors",
@@ -1001,6 +1007,8 @@ export class PrismaHostRepository implements HostRepository {
       timestamp: row.timestamp,
       inOctets: row.inOctets,
       outOctets: row.outOctets,
+      counterWidth: row.counterWidth === 32 || row.counterWidth === 64 ? row.counterWidth : null,
+      counterSource: row.counterSource ?? null,
       inErrors: row.inErrors,
       outErrors: row.outErrors,
       inDiscards: row.inDiscards,
@@ -1066,6 +1074,8 @@ export class PrismaHostRepository implements HostRepository {
             timestamp: sample.timestamp,
             inOctets: sample.inOctets,
             outOctets: sample.outOctets,
+            counterWidth: sample.counterWidth ?? null,
+            counterSource: sample.counterSource ?? null,
             rxBps: sample.rxBps,
             txBps: sample.txBps,
             inErrors: sample.inErrors,
@@ -1088,7 +1098,7 @@ export class PrismaHostRepository implements HostRepository {
   async getInterfaceHistory(interfaceId: string, period: HistoryPeriod): Promise<MetricPoint[]> {
     const [rows, iface] = await Promise.all([
       this.prisma.interfaceMetricSample.findMany({
-        where: { interfaceId, timestamp: { gte: historyStart(period) } },
+        where: { interfaceId, timestamp: { gte: historyStart(period) }, quarantinedAt: null },
         orderBy: { timestamp: 'asc' },
       }),
       this.prisma.interface.findUnique({
@@ -1132,7 +1142,7 @@ export class PrismaHostRepository implements HostRepository {
     }
     const [rows, first] = await Promise.all([
       this.prisma.interfaceMetricSample.findMany({
-        where: { interfaceId, timestamp: { gte: new Date(plan.fromMs), lte: new Date(plan.toMs) } },
+        where: { interfaceId, timestamp: { gte: new Date(plan.fromMs), lte: new Date(plan.toMs) }, quarantinedAt: null },
         orderBy: { timestamp: 'asc' },
       }),
       this.prisma.interfaceMetricSample.findFirst({

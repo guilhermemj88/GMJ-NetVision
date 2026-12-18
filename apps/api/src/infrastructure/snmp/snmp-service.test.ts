@@ -23,6 +23,7 @@ function stubInternalNetwork(service: SnmpService): void {
 
 import { BASELINE_ONLY_RATE_BPS } from './traffic-rate';
 import { ETHERLIKE_FCS_OIDS } from './etherlike-oids';
+import { GENERIC_INTERFACE_OIDS, GENERIC_LEGACY_COUNTER_OIDS } from './profiles/generic-oids';
 
 function host(overrides: Partial<HostRecord> = {}): HostRecord {
   const timestamp = new Date().toISOString();
@@ -2099,5 +2100,148 @@ describe('SnmpService Ã¢â‚¬â€ motor de alarmes metricos', () => {
     );
     expect(consoleSpy).toHaveBeenCalledTimes(1);
     expect(repo.saveSnmpPoll).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SnmpService — proveniência de contadores IF-MIB', () => {
+  function internalsOf(service: SnmpService) {
+    return service as unknown as {
+      client: { walk: (host: string, oid: string, options?: unknown) => Promise<Array<{ oid: string; value: unknown }>> };
+    };
+  }
+
+  it('erro no walk HC falha o poll de contadores e NUNCA cai silenciosamente para Counter32', async () => {
+    const service = new SnmpService(repository());
+    const internals = internalsOf(service);
+    const walked: string[] = [];
+    vi.spyOn(internals.client, 'walk').mockImplementation(async (_host, oid) => {
+      walked.push(oid);
+      if (oid === GENERIC_INTERFACE_OIDS.ifHCInOctets) throw new Error('SNMP timeout connecting');
+      if (oid === GENERIC_INTERFACE_OIDS.ifHCOutOctets) return [{ oid: `${oid}.24`, value: '5000000000' }];
+      return [];
+    });
+
+    await expect(service.collectCounters(snmpHost([networkInterface('100GE1/0/24', 24)]), 'secret')).rejects.toThrow(
+      'SNMP HC counter walk failed',
+    );
+    expect(walked).not.toContain(GENERIC_LEGACY_COUNTER_OIDS.ifInOctets);
+    expect(walked).not.toContain(GENERIC_LEGACY_COUNTER_OIDS.ifOutOctets);
+  });
+
+  it('HC incompleto (um sentido vazio) falha em vez de misturar larguras', async () => {
+    const service = new SnmpService(repository());
+    const internals = internalsOf(service);
+    vi.spyOn(internals.client, 'walk').mockImplementation(async (_host, oid) => {
+      if (oid === GENERIC_INTERFACE_OIDS.ifHCInOctets) return [{ oid: `${oid}.24`, value: '5000000000' }];
+      if (oid === GENERIC_INTERFACE_OIDS.ifHCOutOctets) return [];
+      return [];
+    });
+    await expect(service.collectCounters(snmpHost([networkInterface('100GE1/0/24', 24)]), 'secret')).rejects.toThrow(
+      'SNMP HC counter table incomplete',
+    );
+  });
+
+  it('tabela HC ausente nos dois sentidos usa fallback legado explicitamente marcado como 32 bits/LEGACY', async () => {
+    const service = new SnmpService(repository());
+    const internals = internalsOf(service);
+    vi.spyOn(internals.client, 'walk').mockImplementation(async (_host, oid) => {
+      if (oid === GENERIC_INTERFACE_OIDS.ifHCInOctets || oid === GENERIC_INTERFACE_OIDS.ifHCOutOctets) return [];
+      if (oid === GENERIC_LEGACY_COUNTER_OIDS.ifInOctets) return [{ oid: `${oid}.24`, value: '123456' }];
+      if (oid === GENERIC_LEGACY_COUNTER_OIDS.ifOutOctets) return [{ oid: `${oid}.24`, value: '654321' }];
+      return [];
+    });
+    const counters = await service.collectCounters(snmpHost([networkInterface('GE0/0/24', 24)]), 'secret');
+    expect(counters.get(24)).toMatchObject({
+      inOctets: 123456n,
+      outOctets: 654321n,
+      counterWidth: 32,
+      counterSource: 'LEGACY',
+    });
+  });
+
+  it('ignora sentinela/valor inválido e ifIndex sem os dois sentidos (não inventa zero)', async () => {
+    const service = new SnmpService(repository());
+    const internals = internalsOf(service);
+    vi.spyOn(internals.client, 'walk').mockImplementation(async (_host, oid) => {
+      if (oid === GENERIC_INTERFACE_OIDS.ifHCInOctets) {
+        return [
+          { oid: `${oid}.24`, value: '18446744073709551615' },
+          { oid: `${oid}.25`, value: '5000000000' },
+          { oid: `${oid}.26`, value: 'not-a-number' },
+        ];
+      }
+      if (oid === GENERIC_INTERFACE_OIDS.ifHCOutOctets) {
+        return [
+          { oid: `${oid}.25`, value: '6000000000' },
+          { oid: `${oid}.26`, value: '7000000000' },
+        ];
+      }
+      return [];
+    });
+    const counters = await service.collectCounters(
+      snmpHost([
+        networkInterface('100GE1/0/24', 24),
+        networkInterface('100GE1/0/25', 25),
+        networkInterface('100GE1/0/26', 26),
+      ]),
+      'secret',
+    );
+    expect(counters.has(24)).toBe(false);
+    expect(counters.get(25)).toMatchObject({ counterWidth: 64, counterSource: 'HC', inOctets: 5000000000n });
+    expect(counters.has(26)).toBe(false);
+  });
+
+  it('mudança de proveniência entre polls (LEGACY 32 -> HC 64) grava baseline -1, nunca spike', async () => {
+    const firstAt = new Date('2026-12-18T14:48:56.000Z');
+    const secondAt = new Date('2026-12-18T14:54:10.000Z');
+    const iface = { ...networkInterface('Eth-Trunk1', 1, 'UP'), speedBps: 0 };
+    const repo = repository();
+    vi.mocked(repo.getLatestCounterSnapshots).mockResolvedValue(
+      new Map([
+        [1, {
+          interfaceId: iface.id,
+          ifIndex: 1,
+          timestamp: firstAt,
+          inOctets: 123_456_789n,
+          outOctets: 123_456_789n,
+          counterWidth: 32,
+          counterSource: 'LEGACY',
+          inErrors: 0n,
+          outErrors: 0n,
+          inDiscards: 0n,
+          outDiscards: 0n,
+        }],
+      ]),
+    );
+    const service = new SnmpService(repo, undefined, Number.POSITIVE_INFINITY);
+    const internals = service as unknown as {
+      collectSystem: () => Promise<DeviceMetricSampleInput>;
+      profileMetrics: { collect: () => Promise<Record<string, never>> };
+    };
+    vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp: secondAt });
+    vi.spyOn(internals.profileMetrics, 'collect').mockResolvedValue({});
+    vi.spyOn(service, 'collectInterfaceStatuses').mockResolvedValue(new Map([[1, statusRow(1)]]));
+    vi.spyOn(service, 'collectCounters').mockResolvedValue(
+      new Map([[1, {
+        ...counterRow(1, secondAt),
+        inOctets: 1_927_522_315_590_187n,
+        outOctets: 1_927_522_315_590_187n,
+        counterWidth: 64,
+        counterSource: 'HC',
+      }]]),
+    );
+    // coleta de óptica/auxiliares não importa aqui
+    (service as unknown as { refreshOpticalPower: () => Promise<null> }).refreshOpticalPower = async () => null;
+    (service as unknown as { discoverAndPersistInterfaces: () => Promise<void> }).discoverAndPersistInterfaces = async () => undefined;
+
+    const result = await service.pollHost(snmpHost([iface], { lastDiscoveryAt: secondAt.toISOString() }));
+    const rows = vi.mocked(repo.saveSnmpPoll).mock.calls[0]?.[2] ?? [];
+    expect(rows[0]).toMatchObject({
+      rxBps: BASELINE_ONLY_RATE_BPS,
+      txBps: BASELINE_ONLY_RATE_BPS,
+      counterWidth: 64,
+      counterSource: 'HC',
+    });
+    expect(result.telemetry).toEqual({ samples: 0, skipped: 0, baselines: 1, retryAfterSeconds: null });
   });
 });

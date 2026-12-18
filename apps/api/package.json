@@ -18,7 +18,8 @@
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
     "create-admin": "tsx src/scripts/create-admin.ts",
-    "platform:preflight": "tsx src/scripts/platform-preflight.ts"
+    "platform:preflight": "tsx src/scripts/platform-preflight.ts",
+    "snmp:recover": "tsx src/scripts/recover-snmp-counter-incident.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.2",

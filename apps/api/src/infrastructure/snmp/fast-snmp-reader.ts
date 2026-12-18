@@ -1,4 +1,5 @@
 import type { SnmpClient, SnmpVarBind } from '../../domain/ports';
+import { runWithSnmpCategory } from './snmp-governor';
 import type {
   FastCounterReading,
   FastTrafficReader,
@@ -55,6 +56,10 @@ export class FastSnmpReader implements FastTrafficReader {
   ) {}
 
   async read(targets: FastTrafficTarget[]): Promise<FastCounterReading[]> {
+    return runWithSnmpCategory('FAST', () => this.readImpl(targets));
+  }
+
+  private async readImpl(targets: FastTrafficTarget[]): Promise<FastCounterReading[]> {
     if (!targets.length) return [];
     const first = targets[0]!;
     if (targets.length > 4 || targets.some((t) => t.deviceId !== first.deviceId))

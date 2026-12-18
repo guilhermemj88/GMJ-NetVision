@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { HostRecord } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import type { SnmpService } from './snmp-service';
-import { ParallelSnmpPoller, type SnmpHostRunMetric } from './snmp-parallel-poller';
+import {
+  deterministicPhaseMs,
+  ParallelSnmpPoller,
+  type SnmpHostRunMetric,
+} from './snmp-parallel-poller';
+import { HostSlotLimiter } from './snmp-host-limiter';
 
 function host(id: string, overrides: Record<string, unknown> = {}): HostRecord {
   return {
@@ -409,5 +414,152 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     await poller.runOnce();
     expect(repo.acquireSnmpHostLease).toHaveBeenCalled();
     expect(poller.snapshot()).toMatchObject({ parallelEnabled: true, concurrency: 4, active: 0 });
+  });
+
+  it('distribui o primeiro ciclo por fase determinística e ancora o próximo vencimento no slot planejado', async () => {
+    const clock = 1_000;
+    const interval = 10_000;
+    const primary = host('phase-host', {
+      interfaces: [{ id: 'if-phase', name: 'GE0/0/1', ifIndex: 1 }],
+    });
+    const phase = deterministicPhaseMs(`${primary.id}:POLL`, interval);
+    expect(phase).toBeGreaterThan(0);
+    const service = createService({});
+    const poller = new ParallelSnmpPoller(createRepository([primary]), service, interval, {
+      concurrency: 1,
+      trafficIntervalMs: interval,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+      now: () => clock,
+      random: () => 0,
+    });
+    await poller.pollDue(clock);
+    await poller.waitForIdle();
+    expect(service.pollHost).not.toHaveBeenCalled();
+
+    const firstDue = clock + phase;
+    await poller.pollDue(firstDue);
+    await poller.waitForIdle();
+    expect(service.pollHost).toHaveBeenCalledTimes(1);
+    const snapshot = poller.snapshot().hosts[0]!;
+    expect(snapshot.tasks.POLL.plannedDueAt).toBe(firstDue + interval);
+    expect(snapshot.tasks.POLL.nextDueAt).toBe(firstDue + interval);
+  });
+
+  it('descarta ciclos perdidos sem rajada de recuperação', async () => {
+    let clock = 1_000;
+    const service = createService({});
+    const poller = new ParallelSnmpPoller(createRepository([host('h1')]), service, 2_000, {
+      concurrency: 1,
+      trafficIntervalMs: 2_000,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+      now: () => clock,
+      random: () => 0,
+    });
+    await poller.runOnce();
+    expect(service.pollHost).toHaveBeenCalledTimes(1);
+    expect(poller.snapshot().hosts[0]!.tasks.POLL).toMatchObject({
+      plannedDueAt: 3_000,
+      nextDueAt: 3_000,
+    });
+
+    // Quatro ciclos inteiros perdidos: apenas uma coleta, sem catch-up.
+    clock = 10_000;
+    await poller.pollDue(clock);
+    await poller.waitForIdle();
+    expect(service.pollHost).toHaveBeenCalledTimes(2);
+    expect(service.pollHost).not.toHaveBeenCalledTimes(5);
+    expect(poller.snapshot().hosts[0]!.tasks.POLL).toMatchObject({
+      plannedDueAt: 11_000,
+      nextDueAt: 11_000,
+    });
+  });
+
+  it('aplica backoff curto e progressivo em falhas sem acelerar os demais hosts', async () => {
+    let clock = 1_000;
+    const service = createService({
+      pollHost: vi.fn(async (item) => {
+        if ((item as HostRecord).id === 'bad') throw new Error('timeout');
+        return {};
+      }),
+    });
+    const poller = new ParallelSnmpPoller(createRepository([host('bad'), host('good')]), service, 12_000, {
+      concurrency: 1,
+      trafficIntervalMs: 12_000,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+      now: () => clock,
+      random: () => 0,
+    });
+    await poller.runOnce();
+    const bad1 = poller.snapshot().hosts.find((h) => h.hostId === 'bad')!;
+    const good1 = poller.snapshot().hosts.find((h) => h.hostId === 'good')!;
+    expect(bad1.tasks.POLL.nextDueAt).toBe(clock + 1_000);
+    expect(good1.tasks.POLL.nextDueAt).toBe(clock + 12_000);
+
+    clock = 2_000;
+    await poller.pollDue(clock);
+    await poller.waitForIdle();
+    const bad2 = poller.snapshot().hosts.find((h) => h.hostId === 'bad')!;
+    expect(bad2.tasks.POLL.failures).toBe(2);
+    expect(bad2.tasks.POLL.nextDueAt).toBe(clock + 2_000);
+  });
+
+  it('compartilha o limite global de workers entre pollers no mesmo processo', async () => {
+    const limiter = new HostSlotLimiter(4);
+    let active = 0;
+    let maxActive = 0;
+    const service = createService({
+      pollHost: async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await delay(10);
+        active -= 1;
+        return {};
+      },
+    });
+    const hostsA = [host('a1'), host('a2'), host('a3'), host('a4'), host('a5')];
+    const hostsB = [host('b1'), host('b2'), host('b3'), host('b4'), host('b5')];
+    const a = new ParallelSnmpPoller(createRepository(hostsA), service, 1_000, {
+      concurrency: 4,
+      hostLimiter: limiter,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+    });
+    const b = new ParallelSnmpPoller(createRepository(hostsB), service, 1_000, {
+      concurrency: 4,
+      hostLimiter: limiter,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+    });
+    await Promise.all([a.runOnce(), b.runOnce()]);
+    expect(maxActive).toBe(4);
+  });
+
+  it('exclui hosts reservados a outro poller sem afetar a allowlist', async () => {
+    const hosts = [host('pilot'), host('legacy'), host('other')];
+    const calls: string[] = [];
+    const service = createService({
+      pollHost: async (item) => {
+        calls.push((item as HostRecord).id);
+        return {};
+      },
+    });
+    const poller = new ParallelSnmpPoller(createRepository(hosts), service, 1_000, {
+      concurrency: 4,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      hostAllowlist: ['pilot', 'legacy'],
+      hostExcludeIds: ['legacy'],
+      jitterRatio: 0,
+    });
+    await poller.runOnce();
+    expect(calls).toEqual(['pilot']);
   });
 });

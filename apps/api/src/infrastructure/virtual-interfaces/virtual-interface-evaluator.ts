@@ -10,12 +10,17 @@
  * - editar membros cria nova revisão e não reescreve o passado.
  */
 import {
+  VIRTUAL_AUTO_CADENCE_DEFAULTS,
+  VIRTUAL_CADENCE_LADDER,
   VIRTUAL_INTERFACE_LIMITS,
   alignVirtualBucketStart,
+  chooseVirtualCadenceSeconds,
   computeVirtualTrafficBuckets,
   memberAlignmentToleranceMs,
   observedCadenceSeconds,
+  snapVirtualCadenceSeconds,
   virtualInterfaceCadenceMs,
+  type VirtualInterfaceAutoCadenceAudit,
   type VirtualInterfaceMemberSnapshot,
   type VirtualInterfaceQuality,
   type VirtualInterfaceState,
@@ -30,6 +35,15 @@ import type {
   VirtualInterfaceStored,
 } from './virtual-interface-repository';
 
+export interface VirtualAutoCadenceConfig {
+  evaluationIntervalMs: number;
+  confirmations: number;
+  minChangeRatio: number;
+  cooldownMs: number;
+  minWindowMs: number;
+  maxWindowMs: number;
+}
+
 export interface VirtualInterfaceEvaluatorOptions {
   repository: VirtualInterfaceRepository;
   source: VirtualInterfaceDataSource;
@@ -37,6 +51,7 @@ export interface VirtualInterfaceEvaluatorOptions {
   operator: string;
   pollIntervalSeconds?: number;
   now?: () => number;
+  cadenceAuto?: Partial<VirtualAutoCadenceConfig>;
   log?: (message: string, context: Record<string, unknown>) => void;
 }
 
@@ -124,6 +139,7 @@ export class VirtualInterfaceEvaluator {
   private readonly operator: string;
   private readonly pollIntervalSeconds: number;
   private readonly now: () => number;
+  private readonly cadenceAutoConfig: VirtualAutoCadenceConfig;
   private readonly log: (message: string, context: Record<string, unknown>) => void;
 
   constructor(options: VirtualInterfaceEvaluatorOptions) {
@@ -133,6 +149,15 @@ export class VirtualInterfaceEvaluator {
     this.operator = options.operator;
     this.pollIntervalSeconds = Math.max(VIRTUAL_INTERFACE_LIMITS.minCadenceSeconds, options.pollIntervalSeconds ?? 60);
     this.now = options.now ?? Date.now;
+    const auto = options.cadenceAuto ?? {};
+    this.cadenceAutoConfig = {
+      evaluationIntervalMs: Math.max(1_000, Math.round(auto.evaluationIntervalMs ?? VIRTUAL_AUTO_CADENCE_DEFAULTS.evaluationIntervalMs)),
+      confirmations: Math.max(1, Math.round(auto.confirmations ?? VIRTUAL_AUTO_CADENCE_DEFAULTS.confirmations)),
+      minChangeRatio: Math.max(0, auto.minChangeRatio ?? VIRTUAL_AUTO_CADENCE_DEFAULTS.minChangeRatio),
+      cooldownMs: Math.max(0, Math.round(auto.cooldownMs ?? VIRTUAL_AUTO_CADENCE_DEFAULTS.cooldownMs)),
+      minWindowMs: Math.max(60_000, Math.round(auto.minWindowMs ?? VIRTUAL_AUTO_CADENCE_DEFAULTS.minWindowMs)),
+      maxWindowMs: Math.max(60_000, Math.round(auto.maxWindowMs ?? VIRTUAL_AUTO_CADENCE_DEFAULTS.maxWindowMs)),
+    };
     this.log = options.log ?? (() => undefined);
   }
 
@@ -233,28 +258,221 @@ export class VirtualInterfaceEvaluator {
     return report;
   }
 
+  private qualityWithAutoAudit(record: VirtualInterfaceStored, quality: Record<string, unknown>): Record<string, unknown> {
+    const auto = record.lastQuality?.cadenceAuto;
+    return auto !== undefined ? { ...quality, cadenceAuto: auto } : quality;
+  }
+
+  private autoEffectiveFromMs(record: VirtualInterfaceStored): number | null {
+    const raw = record.lastQuality?.cadenceAuto;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const value = (raw as Record<string, unknown>).effectiveFrom;
+    if (typeof value !== 'string') return null;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  private previousAutoAudit(record: VirtualInterfaceStored): Partial<VirtualInterfaceAutoCadenceAudit> {
+    const raw = record.lastQuality?.cadenceAuto;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const obj = raw as Record<string, unknown>;
+    return {
+      ...(typeof obj.lastChangedAt === 'string' ? { lastChangedAt: obj.lastChangedAt } : {}),
+      ...(typeof obj.effectiveFrom === 'string' ? { effectiveFrom: obj.effectiveFrom } : {}),
+      ...(typeof obj.candidateSeconds === 'number' ? { candidateSeconds: obj.candidateSeconds } : {}),
+      ...(typeof obj.candidateConfirmations === 'number' ? { candidateConfirmations: obj.candidateConfirmations } : {}),
+      ...(typeof obj.evaluations === 'number' ? { evaluations: obj.evaluations } : {}),
+    };
+  }
+
+  private async persistAutoAudit(record: VirtualInterfaceStored, audit: VirtualInterfaceAutoCadenceAudit): Promise<VirtualInterfaceStored> {
+    const lastQuality = { ...(record.lastQuality ?? {}), cadenceAuto: audit };
+    await this.repository.updateState(this.operator, record.id, { lastQuality }).catch((error) => {
+      this.log('falha ao persistir auditoria de cadência automática', {
+        virtualInterfaceId: record.id,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    });
+    return { ...record, lastQuality };
+  }
+
+  /**
+   * Reavalia periodicamente a cadência efetiva dos membros de uma interface AUTO.
+   * Usa mediana robusta em janela recente, escada canônica, confirmações e cooldown
+   * (histerese) para não oscilar; em lacuna de dados mantém a cadência atual.
+   */
+  private async reevaluateAutoCadence(
+    record: VirtualInterfaceStored,
+    nowMs: number,
+  ): Promise<{ record: VirtualInterfaceStored; changed: boolean }> {
+    if (record.cadenceMode !== 'AUTO') return { record, changed: false };
+    const cfg = this.cadenceAutoConfig;
+    const previous = this.previousAutoAudit(record);
+    const prevEvaluatedAt = record.lastQuality?.cadenceAuto && typeof record.lastQuality.cadenceAuto === 'object'
+      ? (record.lastQuality.cadenceAuto as Record<string, unknown>).lastEvaluatedAt
+      : null;
+    if (typeof prevEvaluatedAt === 'string') {
+      const parsed = Date.parse(prevEvaluatedAt);
+      if (Number.isFinite(parsed) && nowMs - parsed < cfg.evaluationIntervalMs) return { record, changed: false };
+    }
+    const revision = currentRevisionOf(record);
+    const members = revision?.members.map((member) => member.interfaceId) ?? [];
+    const windowMs = Math.min(
+      cfg.maxWindowMs,
+      Math.max(cfg.minWindowMs, 4 * virtualInterfaceCadenceMs(record.cadenceSeconds)),
+    );
+    const evaluations = (previous.evaluations ?? 0) + 1;
+    const lastChangedAt = previous.lastChangedAt ?? null;
+    const effectiveFrom = previous.effectiveFrom ?? null;
+    const nowIso = new Date(nowMs).toISOString();
+    const noChangeAudit = (
+      status: VirtualInterfaceAutoCadenceAudit['status'],
+      observedMemberSeconds: Record<string, number | null>,
+      observedSeconds: number | null,
+      proposedSeconds: number | null,
+      candidateSeconds: number | null,
+      candidateConfirmations: number,
+    ): VirtualInterfaceAutoCadenceAudit => ({
+      status,
+      observedMemberSeconds,
+      observedSeconds,
+      proposedSeconds,
+      candidateSeconds,
+      candidateConfirmations,
+      evaluations,
+      windowMs,
+      lastEvaluatedAt: nowIso,
+      lastChangedAt,
+      effectiveFrom,
+      currentSeconds: record.cadenceSeconds,
+    });
+
+    if (members.length === 0) {
+      const updated = await this.persistAutoAudit(record, noChangeAudit('DATA_GAP', {}, null, null, null, 0));
+      return { record: updated, changed: false };
+    }
+    const samples = await this.source
+      .memberTrafficSamples(
+        members,
+        nowMs - windowMs,
+        nowMs,
+        VIRTUAL_INTERFACE_LIMITS.backfillMaxMemberSamplesPerBatch,
+      )
+      .catch(() => null);
+    const observedMemberSeconds: Record<string, number | null> = {};
+    for (const id of members) {
+      observedMemberSeconds[id] = samples
+        ? observedCadenceSeconds(samples.filter((sample) => sample.interfaceId === id).map((sample) => sample.timestamp))
+        : null;
+    }
+    const missing = members.filter((id) => observedMemberSeconds[id] === null || observedMemberSeconds[id] === undefined);
+    if (!samples || missing.length > 0) {
+      const updated = await this.persistAutoAudit(
+        record,
+        noChangeAudit('DATA_GAP', observedMemberSeconds, null, null, null, 0),
+      );
+      return { record: updated, changed: false };
+    }
+    const observedKnown = members.map((id) => observedMemberSeconds[id] as number);
+    const observedSeconds = Math.max(...observedKnown.map((value) => snapVirtualCadenceSeconds(value)));
+    const proposedSeconds = chooseVirtualCadenceSeconds(observedKnown, record.cadenceSeconds);
+    const ratio = Math.abs(proposedSeconds - record.cadenceSeconds) / Math.max(1, record.cadenceSeconds);
+    const currentOnLadder = (VIRTUAL_CADENCE_LADDER as readonly number[]).includes(record.cadenceSeconds);
+    const qualifies =
+      proposedSeconds !== record.cadenceSeconds && (!currentOnLadder || ratio >= cfg.minChangeRatio);
+
+    if (!qualifies) {
+      const updated = await this.persistAutoAudit(
+        record,
+        noChangeAudit('STABLE', observedMemberSeconds, observedSeconds, proposedSeconds, null, 0),
+      );
+      return { record: updated, changed: false };
+    }
+
+    let candidateSeconds = proposedSeconds;
+    let candidateConfirmations = 1;
+    let status: VirtualInterfaceAutoCadenceAudit['status'] = 'CANDIDATE';
+    if (previous.candidateSeconds === proposedSeconds) {
+      candidateConfirmations = (previous.candidateConfirmations ?? 0) + 1;
+    }
+    const lastChangedMs = lastChangedAt ? Date.parse(lastChangedAt) : Number.NaN;
+    const cooldownOver = !Number.isFinite(lastChangedMs) || nowMs - lastChangedMs >= cfg.cooldownMs;
+    if (candidateConfirmations >= cfg.confirmations && cooldownOver) {
+      const updated = await this.repository.updateMetadata(this.operator, record.id, {
+        version: record.version,
+        cadenceSeconds: proposedSeconds,
+      });
+      if (updated) {
+        const audit: VirtualInterfaceAutoCadenceAudit = {
+          status: 'CHANGED',
+          observedMemberSeconds,
+          observedSeconds,
+          proposedSeconds,
+          candidateSeconds: null,
+          candidateConfirmations: 0,
+          evaluations,
+          windowMs,
+          lastEvaluatedAt: nowIso,
+          lastChangedAt: nowIso,
+          effectiveFrom: new Date(
+            virtualInterfaceCadenceMs(proposedSeconds) *
+              Math.ceil(
+                Math.max(nowMs, (record.lastComputedBucketStart?.getTime() ?? 0) + 1) /
+                  virtualInterfaceCadenceMs(proposedSeconds),
+              ),
+          ).toISOString(),
+          currentSeconds: proposedSeconds,
+        };
+        const persisted = await this.persistAutoAudit(updated, audit);
+        this.log('cadência automática de interface virtual atualizada', {
+          virtualInterfaceId: record.id,
+          fromSeconds: record.cadenceSeconds,
+          toSeconds: proposedSeconds,
+          observedSeconds,
+          evaluations,
+        });
+        return { record: persisted, changed: true };
+      }
+      status = 'CONFLICT';
+      candidateSeconds = proposedSeconds;
+      candidateConfirmations = cfg.confirmations;
+    }
+    const updated = await this.persistAutoAudit(
+      record,
+      noChangeAudit(status, observedMemberSeconds, observedSeconds, proposedSeconds, candidateSeconds, candidateConfirmations),
+    );
+    return { record: updated, changed: false };
+  }
+
   /** Executa uma rodada do avaliador para todas as interfaces habilitadas da operadora. */
   async evaluateDue(): Promise<{ evaluated: number; failed: number; prunedSamples: number; prunedHourly: number }> {
     const nowMs = this.now();
     const due = await this.repository.list(this.operator, { enabledOnly: true, limit: 1_000, offset: 0 });
     let evaluated = 0;
     let failed = 0;
-    for (const record of due.items) {
+    for (const original of due.items) {
+      let record = original;
       try {
         if (record.archivedAt !== null || !record.enabled) continue;
+        let cadenceChanged = false;
+        if (record.cadenceMode === 'AUTO') {
+          const result = await this.reevaluateAutoCadence(record, nowMs);
+          record = result.record;
+          cadenceChanged = result.changed;
+        }
         const cadenceMs = virtualInterfaceCadenceMs(record.cadenceSeconds);
         const latestCompletedStart = alignVirtualBucketStart(nowMs, record.cadenceSeconds) - cadenceMs;
         const recent = record.lastAttemptAt ? nowMs - record.lastAttemptAt.getTime() < Math.max(1_000, cadenceMs - 250) : false;
         const alreadyComputed = record.lastComputedBucketStart ? record.lastComputedBucketStart.getTime() >= latestCompletedStart : false;
-        if (recent && alreadyComputed) continue;
+        if (!cadenceChanged && recent && alreadyComputed) continue;
         await this.evaluateLive(record, nowMs);
         evaluated += 1;
       } catch (error) {
         failed += 1;
-        this.log('falha ao avaliar interface virtual', { virtualInterfaceId: record.id, error: error instanceof Error ? error.name : 'unknown' });
-        await this.repository.updateState(this.operator, record.id, {
+        this.log('falha ao avaliar interface virtual', { virtualInterfaceId: original.id, error: error instanceof Error ? error.name : 'unknown' });
+        await this.repository.updateState(this.operator, original.id, {
           lastAttemptAt: new Date(nowMs),
-          lastStatus: record.lastCompleteBucketStart ? 'DEGRADED' : 'NO_DATA',
+          lastStatus: original.lastCompleteBucketStart ? 'DEGRADED' : 'NO_DATA',
           lastErrorCode: 'EVALUATION_FAILED',
         }).catch(() => undefined);
       }
@@ -270,9 +488,33 @@ export class VirtualInterfaceEvaluator {
     const cadenceMs = virtualInterfaceCadenceMs(record.cadenceSeconds);
     const bucketBoundary = alignVirtualBucketStart(nowMs, record.cadenceSeconds);
     const latestCompletedStart = bucketBoundary - cadenceMs;
-    const fromMs = latestCompletedStart - cadenceMs;
-    const toMs = bucketBoundary;
     const current = currentRevisionOf(record);
+    const effectiveFromMs = this.autoEffectiveFromMs(record);
+    // Após uma troca de cadência automática, a nova grade só vale para
+    // buckets futuros: nunca reescreve o histórico já materializado na grade antiga.
+    if (effectiveFromMs !== null && latestCompletedStart < effectiveFromMs) {
+      await this.repository.updateState(this.operator, record.id, { lastAttemptAt: new Date(nowMs) });
+      return {
+        fromMs: latestCompletedStart - cadenceMs,
+        toMs: bucketBoundary,
+        completeBuckets: 0,
+        incompleteBuckets: 0,
+        emptyBuckets: 0,
+        insertedBuckets: 0,
+        skippedBuckets: 0,
+        noDataMembers: current?.members.length ?? 0,
+        latestBucketStart: null,
+        latestMembersPresent: null,
+        latestAlignedMembers: null,
+        latestSourceQuality: null,
+        memberCount: current?.members.length ?? 0,
+      };
+    }
+    const fromMs =
+      effectiveFromMs !== null
+        ? Math.max(latestCompletedStart - cadenceMs, effectiveFromMs)
+        : latestCompletedStart - cadenceMs;
+    const toMs = bucketBoundary;
     if (current) {
       const missing = await this.brokenMembers(record, current.members);
       if (missing.length > 0) {
@@ -280,7 +522,10 @@ export class VirtualInterfaceEvaluator {
           lastAttemptAt: new Date(nowMs),
           lastStatus: 'BROKEN_MEMBERS',
           lastErrorCode: 'MEMBER_NOT_FOUND',
-          lastQuality: { membersExpected: current.members.length, missingMembers: missing.slice(0, 32) },
+          lastQuality: this.qualityWithAutoAudit(record, {
+            membersExpected: current.members.length,
+            missingMembers: missing.slice(0, 32),
+          }),
         });
         return {
           fromMs, toMs, completeBuckets: 0, incompleteBuckets: 0, emptyBuckets: 0, insertedBuckets: 0, skippedBuckets: 0,
@@ -305,7 +550,7 @@ export class VirtualInterfaceEvaluator {
       ...(latestComplete !== null ? { lastCompleteBucketStart: new Date(latestComplete) } : {}),
       lastStatus: status,
       lastErrorCode: null,
-      lastQuality: {
+      lastQuality: this.qualityWithAutoAudit(record, {
         membersExpected: report.memberCount || current?.members.length || 0,
         membersPresent: report.latestMembersPresent,
         alignedMembers: report.latestAlignedMembers,
@@ -314,7 +559,7 @@ export class VirtualInterfaceEvaluator {
         incompleteBuckets: report.incompleteBuckets,
         emptyBuckets: report.emptyBuckets,
         noDataMembers: report.noDataMembers,
-      },
+      }),
     });
     return report;
   }
@@ -372,7 +617,7 @@ export class VirtualInterfaceEvaluator {
         lastSuccessAt: new Date(this.now()),
         lastStatus: 'READY',
         lastErrorCode: null,
-        lastQuality: {
+        lastQuality: this.qualityWithAutoAudit(record, {
           membersExpected: total.memberCount || currentRevisionOf(record)?.members.length || 0,
           membersPresent: total.latestMembersPresent,
           alignedMembers: total.latestAlignedMembers,
@@ -381,7 +626,7 @@ export class VirtualInterfaceEvaluator {
           incompleteBuckets: total.incompleteBuckets,
           emptyBuckets: total.emptyBuckets,
           noDataMembers: total.noDataMembers,
-        },
+        }),
       });
     }
     return total;

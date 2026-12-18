@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { evaluateTrafficRate } from './traffic-rate';
+import { resolveInterfaceCapacityEvidence } from './interface-capacity';
 import type {
   FastCounterReading,
   FastTrafficObservation,
@@ -50,6 +51,10 @@ export function deriveFastTraffic(
     quality = 'STATE_TRANSITION';
   else if (intervalMs > maxIntervalMs) quality = 'STALE_INTERVAL';
   else {
+    const capacity = resolveInterfaceCapacityEvidence({
+      name: target.interfaceName,
+      speedBps: current.speedBps,
+    });
     const rate = evaluateTrafficRate({
       currentInOctets: current.inOctets,
       currentOutOctets: current.outOctets,
@@ -57,6 +62,11 @@ export function deriveFastTraffic(
       previousOutOctets: previous.outOctets,
       seconds: intervalMs / 1000,
       speedBps: current.speedBps,
+      capacityLimitBps: capacity.limitBps,
+      counterWidth: 64,
+      counterSource: 'HC',
+      previousCounterWidth: 64,
+      previousCounterSource: 'HC',
     });
     if (!rate.usable) quality = rate.reason ?? 'DISCONTINUITY';
     else {

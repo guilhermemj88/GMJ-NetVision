@@ -53,6 +53,25 @@ export const envSchema = z.object({
     .transform((value) => value !== 'false'),
   SNMP_POLL_LEASE_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(60),
   SNMP_POLL_LEASE_RETRY_SECONDS: z.coerce.number().int().min(1).max(60).default(5),
+  /** Cadência explícita do coletor legado (hosts fora da allowlist paralela); default = cadência de tráfego. */
+  SNMP_POLL_LEGACY_INTERVAL_SECONDS: z.coerce.number().int().min(15).max(3600).optional(),
+  /**
+   * Governador global de requisições SNMP (todos os coletores/processos).
+   * Defaults derivados das medições reais da IMPLANTAR; ver docs/COLETORES_SNMP.md.
+   */
+  SNMP_RATE_LIMIT_ENABLED: z
+    .string()
+    .optional()
+    .transform((value) => (value === undefined ? undefined : !['0', 'false', 'no', 'off'].includes(value.trim().toLowerCase()))),
+  SNMP_MAX_REQUESTS_PER_SECOND: z.coerce.number().min(0.1).max(10_000).default(12),
+  SNMP_MAX_BURST: z.coerce.number().int().min(1).max(100_000).default(24),
+  SNMP_MAX_IN_FLIGHT_GLOBAL: z.coerce.number().int().min(1).max(1_000).default(8),
+  SNMP_MAX_IN_FLIGHT_PER_HOST: z.coerce.number().int().min(1).max(100).default(2),
+  SNMP_BUDGET_POLL_PERCENT: z.coerce.number().min(0).max(100).default(45),
+  SNMP_BUDGET_AUXILIARY_PERCENT: z.coerce.number().min(0).max(100).default(20),
+  SNMP_BUDGET_DISCOVERY_PERCENT: z.coerce.number().min(0).max(100).default(10),
+  SNMP_BUDGET_FAST_PERCENT: z.coerce.number().min(0).max(100).default(25),
+  SNMP_RATE_LIMIT_BUDGET_FILE: z.string().optional(),
   /** Piloto: lista de hostIds (vírgula) permitidos no modo paralelo; vazio = todos os hosts elegíveis. */
   SNMP_POLL_HOST_ALLOWLIST: z
     .string()

@@ -25,6 +25,7 @@ export const ACCEPTED_TRAFFIC_RATE_FACTOR = 1 + COUNTER_RATE_TOLERANCE_RATIO;
  * validado byte a byte em `traffic-sample-sql.test.ts`.
  */
 export const USABLE_TRAFFIC_SAMPLE_SQL = [
+  `m."quarantinedAt" IS NULL`,
   `m."rxBps" > ${BASELINE_ONLY_RATE_BPS}`,
   `m."txBps" > ${BASELINE_ONLY_RATE_BPS}`,
   `(i."speedBps" IS NULL OR i."speedBps" <= 0 OR (m."rxBps" <= i."speedBps" * ${ACCEPTED_TRAFFIC_RATE_FACTOR} AND m."txBps" <= i."speedBps" * ${ACCEPTED_TRAFFIC_RATE_FACTOR}))`,

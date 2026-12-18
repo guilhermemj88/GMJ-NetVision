@@ -1,11 +1,10 @@
 # Diagnóstico do incidente SNMP de 18/12/2026 (Lote 2)
 
-**Status:** diagnóstico concluído em **2026-12-18 16:31 UTC**, exclusivamente **somente leitura** na IMPLANTAR.
-Nenhuma correção de código, migration, alteração de configuração, restart, expansão de allowlist ou mudança em equipamento foi executada nesta etapa. As propostas deste documento aguardam aprovação.
+**Status:** diagnóstico concluído em **2026-12-18 16:31 UTC**, exclusivamente **somente leitura** na IMPLANTAR. As propostas P0/P1 foram posteriormente **implementadas em código/testes locais** na branch de consolidação (commits `b15b7701`, `507fb518`, `bccf0539`, `49d128b3`, `9125efa8` + documentação), sem publicação, migration, restart, alteração de allowlist ou mudança em equipamento; ver [`CORRECOES_SNMP_P0_P1_20261218.md`](./CORRECOES_SNMP_P0_P1_20261218.md) e [`RECUPERACAO_HISTORICA_SNMP_20261218.md`](./RECUPERACAO_HISTORICA_SNMP_20261218.md). O dry-run read-only de 17:56 UTC confirmou 25 polls/3.179 linhas de fallback (3.131 não-sentinela + 48 sentinelas), 659 pós-fallback (612 + 47 inválidas) e 19 nomes de virtuais (18 ativas + MUVVI arquivada; 0 contaminação); o valor preliminar **201 buckets/178 interfaces** não foi reproduzido por critério SQL determinístico único (ver reconciliação no documento de recuperação). **Nada foi aplicado em produção.**
 
 **Escopo:** incidente iniciado durante o Lote 2 da expansão do coletor SNMP paralelo, entre **~14:39:30 e 15:47:11 UTC**, com impacto no coletor paralelo, no coletor sequencial, no Fast Observer e em amostras de tráfego. A allowlist permanece em **8 hosts** (4 do piloto + 4 do Lote 1); Lotes 3–4 não foram aplicados.
 
-**Documentos relacionados:** [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md), [`COLETORES_SNMP.md`](./COLETORES_SNMP.md), [`INTERFACES_VIRTUAIS.md`](./INTERFACES_VIRTUAIS.md), [`HOMOLOGACOES_EVIDENCIAS.md`](./HOMOLOGACOES_EVIDENCIAS.md), [`PROPOSTA_COLETA_SELETIVA_60S.md`](./PROPOSTA_COLETA_SELETIVA_60S.md).
+**Documentos relacionados:** [`HOMOLOGACAO_SNMP_PARALELO.md`](./HOMOLOGACAO_SNMP_PARALELO.md), [`COLETORES_SNMP.md`](./COLETORES_SNMP.md), [`INTERFACES_VIRTUAIS.md`](./INTERFACES_VIRTUAIS.md), [`HOMOLOGACOES_EVIDENCIAS.md`](./HOMOLOGACOES_EVIDENCIAS.md), [`PROPOSTA_COLETA_SELETIVA_60S.md`](./PROPOSTA_COLETA_SELETIVA_60S.md), [`CORRECOES_SNMP_P0_P1_20261218.md`](./CORRECOES_SNMP_P0_P1_20261218.md), [`RECUPERACAO_HISTORICA_SNMP_20261218.md`](./RECUPERACAO_HISTORICA_SNMP_20261218.md).
 
 ## 1. Sumário executivo
 

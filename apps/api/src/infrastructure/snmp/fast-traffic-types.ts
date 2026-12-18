@@ -12,6 +12,11 @@ export type FastTrafficQuality =
   | 'DISCONTINUITY'
   | 'ABOVE_CAPACITY'
   | 'STALE_INTERVAL'
+  | 'COUNTER_WIDTH_CHANGED'
+  | 'COUNTER_SOURCE_CHANGED'
+  | 'COUNTER_PROVENANCE_UNKNOWN'
+  | 'INVALID_INTERVAL'
+  | 'INVALID_COUNTER'
   | 'OUT_OF_ORDER';
 
 export interface FastTrafficTarget {

@@ -28,12 +28,13 @@ Exemplo: se as leituras ocorrerem em `10:00:00.218` e `10:00:31.874`, o divisor 
 
 - strings recebidas como `Uint8Array` são decodificadas como UTF-8, sem converter bytes
   em listas de números ASCII;
-- `ifHCInOctets`/`ifHCOutOctets` têm precedência e os counters de 32 bits são fallback;
-- `ifHighSpeed` tem precedência quando é positivo; caso contrário usa-se `ifSpeed`;
-- taxas usam o intervalo real entre timestamps;
-- polls com menos de 45 segundos desde a amostra persistida não gravam uma falsa taxa zero;
+- `ifHCInOctets`/`ifHCOutOctets` têm precedência estrita: erro ou tabela HC incompleta **falha o POLL** e nunca cai silenciosamente para 32 bits; o fallback legado (`ifInOctets`/`ifOutOctets`) só é usado quando **ambos** os walks HC estão vazios e é persistido explicitamente como `counterWidth=32`/`counterSource=LEGACY`;
+- cada amostra persiste `counterWidth` e `counterSource`; o cálculo de taxa só compara amostras de mesma largura e mesma origem (`COUNTER_WIDTH_CHANGED`/`COUNTER_SOURCE_CHANGED`/`COUNTER_PROVENANCE_UNKNOWN` viram nova baseline, nunca delta entre 64 e 32 bits); Counter32 usa aritmética de wrap quando plausível; sentinelas e valores inválidos são descartados;
+- `ifHighSpeed` tem precedência quando é positivo; caso contrário usa-se `ifSpeed`; quando `speedBps=0/nulo`, `interface-capacity.ts` busca evidência segura (`SPEED_BPS` → `PARENT_SPEED_BPS` → token do nome como `100GE`/`Eth-Trunk` → soma física do equipamento) sem teto arbitrário, preservando 10/40/100/200/400G+, agregações e subinterfaces;
+- taxas usam o intervalo real entre timestamps; intervalos inválidos/desatualizados são rejeitados; polls com menos de 45 segundos desde a amostra persistida não gravam uma falsa taxa zero;
 - erros, descartes e estado operacional acompanham cada amostra histórica;
+- `quarantinedAt`/`quarantineReason` (aditivos) excluem amostras inválidas de leitores/agregadores via `USABLE_TRAFFIC_SAMPLE_SQL`, preservando os valores originais para auditoria;
 - resposta HTTP processada não é confundida com saúde da fonte: os testes retornam um
   `ConnectionTestResult.state`, e walks/gets sem valores válidos não marcam a fonte como conectada.
 
-Para counters de 32 bits em links rápidos, o wrap pode ocorrer em segundos. Se `Counter64` não existir, o intervalo máximo seguro precisa ser calculado a partir da capacidade da interface e o resultado deve ter qualidade reduzida.
+Para counters de 32 bits em links rápidos, o wrap pode ocorrer em segundos. Se `Counter64` não existir, a interface pode ser coletada via fallback legado explícito, mas o delta nunca é comparado contra uma amostra 64 bits; a mudança de proveniência cria nova baseline e registra a qualidade correspondente. A regressão do incidente de 18/12/2026 (49.152 Gbps) está coberta em `traffic-rate.test.ts`/`snmp-service.test.ts`; detalhes em [`CORRECOES_SNMP_P0_P1_20261218.md`](./CORRECOES_SNMP_P0_P1_20261218.md).
