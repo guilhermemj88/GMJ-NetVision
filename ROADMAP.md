@@ -10,40 +10,59 @@ Itens concluídos estão em [`ESTADO_DO_PROJETO.md`](./ESTADO_DO_PROJETO.md) e [
 - [x] Reconciliação de inventário (43 fantasmas → `UNKNOWN`) e proteção de reutilização de `ifIndex`; histórico e referências preservados.
 - [x] Correção **ifIndex BIGINT** + hotfix Counter64 na OLT Huawei MA5800-X15 (76 interfaces / 64 GPON), com rollback app-only validado.
 - [x] Limpeza definitiva (~3,8 GiB recuperados) preservando backups, releases ativas/rollback, bancos, histórico e `/home/guilherme`.
-- [x] Coletor SNMP paralelo implementado com lease PostgreSQL, fencing, heartbeat, cancelamento e tarefas auxiliares separadas; piloto de 60 min em concorrência 2 aprovado (224/224 OK, 181–183 s); **avaliação consolidada encerrada antecipadamente em 2026-12-18 12:27 UTC** (13 h 58 min; 3.085/3.086 tarefas OK, cadência 183–187 s, 0 sobreposição/skips) com **GO para expansão progressiva em lotes de 4** — allowlist ainda com os 4 hosts do piloto e lotes preparados, não aplicados.
+- [x] Coletor SNMP paralelo implementado com lease PostgreSQL, fencing, heartbeat, cancelamento e tarefas auxiliares separadas; piloto de 60 min em concorrência 2 aprovado (224/224 OK, 181–183 s); **avaliação consolidada encerrada antecipadamente em 2026-12-18 12:27 UTC** (13 h 58 min; 3.085/3.086 tarefas OK, cadência 183–187 s, 0 sobreposição/skips) com **GO para expansão progressiva em lotes de 4**; **Lote 1 aplicado e homologado em 18/12** (439/439 OK; allowlist 8 hosts) e **Lote 2 revertido no mesmo dia** após incidente de conectividade SNMP/rede (Lotes 3–4 não aplicados).
 - [x] Testes Hermes G04-B corrigidos com fixtures compatíveis (11/11).
 - [x] Consolidação oficial em árvore única, documentação mestra e candidato de integração à `main` sem merge definitivo.
 - [x] AION/HERMES: contrato 0.2.0, provider NetVision, worker de gráficos com inventário real, G07-C2 publicado no consolidado, worker/gate pausado.
 - [x] G08-A: prova de viabilidade do resolvedor de contexto em laboratório (somente leitura).
 
-## 2. Piloto SNMP — avaliação concluída; expansão pendente de autorização
+## 2. Piloto e expansão SNMP — Lote 1 homologado; Lote 2 revertido; expansão pausada
 
 ### 2.1 Piloto SNMP paralelo — avaliação consolidada encerrada
 
 - **Status:** avaliação encerrada antecipadamente em `2026-12-18 12:27 UTC` (janela de ~13 h 58 min desde `2026-12-17 22:29:16 UTC`), a pedido do responsável. Resultado: 3.085/3.086 tarefas OK (99,97%), POLL 1.090/1.091 OK (99,91%), 0 timeouts/skips, 1 erro de POLL no MX204 sem perda de dados; cadência 183–187 s médios (p95 207–209 s, máx 217–225 s, 0 gaps > 300 s); 0 sobreposição; leases máx 3 (≤ 4); API RSS p95 1.092 MB, CPU p95 40,8%, memória disp. mín 4.641 MB, disco mín 15,72 GB, WAL máx 160 MB, banco +16,47 MB/h; 0 resets/negativos de contador; 31 virtuais ativas/READY; 0 alarmes novos nos hosts do piloto; 14 hosts sequenciais ativos (~375 s médios, 0 gaps > 600 s).
-- **Parecer:** **GO para expansão progressiva em lotes de 4**, mantendo concorrência máxima de 4 workers, cadência de 180 s, allowlist explícita, leases/fencing, monitoramento de recursos e rollback imediato. **Allowlist atual permanece com os 4 hosts do piloto.**
-- **Ressalvas não bloqueantes:** 1 erro de POLL (0,09%) no MX204 em `12:05:58–12:06:24 UTC` coincidente com warning transitório do PostgreSQL; load1 máximo 3,48 em 2 amostras (limite 3,0; p95 2,15/média 0,61); comparação Zabbix/Grafana pendente de credencial válida.
-- **Plano de lotes (preparado, não aplicado):** Lote 1 — `IIE-VSR-X15-OLT-01`, `NE8-IXBR`, `RNS-UAY-6720-MPLS-01`, `BHE-VTA-S6750-MPLS-01` (441 interfaces); Lote 2 — `BHE-VTA-6730-MPLS-01`, `BHE-VTA-6730-MPLS-03`, `IIE-VSR-6730-MPLS-01`, `RNS-FLOR-6730-MPLS-01` (879); Lote 3 — `CEM-CEASA-6730-MPLS-01`, `CEM-CEN-6730-MPLS-01`, `SBA-GEN-6730-MPLS-01`, `BHE-LIKEE-6730-MPLS-01` (569); Lote 4 — `SPO-EQUINIX-6730-MPLS-01`, `BHE-MQT-6730-MPLS-01` (165; `BHE-MQT` após tratar o alarme novo de 18/12); `BHE-VTA-6730-MPLS-02` fora dos lotes até restabelecer conectividade. Detalhes, critérios e rollback em [`docs/HOMOLOGACAO_SNMP_PARALELO.md`](./docs/HOMOLOGACAO_SNMP_PARALELO.md).
-- **Gate para aplicar cada lote:** autorização explícita, preflight/backup, ausência de operação crítica/BGP em andamento, observação mínima de 60 min por lote (idealmente 24 h) com cadência 160–200 s/p95 ≤ 230 s, 0 sobreposição/duplicidade/skips, erros ≤ 2%, CPU/RAM/disco/WAL/banco dentro dos limites, serviços/31 virtuais/OLT/dashboards preservados e sem regressão de alarmes/RX-TX.
+- **Parecer do piloto:** **GO para expansão progressiva em lotes de 4**, mantendo concorrência máxima de 4 workers, cadência de 180 s, allowlist explícita, leases/fencing, monitoramento de recursos e rollback imediato.
+- **Ressalvas não bloqueantes do piloto:** 1 erro de POLL (0,09%) no MX204 em `12:05:58–12:06:24 UTC` coincidente com warning transitório do PostgreSQL; load1 máximo 3,48 em 2 amostras (limite 3,0; p95 2,15/média 0,61); comparação Zabbix/Grafana pendente de credencial válida.
 
-### 2.2 Comparação Zabbix/Grafana
+### 2.2 Lote 1 — aplicado e homologado (2026-12-18 12:57:46–13:58:10 UTC)
+
+- **Aplicação:** `pilot.env.batch1` (8 hosts: 4 do piloto + `IIE-VSR-X15-OLT-01`, `NE8-IXBR`, `RNS-UAY-6720-MPLS-01`, `BHE-VTA-S6750-MPLS-01`), API restart + validação, sem migration/código.
+- **Resultado:** **439/439 tarefas OK** (0 erros/timeouts/skips), concorrência máx. 4, 0 sobreposição/duplicidade, lease máx. 4; cadência POLL 185,0–200,9 s médios (p95 206,5–223,8 s, 0 gaps > 240 s); **ressalva:** OLT X15 com média 200,88 s (+0,88 s sobre o teto interno de 200 s) devido ao POLL de 18,79 s, p95 223,76 s dentro do limite e sem impacto operacional; recursos folgados (RSS p95 1.042 MB, load1 p95 1,16/máx. 1,57, banco +22,6 MB/h, 0 erros level ≥ 50); 0 alarmes novos; OLT 76/64 preservados; 31 virtuais READY e **262/262 amostras validadas** contra a soma dos membros; manutenção horária 13:17:24–13:17:41 UTC sem impacto.
+- **Parecer:** **PASS/GO para o Lote 1**, com ressalva registrada da cadência da OLT; detalhes em [`docs/HOMOLOGACAO_SNMP_PARALELO.md`](./docs/HOMOLOGACAO_SNMP_PARALELO.md).
+
+### 2.3 Lote 2 — falhou e foi revertido; incidente de conectividade SNMP/rede
+
+- **Aplicação:** `pilot.env.batch2` (12 hosts; + `BHE-VTA-6730-MPLS-01`, `BHE-VTA-6730-MPLS-03`, `IIE-VSR-6730-MPLS-01`, `RNS-FLOR-6730-MPLS-01`) às 13:59:24 UTC.
+- **Falha:** após ~40 min estável, a partir de **~14:38:55 UTC** houve degradação generalizada de SNMP/rede: janela fechou com **561 tarefas: 526 OK, 28 ERROR, 7 TIMEOUT**, delays até 203 s, cadências POLL 197,85–224,04 s (3 hosts com gaps > 300 s), 31 virtuais `DEGRADED`, Fast Observer com `SNMP_ERROR`, hosts sequenciais também afetados e amostras anômalas durante as interrupções. Recursos do servidor (CPU/RAM/load/NIC/PG/WAL) ficaram normais; sondas mostraram perda/latência intermitente aos equipamentos (inclusive TCP).
+- **Rollback:** 15:04:26 UTC, `rollback-batch.sh rollback-batch 2` restaurou `pilot.env.batch1` (8 hosts). A API teve 7 tentativas com timeout de `onReady` antes de subir às 15:07:02 UTC (`NRestarts=8`); MCP-VSI precisou de `reset-failed` + start manual. Às 15:21 UTC a recuperação era parcial e no snapshot final de **15:26:42 UTC** permanecia parcial: 14 SNMP `CONNECTED`/5 `FAILED` (2 dos `FAILED` na allowlist), POLLs ainda 10–90 s, 31 virtuais `DEGRADED`, Fast Observer `/health` 503 (`SNMP_ERROR`), API estável em `NRestarts=8`. **Lotes 3–4 não aplicados; expansão pausada.**
+- **Parecer:** **NO-GO para o Lote 2 e para ampliar a allowlist** até investigação e resolução do incidente de rede/SNMP e nova autorização. Evidências em `/var/log/netvision-snmp-pilot-24h/expansion-*` e `/opt/netvision-auto-activate/rollback/snmp-expansion-20261218/`.
+
+### 2.4 Comparação Zabbix/Grafana
 
 - **Status:** pendente. O token Zabbix configurado retornou `Not authorized` (Zabbix 6.0.33); Grafana não está configurado no servidor.
 - **Próximo passo:** obter credencial válida (ou fonte equivalente) e comparar amostras da janela do piloto de forma read-only; registrar limitações sem credenciais.
 - **Evidência já existente:** comparação de painéis virtuais com séries Zabbix/Grafana em ciclos anteriores (ex.: 443/443 amostras de virtuais conferidas contra a soma dos membros; divergências relativas documentadas em painéis específicos), sem credenciais nos relatórios.
 
-### 2.3 Falha preexistente de `BHE-VTA-6730-MPLS-02`
+### 2.5 Falha preexistente de `BHE-VTA-6730-MPLS-02`
 
 - **Status:** equipamento sem coleta desde antes do piloto (`10.100.101.1` inalcançável; `DeviceSourceHealth=FAILED`; 0 interfaces/0 amostras).
 - **Próximo passo:** investigação de conectividade/equipamento por equipe responsável; não é bloqueio do piloto. Não alterar inventário/configuração sem autorização.
+
+### 2.6 Coleta seletiva de 60 s — proposta preparada (não implementada)
+
+- **Documento:** [`docs/PROPOSTA_COLETA_SELETIVA_60S.md`](./docs/PROPOSTA_COLETA_SELETIVA_60S.md) — perfis por equipamento/interface/categoria de métrica, ownership único para não duplicar com a coleta de 180 s, lease/fencing, orçamento de recursos, fases, critérios e rollback. **Nenhum código/flag/migration/perfil foi criado ou ativado.**
+- **Dependência:** aprovação explícita, definição dos alvos críticos reais, decisão sobre a cadência AUTO de virtuais e resolução do incidente de rede/SNMP.
 
 ## 3. Próximas melhorias (com dependências e aprovação)
 
 | Prioridade | Item | Dependência / critério de aprovação |
 | --- | --- | --- |
 | Alta | Integração definitiva à `main` | Aprovação do responsável; preservar/commitar as 115 alterações locais de `feature/physical-ne40e-m2k-b`; revalidar candidato `prep/integracao-main-20261217` (typecheck, build, API/Web); PR e merge normal, sem force push |
-| Alta | Aplicar expansão progressiva do coletor paralelo em lotes de 4 | Avaliação do piloto já encerrada com GO em 2026-12-18 12:27 UTC; exige autorização explícita por lote, preflight/backup, observação mínima de 60 min por lote e rollback pronto; manter concorrência 4, 180 s, allowlist, leases/fencing e monitoramento; não incluir `BHE-VTA-6730-MPLS-02` até corrigir conectividade |
-| Baixa | Investigar o pico transitório de load1 (máx 3,48 em 2 amostras) e o padrão recorrente de warning do PostgreSQL/outbox | Observar na expansão; o evento de POLL de 12:06 UTC não teve perda de dados; não alterar produção sem autorização |
+| Alta | **Investigar e resolver incidente de conectividade SNMP/rede de 18/12 (~14:38–15:26 UTC; recuperação parcial no snapshot final)** | Afetou Lote 2, hosts do piloto/Lote 1, sequenciais e Fast Observer; recursos do servidor normais, sondas com perda/latência a equipamentos; rollback do Lote 2 já aplicado; **não ampliar allowlist/retomar lotes** até causa resolvida, recuperação estável (8 hosts) e nova autorização |
+| Alta | Retomar expansão (Lote 2 em nova janela e depois Lotes 3–4) | Depende do item anterior; aplicar novamente preflight/backup, observação mínima de 60 min por lote, critérios sem flexibilização (160–200 s médios/p95 ≤ 230 s, erros ≤ 2%, 0 sobreposição/skips, recursos e gráficos preservados) e rollback pronto; `BHE-VTA-6730-MPLS-02` fora até corrigir conectividade |
+| Média | **Coleta seletiva de 60 s em interfaces críticas** | Proposta em [`docs/PROPOSTA_COLETA_SELETIVA_60S.md`](./docs/PROPOSTA_COLETA_SELETIVA_60S.md) preparada e **não implementada**; exige aprovação, alvos reais definidos, validação read-only de OIDs/custo, feature flag default `false`, orçamento de recursos e piloto controlado; não duplicar coleta de 180 s |
+| Média | **Cadência AUTO das interfaces virtuais** | Validar decisão: `cadenceSeconds` atual (378–392 s) não recalcula automaticamente quando membros aceleram; definir se haverá revisão de cadência/código (sem alterar aparência dos gráficos) ou manutenção da cadência atual |
+| Baixa | Pico transitório de load1 e warning recorrente do PostgreSQL/outbox | Na expansão, a manutenção horária de 13:17/14:17 UTC elevou load1 até 1,57 sem impacto; o pico histórico de 3,48 (00:16–00:18 UTC) coincidiu com janela de manutenção diária do sistema (sysstat/dpkg/fwupd) e não teve bloqueio/CPU alta; warning de outbox em 12:06 UTC segue padrão recorrente sem perda de dados; observar sem alterar produção |
 | Média | Resolvedor de contexto G08 | Integração em staging sob flag por instalação; validar RBAC/sessão, projeção `resolvedContext` assinada, isolamento por operadora/utilizador, limites de 16 KiB e compatibilidade com clientes 0.2.0; **NO-GO** para injetar candidatos direto no worker |
 | Média | AION/HERMES — ativação real controlada | Worker/gate pausados; autorização explícita para janela/modelo pago; credenciais reais provisionadas por canal seguro; manter kill switch, quotas, governador e rollback; sem fallback de provedor |
 | Média | Revisão dos 9 painéis / 8 interfaces UNKNOWN | Confirmação do operador com evidência da mesma interface/serviço; não substituir automaticamente por nome, alias ou ifIndex aproximado |

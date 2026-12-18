@@ -108,3 +108,9 @@ A gestão de interfaces virtuais e a conversão assistida estão detalhadas em [
 - [`UPLINKS_BGP.md`](./UPLINKS_BGP.md) — dashboard UPLINKS BGP, catálogo por operadora e painéis.
 - [`AION_HERMES.md`](./AION_HERMES.md) — edição assistida por IA, tools `charts_*`, limites e segurança.
 - [`HOMOLOGACOES_EVIDENCIAS.md`](./HOMOLOGACOES_EVIDENCIAS.md) — testes, evidências e limitações.
+
+## 8. Validação na tentativa de expansão SNMP (2026-12-18)
+
+- Durante o Lote 1 (60 min), `CLIENTES` v30/115 painéis e `UPLINKS BGP` v4/372 painéis permaneceram preservados, sem alteração de aparência; 31 interfaces virtuais ativas/READY; o validador independente conferiu 262/262 amostras contra a soma dos membros (0 divergências/zeros artificiais/lacunas >1,6×). As rotas de dashboards/virtuais seguem registradas e protegidas por autenticação (HTTP 401 sem sessão).
+- No incidente do Lote 2 (~14:38–15:26 UTC), a falha de coleta SNMP levou as 31 virtuais a `DEGRADED`; o rollback do Lote 2 foi executado, mas no snapshot final de 15:26:42 UTC as 31 virtuais ainda estavam `DEGRADED` e nenhum dashboard/virtual/histórico foi apagado. A recuperação plena depende da normalização da coleta SNMP.
+- A cadência AUTO das virtuais não recalculou automaticamente com a aceleração dos membros (permaneceu 378–392 s); ver [`INTERFACES_VIRTUAIS.md`](./INTERFACES_VIRTUAIS.md#8-validação-durante-a-tentativa-de-expansão-snmp-2026-12-18) e [`ROADMAP.md`](../ROADMAP.md). Nenhum formato de gráfico, template ou painel foi alterado.
