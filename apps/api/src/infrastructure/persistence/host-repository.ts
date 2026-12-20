@@ -224,6 +224,12 @@ export interface HostRepository {
     deviceSample: DeviceMetricSampleInput,
     samples: InterfaceMetricSampleInput[],
   ): Promise<void>;
+  /**
+   * Persiste apenas amostras de `InterfaceMetricSample` (coleta seletiva de tráfego): não cria
+   * `DeviceMetricSample`, não atualiza `lastPollingAt` e não altera o status do device.
+   * Opcional na porta para não quebrar adaptadores/fakes antigos; o coletor seletivo exige presença.
+   */
+  saveInterfaceMetricSamples?(hostId: string, samples: InterfaceMetricSampleInput[]): Promise<void>;
   getInterfaceHistory(interfaceId: string, period: HistoryPeriod): Promise<MetricPoint[]>;
   getInterfaceOpticalHistory(
     interfaceId: string,

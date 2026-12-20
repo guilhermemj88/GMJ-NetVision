@@ -213,6 +213,8 @@ export class DemoHostRepositoryAdapter implements HostRepository {
     _samples: InterfaceMetricSampleInput[],
   ): Promise<void> {}
 
+  async saveInterfaceMetricSamples(_hostId: string, _samples: InterfaceMetricSampleInput[]): Promise<void> {}
+
   async getInterfaceHistory(_interfaceId: string, _period: HistoryPeriod): Promise<MetricPoint[]> {
     return [];
   }

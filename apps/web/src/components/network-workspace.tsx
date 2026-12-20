@@ -14,6 +14,7 @@ import { BgpWorkspace } from './bgp/bgp-workspace';
 import { PhysicalWorkspace } from './physical/physical-workspace';
 import { AlertCenterWorkspace } from './alerts/alert-center-workspace';
 import { DiagnosticsWorkspace } from './diagnostics/diagnostics-workspace';
+import { SnmpCollectionWorkspace } from './snmp-collection/snmp-collection-workspace';
 // GRÁFICOS sob demanda: o uPlot só é carregado quando a aba é aberta (não pesa nas outras views).
 const ChartsWorkspace = lazy(() => import('./charts/charts-workspace').then((module) => ({ default: module.ChartsWorkspace })));
 
@@ -36,6 +37,7 @@ export function NetworkWorkspace({ publicMode = false }: { publicMode?: boolean 
     else if (requested === 'alerts' || requested === 'alertas') setView('ALERTS');
     else if (requested === 'diagnostics' || requested === 'diagnostico') setView('DIAGNOSTICS');
     else if (requested === 'charts' || requested === 'graficos') setView('CHARTS');
+    else if (requested === 'snmp-coleta' || requested === 'snmp-collection') setView('SNMP_COLLECTION');
   }, [publicMode, setView]);
 
   return (
@@ -57,6 +59,8 @@ export function NetworkWorkspace({ publicMode = false }: { publicMode?: boolean 
         <AlertCenterWorkspace />
       ) : view === 'DIAGNOSTICS' && !publicMode ? (
         <DiagnosticsWorkspace />
+      ) : view === 'SNMP_COLLECTION' && !publicMode ? (
+        <SnmpCollectionWorkspace />
       ) : view === 'CHARTS' && !publicMode ? (
         <Suspense fallback={<div className="charts-loading">Carregando gráficos…</div>}>
           <ChartsWorkspace />

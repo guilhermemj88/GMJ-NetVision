@@ -9,7 +9,7 @@ import {
   residualJitterMs,
   type SnmpHostRunMetric,
 } from './snmp-parallel-poller';
-import { HostSlotLimiter } from './snmp-host-limiter';
+import { HostBusyLock, HostSlotLimiter } from './snmp-host-limiter';
 import { runWithSnmpCategory, SnmpRequestGovernor } from './snmp-governor';
 
 function host(id: string, overrides: Record<string, unknown> = {}): HostRecord {
@@ -553,6 +553,40 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     });
     await Promise.all([a.runOnce(), b.runOnce()]);
     expect(maxActive).toBe(4);
+  });
+
+  it('não inicia tarefa em host cuja trava (hostLock) está com a coleta seletiva e retoma após liberar', async () => {
+    const clock = { value: 1_000 };
+    const hosts = [host('h1')];
+    const calls: string[] = [];
+    const service = createService({
+      pollHost: async (item) => {
+        calls.push((item as HostRecord).id);
+        return {};
+      },
+    });
+    const lock = new HostBusyLock();
+    const poller = new ParallelSnmpPoller(createRepository(hosts), service, 1_000, {
+      concurrency: 1,
+      trafficIntervalMs: 200,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+      hostLock: lock,
+      leaseEnabled: false,
+      now: () => clock.value,
+    });
+    const release = lock.tryLock('h1')!;
+    clock.value = 5_000;
+    await poller.pollDue(clock.value);
+    await poller.waitForIdle();
+    expect(calls).toEqual([]);
+    release();
+    clock.value = 6_000;
+    await poller.pollDue(clock.value);
+    await poller.waitForIdle();
+    expect(calls).toEqual(['h1']);
+    expect(lock.isLocked('h1')).toBe(false);
   });
 
   it('exclui hosts reservados a outro poller sem afetar a allowlist', async () => {

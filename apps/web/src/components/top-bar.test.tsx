@@ -345,8 +345,8 @@ describe('TopBar — Fase N: estilos no produto', () => {
       for (const name of ['Gerenciar mapas', 'Configurações', 'Usuários e senhas', 'Sair']) {
         expect(toolbar?.querySelector(`button[aria-label="${name}"]`)).not.toBeNull();
       }
-      // Físico, Mapa, Hosts, BGP, Alertas, Diagnóstico e Gráficos (CLIENTES/UPLINKS BGP ficam dentro de GRÁFICOS).
-      expect(container.querySelectorAll('.primary-nav button')).toHaveLength(7);
+      // Físico, Mapa, Hosts, BGP, Alertas, Diagnóstico, Gráficos (CLIENTES/UPLINKS BGP) e Coleta SNMP (perfis por interface).
+      expect(container.querySelectorAll('.primary-nav button')).toHaveLength(8);
       await act(async () => {
         const edit = [...toolbar!.querySelectorAll('button')].find((button) =>
           button.textContent?.includes('Editar mapa'),

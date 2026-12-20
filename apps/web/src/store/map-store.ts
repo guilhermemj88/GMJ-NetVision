@@ -51,7 +51,8 @@ export type WorkspaceView =
   | 'BGP'
   | 'ALERTS'
   | 'DIAGNOSTICS'
-  | 'CHARTS';
+  | 'CHARTS'
+  | 'SNMP_COLLECTION';
 
 export interface PresetApplication {
   nodeDisplayMode: NodeDisplayMode;

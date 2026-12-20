@@ -2,7 +2,7 @@ import type { ConnectionTestResult, HostRecord } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import type { SnmpAuxiliaryTask, SnmpService } from './snmp-service';
 import { SnmpLeaseLostError, type SnmpLeaseGuard } from './snmp-lease';
-import type { HostSlotLimiter } from './snmp-host-limiter';
+import type { HostBusyLock, HostSlotLimiter } from './snmp-host-limiter';
 import { runWithSnmpWaitMetrics, type SnmpGovernorWaitMetrics } from './snmp-governor';
 
 export type SnmpPollTaskKind = 'POLL' | 'DISCOVERY' | SnmpAuxiliaryTask;
@@ -32,6 +32,8 @@ export interface ParallelSnmpPollerOptions {
   hostExcludeIds?: readonly string[];
   /** Limite global de workers compartilhado entre pollers do processo. */
   hostLimiter?: HostSlotLimiter;
+  /** Exclusão por host compartilhada com a coleta seletiva (evita POLL e seletivo no mesmo host ao mesmo tempo). */
+  hostLock?: HostBusyLock;
   /** Compatibilidade: chama pollHost(host, {}) mesmo sem opções (SnmpPoller paralelo). */
   alwaysPassPollOptions?: boolean;
   separateDiscovery?: boolean;
@@ -201,6 +203,7 @@ export class ParallelSnmpPoller {
   private readonly hostAllowlist: Set<string>;
   private readonly hostExcludeIds: Set<string>;
   private readonly hostLimiter: HostSlotLimiter | null;
+  private readonly hostLock: HostBusyLock | null;
   private readonly alwaysPassPollOptions: boolean;
   private readonly separateDiscovery: boolean;
   private readonly discoveryConcurrency: number;
@@ -256,6 +259,7 @@ export class ParallelSnmpPoller {
     this.hostAllowlist = new Set(options.hostAllowlist ?? []);
     this.hostExcludeIds = new Set(options.hostExcludeIds ?? []);
     this.hostLimiter = options.hostLimiter ?? null;
+    this.hostLock = options.hostLock ?? null;
     this.alwaysPassPollOptions = options.alwaysPassPollOptions === true;
     this.separateDiscovery = options.separateDiscovery !== false;
     this.discoveryConcurrency = clamp(Math.floor(options.discoveryConcurrency ?? 1), 1, this.concurrency);
@@ -506,6 +510,7 @@ export class ParallelSnmpPoller {
       if (!this.isEligible(host)) continue;
       const state = this.hostStates.get(host.id);
       if (!state || state.busy) continue;
+      if (this.hostLock?.isLocked(host.id)) continue;
       const feasible = TASK_ORDER.filter((task) => {
         if (!this.isTaskEnabled(host, task)) return false;
         if (task === 'DISCOVERY' && !discoverySlotAvailable) return false;
@@ -552,8 +557,13 @@ export class ParallelSnmpPoller {
   }
 
   private launchHost(host: HostRecord, state: HostState, taskKind: SnmpPollTaskKind): boolean {
+    const releaseHostLock = this.hostLock?.tryLock(host.id) ?? null;
+    if (this.hostLock && !releaseHostLock) return false;
     const releaseSlot = this.hostLimiter?.tryAcquire() ?? null;
-    if (this.hostLimiter && !releaseSlot) return false;
+    if (this.hostLimiter && !releaseSlot) {
+      releaseHostLock?.();
+      return false;
+    }
     state.busy = true;
     state.activeTask = taskKind;
     this.active += 1;
@@ -564,6 +574,7 @@ export class ParallelSnmpPoller {
       if (state.activeTask === taskKind) state.activeTask = null;
       this.runningTasks.delete(taskPromise);
       releaseSlot?.();
+      releaseHostLock?.();
     });
     this.runningTasks.add(taskPromise);
     void taskPromise.catch(() => undefined);

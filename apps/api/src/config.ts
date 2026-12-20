@@ -91,6 +91,24 @@ export const envSchema = z.object({
     .default('')
     .transform((value) => value.split(',').map((item) => item.trim()).filter((item) => item.length > 0)),
   /**
+   * Coleta seletiva de tráfego por interface (perfis 60/120/180/300/600 s). DESLIGADA por padrão:
+   * a configuração pode ser preparada na Web/BD mesmo desligada; o agendador só roda ligado.
+   */
+  SNMP_POLL_SELECTIVE_ENABLED: z
+    .string()
+    .default('false')
+    .transform((value) => value === 'true'),
+  /** Tetos de segurança da instalação (nunca acima dos limites partilhados SNMP_COLLECTION_LIMITS). */
+  SNMP_POLL_SELECTIVE_MAX_INTERFACES: z.coerce.number().int().min(1).max(256).default(128),
+  SNMP_POLL_SELECTIVE_MAX_INTERFACES_PER_HOST: z.coerce.number().int().min(1).max(48).default(24),
+  SNMP_POLL_SELECTIVE_MAX_REQUESTS_PER_SECOND: z.coerce.number().min(0.1).max(4).default(2),
+  /** Interfaces por requisição GET na coleta seletiva (6 OIDs por interface). */
+  SNMP_POLL_SELECTIVE_INTERFACES_PER_REQUEST: z.coerce.number().int().min(1).max(8).default(4),
+  /** Workers dedicados à coleta seletiva (compartilham o pool global SNMP_POLL_HOST_CONCURRENCY). */
+  SNMP_POLL_SELECTIVE_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(2),
+  /** Intervalo de releitura do plano (configuração → agendador). */
+  SNMP_POLL_SELECTIVE_PLAN_REFRESH_SECONDS: z.coerce.number().int().min(10).max(600).default(60),
+  /**
    * Históricos LONGOS (30d/90d/180d/365d) a partir dos agregados horários (History + Trends). DESLIGADO por padrão: só ligar depois da migration
    * 20261125000000 e de o agregador ter populado InterfaceMetricHourly.
    */

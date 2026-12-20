@@ -7,7 +7,7 @@ import {
 } from './worker/mitigation/single-pilot-trigger';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { singleEndedMonitoredSide } from '@gmj/shared';
+import { SNMP_COLLECTION_LIMITS, singleEndedMonitoredSide } from '@gmj/shared';
 import type {
   AuthUser,
   CreateHostInput,
@@ -104,7 +104,12 @@ import type { PublicViewRecord } from './infrastructure/persistence/public-view-
 import { SnmpClientImpl } from './infrastructure/snmp/snmp-client-impl';
 import { SnmpPoller } from './infrastructure/snmp/snmp-poller';
 import { ParallelSnmpPoller } from './infrastructure/snmp/snmp-parallel-poller';
-import { HostSlotLimiter } from './infrastructure/snmp/snmp-host-limiter';
+import { HostBusyLock, HostSlotLimiter } from './infrastructure/snmp/snmp-host-limiter';
+import { SelectiveCollectionRegistry } from './infrastructure/snmp/selective-collection-registry';
+import { SelectiveSnmpPoller } from './infrastructure/snmp/snmp-selective-poller';
+import { SnmpCollectionService } from './infrastructure/snmp/snmp-collection-service';
+import { PrismaSnmpCollectionRepository } from './infrastructure/snmp/prisma-snmp-collection-repository';
+import { registerSnmpCollectionRoutes } from './snmp-collection-routes';
 import { getDefaultSnmpGovernor } from './infrastructure/snmp/snmp-governor';
 import { FastTrafficPoller, fastPollerConfig } from './infrastructure/snmp/fast-traffic-poller';
 import { FastGrowthNotifications } from './application/fast-growth-notifications';
@@ -913,6 +918,38 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     refreshHours: config.OPTICAL_THRESHOLD_REFRESH_HOURS,
     failureCooldownMs: config.OPTICAL_THRESHOLD_FAILURE_COOLDOWN_MINUTES * 60_000,
   });
+  // Coleta seletiva de tráfego por interface: configuração (Web/BD) + plano em memória + ownership do POLL normal.
+  const snmpCollectionRepository = config.DEMO_MODE ? null : new PrismaSnmpCollectionRepository(prismaClient as never);
+  const snmpCollectionService = snmpCollectionRepository
+    ? new SnmpCollectionService({
+        repository: snmpCollectionRepository,
+        operator: config.NETVISION_OPERATOR,
+        normalCadenceSeconds: config.SNMP_POLL_TRAFFIC_INTERVAL_SECONDS,
+        enabled: config.SNMP_POLL_SELECTIVE_ENABLED && config.SNMP_POLL_PARALLEL_ENABLED,
+        limits: {
+          maxSelectiveInterfaces: config.SNMP_POLL_SELECTIVE_MAX_INTERFACES,
+          maxSelectiveInterfacesPerHost: config.SNMP_POLL_SELECTIVE_MAX_INTERFACES_PER_HOST,
+          maxRequestsPerSecond: config.SNMP_POLL_SELECTIVE_MAX_REQUESTS_PER_SECOND,
+          interfacesPerRequest: config.SNMP_POLL_SELECTIVE_INTERFACES_PER_REQUEST,
+        },
+        audit: (event) => app.log.info({ snmpCollectionAudit: event }, 'snmp collection ' + event.action),
+        log: (message, context) => app.log.warn(context, message),
+      })
+    : null;
+  const selectiveRegistry = new SelectiveCollectionRegistry({
+    load: () =>
+      snmpCollectionService
+        ? snmpCollectionService.buildPlan()
+        : Promise.resolve({
+            operator: config.NETVISION_OPERATOR,
+            generatedAtMs: Date.now(),
+            normalCadenceSeconds: config.SNMP_POLL_TRAFFIC_INTERVAL_SECONDS,
+            hosts: [],
+          }),
+    refreshIntervalMs: config.SNMP_POLL_SELECTIVE_PLAN_REFRESH_SECONDS * 1000,
+    log: (message, context) => app.log.warn(context, message),
+  });
+  const snmpHostLock = new HostBusyLock();
   const snmp = new SnmpService(
     hosts,
     ssh,
@@ -924,6 +961,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     alarmEngine,
     opticalThresholds,
     operationalOccurrences,
+    selectiveRegistry,
+    config.SNMP_POLL_SELECTIVE_INTERFACES_PER_REQUEST,
   );
   const snmpHostLimiter = new HostSlotLimiter(config.SNMP_POLL_HOST_CONCURRENCY);
   const parallelPollerOptions = {
@@ -937,6 +976,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     jitterRatio: config.SNMP_POLL_JITTER_RATIO,
     priorityHostIds: config.SNMP_POLL_PRIORITY_HOST_IDS,
     hostLimiter: snmpHostLimiter,
+    hostLock: snmpHostLock,
     separateDiscovery: config.SNMP_POLL_SEPARATE_DISCOVERY,
     discoveryConcurrency: config.SNMP_POLL_DISCOVERY_CONCURRENCY,
     separateAuxiliary: config.SNMP_POLL_SEPARATE_AUXILIARY,
@@ -982,6 +1022,26 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
         })()
       : new ParallelSnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, parallelPollerOptions)
     : new SnmpPoller(hosts, snmp, legacyIntervalSeconds * 1000, legacyPollerOptions);
+  // Coleta seletiva: só roda com a flag ligada, modo paralelo ativo e banco disponível. Compartilha o pool
+  // global de workers, a trava por host, o lease/fencing e o governador SNMP (categoria POLL) homologados.
+  const selectivePoller =
+    config.SNMP_POLL_SELECTIVE_ENABLED && config.SNMP_POLL_PARALLEL_ENABLED && snmpCollectionService
+      ? new SelectiveSnmpPoller(hosts, snmp, selectiveRegistry, {
+          concurrency: config.SNMP_POLL_SELECTIVE_CONCURRENCY,
+          hostTimeoutMs: config.SNMP_POLL_HOST_TIMEOUT_MS,
+          maxBackoffMs: config.SNMP_POLL_HOST_MAX_BACKOFF_MS,
+          maxFailures: config.SNMP_POLL_HOST_MAX_FAILURES,
+          jitterRatio: config.SNMP_POLL_JITTER_RATIO,
+          hostLimiter: snmpHostLimiter,
+          hostLock: snmpHostLock,
+          ...(config.SNMP_POLL_HOST_ALLOWLIST.length > 0 ? { hostAllowlist: config.SNMP_POLL_HOST_ALLOWLIST } : {}),
+          leaseEnabled: config.SNMP_POLL_LEASE_ENABLED,
+          leaseTtlMs: config.SNMP_POLL_LEASE_TTL_SECONDS * 1000,
+          leaseRetryMs: config.SNMP_POLL_LEASE_RETRY_SECONDS * 1000,
+          log: (message, meta) => app.log.warn({ snmpSelectivePoller: meta }, message),
+          onHostRun: (metric) => app.log.info({ snmpSelective: metric }, 'snmp_selective_task'),
+        })
+      : null;
   const zabbix =
     config.ZABBIX_URL && config.ZABBIX_TOKEN
       ? new ZabbixAdapter(config.ZABBIX_URL, config.ZABBIX_TOKEN, config.ZABBIX_AUTH_MODE)
@@ -1000,6 +1060,22 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   const topologyApply = new TopologyApplyService(maps, hosts);
 
   registerHostRoutes(app, { legacyMaps, mapMembership: maps, hosts, discovery, snmp, ssh, zabbix });
+  registerSnmpCollectionRoutes(app, {
+    service: snmpCollectionService,
+    currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
+    ...(snmpCollectionService
+      ? {
+          available: async () => {
+            try {
+              await prismaClient.snmpCollectionSetting.count();
+              return true;
+            } catch {
+              return false;
+            }
+          },
+        }
+      : {}),
+  });
   registerMplsRoutes(app, {
     hosts,
     mpls: mplsRepository,
@@ -2869,11 +2945,17 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       });
     }
     if (!config.DEMO_MODE && config.SNMP_POLLING_ENABLED) poller.start();
+    if (!config.DEMO_MODE && config.SNMP_POLLING_ENABLED && selectivePoller) {
+      // Plano antes do primeiro tick: o POLL normal já conhece as interfaces que pertencem à coleta seletiva.
+      await selectiveRegistry.refresh();
+      selectivePoller.start();
+    }
     // Só agenda se DDOS_JUNIPER_LIBERAR_MONITOR_ENABLED=true; cada disparo ainda confere a chave operacional no banco.
     if (!config.DEMO_MODE) juniperDdosMonitor.start();
   });
   app.addHook('onClose', async () => {
     await poller.stop();
+    await selectivePoller?.stop();
     juniperDdosMonitor.stop();
     await juniperDdosMonitor.idle();
     // Fase Prisma-pool: os repositorios compartilham UM client, entao um unico
@@ -3632,7 +3714,9 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
       longHistoryEnabled: config.SNMP_LONG_HISTORY_ENABLED,
       // O histórico PPPoE não está publicado nesta instalação: PPPoE só como valor atual.
       pppoeHistoryEnabled: false,
-      pollIntervalSeconds: config.SNMP_POLL_INTERVAL_SECONDS,
+      // Maior resolução disponível: a coleta seletiva pode entregar tráfego em 60 s mesmo com poll
+      // nominal maior; a montagem da série adapta a resolução ao espaçamento observado real.
+      pollIntervalSeconds: Math.min(config.SNMP_POLL_INTERVAL_SECONDS, SNMP_COLLECTION_LIMITS.minCadenceSeconds),
       opticalIntervalSeconds: config.OPTICAL_POLL_INTERVAL_SECONDS,
       ...(virtualInterfaceService ? { virtualInterfaces: virtualInterfaceService } : {}),
       log: (message, context) => app.log.warn(context, message),
