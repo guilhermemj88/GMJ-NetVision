@@ -182,6 +182,7 @@ Implementação em código/testes, **sem deploy/migration/ativação** ([`COLETA
 | `@gmj/shared` | **31 arquivos, 362 testes**; 0 falhas |
 | Typecheck (`shared`, `api`, `web`) | 0 erros |
 | Build da API (`npm run build -w @gmj/api`) | concluído (`server.cjs` 3,62 MB + workers) |
+| Build Web (`npm run build -w @gmj/web`) | concluído (`Compiled successfully`, TypeScript OK, 6 páginas estáticas geradas) |
 | Testes novos — coleta seletiva | `snmp-collection.test.ts` 9/9; `snmp-collection-service.test.ts` 10/10; `snmp-selective-poller.test.ts` 13/13; `snmp-service.selective.test.ts` 12/12; `snmp-collection-routes.test.ts` 5/5; `snmp-host-limiter.test.ts` 4/4; `snmp-collection-api.test.ts` 9/9 |
 | Testes novos — Vlanif/virtuais/trava | `interface-capacity.test.ts` 9/9 (+5); `traffic-rate.test.ts` (+3); `virtual-interface-auto-cadence.test.ts` (+1: todos os membros a 60 s → AUTO 60 s); `snmp-parallel-poller.test.ts` (+1: `hostLock`) |
 | Não executado | Testes PostgreSQL/laboratório (21 arquivos skipped pelo guard existente), homologação real na IMPLANTAR e qualquer deploy/migration (aguardam aprovação) |
