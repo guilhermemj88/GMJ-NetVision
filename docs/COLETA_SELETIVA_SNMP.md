@@ -207,7 +207,7 @@ Não usar apenas a média. Janela mínima de 60 min após estabilização, com o
 - **Suíte API completa:** `355 arquivos passaram, 21 skipped (376)`; `5.460 testes passaram, 132 skipped` (skips = PostgreSQL/labs sem `DATABASE_URL`, mesmos do baseline; nenhuma falha). O baseline anterior era 350/355 e 5.406 — os novos arquivos são os desta entrega.
 - **Suíte Web completa:** 163 arquivos, 1.932 testes (3 ajustes no teste do TopBar para a nova aba; 0 falhas).
 - **`@gmj/shared`:** 31 arquivos, 362 testes.
-- **Typecheck:** `@gmj/shared`, `@gmj/api`, `@gmj/web` sem erros; `npm run build -w @gmj/api` concluído (bundle `server.cjs` 3,6 MB + workers).
+- **Typecheck:** `@gmj/shared`, `@gmj/api`, `@gmj/web` sem erros; `npm run build -w @gmj/api` concluído (bundle `server.cjs` 3,6 MB + workers) e `npm run build -w @gmj/web` concluído (`Compiled successfully`, TypeScript OK, 6 páginas estáticas).
 - **Novos testes desta entrega:**
   - `packages/shared/src/snmp-collection.test.ts` (9): perfis, personalizados, herança, override igual ao normal, cadência inválida, famílias, estimativa de carga e orçamento.
   - `snmp-collection-service.test.ts` (10): configuração global, permissões ADMIN/VIEWER, lote idempotente, retorno ao padrão, precedência de herança, resumo por equipamento, filtros/paginação, cadência observada/última amostra, validações (404/400/403), tetos/orçamento (409), auditoria.
