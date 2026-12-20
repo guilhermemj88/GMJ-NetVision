@@ -171,3 +171,17 @@ npm test -w @gmj/api -- --run src/infrastructure/persistence/prisma-host-reposit
 - **Evidências remotas:** `/var/backups/netvision/20261218-snmp-scheduler-0d5c5744/` (`pre-state.txt`, `post-deploy.txt`, `jitter-after.txt`, `new-release-hashes.txt`, `dropin-order-tail.txt`, `virtual-divergences-investigation.txt`, `fast-observer-gaps-investigation.txt`, `hosts8-60min/`, `lote2/`, `lote3/` + `analyzer-24h.txt`, `lote4/`; cada lote com `monitor/{samples.jsonl,governor-summary.jsonl,final.json,meta.json,lot-summary.json}`, `tasks-combined.jsonl`, `eval-60min.json`, `eval-60min.stdout.txt`, `virtuals-60min.json`, `virtuals-60min.txt`, `analyzer.stdout.txt`, `decision.txt`); backup/rollback em `/opt/netvision-auto-activate/rollback/snmp-scheduler-0d5c5744/`.
 - **Ferramentas de avaliação:** avaliador oficial `eval_window.py` (cópia com `--out`/`--tasks`), `validate_virtuals.py` (cópia com `--out`; janela deve estender-se por uma cadência além do último bucket para incluir os membros coletados após o fim da janela), analisador próprio (tarefas/POLL por host, governador a 200 ms, recursos, PostgreSQL, ping) — scripts temporários em `/tmp/nv-sched-0d5c5744/` removidos ao final; as consultas SQL foram somente leitura (`default_transaction_read_only=on`).
 - **Limitações:** testes PostgreSQL/laboratório seguem skipped; verificação visual autenticada dos dashboards não realizada por ausência de credencial de operador (integridade validada por banco/API/validador); causa raiz da rede de 18/12 não confirmada.
+## 11. Coleta seletiva SNMP por interface — validação local (2026-12-20)
+
+Implementação em código/testes, **sem deploy/migration/ativação** ([`COLETA_SELETIVA_SNMP.md`](./COLETA_SELETIVA_SNMP.md)).
+
+| Verificação | Resultado |
+| --- | --- |
+| Suíte API completa (`npm test -w @gmj/api`) | **355 arquivos passaram, 21 skipped (376)**; **5.460 testes passaram, 132 skipped** (skips = PostgreSQL/labs sem `DATABASE_URL`, baseline); 0 falhas |
+| Suíte Web completa (`npm test -w @gmj/web`) | **163 arquivos, 1.932 testes**; 0 falhas (TopBar atualizado para a nova aba "Coleta SNMP": 8 botões na navegação) |
+| `@gmj/shared` | **31 arquivos, 362 testes**; 0 falhas |
+| Typecheck (`shared`, `api`, `web`) | 0 erros |
+| Build da API (`npm run build -w @gmj/api`) | concluído (`server.cjs` 3,62 MB + workers) |
+| Testes novos — coleta seletiva | `snmp-collection.test.ts` 9/9; `snmp-collection-service.test.ts` 10/10; `snmp-selective-poller.test.ts` 13/13; `snmp-service.selective.test.ts` 12/12; `snmp-collection-routes.test.ts` 5/5; `snmp-host-limiter.test.ts` 4/4; `snmp-collection-api.test.ts` 9/9 |
+| Testes novos — Vlanif/virtuais/trava | `interface-capacity.test.ts` 9/9 (+5); `traffic-rate.test.ts` (+3); `virtual-interface-auto-cadence.test.ts` (+1: todos os membros a 60 s → AUTO 60 s); `snmp-parallel-poller.test.ts` (+1: `hostLock`) |
+| Não executado | Testes PostgreSQL/laboratório (21 arquivos skipped pelo guard existente), homologação real na IMPLANTAR e qualquer deploy/migration (aguardam aprovação) |
