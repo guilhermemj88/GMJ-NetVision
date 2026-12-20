@@ -172,6 +172,42 @@ describe('VirtualInterfaceEvaluator — cadência AUTO', () => {
     expect(samples.every((sample) => sample.rxBps === 3_000 && sample.txBps === 9_000)).toBe(true);
   });
 
+  it('converge para 60 s quando todos os membros passam à coleta seletiva de 60 s, preservando o histórico', async () => {
+    const clock = new Clock(NOW);
+    const repository = new InMemoryVirtualInterfaceRepository();
+    const source = new MutableSource();
+    const record = await seedRecord(repository, 180);
+    source.setSeries('if-1', NOW - 2 * 60 * MINUTE, NOW, 180_000, 1_000, 4_000);
+    source.setSeries('if-2', NOW - 2 * 60 * MINUTE, NOW, 180_000, 2_000, 5_000);
+    const evaluator = createEvaluator(repository, source, clock);
+
+    // Antes: 180 s (coleta normal) — histórico começa a ser formado.
+    await evaluator.evaluateDue();
+    const before = await repository.listSamples(OPERATOR, record.id, new Date(0), new Date(NOW + MINUTE));
+    expect(before.length).toBeGreaterThan(0);
+
+    // Coleta seletiva: os dois membros passam a ser amostrados a cada 60 s.
+    clock.nowMs += 11 * MINUTE;
+    source.setSeries('if-1', clock.nowMs - 2 * 60 * MINUTE, clock.nowMs, 60_000, 1_000, 4_000);
+    source.setSeries('if-2', clock.nowMs - 2 * 60 * MINUTE, clock.nowMs, 60_000, 2_000, 5_000);
+    for (let index = 0; index < 3; index += 1) {
+      await evaluator.evaluateDue();
+      clock.nowMs += MINUTE;
+    }
+    const current = await repository.get(OPERATOR, record.id);
+    expect(current?.cadenceSeconds).toBe(60);
+    expect(current?.lastQuality?.cadenceAuto).toMatchObject({
+      status: 'CHANGED',
+      observedSeconds: 60,
+      observedMemberSeconds: { 'if-1': 60, 'if-2': 60 },
+    });
+    // Amostras antigas não são reescritas e as novas continuam somando os dois membros.
+    const after = await repository.listSamples(OPERATOR, record.id, new Date(0), new Date(clock.nowMs + 60 * MINUTE));
+    expect(after.length).toBeGreaterThanOrEqual(before.length);
+    expect(after.every((sample) => sample.rxBps === 3_000 && sample.txBps === 9_000)).toBe(true);
+    expect(new Set(after.map((sample) => sample.timestamp.getTime())).size).toBe(after.length);
+  });
+
   it('exige confirmações consecutivas e cooldown antes de mudar novamente', async () => {
     const clock = new Clock(NOW);
     const repository = new InMemoryVirtualInterfaceRepository();

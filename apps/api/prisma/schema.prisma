@@ -563,6 +563,7 @@ model Device {
   createdAt            DateTime               @default(now())
   updatedAt            DateTime               @updatedAt
   mplsAcs              MplsAc[]
+  collectionPolicy     SnmpCollectionDevicePolicy?
 
   @@index([hostname])
   @@index([ip])
@@ -628,6 +629,7 @@ model Interface {
   physicalPort          PhysicalPort?
   createdAt             DateTime                 @default(now())
   updatedAt             DateTime                 @updatedAt
+  collectionPolicy      SnmpCollectionInterfacePolicy?
 
   @@unique([deviceId, ifIndex])
 }
@@ -2325,4 +2327,42 @@ model VirtualInterfaceBackfillJob {
   createdAt          DateTime         @default(now())
 
   @@index([virtualInterfaceId, createdAt])
+}
+
+/// Coleta SNMP seletiva de tráfego por interface (migração aditiva). Configuração global por instalação:
+/// cadência padrão para interfaces sem override (null = cadência normal do coletor).
+model SnmpCollectionSetting {
+  operator              String   @id
+  defaultCadenceSeconds Int?
+  updatedById           String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+/// Override de cadência de tráfego por equipamento (herdado pelas interfaces sem override individual).
+model SnmpCollectionDevicePolicy {
+  deviceId       String   @id
+  operator       String
+  cadenceSeconds Int
+  note           String?
+  updatedById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  device         Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([operator])
+}
+
+/// Override individual de cadência de tráfego por interface (categoria tráfego; dono único da faixa seletiva).
+model SnmpCollectionInterfacePolicy {
+  interfaceId    String    @id
+  operator       String
+  cadenceSeconds Int
+  note           String?
+  updatedById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  interface      Interface @relation(fields: [interfaceId], references: [id], onDelete: Cascade)
+
+  @@index([operator])
 }

@@ -9,6 +9,7 @@ export * from './chart-dashboard-records';
 export * from './chart-dashboard-editor';
 export * from './charts';
 export * from './virtual-interfaces';
+export * from './snmp-collection';
 export * from './demo';
 export * from './diagnostics-cli';
 export * from './format';

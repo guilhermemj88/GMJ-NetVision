@@ -154,10 +154,21 @@ export function isUsableTrafficSample(
   sample: { rxBps: number; txBps: number },
   speedBps?: bigint | number | null,
 ): boolean {
+  return isUsableTrafficSampleWithinLimit(sample, acceptedTrafficLimitBps(speedBps));
+}
+
+/**
+ * Mesma regra de `isUsableTrafficSample`, porém com o teto já resolvido por evidência de
+ * capacidade (`resolveInterfaceCapacityEvidence(...).limitBps`) — usado pelo leitor para que
+ * a regra de escrita e a de leitura sejam idênticas (inclui `Vlanif` com teto físico do equipamento).
+ */
+export function isUsableTrafficSampleWithinLimit(
+  sample: { rxBps: number; txBps: number },
+  limitBps: number | null,
+): boolean {
   if (sample.rxBps <= BASELINE_ONLY_RATE_BPS || sample.txBps <= BASELINE_ONLY_RATE_BPS) {
     return false;
   }
-  const limitBps = acceptedTrafficLimitBps(speedBps);
   if (limitBps === null) return true;
   return sample.rxBps <= limitBps && sample.txBps <= limitBps;
 }
@@ -170,6 +181,14 @@ export function filterUsableTrafficSamples<T extends { rxBps: number; txBps: num
   return rows.filter((row) => isUsableTrafficSample(row, speedBps));
 }
 
+/** Mesma filtragem porém com teto resolvido por evidência. */
+export function filterUsableTrafficSamplesWithinLimit<T extends { rxBps: number; txBps: number }>(
+  rows: readonly T[],
+  limitBps: number | null,
+): T[] {
+  return rows.filter((row) => isUsableTrafficSampleWithinLimit(row, limitBps));
+}
+
 /**
  * Primeira amostra utilizável de uma lista ordenada do mais novo para o mais
  * antigo. Se o sample mais recente for inválido, devolve o último válido
@@ -179,8 +198,16 @@ export function pickLatestUsableTrafficSample<T extends { rxBps: number; txBps: 
   rows: readonly T[],
   speedBps?: bigint | number | null,
 ): T | null {
+  return pickLatestUsableTrafficSampleWithinLimit(rows, acceptedTrafficLimitBps(speedBps));
+}
+
+/** Mesma seleção porém com teto resolvido por evidência. */
+export function pickLatestUsableTrafficSampleWithinLimit<T extends { rxBps: number; txBps: number }>(
+  rows: readonly T[],
+  limitBps: number | null,
+): T | null {
   for (const row of rows) {
-    if (isUsableTrafficSample(row, speedBps)) return row;
+    if (isUsableTrafficSampleWithinLimit(row, limitBps)) return row;
   }
   return null;
 }

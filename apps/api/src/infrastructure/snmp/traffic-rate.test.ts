@@ -5,8 +5,11 @@ import {
   STALE_COUNTER_SAMPLE_SECONDS,
   evaluateTrafficRate,
   filterUsableTrafficSamples,
+  filterUsableTrafficSamplesWithinLimit,
   isUsableTrafficSample,
+  isUsableTrafficSampleWithinLimit,
   pickLatestUsableTrafficSample,
+  pickLatestUsableTrafficSampleWithinLimit,
 } from './traffic-rate';
 
 const GIGA = 1_000_000_000;
@@ -396,5 +399,29 @@ describe('integridade de contadores — proveniência e capacidade (regressão 4
       previousCounterSource: 'HC',
     });
     expect(impossibleAggregate).toMatchObject({ usable: false, reason: 'ABOVE_CAPACITY' });
+  });
+});
+
+describe('leitura com teto resolvido por evidência de capacidade (Vlanif)', () => {
+  const sample = (rxBps: number, txBps = rxBps) => ({ rxBps, txBps });
+  const VLAN_LIMIT = 21 * GIGA; // soma física de evidência (sem tolerância)
+
+  it('aceita tráfego real de ~5 Gbps numa Vlanif cujo speedBps nominal é 1 Gbps', () => {
+    expect(isUsableTrafficSample(sample(5 * GIGA), 1 * GIGA)).toBe(false); // regra antiga bloquearia
+    expect(isUsableTrafficSampleWithinLimit(sample(5 * GIGA), VLAN_LIMIT)).toBe(true);
+  });
+
+  it('continua rejeitando sentinela de baseline e valores acima do teto físico', () => {
+    expect(isUsableTrafficSampleWithinLimit(sample(BASELINE_ONLY_RATE_BPS, BASELINE_ONLY_RATE_BPS), VLAN_LIMIT)).toBe(false);
+    expect(isUsableTrafficSampleWithinLimit(sample(VLAN_LIMIT + 1), VLAN_LIMIT)).toBe(false);
+    expect(isUsableTrafficSampleWithinLimit(sample(VLAN_LIMIT), VLAN_LIMIT)).toBe(true);
+    expect(isUsableTrafficSampleWithinLimit(sample(28 * GIGA), null)).toBe(true); // sem evidência: só sentinela
+  });
+
+  it('filtra e seleciona a amostra mais recente utilizável com o teto de evidência', () => {
+    const rows = [sample(49_000 * GIGA), sample(5 * GIGA), sample(4 * GIGA)];
+    expect(filterUsableTrafficSamplesWithinLimit(rows, VLAN_LIMIT)).toHaveLength(2);
+    expect(pickLatestUsableTrafficSampleWithinLimit(rows, VLAN_LIMIT)?.rxBps).toBe(5 * GIGA);
+    expect(pickLatestUsableTrafficSample(rows, 1n * BigInt(GIGA))).toBeNull();
   });
 });

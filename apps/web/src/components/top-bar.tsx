@@ -26,6 +26,7 @@ import {
   Sparkles,
   Stethoscope,
   ChartLine,
+  Gauge,
   Users,
   Warehouse,
 } from 'lucide-react';
@@ -183,6 +184,13 @@ export function TopBar() {
               onClick={() => setView('CHARTS')}
             >
               <ChartLine size={14} /> Gráficos
+            </button>
+            <button
+              type="button"
+              className={view === 'SNMP_COLLECTION' ? 'is-active' : ''}
+              onClick={() => setView('SNMP_COLLECTION')}
+            >
+              <Gauge size={14} /> Coleta SNMP
             </button>
           </nav>
         </HorizontalScroll>

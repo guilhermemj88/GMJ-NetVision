@@ -38,3 +38,32 @@ export class HostSlotLimiter {
     return { max: this.max, active: this.active };
   }
 }
+
+/**
+ * Trava de exclusão por host compartilhada entre os pollers do processo (POLL normal x coleta seletiva).
+ * Garante que o mesmo host nunca receba consultas de tráfego concorrentes de pollers diferentes — o
+ * lease/fencing continua sendo a garantia entre processos.
+ */
+export class HostBusyLock {
+  private readonly busy = new Set<string>();
+
+  isLocked(hostId: string): boolean {
+    return this.busy.has(hostId);
+  }
+
+  /** Retorna a função de liberação, ou `null` quando o host já está ocupado. */
+  tryLock(hostId: string): (() => void) | null {
+    if (this.busy.has(hostId)) return null;
+    this.busy.add(hostId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.busy.delete(hostId);
+    };
+  }
+
+  snapshot(): { locked: string[] } {
+    return { locked: [...this.busy].sort() };
+  }
+}

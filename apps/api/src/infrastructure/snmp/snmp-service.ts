@@ -8,6 +8,7 @@ import { opticalSampleFromInterface } from '@gmj/shared';
 import type {
   DeviceMetricSampleInput,
   HostRepository,
+  InterfaceCounterSnapshot,
   InterfaceMetricSampleInput,
   InterfaceStatusUpdate,
 } from '../persistence/host-repository';
@@ -149,11 +150,34 @@ export interface SnmpPollOptions {
   leaseGuard?: SnmpLeaseGuard;
 }
 
+/**
+ * Propriedade única da categoria tráfego: o POLL normal consulta este provedor e não persiste
+ * amostras das interfaces cuja cadência efetiva foi atribuída à coleta seletiva.
+ */
+export interface SelectiveTrafficOwnership {
+  ownedInterfaceIds(hostId: string): ReadonlySet<string>;
+}
+
+/** Resultado de uma execução da coleta seletiva (contadores direcionados de tráfego). */
+export interface SelectivePollResult {
+  hostId: string;
+  polledAt: string;
+  interfacesRequested: number;
+  interfacesSampled: number;
+  samples: number;
+  baselines: number;
+  skipped: number;
+  /** Requisições SNMP GET realizadas (cada uma passa pelo governador global). */
+  requests: number;
+  retryAfterSeconds: number | null;
+}
+
 export class SnmpService {
   private readonly client: SnmpClientImpl;
   private readonly discoveryAdapter: SnmpV2cDiscoveryAdapter;
   private readonly activePolls = new Map<string, Promise<SnmpPollResult>>();
   private readonly activeAuxiliary = new Map<string, Promise<unknown>>();
+  private readonly activeSelective = new Set<string>();
   private readonly lastSystemByHost = new Map<string, { system: DeviceMetricSampleInput; at: number }>();
   private readonly profileMetrics: SnmpProfileMetricService;
   private readonly lastOpticalAttempts = new Map<string, number>();
@@ -170,6 +194,10 @@ export class SnmpService {
     private readonly alarmEngine?: AlarmEngine,
     private readonly opticalThresholds?: OpticalThresholdService,
     private readonly operationalOccurrences?: OperationalOccurrenceService,
+    /** Propriedade da coleta seletiva: o POLL normal não persiste tráfego das interfaces atribuídas a ela. */
+    private readonly selectiveOwnership?: SelectiveTrafficOwnership,
+    /** Agrupamento de OIDs da coleta seletiva: interfaces por requisição GET. */
+    private readonly selectiveInterfacesPerRequest: number = 4,
   ) {
     this.client = new SnmpClientImpl(3000, 1);
     this.discoveryAdapter = new SnmpV2cDiscoveryAdapter(repository);
@@ -483,102 +511,14 @@ export class SnmpService {
       if (!knownIfIndexes.has(ifIndex)) unknownIfIndexes.add(ifIndex);
     }
 
-    const byIndex = new Map(currentDevice.interfaces.map((item) => [item.ifIndex, item]));
-    const capacityByIndex = new Map(
-      currentDevice.interfaces.map((item) => [
-        item.ifIndex,
-        resolveInterfaceCapacityEvidence(item, { interfaces: currentDevice.interfaces }),
-      ]),
-    );
-    const samples: InterfaceMetricSampleInput[] = [];
-    const occurrenceSamples: OperationalOccurrenceIngestSample[] = [];
-    let skippedByInterval = 0;
-    let skippedRetryAfterSeconds: number | null = null;
-    let baselineSamples = 0;
-    for (const counter of counters.values()) {
-      const networkInterface = byIndex.get(counter.ifIndex);
-      if (!networkInterface) continue;
-      const prior = previous.get(counter.ifIndex);
-      const seconds = prior ? (counter.timestamp.getTime() - prior.timestamp.getTime()) / 1000 : 0;
-
-      // Several network platforms cache interface counters for a short interval.
-      // A manual poll right after the scheduled poll can therefore return the same
-      // counters and create a false zero-rate sample. Skip rate samples until there
-      // is enough elapsed time for the counter delta to be meaningful.
-      if (prior && seconds > 0 && seconds < MIN_COUNTER_SAMPLE_SECONDS) {
-        // F9.6: o pulo é reportado no resultado — o operador precisa saber que
-        // "verificado" não significa "sample novo" nesse caso.
-        skippedByInterval += 1;
-        const retry = Math.max(1, Math.ceil(MIN_COUNTER_SAMPLE_SECONDS - seconds));
-        skippedRetryAfterSeconds =
-          skippedRetryAfterSeconds === null ? retry : Math.min(skippedRetryAfterSeconds, retry);
-        continue;
-      }
-      if (prior && counter.timestamp <= prior.timestamp) continue;
-
-      /**
-       * Fail-safe de contador SNMP (ver `traffic-rate.ts`): descontinuidade
-       * (contador voltando) e taxa fisicamente impossível viram amostra de
-       * BASELINE (rebase), nunca valor de tráfego. O contador atual sempre vira
-       * o novo baseline, então o próximo poll não continua comparando com um
-       * valor antigo — e a linha de rebase é filtrada dos consumidores.
-       */
-      const capacity = capacityByIndex.get(counter.ifIndex);
-      const currentHasProvenance = counter.counterWidth === 32 || counter.counterWidth === 64;
-      const provenance = currentHasProvenance
-        ? {
-            counterWidth: counter.counterWidth,
-            counterSource: counter.counterSource ?? null,
-            previousCounterWidth: prior?.counterWidth ?? null,
-            previousCounterSource: prior?.counterSource ?? null,
-          }
-        : {};
-      const rate = evaluateTrafficRate({
-        currentInOctets: counter.inOctets,
-        currentOutOctets: counter.outOctets,
-        previousInOctets: prior?.inOctets,
-        previousOutOctets: prior?.outOctets,
-        seconds,
-        speedBps: networkInterface.speedBps,
-        capacityLimitBps: capacity?.limitBps ?? undefined,
-        ...provenance,
-      });
-      const fcsErrorsDelta = calculateFcsErrorsDelta(counter.fcsErrors ?? null, prior?.fcsErrors);
-      const inDiscardsDelta = calculateCounterDelta(counter.inDiscards, prior?.inDiscards);
-      const outDiscardsDelta = calculateCounterDelta(counter.outDiscards, prior?.outDiscards);
-      if (!rate.usable) baselineSamples += 1;
-      samples.push({
-        interfaceId: networkInterface.id,
-        ifIndex: counter.ifIndex,
-        timestamp: counter.timestamp,
-        inOctets: counter.inOctets,
-        outOctets: counter.outOctets,
-        counterWidth: counter.counterWidth ?? null,
-        counterSource: counter.counterSource ?? null,
-        rxBps: rate.usable ? rate.rxBps : BASELINE_ONLY_RATE_BPS,
-        txBps: rate.usable ? rate.txBps : BASELINE_ONLY_RATE_BPS,
-        inErrors: counter.inErrors,
-        outErrors: counter.outErrors,
-        inDiscards: counter.inDiscards,
-        outDiscards: counter.outDiscards,
-        inErrorsDelta: calculateCounterDelta(counter.inErrors, prior?.inErrors),
-        outErrorsDelta: calculateCounterDelta(counter.outErrors, prior?.outErrors),
-        inDiscardsDelta,
-        outDiscardsDelta,
-        fcsErrors: counter.fcsErrors ?? null,
-        fcsErrorsDelta,
-        operStatus: statuses.get(counter.ifIndex)?.operStatus ?? networkInterface.operStatus,
-      });
-      occurrenceSamples.push({
-        interfaceId: networkInterface.id,
-        timestampMs: counter.timestamp.getTime(),
-        fcsErrorsDelta,
-        inDiscardsDelta,
-        outDiscardsDelta,
-        // Base real do intervalo: o delta acima foi medido contra este snapshot.
-        previousSampleTimestampMs: prior ? prior.timestamp.getTime() : null,
-      });
-    }
+    // Propriedade única por interface: interfaces atribuídas à coleta seletiva não geram
+    // amostra de tráfego no POLL normal (nem alteram baseline); o WALK continua apenas
+    // como leitura operacional do ciclo.
+    const selectiveOwned = this.selectiveOwnership?.ownedInterfaceIds(currentDevice.id);
+    const built = this.buildTrafficSamples(currentDevice, counters, statuses, previous, {
+      ...(selectiveOwned && selectiveOwned.size ? { skipInterfaceIds: selectiveOwned } : {}),
+    });
+    const { samples, occurrenceSamples, baselineSamples, skippedByInterval, skippedRetryAfterSeconds } = built;
 
     await this.assertLease(options.leaseGuard);
     await this.repository.saveSnmpPoll(currentDevice.id, system, samples);
@@ -662,6 +602,367 @@ export class SnmpService {
         ? { uptimeSeconds: Number(system.uptimeSeconds) }
         : {}),
     };
+  }
+
+  /**
+   * Constrói as amostras de tráfego (e deltas/ocorrências) para um conjunto de contadores lidos,
+   * usando SEMPRE `evaluateTrafficRate` e a evidência de capacidade da interface. Usado pelo POLL
+   * normal e pela coleta seletiva — é a única regra de cálculo e de proveniência.
+   */
+  private buildTrafficSamples(
+    currentDevice: HostRecord,
+    counters: Map<number, CounterRow>,
+    statuses: Map<number, InterfaceStatusUpdate>,
+    previous: Map<number, InterfaceCounterSnapshot>,
+    options: { skipInterfaceIds?: ReadonlySet<string> } = {},
+  ): {
+    samples: InterfaceMetricSampleInput[];
+    occurrenceSamples: OperationalOccurrenceIngestSample[];
+    baselineSamples: number;
+    skippedByInterval: number;
+    skippedRetryAfterSeconds: number | null;
+  } {
+    const skip = options.skipInterfaceIds;
+    const byIndex = new Map(currentDevice.interfaces.map((item) => [item.ifIndex, item]));
+    const capacityByIndex = new Map(
+      currentDevice.interfaces.map((item) => [
+        item.ifIndex,
+        resolveInterfaceCapacityEvidence(item, { interfaces: currentDevice.interfaces }),
+      ]),
+    );
+    const samples: InterfaceMetricSampleInput[] = [];
+    const occurrenceSamples: OperationalOccurrenceIngestSample[] = [];
+    let skippedByInterval = 0;
+    let skippedRetryAfterSeconds: number | null = null;
+    let baselineSamples = 0;
+    for (const counter of counters.values()) {
+      const networkInterface = byIndex.get(counter.ifIndex);
+      if (!networkInterface) continue;
+      if (skip?.has(networkInterface.id)) continue;
+      const prior = previous.get(counter.ifIndex);
+      const seconds = prior ? (counter.timestamp.getTime() - prior.timestamp.getTime()) / 1000 : 0;
+
+      // Several network platforms cache interface counters for a short interval.
+      // A manual poll right after the scheduled poll can therefore return the same
+      // counters and create a false zero-rate sample. Skip rate samples until there
+      // is enough elapsed time for the counter delta to be meaningful.
+      if (prior && seconds > 0 && seconds < MIN_COUNTER_SAMPLE_SECONDS) {
+        // F9.6: o pulo é reportado no resultado — o operador precisa saber que
+        // "verificado" não significa "sample novo" nesse caso.
+        skippedByInterval += 1;
+        const retry = Math.max(1, Math.ceil(MIN_COUNTER_SAMPLE_SECONDS - seconds));
+        skippedRetryAfterSeconds =
+          skippedRetryAfterSeconds === null ? retry : Math.min(skippedRetryAfterSeconds, retry);
+        continue;
+      }
+      if (prior && counter.timestamp <= prior.timestamp) continue;
+
+      /**
+       * Fail-safe de contador SNMP (ver `traffic-rate.ts`): descontinuidade
+       * (contador voltando) e taxa fisicamente impossível viram amostra de
+       * BASELINE (rebase), nunca valor de tráfego. O contador atual sempre vira
+       * o novo baseline, então o próximo poll não continua comparando com um
+       * valor antigo — e a linha de rebase é filtrada dos consumidores.
+       */
+      const capacity = capacityByIndex.get(counter.ifIndex);
+      const currentHasProvenance = counter.counterWidth === 32 || counter.counterWidth === 64;
+      const provenance = currentHasProvenance
+        ? {
+            counterWidth: counter.counterWidth,
+            counterSource: counter.counterSource ?? null,
+            previousCounterWidth: prior?.counterWidth ?? null,
+            previousCounterSource: prior?.counterSource ?? null,
+          }
+        : {};
+      const rate = evaluateTrafficRate({
+        currentInOctets: counter.inOctets,
+        currentOutOctets: counter.outOctets,
+        previousInOctets: prior?.inOctets,
+        previousOutOctets: prior?.outOctets,
+        seconds,
+        speedBps: networkInterface.speedBps,
+        capacityLimitBps: capacity?.limitBps ?? undefined,
+        ...provenance,
+      });
+      const fcsErrorsDelta = calculateFcsErrorsDelta(counter.fcsErrors ?? null, prior?.fcsErrors);
+      const inDiscardsDelta = calculateCounterDelta(counter.inDiscards, prior?.inDiscards);
+      const outDiscardsDelta = calculateCounterDelta(counter.outDiscards, prior?.outDiscards);
+      if (!rate.usable) baselineSamples += 1;
+      samples.push({
+        interfaceId: networkInterface.id,
+        ifIndex: counter.ifIndex,
+        timestamp: counter.timestamp,
+        inOctets: counter.inOctets,
+        outOctets: counter.outOctets,
+        counterWidth: counter.counterWidth ?? null,
+        counterSource: counter.counterSource ?? null,
+        rxBps: rate.usable ? rate.rxBps : BASELINE_ONLY_RATE_BPS,
+        txBps: rate.usable ? rate.txBps : BASELINE_ONLY_RATE_BPS,
+        inErrors: counter.inErrors,
+        outErrors: counter.outErrors,
+        inDiscards: counter.inDiscards,
+        outDiscards: counter.outDiscards,
+        inErrorsDelta: calculateCounterDelta(counter.inErrors, prior?.inErrors),
+        outErrorsDelta: calculateCounterDelta(counter.outErrors, prior?.outErrors),
+        inDiscardsDelta,
+        outDiscardsDelta,
+        fcsErrors: counter.fcsErrors ?? null,
+        fcsErrorsDelta,
+        operStatus: statuses.get(counter.ifIndex)?.operStatus ?? networkInterface.operStatus,
+      });
+      occurrenceSamples.push({
+        interfaceId: networkInterface.id,
+        timestampMs: counter.timestamp.getTime(),
+        fcsErrorsDelta,
+        inDiscardsDelta,
+        outDiscardsDelta,
+        // Base real do intervalo: o delta acima foi medido contra este snapshot.
+        previousSampleTimestampMs: prior ? prior.timestamp.getTime() : null,
+      });
+    }
+    return { samples, occurrenceSamples, baselineSamples, skippedByInterval, skippedRetryAfterSeconds };
+  }
+
+  /**
+   * Coleta seletiva de tráfego: consulta direcionada (GET) apenas aos contadores das interfaces
+   * atribuídas, agrupando vários OIDs por requisição, sem WALK completo. Passa pelo mesmo governador
+   * (categoria POLL), pelo mesmo lease/fencing, pela mesma regra de taxa/proveniência e grava somente
+   * `InterfaceMetricSample` (não cria `DeviceMetricSample` nem altera `lastPollingAt`).
+   */
+  async pollSelectiveTraffic(
+    device: HostRecord,
+    interfaceIds: readonly string[],
+    options: { leaseGuard?: SnmpLeaseGuard } = {},
+  ): Promise<SelectivePollResult> {
+    if (!device.snmpEnabled || !device.snmp?.host) throw new Error('SNMP não está habilitado para este host');
+    if (device.snmp.version !== 'SNMP_V2C') throw new Error('SNMPv3 ainda não está implementado');
+    const wanted = new Set(interfaceIds);
+    const targets = device.interfaces.filter((item) => wanted.has(item.id) && item.ifIndex > 0);
+    const polledAt = new Date().toISOString();
+    if (!targets.length) {
+      return {
+        hostId: device.id,
+        polledAt,
+        interfacesRequested: interfaceIds.length,
+        interfacesSampled: 0,
+        samples: 0,
+        baselines: 0,
+        skipped: 0,
+        requests: 0,
+        retryAfterSeconds: null,
+      };
+    }
+    return runWithSnmpCategory('POLL', async (): Promise<SelectivePollResult> => {
+      if (this.activePolls.has(device.id) || this.activeAuxiliary.has(device.id) || this.activeSelective.has(device.id)) {
+        // Um poll de tráfego/auxiliar/seletivo do mesmo host está em andamento neste processo: não sobrepõe.
+        return {
+          hostId: device.id,
+          polledAt: new Date().toISOString(),
+          interfacesRequested: targets.length,
+          interfacesSampled: 0,
+          samples: 0,
+          baselines: 0,
+          skipped: targets.length,
+          requests: 0,
+          retryAfterSeconds: null,
+        };
+      }
+      this.activeSelective.add(device.id);
+      try {
+        const community = await this.requireCommunity(device.id);
+        const previous = await this.repository.getLatestCounterSnapshots(device.id);
+        const { counters, requests } = await this.collectSelectiveCounters(device, community, targets, previous);
+        const built = this.buildTrafficSamples(device, counters, new Map(), previous);
+        await this.assertLease(options.leaseGuard);
+        if (built.samples.length) {
+          if (!this.repository.saveInterfaceMetricSamples) {
+            throw new Error('Repositório não suporta persistência de amostras seletivas de tráfego');
+          }
+          await this.repository.saveInterfaceMetricSamples(device.id, built.samples);
+        }
+        await this.assertLease(options.leaseGuard);
+        const sampledIds = new Set(built.samples.map((sample) => sample.interfaceId));
+        if (this.alarmEngine && built.samples.length) {
+          try {
+            await this.alarmEngine.processDeviceMetrics({
+              deviceId: device.id,
+              deviceName: device.displayName || device.name,
+              interfaces: device.interfaces,
+            });
+          } catch (error) {
+            console.error(
+              `Falha ao avaliar alarmes métricos de ${device.id}:`,
+              error instanceof Error ? error.message : error,
+            );
+          }
+        }
+        await this.assertLease(options.leaseGuard);
+        if (this.operationalOccurrences && built.occurrenceSamples.length) {
+          try {
+            await this.operationalOccurrences.processSamples({
+              deviceId: device.id,
+              samples: built.occurrenceSamples,
+            });
+          } catch (error) {
+            console.error(
+              `Falha ao registrar ocorrências operacionais de ${device.id}:`,
+              error instanceof Error ? error.message : error,
+            );
+          }
+        }
+        return {
+          hostId: device.id,
+          polledAt: new Date().toISOString(),
+          interfacesRequested: targets.length,
+          interfacesSampled: sampledIds.size,
+          samples: built.samples.length,
+          baselines: built.baselineSamples,
+          skipped: built.skippedByInterval,
+          requests,
+          retryAfterSeconds: built.skippedRetryAfterSeconds,
+        };
+      } finally {
+        this.activeSelective.delete(device.id);
+      }
+    });
+  }
+
+  /**
+   * Contadores direcionados por ifIndex: cada GET leva `selectiveInterfacesPerRequest` interfaces
+   * (6 OIDs por interface: HC in/out octets + erros/descartes). Sem HC em nenhum alvo, tenta o
+   * fallback legado explícito (Counter32) apenas se ambos os sentidos HC estiverem ausentes.
+   * Leituras ausentes nunca viram zero/tráfego (a interface sem os dois sentidos é ignorada).
+   */
+  private async collectSelectiveCounters(
+    device: HostRecord,
+    community: string,
+    targets: readonly NetworkInterface[],
+    previous: Map<number, InterfaceCounterSnapshot>,
+  ): Promise<{ counters: Map<number, CounterRow>; requests: number }> {
+    const options = { community, version: 'v2c' as const, port: device.snmp!.port };
+    const perRequest = Math.max(1, Math.min(8, Math.floor(this.selectiveInterfacesPerRequest || 4)));
+    const chunks: NetworkInterface[][] = [];
+    for (let index = 0; index < targets.length; index += perRequest) chunks.push(targets.slice(index, index + perRequest));
+    let requests = 0;
+    const fields: Record<string, 'hcIn' | 'hcOut' | 'legacyIn' | 'legacyOut' | 'inErrors' | 'outErrors' | 'inDiscards' | 'outDiscards'> = {
+      [INTERFACE_OIDS.hcInOctets]: 'hcIn',
+      [INTERFACE_OIDS.hcOutOctets]: 'hcOut',
+      [INTERFACE_OIDS.inOctets]: 'legacyIn',
+      [INTERFACE_OIDS.outOctets]: 'legacyOut',
+      [INTERFACE_OIDS.inErrors]: 'inErrors',
+      [INTERFACE_OIDS.outErrors]: 'outErrors',
+      [INTERFACE_OIDS.inDiscards]: 'inDiscards',
+      [INTERFACE_OIDS.outDiscards]: 'outDiscards',
+    };
+    const readCounters = async (
+      pick: (iface: NetworkInterface) => Array<{ base: string; field: keyof typeof fields }>,
+    ): Promise<Map<string, { ifIndex: number; field: string; value: bigint | null }>> => {
+      const parsed = new Map<string, { ifIndex: number; field: string; value: bigint | null }>();
+      for (const chunk of chunks) {
+        const oids: string[] = [];
+        const expected = new Map<string, { ifIndex: number; field: string }>();
+        for (const iface of chunk) {
+          for (const item of pick(iface)) {
+            const oid = `${item.base}.${iface.ifIndex}`;
+            oids.push(oid);
+            expected.set(oid, { ifIndex: iface.ifIndex, field: item.field });
+          }
+        }
+        const values = await this.client.get(device.snmp!.host, oids, options);
+        requests += 1;
+        for (const varbind of values) {
+          const meta = expected.get(varbind.oid);
+          if (!meta) continue;
+          const raw = this.tryParseCounter(varbind.value);
+          const value = raw !== null && raw >= 0n && raw <= MAX_PERSISTABLE_COUNTER ? raw : null;
+          parsed.set(`${meta.ifIndex}:${meta.field}`, { ifIndex: meta.ifIndex, field: meta.field, value });
+        }
+      }
+      return parsed;
+    };
+
+    const hc = await readCounters((iface) => [
+      { base: INTERFACE_OIDS.hcInOctets, field: 'hcIn' },
+      { base: INTERFACE_OIDS.hcOutOctets, field: 'hcOut' },
+      { base: INTERFACE_OIDS.inErrors, field: 'inErrors' },
+      { base: INTERFACE_OIDS.outErrors, field: 'outErrors' },
+      { base: INTERFACE_OIDS.inDiscards, field: 'inDiscards' },
+      { base: INTERFACE_OIDS.outDiscards, field: 'outDiscards' },
+    ]);
+    const hcComplete = targets.filter((iface) => {
+      const input = hc.get(`${iface.ifIndex}:hcIn`)?.value;
+      const output = hc.get(`${iface.ifIndex}:hcOut`)?.value;
+      return input !== undefined && input !== null && output !== undefined && output !== null;
+    });
+    let complete = hcComplete;
+    let width: 32 | 64 = 64;
+    let source: 'HC' | 'LEGACY' = 'HC';
+    let octets = hc;
+    if (complete.length === 0) {
+      const legacy = await readCounters((iface) => [
+        { base: INTERFACE_OIDS.inOctets, field: 'legacyIn' },
+        { base: INTERFACE_OIDS.outOctets, field: 'legacyOut' },
+      ]);
+      complete = targets.filter((iface) => {
+        const input = legacy.get(`${iface.ifIndex}:legacyIn`)?.value;
+        const output = legacy.get(`${iface.ifIndex}:legacyOut`)?.value;
+        return input !== undefined && input !== null && output !== undefined && output !== null;
+      });
+      if (complete.length > 0) {
+        width = 32;
+        source = 'LEGACY';
+        octets = legacy;
+      }
+    }
+
+    // FCS (EtherLike-MIB) é opcional: só é consultado quando o histórico da interface mostra que
+    // o equipamento suporta a métrica; HC primeiro, fallback 32 bits se nenhum valor HC vier.
+    const needsFcs = complete.some((iface) => previous.get(iface.ifIndex)?.fcsErrors !== null && previous.get(iface.ifIndex)?.fcsErrors !== undefined);
+    const fcsByIndex = new Map<number, bigint>();
+    if (needsFcs) {
+      const readFcs = async (base: string): Promise<number> => {
+        let found = 0;
+        for (const chunk of chunks) {
+          const oids = chunk.map((iface) => `${base}.${iface.ifIndex}`);
+          const values = await this.client.get(device.snmp!.host, oids, options);
+          requests += 1;
+          for (const varbind of values) {
+            const index = this.extractIfIndex(varbind.oid);
+            if (index === null) continue;
+            const value = this.tryParseCounter(varbind.value);
+            if (value === null || value < 0n || value > MAX_PERSISTABLE_COUNTER) continue;
+            fcsByIndex.set(index, value);
+            found += 1;
+          }
+        }
+        return found;
+      };
+      const hcFound = await readFcs(ETHERLIKE_FCS_OIDS.hcFcsErrors);
+      if (hcFound === 0) await readFcs(ETHERLIKE_FCS_OIDS.fcsErrors);
+    }
+
+    const timestamp = new Date();
+    const counters = new Map<number, CounterRow>();
+    for (const iface of complete) {
+      const input = octets.get(`${iface.ifIndex}:${width === 64 ? 'hcIn' : 'legacyIn'}`)?.value;
+      const output = octets.get(`${iface.ifIndex}:${width === 64 ? 'hcOut' : 'legacyOut'}`)?.value;
+      if (input === undefined || input === null || output === undefined || output === null) continue;
+      const errors = hc;
+      counters.set(iface.ifIndex, {
+        ifIndex: iface.ifIndex,
+        inOctets: input,
+        outOctets: output,
+        counterWidth: width,
+        counterSource: source,
+        inErrors: errors.get(`${iface.ifIndex}:inErrors`)?.value ?? 0n,
+        outErrors: errors.get(`${iface.ifIndex}:outErrors`)?.value ?? 0n,
+        inDiscards: errors.get(`${iface.ifIndex}:inDiscards`)?.value ?? 0n,
+        outDiscards: errors.get(`${iface.ifIndex}:outDiscards`)?.value ?? 0n,
+        fcsErrors: fcsByIndex.get(iface.ifIndex) ?? null,
+        timestamp,
+      });
+    }
+    return { counters, requests };
   }
 
   private async discoverUnknownInterfaces(

@@ -9,6 +9,12 @@
  * evidência, não aplica teto absoluto — a proteção continua sendo a largura e a
  * origem do contador. Interfaces de 10G, 40G, 100G, 200G, 400G e superiores
  * são reconhecidas sem teto arbitrário.
+ *
+ * Exceção por evidência: em `Vlanif`/`Vlan` o `speedBps` do IF-MIB é nominal
+ * (ex.: 1 Gbps em Vlanif3048 que transporta ~5 Gbps). Para essas interfaces o
+ * teto passa a ser a soma das capacidades físicas do equipamento (sem tolerância)
+ * quando ela é maior que o valor explícito — o limite físico real continua
+ * protegendo contra valores impossíveis.
  */
 
 export type CapacityEvidenceKind =
@@ -17,6 +23,8 @@ export type CapacityEvidenceKind =
   | 'NAME_TOKEN'
   | 'PARENT_NAME_TOKEN'
   | 'DEVICE_PHYSICAL_SUM'
+  /** `Vlanif`/`Vlan`: o `speedBps` do IF-MIB é nominal (ex.: 1 Gbps) e não limita o tráfego da VLAN. */
+  | 'VLAN_DEVICE_PHYSICAL_SUM'
   | 'NONE';
 
 export interface CapacityInterfaceLike {
@@ -55,6 +63,22 @@ export function toPositiveBigInt(value: bigint | number | string | null | undefi
 
 function isLogicalName(name: string): boolean {
   return name.includes('.') || LOGICAL_RE.test(name.trim());
+}
+
+/** Interfaces VLAN (`Vlanif3048`, `Vlan4005`) — o `speedBps` reportado é nominal e não é a capacidade real. */
+export function isVlanLogicalName(name: string): boolean {
+  return /^vlan(?:if)?\d/i.test(name.trim());
+}
+
+/** Soma das capacidades físicas positivas conhecidas do equipamento (0 quando não há inventário). */
+export function devicePhysicalCapacitySum(interfaces: readonly CapacityInterfaceLike[] | undefined): bigint {
+  let sum = 0n;
+  for (const item of interfaces ?? []) {
+    if (isLogicalName(item.name)) continue;
+    const speed = toPositiveBigInt(item.speedBps);
+    if (speed !== null) sum += speed;
+  }
+  return sum;
 }
 
 /** Remove o sufixo de subinterface (`Eth-Trunk1.3023` → `Eth-Trunk1`). */
@@ -104,6 +128,22 @@ export function resolveInterfaceCapacityEvidence(
 ): InterfaceCapacityEvidence {
   const explicit = toPositiveBigInt(iface.speedBps);
   if (explicit !== null) {
+    if (isVlanLogicalName(iface.name)) {
+      // Evidência: em `Vlanif`/`Vlan` o IF-MIB costuma reportar uma taxa nominal (ex.: 1 Gbps)
+      // mesmo quando a VLAN transporta vários Gbps. O teto físico do equipamento (soma das portas
+      // físicas) é o limite superior conservador; a proteção contra valores impossíveis continua
+      // ativa (nada acima da capacidade física do equipamento é aceito) e nenhuma velocidade é inventada.
+      const physicalSum = devicePhysicalCapacitySum(context.interfaces);
+      if (physicalSum > explicit) {
+        return {
+          kind: 'VLAN_DEVICE_PHYSICAL_SUM',
+          capacityBps: physicalSum,
+          limitBps: toLimit(physicalSum, 0),
+          toleranceRatio: 0,
+          evidence: `vlan:sum(physical.speedBps)=${physicalSum}>speedBps=${explicit}`,
+        };
+      }
+    }
     return {
       kind: 'SPEED_BPS',
       capacityBps: explicit,
@@ -154,12 +194,7 @@ export function resolveInterfaceCapacityEvidence(
   // Limite superior derivado do inventário: um agregado/lógico não pode
   // exceder a soma das capacidades físicas conhecidas do próprio equipamento.
   // Sem tolerância: é um teto conservador, não uma velocidade inventada.
-  let physicalSum = 0n;
-  for (const item of context.interfaces ?? []) {
-    if (isLogicalName(item.name)) continue;
-    const speed = toPositiveBigInt(item.speedBps);
-    if (speed !== null) physicalSum += speed;
-  }
+  const physicalSum = devicePhysicalCapacitySum(context.interfaces);
   if (physicalSum > 0n) {
     return {
       kind: 'DEVICE_PHYSICAL_SUM',

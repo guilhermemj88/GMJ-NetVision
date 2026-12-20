@@ -26,8 +26,10 @@ import { Prisma, PrismaClient } from '../../generated/prisma/index.js';
 import { prismaClient } from './prisma-client.js';
 import {
   filterUsableTrafficSamples,
-  pickLatestUsableTrafficSample,
+  filterUsableTrafficSamplesWithinLimit,
+  pickLatestUsableTrafficSampleWithinLimit,
 } from '../snmp/traffic-rate';
+import { isVlanLogicalName, resolveInterfaceCapacityEvidence } from '../snmp/interface-capacity';
 import { USABLE_TRAFFIC_SAMPLE_SQL } from './traffic-sample-sql';
 import { PrismaRetentionDb } from '../metrics-retention/retention-db';
 import { readHourlyRange } from '../metrics-retention/history-reader';
@@ -161,9 +163,9 @@ function usableMetricPoints(
     inDiscardsDelta: bigint;
     outDiscardsDelta: bigint;
   }>,
-  speedBps: bigint | null,
+  limitBps: number | null,
 ): MetricPoint[] {
-  return filterUsableTrafficSamples(rows, speedBps).map((row) => ({
+  return filterUsableTrafficSamplesWithinLimit(rows, limitBps).map((row) => ({
     timestamp: row.timestamp.toISOString(),
     rxBps: row.rxBps,
     txBps: row.txBps,
@@ -209,6 +211,30 @@ type LatestMetricRow = {
   outDiscardsDelta: bigint;
   operStatus: string;
 };
+
+function toInterfaceMetricSampleRow(sample: InterfaceMetricSampleInput) {
+  return {
+    interfaceId: sample.interfaceId,
+    timestamp: sample.timestamp,
+    inOctets: sample.inOctets,
+    outOctets: sample.outOctets,
+    counterWidth: sample.counterWidth ?? null,
+    counterSource: sample.counterSource ?? null,
+    rxBps: sample.rxBps,
+    txBps: sample.txBps,
+    inErrors: sample.inErrors,
+    outErrors: sample.outErrors,
+    inDiscards: sample.inDiscards,
+    outDiscards: sample.outDiscards,
+    inErrorsDelta: sample.inErrorsDelta,
+    outErrorsDelta: sample.outErrorsDelta,
+    inDiscardsDelta: sample.inDiscardsDelta,
+    outDiscardsDelta: sample.outDiscardsDelta,
+    fcsErrors: sample.fcsErrors ?? null,
+    fcsErrorsDelta: sample.fcsErrorsDelta ?? null,
+    operStatus: sample.operStatus,
+  };
+}
 
 export class PrismaHostRepository implements HostRepository {
   constructor(
@@ -1046,6 +1072,16 @@ export class PrismaHostRepository implements HostRepository {
     });
   }
 
+  async saveInterfaceMetricSamples(hostId: string, samples: InterfaceMetricSampleInput[]): Promise<void> {
+    if (!samples.length) return;
+    // Confirma que o host existe/pertence ao escopo antes de gravar (a interface já é do host).
+    await this.prisma.$transaction(async (tx) => {
+      const host = await tx.device.findUnique({ where: { id: hostId }, select: { id: true } });
+      if (!host) throw new Error(`Host não encontrado: ${hostId}`);
+      await tx.interfaceMetricSample.createMany({ data: samples.map(toInterfaceMetricSampleRow) });
+    });
+  }
+
   async saveSnmpPoll(hostId: string, deviceSample: DeviceMetricSampleInput, samples: InterfaceMetricSampleInput[]): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       await tx.device.update({
@@ -1069,30 +1105,32 @@ export class PrismaHostRepository implements HostRepository {
       });
       if (samples.length) {
         await tx.interfaceMetricSample.createMany({
-          data: samples.map((sample) => ({
-            interfaceId: sample.interfaceId,
-            timestamp: sample.timestamp,
-            inOctets: sample.inOctets,
-            outOctets: sample.outOctets,
-            counterWidth: sample.counterWidth ?? null,
-            counterSource: sample.counterSource ?? null,
-            rxBps: sample.rxBps,
-            txBps: sample.txBps,
-            inErrors: sample.inErrors,
-            outErrors: sample.outErrors,
-            inDiscards: sample.inDiscards,
-            outDiscards: sample.outDiscards,
-            inErrorsDelta: sample.inErrorsDelta,
-            outErrorsDelta: sample.outErrorsDelta,
-            inDiscardsDelta: sample.inDiscardsDelta,
-            outDiscardsDelta: sample.outDiscardsDelta,
-            fcsErrors: sample.fcsErrors ?? null,
-            fcsErrorsDelta: sample.fcsErrorsDelta ?? null,
-            operStatus: sample.operStatus,
-          })),
+          data: samples.map(toInterfaceMetricSampleRow),
         });
       }
     });
+  }
+
+  /**
+   * Limite de tráfego da interface resolvido pela MESMA evidência de capacidade usada na escrita
+   * (`resolveInterfaceCapacityEvidence`). Para interface física com speedBps explícito o resultado
+   * não depende do inventário; para as demais (lógicas, subinterfaces, speedBps ausente) a soma
+   * física do equipamento é carregada uma vez.
+   */
+  private async trafficLimitForInterface(iface: {
+    name: string;
+    speedBps: bigint | null;
+    deviceId: string;
+  }): Promise<number | null> {
+    const explicit = iface.speedBps !== null && iface.speedBps > 0n;
+    if (explicit && !isVlanLogicalName(iface.name)) {
+      return resolveInterfaceCapacityEvidence(iface).limitBps;
+    }
+    const interfaces = await this.prisma.interface.findMany({
+      where: { deviceId: iface.deviceId },
+      select: { name: true, speedBps: true },
+    });
+    return resolveInterfaceCapacityEvidence(iface, { interfaces }).limitBps;
   }
 
   async getInterfaceHistory(interfaceId: string, period: HistoryPeriod): Promise<MetricPoint[]> {
@@ -1103,18 +1141,20 @@ export class PrismaHostRepository implements HostRepository {
       }),
       this.prisma.interface.findUnique({
         where: { id: interfaceId },
-        select: { speedBps: true },
+        select: { speedBps: true, name: true, deviceId: true },
       }),
     ]);
-    return aggregateMetricHistory(usableMetricPoints(rows, iface?.speedBps ?? null), period);
+    const limitBps = iface ? await this.trafficLimitForInterface(iface) : null;
+    return aggregateMetricHistory(usableMetricPoints(rows, limitBps), period);
   }
 
   async getInterfaceHistoryRange(interfaceId: string, plan: HistoryRangePlan): Promise<InterfaceHistoryRange | null> {
     const iface = await this.prisma.interface.findUnique({
       where: { id: interfaceId },
-      select: { speedBps: true },
+      select: { speedBps: true, name: true, deviceId: true },
     });
     if (!iface) return null;
+    const limitBps = await this.trafficLimitForInterface(iface);
     const response = (
       availableFrom: Date | null,
       points: MetricPoint[],
@@ -1153,7 +1193,7 @@ export class PrismaHostRepository implements HostRepository {
     ]);
     return response(
       first?.timestamp ?? null,
-      aggregateMetricHistoryByBucket(usableMetricPoints(rows, iface.speedBps), plan.bucketMs, true),
+      aggregateMetricHistoryByBucket(usableMetricPoints(rows, limitBps), plan.bucketMs, true),
     );
   }
 
@@ -1183,9 +1223,10 @@ export class PrismaHostRepository implements HostRepository {
       where: { interfaceId },
       orderBy: { timestamp: 'desc' },
       take: 500,
-      include: { interface: { select: { speedBps: true } } },
+      include: { interface: { select: { speedBps: true, name: true, deviceId: true } } },
     });
-    const row = pickLatestUsableTrafficSample(rows, rows[0]?.interface.speedBps ?? null);
+    const limitBps = rows[0]?.interface ? await this.trafficLimitForInterface(rows[0].interface) : null;
+    const row = pickLatestUsableTrafficSampleWithinLimit(rows, limitBps);
     if (!row) return null;
     const speedBps = safeNumber(row.interface.speedBps);
     return {
