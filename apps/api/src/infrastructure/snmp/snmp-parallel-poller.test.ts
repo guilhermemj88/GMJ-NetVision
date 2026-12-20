@@ -4,10 +4,13 @@ import type { HostRepository } from '../persistence/host-repository';
 import type { SnmpService } from './snmp-service';
 import {
   deterministicPhaseMs,
+  nextDeterministicSlot,
   ParallelSnmpPoller,
+  residualJitterMs,
   type SnmpHostRunMetric,
 } from './snmp-parallel-poller';
 import { HostSlotLimiter } from './snmp-host-limiter';
+import { runWithSnmpCategory, SnmpRequestGovernor } from './snmp-governor';
 
 function host(id: string, overrides: Record<string, unknown> = {}): HostRecord {
   return {
@@ -300,6 +303,13 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     await poller.pollDue(clock);
     await poller.waitForIdle();
     expect(service.pollHost).toHaveBeenCalledTimes(3);
+    expect(service.pollAuxiliaryTask).toHaveBeenCalledTimes(4);
+    // O ticker é não bloqueante: as auxiliares vencidas são despachadas nos
+    // ticks seguintes, uma por vaga liberada, sem rajada.
+    for (let tick = 0; tick < 4; tick += 1) {
+      await poller.pollDue(clock);
+      await poller.waitForIdle();
+    }
     expect(service.pollAuxiliaryTask).toHaveBeenCalledTimes(8);
   });
 
@@ -416,14 +426,17 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     expect(poller.snapshot()).toMatchObject({ parallelEnabled: true, concurrency: 4, active: 0 });
   });
 
-  it('distribui o primeiro ciclo por fase determinística e ancora o próximo vencimento no slot planejado', async () => {
+  it('distribui o primeiro ciclo em grade absoluta determinística e ancora o próximo vencimento no slot planejado', async () => {
     const clock = 1_000;
     const interval = 10_000;
     const primary = host('phase-host', {
       interfaces: [{ id: 'if-phase', name: 'GE0/0/1', ifIndex: 1 }],
     });
-    const phase = deterministicPhaseMs(`${primary.id}:POLL`, interval);
-    expect(phase).toBeGreaterThan(0);
+    const seed = `${primary.id}:POLL`;
+    const expected = nextDeterministicSlot(clock, seed, interval);
+    expect(expected.slot).toBeGreaterThan(clock);
+    expect(expected.slot).toBeLessThanOrEqual(clock + interval);
+    expect(expected.slot % interval).toBe(deterministicPhaseMs(seed, interval) % interval);
     const service = createService({});
     const poller = new ParallelSnmpPoller(createRepository([primary]), service, interval, {
       concurrency: 1,
@@ -432,19 +445,19 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
       separateAuxiliary: false,
       jitterRatio: 0,
       now: () => clock,
-      random: () => 0,
     });
     await poller.pollDue(clock);
     await poller.waitForIdle();
     expect(service.pollHost).not.toHaveBeenCalled();
+    expect(poller.snapshot().hosts[0]!.tasks.POLL.plannedDueAt).toBe(expected.slot);
 
-    const firstDue = clock + phase;
-    await poller.pollDue(firstDue);
+    await poller.pollDue(expected.slot);
     await poller.waitForIdle();
     expect(service.pollHost).toHaveBeenCalledTimes(1);
     const snapshot = poller.snapshot().hosts[0]!;
-    expect(snapshot.tasks.POLL.plannedDueAt).toBe(firstDue + interval);
-    expect(snapshot.tasks.POLL.nextDueAt).toBe(firstDue + interval);
+    expect(snapshot.tasks.POLL.plannedDueAt).toBe(expected.slot + interval);
+    expect(snapshot.tasks.POLL.nextDueAt).toBe(expected.slot + interval);
+    expect(snapshot.tasks.POLL.slotIndex).toBe(expected.slotIndex + 1);
   });
 
   it('descarta ciclos perdidos sem rajada de recuperação', async () => {
@@ -561,5 +574,373 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     });
     await poller.runOnce();
     expect(calls).toEqual(['pilot']);
+  });
+});
+
+interface SimulationOptions {
+  hosts: HostRecord[];
+  durationMs: number;
+  startClock?: number;
+  intervalMs?: number;
+  tickMs?: number;
+  concurrency?: number;
+  jitterRatio?: number;
+  pollDurations?: (host: HostRecord) => number;
+  failing?: Set<string>;
+}
+
+interface SimulationResult {
+  metrics: SnmpHostRunMetric[];
+  maxActive: number;
+  overlap: number;
+  startClock: number;
+  endClock: number;
+  plannedByHost: Map<string, number[]>;
+}
+
+async function simulatePolling(options: SimulationOptions): Promise<SimulationResult> {
+  const intervalMs = options.intervalMs ?? 180_000;
+  const tickMs = options.tickMs ?? 1_000;
+  const concurrency = options.concurrency ?? 4;
+  const startClock = options.startClock ?? 1_000_000;
+  let clock = startClock;
+  const metrics: SnmpHostRunMetric[] = [];
+  const pending: Array<{ doneAt: number; settle: () => void }> = [];
+  let active = 0;
+  let maxActive = 0;
+  let overlap = 0;
+  const inFlight = new Map<string, number>();
+  const service = createService({
+    pollHost: (item) => {
+      const target = item as HostRecord;
+      if ((inFlight.get(target.id) ?? 0) > 0) overlap += 1;
+      inFlight.set(target.id, (inFlight.get(target.id) ?? 0) + 1);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      const duration = options.pollDurations?.(target) ?? 2_000;
+      return new Promise((resolve, reject) => {
+        pending.push({
+          doneAt: clock + duration,
+          settle: () => {
+            active -= 1;
+            inFlight.set(target.id, (inFlight.get(target.id) ?? 1) - 1);
+            if (options.failing?.has(target.id)) reject(new Error('timeout'));
+            else resolve({});
+          },
+        });
+      });
+    },
+  });
+  const poller = new ParallelSnmpPoller(createRepository(options.hosts), service, intervalMs, {
+    concurrency,
+    trafficIntervalMs: intervalMs,
+    separateDiscovery: false,
+    separateAuxiliary: false,
+    jitterRatio: options.jitterRatio ?? 0.01,
+    maxBackoffMs: 900_000,
+    now: () => clock,
+    onHostRun: (metric) => metrics.push(metric),
+  });
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 40; i += 1) await Promise.resolve();
+  };
+  await poller.pollDue(clock);
+  await flush();
+  const plannedByHost = new Map<string, number[]>();
+  for (const snap of poller.snapshot().hosts) plannedByHost.set(snap.hostId, [snap.tasks.POLL.plannedDueAt]);
+  const endClock = startClock + options.durationMs;
+  while (clock < endClock) {
+    clock = Math.min(endClock, clock + tickMs);
+    const due = pending.filter((item) => item.doneAt <= clock);
+    for (const item of due) {
+      pending.splice(pending.indexOf(item), 1);
+      item.settle();
+    }
+    await flush();
+    await poller.pollDue(clock);
+    await flush();
+  }
+  for (const item of pending) item.settle();
+  await flush();
+  await poller.waitForIdle();
+  await flush();
+  for (const snap of poller.snapshot().hosts) plannedByHost.set(snap.hostId, [snap.tasks.POLL.plannedDueAt]);
+  return { metrics, maxActive, overlap, startClock, endClock, plannedByHost };
+}
+
+function intervalStats(metrics: SnmpHostRunMetric[], hostId: string): { count: number; mean: number; p95: number; max: number } {
+  const rows = metrics
+    .filter((metric) => metric.task === 'POLL' && metric.hostId === hostId && metric.outcome === 'OK')
+    .sort((left, right) => left.startedAt - right.startedAt);
+  const intervals = rows
+    .map((row) => row.observedIntervalMs)
+    .filter((value): value is number => typeof value === 'number');
+  const mean = intervals.reduce((sum, value) => sum + value, 0) / Math.max(1, intervals.length);
+  const sorted = [...intervals].sort((left, right) => left - right);
+  const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]! : 0;
+  return { count: rows.length, mean, p95, max: sorted.length ? sorted[sorted.length - 1]! : 0 };
+}
+
+describe('ParallelSnmpPoller — agendamento determinístico (P0/P1 finais)', () => {
+  it('mantém grade absoluta estável entre reinícios, distribuída e sem rajada de startup', async () => {
+    const interval = 180_000;
+    const hosts = Array.from({ length: 18 }, (_, index) => host(`grid-${String(index).padStart(2, '0')}`));
+    const clock = 1_000_000;
+    const first = new ParallelSnmpPoller(createRepository(hosts), createService({}), interval, {
+      concurrency: 4,
+      trafficIntervalMs: interval,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+      now: () => clock,
+    });
+    await first.pollDue(clock);
+    const firstSlots = first.snapshot().hosts.flatMap((item) => item.tasks.POLL.plannedDueAt);
+    expect(firstSlots.every((slot) => slot > clock && slot <= clock + interval)).toBe(true);
+    expect(new Set(firstSlots).size).toBeGreaterThan(12);
+    const maxInTenSeconds = Math.max(
+      ...firstSlots.map((slot) => firstSlots.filter((other) => other >= slot && other < slot + 10_000).length),
+    );
+    expect(maxInTenSeconds).toBeLessThanOrEqual(Math.ceil((18 * 10_000) / interval) + 3);
+
+    const restartClock = clock + 37_000;
+    const second = new ParallelSnmpPoller(createRepository(hosts), createService({}), interval, {
+      concurrency: 4,
+      trafficIntervalMs: interval,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+      now: () => restartClock,
+    });
+    await second.pollDue(restartClock);
+    const secondSlots = second.snapshot().hosts.map((item) => item.tasks.POLL.plannedDueAt);
+    const firstByHost = new Map(first.snapshot().hosts.map((item) => [item.hostId, item.tasks.POLL.plannedDueAt]));
+    for (const snap of second.snapshot().hosts) {
+      const previous = firstByHost.get(snap.hostId)!;
+      const current = snap.tasks.POLL.plannedDueAt;
+      expect(current).toBeGreaterThanOrEqual(restartClock);
+      expect((current - previous) % interval).toBe(0);
+    }
+    const nearAfterRestart = secondSlots.filter((slot) => slot - restartClock <= 10_000).length;
+    expect(nearAfterRestart).toBeLessThanOrEqual(Math.ceil((18 * 10_000) / interval) + 3);
+  });
+
+  it('aplica jitter residual determinístico por slot, sem variância entre ciclos e sem deriva', async () => {
+    const interval = 180_000;
+    const target = host('residual-host');
+    let clock = 1_000_000;
+    const metrics: SnmpHostRunMetric[] = [];
+    const poller = new ParallelSnmpPoller(createRepository([target]), createService({}), interval, {
+      concurrency: 1,
+      trafficIntervalMs: interval,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0.01,
+      now: () => clock,
+      onHostRun: (metric) => metrics.push(metric),
+    });
+    await poller.pollDue(clock);
+    await poller.waitForIdle();
+    for (let cycle = 0; cycle < 12; cycle += 1) {
+      const task = poller.snapshot().hosts[0]!.tasks.POLL;
+      expect(task.nextDueAt).toBe(
+        task.plannedDueAt + residualJitterMs(`${target.id}:POLL`, task.slotIndex, interval, 0.01),
+      );
+      expect(Math.abs(task.nextDueAt - task.plannedDueAt)).toBeLessThanOrEqual(0.01 * interval);
+      clock = task.nextDueAt + 25;
+      await poller.pollDue(clock);
+      await poller.waitForIdle();
+    }
+    const plans = metrics.map((metric) => metric.plannedDueAt);
+    for (let index = 1; index < plans.length; index += 1) {
+      expect(plans[index]! - plans[index - 1]!).toBe(interval);
+    }
+    const starts = metrics.map((metric) => metric.startedAt);
+    const intervals = starts.slice(1).map((value, index) => value - starts[index]!);
+    expect(Math.max(...intervals.map((value) => Math.abs(value - interval)))).toBeLessThanOrEqual(
+      2 * 0.01 * interval + 100,
+    );
+    expect(metrics.every((metric) => metric.queueDelayMs <= 30)).toBe(true);
+    expect(metrics.every((metric) => metric.governorWaitMs === 0)).toBe(true);
+    expect(metrics.every((metric) => metric.collectionMs === metric.durationMs)).toBe(true);
+    expect(metrics[0]!.observedIntervalMs).toBeNull();
+    for (let index = 1; index < metrics.length; index += 1) {
+      expect(metrics[index]!.observedIntervalMs).toBe(starts[index]! - starts[index - 1]!);
+    }
+  });
+
+  it('mantém cadência, distribuição e concorrência para 4, 8, 12, 16 e 18 equipamentos (60 min simulados)', async () => {
+    const summary: Record<string, unknown> = {};
+    for (const count of [4, 8, 12, 16, 18]) {
+      const hosts = Array.from({ length: count }, (_, index) => host(`sched-${String(index).padStart(2, '0')}`));
+      const run = await simulatePolling({
+        hosts,
+        durationMs: 3_600_000,
+        pollDurations: (target) =>
+          target.id === 'sched-03' ? 20_000 : 1_000 + (Number(target.id.slice(-2)) % 5) * 1_000,
+      });
+      expect(run.maxActive).toBeLessThanOrEqual(4);
+      expect(run.overlap).toBe(0);
+      const perHost = hosts.map((item) => intervalStats(run.metrics, item.id));
+      summary[String(count)] = {
+        maxActive: run.maxActive,
+        minCount: Math.min(...perHost.map((item) => item.count)),
+        maxCount: Math.max(...perHost.map((item) => item.count)),
+        meanRange: [Math.round(Math.min(...perHost.map((item) => item.mean))), Math.round(Math.max(...perHost.map((item) => item.mean)))],
+        p95Max: Math.round(Math.max(...perHost.map((item) => item.p95))),
+        maxMax: Math.round(Math.max(...perHost.map((item) => item.max))),
+      };
+      for (const item of hosts) {
+        const stats = intervalStats(run.metrics, item.id);
+        expect(stats.count).toBeGreaterThanOrEqual(18);
+        expect(stats.count).toBeLessThanOrEqual(22);
+        expect(stats.mean).toBeGreaterThan(170_000);
+        expect(stats.mean).toBeLessThan(190_000);
+        expect(stats.p95).toBeLessThanOrEqual(230_000);
+        const rows = run.metrics.filter((metric) => metric.task === 'POLL' && metric.hostId === item.id && metric.outcome === 'OK');
+        for (let index = 1; index < rows.length; index += 1) {
+          expect(rows[index]!.plannedDueAt - rows[index - 1]!.plannedDueAt).toBe(180_000);
+          expect(rows[index]!.observedIntervalMs!).toBeGreaterThan(45_000);
+        }
+      }
+      const starts = run.metrics.filter((metric) => metric.task === 'POLL').map((metric) => metric.startedAt).sort((a, b) => a - b);
+      const maxInTenSeconds = Math.max(
+        ...starts.map((slot) => starts.filter((other) => other >= slot && other < slot + 10_000).length),
+      );
+      expect(maxInTenSeconds).toBeLessThanOrEqual(3);
+      expect(run.metrics.filter((metric) => metric.outcome !== 'OK')).toHaveLength(0);
+    }
+  });
+
+  it('isola host inacessível com backoff, preserva OLT lenta e não gera rajada após reinício', async () => {
+    const hosts = Array.from({ length: 12 }, (_, index) => host(`iso-${String(index).padStart(2, '0')}`));
+    const failing = new Set(['iso-05']);
+    const durations = (target: HostRecord): number =>
+      target.id === 'iso-02' ? 20_000 : target.id === 'iso-05' ? 1_000 : 2_000;
+    const firstHalf = await simulatePolling({
+      hosts,
+      durationMs: 1_800_000,
+      failing,
+      pollDurations: durations,
+    });
+    expect(firstHalf.maxActive).toBeLessThanOrEqual(4);
+    expect(firstHalf.overlap).toBe(0);
+    const badAttempts = firstHalf.metrics
+      .filter((metric) => metric.hostId === 'iso-05' && metric.task === 'POLL')
+      .sort((left, right) => left.startedAt - right.startedAt);
+    expect(badAttempts.length).toBeGreaterThanOrEqual(3);
+    expect(badAttempts.every((metric) => metric.outcome === 'ERROR')).toBe(true);
+    expect(badAttempts[1]!.startedAt - badAttempts[0]!.startedAt).toBeGreaterThanOrEqual(14_000);
+    expect(badAttempts[badAttempts.length - 1]!.startedAt - badAttempts[badAttempts.length - 2]!.startedAt).toBeGreaterThanOrEqual(
+      badAttempts[1]!.startedAt - badAttempts[0]!.startedAt,
+    );
+    const oltStats = intervalStats(firstHalf.metrics, 'iso-02');
+    expect(oltStats.count).toBeGreaterThanOrEqual(9);
+    expect(oltStats.p95).toBeLessThanOrEqual(230_000);
+    for (const item of hosts.filter((entry) => entry.id !== 'iso-05')) {
+      const stats = intervalStats(firstHalf.metrics, item.id);
+      expect(stats.mean).toBeGreaterThan(170_000);
+      expect(stats.mean).toBeLessThan(190_000);
+      expect(stats.p95).toBeLessThanOrEqual(230_000);
+    }
+
+    const restartAt = firstHalf.endClock;
+    const secondHalf = await simulatePolling({
+      hosts,
+      durationMs: 1_800_000,
+      startClock: restartAt,
+      pollDurations: durations,
+    });
+    const lateStarts = secondHalf.metrics
+      .filter((metric) => metric.task === 'POLL' && metric.startedAt - restartAt <= 10_000)
+      .map((metric) => metric.startedAt);
+    expect(lateStarts.length).toBeLessThanOrEqual(3);
+    for (const item of hosts) {
+      const before = firstHalf.metrics
+        .filter((metric) => metric.task === 'POLL' && metric.hostId === item.id && metric.startedAt < restartAt)
+        .sort((left, right) => left.startedAt - right.startedAt)
+        .pop();
+      const after = secondHalf.metrics
+        .filter((metric) => metric.task === 'POLL' && metric.hostId === item.id)
+        .sort((left, right) => left.startedAt - right.startedAt)[0];
+      expect(before).toBeDefined();
+      expect(after).toBeDefined();
+      // A grade absoluta continua a mesma: o primeiro slot pós-reinício é o
+      // próximo múltiplo do intervalo a partir do último slot planejado.
+      expect((after!.plannedDueAt - before!.plannedDueAt) % 180_000).toBe(0);
+      expect(after!.observedIntervalMs).toBeNull();
+    }
+  });
+
+  it('separa vencimento planejado, atraso de fila, espera pelo governador, duração e intervalo real', async () => {
+    let shift = 0;
+    const now = (): number => Date.now() + shift;
+    const target = host('metrics-host');
+    const governor = new SnmpRequestGovernor(
+      {
+        enabled: true,
+        maxRequestsPerSecond: 20,
+        maxBurst: 1,
+        maxInFlightGlobal: 8,
+        maxInFlightPerHost: 2,
+        categoryShares: { POLL: 45, AUXILIARY: 20, DISCOVERY: 10, FAST: 25 },
+        budgetFile: null,
+        budgetFileRequired: false,
+        budgetFileMode: 0o600,
+        reservationTtlMs: 30_000,
+      },
+      { now: Date.now },
+    );
+    const service = createService({
+      pollHost: async (item) => {
+        const entry = item as HostRecord;
+        await runWithSnmpCategory('POLL', async () => {
+          for (let round = 0; round < 2; round += 1) {
+            const release = await governor.acquire(entry.id, 'POLL');
+            await delay(5);
+            release();
+          }
+        });
+        return {};
+      },
+    });
+    const metrics: SnmpHostRunMetric[] = [];
+    const poller = new ParallelSnmpPoller(createRepository([target]), service, 180_000, {
+      concurrency: 1,
+      trafficIntervalMs: 180_000,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+      now,
+      onHostRun: (metric) => metrics.push(metric),
+    });
+    await poller.pollDue(now());
+    const firstDue = poller.snapshot().hosts[0]!.tasks.POLL.nextDueAt;
+    shift = firstDue + 3_000 - Date.now();
+    await poller.pollDue(now());
+    await poller.waitForIdle();
+    expect(metrics).toHaveLength(1);
+    const first = metrics[0]!;
+    expect(first.plannedDueAt).toBe(firstDue);
+    expect(first.dueAt).toBe(firstDue);
+    expect(first.queueDelayMs).toBeGreaterThanOrEqual(2_900);
+    expect(first.delayMs).toBe(first.queueDelayMs);
+    expect(first.governorWaitMs).toBeGreaterThanOrEqual(25);
+    expect(first.durationMs).toBeGreaterThanOrEqual(first.governorWaitMs);
+    expect(first.collectionMs).toBe(first.durationMs - first.governorWaitMs);
+    expect(first.observedIntervalMs).toBeNull();
+
+    const secondDue = poller.snapshot().hosts[0]!.tasks.POLL.nextDueAt;
+    expect(secondDue).toBeGreaterThan(firstDue);
+    shift = secondDue + 500 - Date.now();
+    await poller.pollDue(now());
+    await poller.waitForIdle();
+    expect(metrics).toHaveLength(2);
+    const second = metrics[1]!;
+    expect(second.plannedDueAt - first.plannedDueAt).toBe(180_000);
+    expect(second.queueDelayMs).toBeGreaterThanOrEqual(400);
+    expect(second.observedIntervalMs).toBe(second.startedAt - first.startedAt);
+    expect(second.observedIntervalMs!).toBeGreaterThan(170_000);
+    expect(second.governorWaitMs).toBeGreaterThanOrEqual(25);
   });
 });

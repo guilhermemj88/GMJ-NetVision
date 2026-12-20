@@ -37,7 +37,14 @@ export interface SnmpHostRunMetric {
   hostname: string;
   task: 'POLL' | 'DISCOVERY';
   startedAt: number;
+  plannedDueAt: number;
+  dueAt: number;
   durationMs: number;
+  delayMs: number;
+  queueDelayMs: number;
+  governorWaitMs: number;
+  collectionMs: number;
+  observedIntervalMs: number | null;
   outcome: 'OK' | 'ERROR' | 'TIMEOUT';
   failures: number;
 }
@@ -72,7 +79,8 @@ const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_HOST_TIMEOUT_MS = 90_000;
 const DEFAULT_MAX_BACKOFF_MS = 900_000;
 const DEFAULT_MAX_FAILURES = 3;
-const DEFAULT_JITTER_RATIO = 0.15;
+const DEFAULT_JITTER_RATIO = 0.01;
+const MAX_RESIDUAL_JITTER_RATIO = 0.05;
 const DEFAULT_DISCOVERY_INTERVAL_MS = 3_600_000;
 
 function clamp(value: number, min: number, max: number): number {
@@ -121,7 +129,7 @@ export class SnmpPoller {
     this.hostTimeoutMs = clamp(Math.floor(options.hostTimeoutMs ?? DEFAULT_HOST_TIMEOUT_MS), 10, 600_000);
     this.maxBackoffMs = clamp(Math.floor(options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS), this.intervalMs, 3_600_000);
     this.maxFailures = clamp(Math.floor(options.maxFailures ?? DEFAULT_MAX_FAILURES), 1, 20);
-    this.jitterRatio = clamp(options.jitterRatio ?? DEFAULT_JITTER_RATIO, 0, 0.5);
+    this.jitterRatio = clamp(options.jitterRatio ?? DEFAULT_JITTER_RATIO, 0, MAX_RESIDUAL_JITTER_RATIO);
     this.priorityHostIds = new Set(options.priorityHostIds ?? []);
     this.hostExcludeIds = new Set(options.hostExcludeIds ?? []);
     this.separateDiscovery = options.separateDiscovery !== false;
@@ -152,8 +160,14 @@ export class SnmpPoller {
           hostname: string;
           task: 'POLL' | 'DISCOVERY' | 'OPTICAL' | 'MPLS' | 'PPP' | 'BGP';
           startedAt: number;
+          plannedDueAt: number;
+          dueAt: number;
           durationMs: number;
           delayMs: number;
+          queueDelayMs: number;
+          governorWaitMs: number;
+          collectionMs: number;
+          observedIntervalMs: number | null;
           outcome: 'OK' | 'ERROR' | 'TIMEOUT' | 'SKIPPED';
           failures: number;
         }) => {
@@ -165,7 +179,14 @@ export class SnmpPoller {
             hostname: metric.hostname,
             task: metric.task,
             startedAt: metric.startedAt,
+            plannedDueAt: metric.plannedDueAt,
+            dueAt: metric.dueAt,
             durationMs: metric.durationMs,
+            delayMs: metric.delayMs,
+            queueDelayMs: metric.queueDelayMs,
+            governorWaitMs: metric.governorWaitMs,
+            collectionMs: metric.collectionMs,
+            observedIntervalMs: metric.observedIntervalMs,
             outcome: metric.outcome === 'SKIPPED' ? 'ERROR' : metric.outcome,
             failures: metric.failures,
           });
@@ -475,7 +496,14 @@ export class SnmpPoller {
       hostname: host.hostname,
       task: runDiscovery ? 'DISCOVERY' : 'POLL',
       startedAt,
+      plannedDueAt: startedAt,
+      dueAt: startedAt,
       durationMs,
+      delayMs: 0,
+      queueDelayMs: 0,
+      governorWaitMs: 0,
+      collectionMs: durationMs,
+      observedIntervalMs: null,
       outcome,
       failures: runDiscovery ? state.discoveryFailures : state.failures,
     });

@@ -259,14 +259,43 @@ function consume(state: BucketState, category: SnmpRequestCategory): BucketState
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.());
 
-const categoryContext = new AsyncLocalStorage<SnmpRequestCategory>();
+export interface SnmpGovernorWaitMetrics {
+  governorWaitMs: number;
+}
+
+interface SnmpRequestContext {
+  category: SnmpRequestCategory;
+  metrics?: SnmpGovernorWaitMetrics;
+}
+
+const categoryContext = new AsyncLocalStorage<SnmpRequestContext>();
 
 export function runWithSnmpCategory<T>(category: SnmpRequestCategory, work: () => T): T {
-  return categoryContext.run(category, work);
+  const current = categoryContext.getStore();
+  return categoryContext.run({ category, ...(current?.metrics ? { metrics: current.metrics } : {}) }, work);
 }
 
 export function currentSnmpCategory(fallback: SnmpRequestCategory = 'POLL'): SnmpRequestCategory {
-  return categoryContext.getStore() ?? fallback;
+  return categoryContext.getStore()?.category ?? fallback;
+}
+
+/**
+ * Coleta a espera pelo orçamento SNMP (tokens, rajada e vagas em voo) sem
+ * alterar a categoria corrente. O contador é mantido em AsyncLocalStorage para
+ * atravessar `runWithSnmpCategory` sem estado global entre tarefas.
+ */
+export function runWithSnmpWaitMetrics<T>(metrics: SnmpGovernorWaitMetrics, work: () => T): T {
+  const current = categoryContext.getStore();
+  return categoryContext.run(
+    { category: current?.category ?? 'POLL', metrics },
+    work,
+  );
+}
+
+function recordGovernorWait(waitMs: number): void {
+  if (!(waitMs > 0)) return;
+  const metrics = categoryContext.getStore()?.metrics;
+  if (metrics) metrics.governorWaitMs += waitMs;
 }
 
 export interface SnmpGovernorSnapshot {
@@ -359,6 +388,13 @@ export class SnmpRequestGovernor {
     _kind: SnmpRequestKind = 'GET',
   ): Promise<() => void> {
     if (!this.config.enabled) return () => undefined;
+    const waitStartedAt = this.now();
+    const release = await this.acquireWithBudget(host, category);
+    recordGovernorWait(Math.max(0, this.now() - waitStartedAt));
+    return release;
+  }
+
+  private async acquireWithBudget(host: string, category: SnmpRequestCategory): Promise<() => void> {
     const normalizedHost = host.trim().toLowerCase();
     if (this.config.budgetFile) {
       if (this.config.budgetFileRequired) {
