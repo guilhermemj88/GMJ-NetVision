@@ -201,3 +201,20 @@ Diagnóstico somente leitura em produção e correção em código/testes (commi
 | Testes novos | `ssh-client-exec.test.ts` 10/10; `mikrotik-routeros.test.ts` 5/5; `snmp-service.ssh-vendor.test.ts` 4/4 |
 | Testes estendidos | `ssh-interface-service.test.ts` 20/20 (+7 MikroTik); `ssh-client-impl.test.ts` 25/25; `credential-governance.test.ts` 6/6 (inventário revisado: 3 pontos em `ssh-interface-service.ts`) |
 | Não executado | Publicação na IMPLANTAR/outras operadoras, homologação real do **Testar SSH** no `CCR 1036` e aplicação nas demais operadoras (aguardam aprovação) |
+
+## 13. Publicação e homologação real do SSH MikroTik RouterOS — IMPLANTAR (2026-12-21)
+
+Relatório completo: [`PUBLICACAO_SSH_MIKROTIK_20261221.md`](./PUBLICACAO_SSH_MIKROTIK_20261221.md). **Parecer: GO — IMPLANTAR.** SPEEDYWAY, VNT e ITOP **não** alteradas.
+
+| Verificação | Resultado |
+| --- | --- |
+| Release publicada | `/opt/netvision-auto-activate/releases/ssh-mikrotik-340207dd` — `SOURCE_SHA=340207dd8c4c23b64793a255fd4a9f0be3ba0dc5` (branch `release/ssh-mikrotik-20261221`, cherry-pick de `9123171d` sobre `0d5c5744`, **sem migration**); `server.cjs` SHA-256 `5645a592f904485bc5c1eaaeece94b73bfac59589a225ad724121df9806d193f`; retenção inalterada (`08060885…`) |
+| Testes na base de produção (`340207dd`) | Suíte API **353 arquivos / 5.434 testes** passaram (21/132 skipped); typecheck 0 erros; build OK; marker check no bundle (`system identity print` 2, guarda MikroTik 1, `executeExec` 4, sem `keepaliveInterval: 2_000`) |
+| Deploy | drop-in `…-ssh-mikrotik-api.conf`; `/ready` `ready` às **2026-12-21T00:57:09Z** (PID 70697, `NRestarts=0`); dependentes iniciados; API `/health`/`/ready` 200, Web/MCP/MCP-VSI 200, Fast Observer `healthy=true`, 9 units `active`, 0 erros level ≥ 50, 56 migrations |
+| `Testar SSH` real (CCR 1036) | `POST /api/hosts/host-a05d2f90-0daf-4d18-849f-e45e806bbdb1/test/ssh` → HTTP 200 em **1.814 ms** às `00:57:36.763Z`: `state=CONNECTED`, `SSH RouterOS respondeu (identidade: DMZ SERVIDORES E TELEFONIA)`; `DeviceSourceHealth` SSH `CONNECTED`; distribuição SSH 14→**15** CONNECTED, 4→**3** FAILED |
+| Monitor de 60 min (00:58:04–01:58:24 UTC, 119 amostras) | `/health` 200, `/ready` `ready`, `degraded=false`, Web/MCP 200, SSH do CCR `CONNECTED` e SNMP 19/1/3 em **119/119**; PID 70697 e `NRestarts=0` em 119/119; 9 units `active` 119/119; load1 médio 0,64 / p95 1,08 / máx 1,58; disco 12,69–12,73 GB livres. Fast Observer `healthy=true` em 118/119 — 1 amostra `false` às 01:18:01Z por 2 `PERSISTENCE_ERROR` (01:17:39–46Z, rajada de transições, load1 1,43), recuperado no ciclo seguinte (`lastError=null`, `lateStarts=0`, `rejectedWrites=0`, `failures=2` estável até 12:22Z) |
+| Coleta SNMP na janela | 970 tarefas, 0 não-OK (POLL 366, PPP 192, MPLS 183, OPTICAL 181, BGP 30, DISCOVERY 18); 18 hosts, POLL n=19–20, média 179,8–180,6 s, p95 por host 183,3–204,2 s (≤230 s), máx 204,2 s; `collectionMs` p95 6,6 s; `governorWaitMs` p95 29,3 s; `queueDelayMs` p95 33,9 s |
+| Integridade | 31/31 virtuais `READY`; dashboards `CLIENTES` v30 e `UPLINKS BGP` v4; OLT X15 76 interfaces / 64 GPON; 56 migrations; banco 16 GB; amostras gravadas até 12:22:46Z (4 s antes da reavaliação) |
+| Reavaliação ~11,5 h depois (12:21–12:22 UTC) | API `active` PID 70697 `NRestarts=0`, `/health` 200, `/ready` `ready`, units `active`, Fast Observer `healthy=true`, SSH do CCR `CONNECTED` desde 00:57:36Z, disco 13 GB livres, RAM 4.821 MB, load1 0,73, 56 migrations |
+| Evidências | `/var/backups/netvision/20261221-ssh-mikrotik-340207dd/` (`pre-state.txt`, `pre-hashes.txt`, `new-release-hashes.txt`, `ready-post.json`, `post-deploy.txt`, `ssh-test-result.json`, `ssh-health-after.txt`, `monitor.jsonl`, `monitor-summary.txt`, `tasks-window.jsonl`, `tasks-summary.txt`); rollback `/opt/netvision-auto-activate/rollback/ssh-mikrotik-340207dd/README-rollback.txt` |
+| Não executado | Publicação em SPEEDYWAY/VNT/ITOP (checklist §6 de `SSH_MIKROTIK_ROUTEROS.md`, aguarda aprovação); migration (não há); coleta seletiva/Vlanif (não incluída) |
