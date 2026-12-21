@@ -304,3 +304,17 @@ Relatorio: [`PUBLICACAO_MCP_CONSOLIDADO_20261221.md`](./PUBLICACAO_MCP_CONSOLIDA
 | Parecer | **Diagnostico concluido; publicacao NO-GO ate Gates G1–G3** (`PLANO_PUBLICACAO_ITOP.md`): merge `feature/vsi-ldp-discovery` no repo oficial, reconciliacao de migrations, diff API/Web, backup proprio, aprovacao |
 
 Relatorios: [`DIAGNOSTICO_ITOP_20261221.md`](./DIAGNOSTICO_ITOP_20261221.md), [`PLANO_PUBLICACAO_ITOP.md`](./PLANO_PUBLICACAO_ITOP.md).
+
+## 19. VNT — diagnostico SSH READ-ONLY (2026-12-21, somente leitura; nada publicado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Gateway via Hermes (`10.253.103.2:3345`) | `healthz` version 3; `initialize` `gmj-netvision-vnt` `0.7.0`; **33 tools**; `ssh_read_host` ausente (chamada recusada: `ferramenta nao autorizada para este cliente`); chamadas de leitura OK (`api_health` 200, `service_status`, `list_hosts`, `list_maps`) |
+| MCP principal (127.0.0.1:3335, via `netvision-mcp-gw`) | **64 tools** (33 + 23 + 8 VSI); `serverInfo` `gmj-netvision` `0.7.0`; sem `ssh_read_host`; `get_pppoe_online` e VSI presentes |
+| API | release `vnt-ssh-mikrotik-c0b56a5f` (`server.cjs` `c0b56a5f…`); sem `ssh/read`/`ssh-readonly`/`OPERATION_NOT_SUPPORTED_FOR_PLATFORM` (0 marcadores; 0/17 operacoes); `/health` 200 (2 timeouts transitorios de 8 s sob memoria baixa); `/ready` 404; Web responsiva 200 |
+| Banco | `netvision` 33 GB (`InterfaceMetricSample` 32 GB), 60 tabelas, 35 migrations (checksum identico ao blob oficial em 35/35), 22 migrations aditivas pendentes, sem conflito; sem tabelas novas; usuarios `admin` ADMIN / `noc` VIEWER |
+| Equipamentos | 11 hosts, 0 sem vendor/model; SNMP 11 CONNECTED; SSH 5 CONNECTED (2 NE8000 V800R022, 2 NE40E-M2K-B V800R011, 1 S5732 V200R022) / 2 FAILED (S5732 auth failed, S5700 transport failed) / 4 DISABLED (MikroTik) |
+| Recursos | RAM 5,9 GB com ~0,3 GB disponiveis (API RSS 4,7 GB / 78 %); disco 40.013 MB livres; WAL 81 MB/6; sem dump atual do banco |
+| Plano | **Opcao A recomendada** (convergir API+MCP ao fonte oficial consolidado + gateway v4 + conta OPERATOR + homologacao real; preservar Web/envs VNT) e Opcao B (backport cirurgico); Gates V1–V3 pendentes. Nada alterado. |
+
+Relatorio: [`DIAGNOSTICO_VNT_SSH_READONLY_20261221.md`](./DIAGNOSTICO_VNT_SSH_READONLY_20261221.md).
