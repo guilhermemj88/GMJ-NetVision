@@ -9,6 +9,8 @@ const {
   compactBgpPeer,
   compactBgpHistory,
   createNetVisionMcpServer,
+  SSH_READ_HOST_OPERATIONS,
+  buildSshReadHostPayload,
 } = await import("./server.js");
 
 test("list_bgp_peers default scope is MONITORED", () => {
@@ -142,4 +144,48 @@ test("no destructive BGP administrative tool is exposed through MCP", () => {
   for (const name of names) {
     assert.doesNotMatch(name, /disable|enable|admin_state|ignore|shutdown/i, `unexpected tool ${name}`);
   }
+});
+
+test("ssh_read_host is exposed as a single read-only tool (no free-text command, no admin tool)", () => {
+  const server = createNetVisionMcpServer();
+  const registered = server as unknown as { _registeredTools: Record<string, unknown> };
+  const names = Object.keys(registered._registeredTools);
+  assert.ok(names.includes("ssh_read_host"), "missing tool ssh_read_host");
+  for (const forbidden of names) {
+    assert.doesNotMatch(forbidden, /ssh_exec|ssh_command|run_command|exec_command|raw_command|shell|disconnect|reset_session/i, `unexpected tool ${forbidden}`);
+  }
+  for (const operation of [
+    "VERSION",
+    "SYSTEM_RESOURCES",
+    "INTERFACES_STATUS",
+    "INTERFACE_DETAIL",
+    "OPTICAL_TRANSCEIVERS",
+    "BGP_PEERS",
+    "ROUTING_TABLE",
+    "ARP_TABLE",
+    "MAC_TABLE",
+    "LLDP_NEIGHBORS",
+    "LOGS",
+    "ALARMS",
+    "VLAN",
+    "PING",
+    "TRACEROUTE",
+  ]) {
+    assert.ok((SSH_READ_HOST_OPERATIONS as readonly string[]).includes(operation), `missing ssh operation ${operation}`);
+  }
+});
+
+test("buildSshReadHostPayload forwards only typed allow-listed params (never free text)", () => {
+  assert.deepEqual(buildSshReadHostPayload("VERSION", {}), { operation: "VERSION" });
+  assert.deepEqual(buildSshReadHostPayload("PING", { target: "8.8.8.8", count: 3, interfaceName: undefined }), {
+    operation: "PING",
+    params: { target: "8.8.8.8", count: 3 },
+  });
+  assert.deepEqual(buildSshReadHostPayload("TRACEROUTE", { target: "2001:db8::1", maxHops: 10 }), {
+    operation: "TRACEROUTE",
+    params: { target: "2001:db8::1", maxHops: 10 },
+  });
+  const smuggled = buildSshReadHostPayload("VERSION", { command: "reboot", raw: "system-view", target: undefined } as never);
+  assert.deepEqual(smuggled, { operation: "VERSION" });
+  assert.doesNotMatch(JSON.stringify(smuggled), /reboot|system-view/);
 });

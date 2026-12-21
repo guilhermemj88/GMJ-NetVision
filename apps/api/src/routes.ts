@@ -38,6 +38,8 @@ import { TopologyApplyService } from './application/topology-apply-service';
 import { TopologyPreviewService } from './application/topology-preview-service';
 import { config } from './config';
 import { registerHostRoutes } from './host-routes';
+import { registerSshReadonlyRoutes } from './ssh-readonly-routes';
+import { SshReadonlyService } from './infrastructure/ssh/ssh-readonly-service';
 import { registerMplsRoutes } from './mpls-routes';
 import { registerVsiDiagnosticRoutes } from './vsi-diagnostic-routes';
 import { registerVsiDiagnosticBatchRoutes } from './vsi-diagnostic-batch-routes';
@@ -1068,6 +1070,10 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   const topologyApply = new TopologyApplyService(maps, hosts);
 
   registerHostRoutes(app, { legacyMaps, mapMembership: maps, hosts, discovery, snmp, ssh, zabbix });
+  registerSshReadonlyRoutes(app, {
+    service: new SshReadonlyService(hosts),
+    currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
+  });
   registerSnmpCollectionRoutes(app, {
     service: snmpCollectionService,
     currentUser: async (request) => auth.userForToken(request.cookies.netvision_session),
