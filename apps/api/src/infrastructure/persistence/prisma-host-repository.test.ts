@@ -526,3 +526,43 @@ describe('PrismaHostRepository SNMP host lease', () => {
     await expect(repository.renewSnmpHostLease('host-1', 'owner-1', 60_000)).resolves.toBe(false);
   });
 });
+
+describe('PrismaHostRepository dynamic PPPoE session exclusion', () => {
+  it('não persiste sessões PPPoE dinâmicas na descoberta e mantém apenas interfaces monitoráveis', async () => {
+    const upsert = vi.fn().mockResolvedValue({ id: 'iface-1' });
+    const findMany = vi.fn().mockResolvedValue([]);
+    const transactionClient = {
+      interface: { findMany, upsert },
+      device: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) =>
+        operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [
+      networkInterface({ ifIndex: 1, name: 'Eth-Trunk1' }),
+      networkInterface({ ifIndex: 2, name: '<pppoe-luizalmeida>', description: '<pppoe-luizalmeida>' }),
+      networkInterface({ ifIndex: 3, name: 'pp0.12345', description: 'pp0.12345' }),
+    ], { reconcileMissing: true });
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { deviceId_ifIndex: { deviceId: 'device-1', ifIndex: 1n } },
+    }));
+  });
+
+  it('ignora sessões PPPoE dinâmicas ao carregar o último snapshot de contadores do poll', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const repository = new PrismaHostRepository({ $queryRaw: queryRaw } as never, null);
+
+    await repository.getLatestCounterSnapshots('device-1');
+
+    const query = queryRaw.mock.calls[0]?.[0] as { strings?: string[] };
+    const text = Array.isArray(query?.strings) ? query.strings.join('?') : '';
+    expect(text).toContain(`LIKE '<pppoe-%'`);
+    expect(text).toContain('pp0');
+  });
+});

@@ -11,6 +11,7 @@ import type {
   ChartResolvedInterface,
   ChartResolveInterfaceSelector,
 } from '@gmj/shared';
+import { isDynamicPppoeSessionInterface } from '@gmj/shared';
 import type { PrismaClient } from '../../generated/prisma/index.js';
 import type { ChartResolver } from './chart-source';
 
@@ -33,13 +34,14 @@ const INTERFACE_SELECT = {
   deviceId: true,
   name: true,
   alias: true,
+  description: true,
   speedBps: true,
   operStatus: true,
   adminStatus: true,
   rxPowerDbm: true,
   txPowerDbm: true,
   opticalUpdatedAt: true,
-  device: { select: { hostname: true } },
+  device: { select: { hostname: true, vendor: true, model: true } },
 } as const;
 
 type DeviceRow = {
@@ -61,13 +63,14 @@ type InterfaceRow = {
   deviceId: string;
   name: string;
   alias: string | null;
+  description: string | null;
   speedBps: bigint | null;
   operStatus: string;
   adminStatus: string;
   rxPowerDbm: number | null;
   txPowerDbm: number | null;
   opticalUpdatedAt: Date | null;
-  device: { hostname: string };
+  device: { hostname: string; vendor: string | null; model: string | null };
 };
 
 const selectorKey = (hostname: string, name: string) => `${hostname}\u0000${name}`;
@@ -135,7 +138,11 @@ export class PrismaChartResolver implements ChartResolver {
             select: INTERFACE_SELECT,
           })) as InterfaceRow[])
         : [];
-    const bySelector = new Map(interfaceRows.map((row) => [selectorKey(row.device.hostname, row.name), row]));
+    const bySelector = new Map(
+      interfaceRows
+        .filter((row) => !isDynamicPppoeSessionInterface(row))
+        .map((row) => [selectorKey(row.device.hostname, row.name), row]),
+    );
 
     const interfaces: ChartResolvedInterface[] = [];
     const missingInterfaces: ChartResolveInterfaceSelector[] = [];

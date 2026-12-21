@@ -1,5 +1,4 @@
 import type { SnmpProfile } from '../types';
-import { HUAWEI_PPP_ONLINE_OID } from '../ppp-oids';
 import { huaweiOpticalCapability } from '../../../topology/huawei-optical';
 import { huaweiGenericProfile } from './generic';
 
@@ -12,7 +11,6 @@ export const huaweiS6730Profile: SnmpProfile = {
   modelPatterns: [/S6730/i],
   sysDescrPatterns: [/S6730/i],
   sysObjectIdPatterns: [/^\.?1\.3\.6\.1\.4\.1\.2011\.2\.23\.667$/],
-  pppOnlineOid: HUAWEI_PPP_ONLINE_OID,
   /**
    * S6730-H24X6C / VRP5 V200R022C00SPC500 (evidencia de campo 2026-10-09,
    * SPO-EQUINIX-6730-MPLS-01):

@@ -719,7 +719,7 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
   );
   const pppRepository = config.DEMO_MODE ? null : new PrismaPppRepository(prismaClient);
   const pppPolling = pppRepository
-    ? new PppPollingService(new SnmpClientImpl(3000, 1), pppRepository, new SnmpClientImpl(3000, 1))
+    ? new PppPollingService(new SnmpClientImpl(3000, 1), pppRepository)
     : undefined;
   const bgpRepository = config.DEMO_MODE ? new DemoBgpRepository() : new PrismaBgpRepository(prismaClient);
   // Selecao por plataforma num unico ponto (sem `if vendor` espalhado).

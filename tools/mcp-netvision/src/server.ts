@@ -467,7 +467,6 @@ async function interfaceBriefSshTool(args) {
 
 /* --- get_pppoe_online (patch somente leitura) ------------------------------ */
 const PPPOE_DEFAULT_WINDOW_SECONDS = 180;
-const PPPOE_JUNIPER_WINDOW_SECONDS = 660;
 // /api/hosts devolve o inventario inteiro; em instalacao com a API sob carga a
 // resposta passa de 30 s (o default do fetch). O teto fica abaixo do
 // upstream_timeout do gateway (120 s) para o erro ser da ferramenta, nao do gateway.
@@ -479,9 +478,10 @@ function pppoeEnvSeconds(name) {
     const parsed = Number(raw);
     return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null;
 }
-function pppoeWindowSeconds(source) {
-    if (source === "SNMP_JUNIPER")
-        return pppoeEnvSeconds("PPPOE_JUNIPER_FRESHNESS_WINDOW_SECONDS") ?? PPPOE_JUNIPER_WINDOW_SECONDS;
+// O Juniper nao possui OID agregada validada e nao coleta mais a subscriber
+// table periodicamente; leituras legadas SNMP_JUNIPER usam a mesma janela para
+// nunca serem apresentadas como atuais.
+function pppoeWindowSeconds(_source) {
     return pppoeEnvSeconds("PPPOE_FRESHNESS_WINDOW_SECONDS") ?? PPPOE_DEFAULT_WINDOW_SECONDS;
 }
 function pppoeHostsQuery(filters) {
@@ -596,6 +596,7 @@ function compactPppoeOnline(hosts, options) {
         notes: [
             "totals.online soma TODOS os equipamentos do escopo com contador PPP (mesma base do widget PPP TOTAL) e INCLUI leitura vencida",
             "apresente totals.onlineFresh como valor atual; totals.onlineStale e totals.onlineWithoutReading nunca entram nesse numero",
+            "Juniper sem OID agregada validada fica fora dos totais (nao suportado, sem valor inventado)",
             "nenhuma classificacao CONCENTRATOR/OTHER/UNKNOWN e exigida ou aplicada",
             "somente leitura: nao dispara coleta SNMP, nao le sessoes individuais e nao le historico",
         ],
@@ -772,7 +773,7 @@ export function createNetVisionMcpServer() {
     registerVsiMcpTools(server, (tool, args) => apiRequest("POST", `/api/vsi-mcp/tools/${tool}`, args, VSI_TOOL_TIMEOUT_MS), vsiOperationalRoleGuard);
     server.registerTool("get_pppoe_online", {
         title: "PPPoE Online (read-only)",
-        description: "Return how many PPPoE sessions are online using the PPP counters NetVision already collects over SNMP (Huawei, Juniper, MikroTik) and persists in the host inventory: total for the queried scope, count per device, hostname/identification, vendor, SNMP source, last reading timestamp, age and a stale flag. Reads the same inventory route list_hosts uses, so it needs no extra API route and no new collection. Does NOT require the CONCENTRATOR/OTHER/UNKNOWN classification, does NOT read individual sessions or history, does NOT trigger collection and never changes equipment. totals.online includes stale readings (same basis as the PPP TOTAL widget); present totals.onlineFresh when the number must be current. When the API does not publish the PPP fields the answer is available:false with an explicit reason instead of zeros.",
+        description: "Return how many PPPoE sessions are online using the aggregate PPP counters NetVision collects over a directed SNMP GET (Huawei and MikroTik; Juniper has no validated aggregate OID and is reported unsupported) and persists in the host inventory: total for the queried scope, count per device, hostname/identification, vendor, SNMP source, last reading timestamp, age and a stale flag. Reads the same inventory route list_hosts uses, so it needs no extra API route and no new collection. Does NOT require the CONCENTRATOR/OTHER/UNKNOWN classification, does NOT read individual sessions or history, does NOT trigger collection and never changes equipment. totals.online includes stale readings (same basis as the PPP TOTAL widget); present totals.onlineFresh when the number must be current. When the API does not publish the PPP fields the answer is available:false with an explicit reason instead of zeros.",
         inputSchema: z.object({
             q: z.string().min(1).optional(),
             vendor: z.string().min(1).optional(),

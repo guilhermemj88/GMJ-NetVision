@@ -166,5 +166,10 @@ describe('SNMP profile catalog', () => {
     expect(selectPppOnlineOid({ vendor: 'Datacom' })).toBeNull();
     // OLT MA5800 nao declara PPP online (dominio de acesso, nao BRAS).
     expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'MA5800-X15' })).toBeNull();
+    // Switches S6730/S6750 nao sao concentradores PPPoE: sem OID agregada.
+    expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'S6730-H48X6C' })).toBeNull();
+    expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'S6750-H' })).toBeNull();
+    // Juniper nao pode declarar walk periodico da subscriber table como capability de total.
+    expect(selectSnmpProfile({ vendor: 'Juniper', model: 'MX204' })).not.toHaveProperty('pppSubscriberTable');
   });
 });

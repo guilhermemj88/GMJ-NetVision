@@ -4,7 +4,7 @@ import type {
   NetworkInterface,
   SourceConnectionState,
 } from '@gmj/shared';
-import { opticalSampleFromInterface } from '@gmj/shared';
+import { isDynamicPppoeSessionInterface, opticalSampleFromInterface } from '@gmj/shared';
 import type {
   DeviceMetricSampleInput,
   HostRepository,
@@ -53,6 +53,8 @@ import type {
 const SYSTEM_OIDS = GENERIC_SYSTEM_OIDS;
 
 const INTERFACE_OIDS = {
+  ifName: GENERIC_INTERFACE_OIDS.ifName,
+  ifDescr: GENERIC_INTERFACE_OIDS.ifDescr,
   adminStatus: GENERIC_INTERFACE_OIDS.ifAdminStatus,
   operStatus: GENERIC_INTERFACE_OIDS.ifOperStatus,
   hcInOctets: GENERIC_INTERFACE_OIDS.ifHCInOctets,
@@ -70,6 +72,11 @@ export const MIN_COUNTER_SAMPLE_SECONDS = 45;
 export const MAX_PERSISTABLE_COUNTER = 9223372036854775807n;
 const INTERFACE_REFRESH_MILLISECONDS = 60 * 60 * 1000;
 const INTERFACE_DISCOVERY_COOLDOWN_MILLISECONDS = 5 * 60 * 1000;
+/** Sonda leve de ifIndex desconhecido: acima disto assume rajada de sessões dinâmicas. */
+const UNKNOWN_INTERFACE_PROBE_LIMIT = 64;
+const UNKNOWN_INTERFACE_PROBE_BATCH = 8;
+const DYNAMIC_UNKNOWN_CACHE_TTL_MS = 60 * 60 * 1000;
+const DYNAMIC_UNKNOWN_CACHE_MAX = 4096;
 
 /**
  * Anti-spam do óptico quando o poll é MANUAL (`forceOptical`): o intervalo de
@@ -183,6 +190,8 @@ export class SnmpService {
   private readonly profileMetrics: SnmpProfileMetricService;
   private readonly lastOpticalAttempts = new Map<string, number>();
   private readonly lastInterfaceDiscoveryAttempts = new Map<string, number>();
+  /** ifIndex dinâmicos já classificados por sonda leve (evita GET repetido a cada ciclo). */
+  private readonly dynamicUnknownIfIndexes = new Map<string, { at: number; indexes: Set<number> }>();
 
   constructor(
     private readonly repository: HostRepository,
@@ -363,7 +372,13 @@ export class SnmpService {
       }
     }
     await this.assertLease(leaseGuard);
-    return this.repository.replaceInterfaces(device.id, merged, { reconcileMissing: discovery.complete });
+    const monitored = merged.filter((item) => !isDynamicPppoeSessionInterface(item));
+    return this.repository.replaceInterfaces(device.id, monitored, { reconcileMissing: discovery.complete });
+  }
+
+  /** Interfaces que participam do monitoramento (exclui sessões PPPoE dinâmicas). */
+  private monitoredInterfaces(device: HostRecord): NetworkInterface[] {
+    return device.interfaces.filter((item) => !isDynamicPppoeSessionInterface(item));
   }
 
   async pollHost(device: HostRecord, options: SnmpPollOptions = {}): Promise<SnmpPollResult> {
@@ -467,7 +482,14 @@ export class SnmpService {
     const snmp = currentDevice.snmp;
     if (!snmp) throw new Error('SNMP não está habilitado para este host');
 
-    const statuses = await this.collectInterfaceStatuses(currentDevice, community);
+    const visibleInterfaces = this.monitoredInterfaces(currentDevice);
+    const trackedIfIndexes = new Set(visibleInterfaces.map((item) => item.ifIndex));
+    const allStatuses = await this.collectInterfaceStatuses(currentDevice, community);
+    // Status/transições só existem para interfaces monitoradas; sessões PPPoE
+    // dinâmicas não podem abrir alarme individual nem atualizar inventário.
+    const statuses = new Map(
+      [...allStatuses.entries()].filter(([ifIndex]) => trackedIfIndexes.has(ifIndex)),
+    );
     await this.assertLease(options.leaseGuard);
     const transitions = await this.repository.updateInterfaceStatuses(currentDevice.id, [
       ...statuses.values(),
@@ -506,19 +528,22 @@ export class SnmpService {
     const counters = await this.collectCounters(currentDevice, community);
     const previous = await previousPromise;
 
-    const knownIfIndexes = new Set(currentDevice.interfaces.map((item) => item.ifIndex));
     const unknownIfIndexes = new Set<number>();
-    for (const ifIndex of [...statuses.keys(), ...counters.keys()]) {
-      if (!knownIfIndexes.has(ifIndex)) unknownIfIndexes.add(ifIndex);
+    for (const ifIndex of [...allStatuses.keys(), ...counters.keys()]) {
+      if (!trackedIfIndexes.has(ifIndex)) unknownIfIndexes.add(ifIndex);
     }
 
     // Propriedade única por interface: interfaces atribuídas à coleta seletiva não geram
     // amostra de tráfego no POLL normal (nem alteram baseline); o WALK continua apenas
     // como leitura operacional do ciclo.
     const selectiveOwned = this.selectiveOwnership?.ownedInterfaceIds(currentDevice.id);
-    const built = this.buildTrafficSamples(currentDevice, counters, statuses, previous, {
-      ...(selectiveOwned && selectiveOwned.size ? { skipInterfaceIds: selectiveOwned } : {}),
-    });
+    const built = this.buildTrafficSamples(
+      { ...currentDevice, interfaces: visibleInterfaces },
+      counters,
+      statuses,
+      previous,
+      { ...(selectiveOwned && selectiveOwned.size ? { skipInterfaceIds: selectiveOwned } : {}) },
+    );
     const { samples, occurrenceSamples, baselineSamples, skippedByInterval, skippedRetryAfterSeconds } = built;
 
     await this.assertLease(options.leaseGuard);
@@ -532,7 +557,7 @@ export class SnmpService {
         await this.alarmEngine.processDeviceMetrics({
           deviceId: currentDevice.id,
           deviceName: currentDevice.displayName || currentDevice.name,
-          interfaces: currentDevice.interfaces,
+          interfaces: visibleInterfaces,
         });
       } catch (error) {
         console.error(
@@ -560,7 +585,7 @@ export class SnmpService {
     }
 
     if (options.skipInterfaceDiscovery !== true) {
-      await this.discoverUnknownInterfaces(currentDevice, unknownIfIndexes, options.leaseGuard);
+      await this.discoverUnknownInterfaces(currentDevice, unknownIfIndexes, community, options.leaseGuard);
     }
     const optical: SnmpPollOpticalFeedback =
       options.skipAuxiliary === true
@@ -639,6 +664,7 @@ export class SnmpService {
     for (const counter of counters.values()) {
       const networkInterface = byIndex.get(counter.ifIndex);
       if (!networkInterface) continue;
+      if (isDynamicPppoeSessionInterface(networkInterface)) continue;
       if (skip?.has(networkInterface.id)) continue;
       const prior = previous.get(counter.ifIndex);
       const seconds = prior ? (counter.timestamp.getTime() - prior.timestamp.getTime()) / 1000 : 0;
@@ -738,7 +764,8 @@ export class SnmpService {
     if (!device.snmpEnabled || !device.snmp?.host) throw new Error('SNMP não está habilitado para este host');
     if (device.snmp.version !== 'SNMP_V2C') throw new Error('SNMPv3 ainda não está implementado');
     const wanted = new Set(interfaceIds);
-    const targets = device.interfaces.filter((item) => wanted.has(item.id) && item.ifIndex > 0);
+    const visibleInterfaces = this.monitoredInterfaces(device);
+    const targets = visibleInterfaces.filter((item) => wanted.has(item.id) && item.ifIndex > 0);
     const polledAt = new Date().toISOString();
     if (!targets.length) {
       return {
@@ -773,7 +800,12 @@ export class SnmpService {
         const community = await this.requireCommunity(device.id);
         const previous = await this.repository.getLatestCounterSnapshots(device.id);
         const { counters, requests } = await this.collectSelectiveCounters(device, community, targets, previous);
-        const built = this.buildTrafficSamples(device, counters, new Map(), previous);
+        const built = this.buildTrafficSamples(
+          { ...device, interfaces: visibleInterfaces },
+          counters,
+          new Map(),
+          previous,
+        );
         await this.assertLease(options.leaseGuard);
         if (built.samples.length) {
           if (!this.repository.saveInterfaceMetricSamples) {
@@ -788,7 +820,7 @@ export class SnmpService {
             await this.alarmEngine.processDeviceMetrics({
               deviceId: device.id,
               deviceName: device.displayName || device.name,
-              interfaces: device.interfaces,
+              interfaces: visibleInterfaces,
             });
           } catch (error) {
             console.error(
@@ -969,19 +1001,92 @@ export class SnmpService {
   private async discoverUnknownInterfaces(
     device: HostRecord,
     unknownIfIndexes: Set<number>,
+    community: string,
     leaseGuard?: SnmpLeaseGuard,
   ): Promise<void> {
     if (!unknownIfIndexes.size) return;
     const now = Date.now();
+    const cached = this.dynamicUnknownIfIndexes.get(device.id);
+    if (cached && now - cached.at >= DYNAMIC_UNKNOWN_CACHE_TTL_MS) {
+      this.dynamicUnknownIfIndexes.delete(device.id);
+    }
+    const knownDynamic = this.dynamicUnknownIfIndexes.get(device.id)?.indexes;
+    const candidates = [...unknownIfIndexes]
+      .filter((ifIndex) => !knownDynamic?.has(ifIndex))
+      .sort((a, b) => a - b);
+    if (!candidates.length) return;
     const lastAttempt = this.lastInterfaceDiscoveryAttempts.get(device.id) ?? 0;
     if (now - lastAttempt < INTERFACE_DISCOVERY_COOLDOWN_MILLISECONDS) return;
     this.lastInterfaceDiscoveryAttempts.set(device.id, now);
 
-    const indexes = [...unknownIfIndexes].sort((a, b) => a - b).join(', ');
-    console.log(
-      `SNMP detectou ${unknownIfIndexes.size} novo(s) ifIndex; discovery de interfaces solicitada — Novos ifIndex detectados: ${indexes}`,
-    );
+    const identity = `${device.vendor ?? ''} ${device.model ?? ''}`;
+    const pppoeVendor = !device.vendor?.trim() || /mikrotik|routeros|juniper/i.test(identity);
+    if (!pppoeVendor) {
+      const indexes = [...unknownIfIndexes].sort((a, b) => a - b).join(', ');
+      console.log(
+        `SNMP detectou ${unknownIfIndexes.size} novo(s) ifIndex; discovery de interfaces solicitada — Novos ifIndex detectados: ${indexes}`,
+      );
+      try {
+        await this.assertLease(leaseGuard);
+        await this.discoverAndPersistInterfaces(device, { ...(leaseGuard ? { leaseGuard } : {}) });
+      } catch (error) {
+        if (error instanceof SnmpLeaseLostError) throw error;
+        // Best-effort refresh triggered by unknown ifIndex; never invalidates IF-MIB polling.
+      }
+      return;
+    }
 
+    // Rajadas de ifIndex novo em BNG são sessões PPPoE dinâmicas (churn); a
+    // descoberta horária programada continua reconciliando portas físicas.
+    if (candidates.length > UNKNOWN_INTERFACE_PROBE_LIMIT) return;
+
+    await this.assertLease(leaseGuard);
+    const options = { community, version: 'v2c' as const, port: device.snmp!.port };
+    const dynamicFound = new Set<number>();
+    let nonDynamicFound = false;
+    try {
+      for (let offset = 0; offset < candidates.length; offset += UNKNOWN_INTERFACE_PROBE_BATCH) {
+        const chunk = candidates.slice(offset, offset + UNKNOWN_INTERFACE_PROBE_BATCH);
+        const oids = chunk.flatMap((ifIndex) => [
+          `${INTERFACE_OIDS.ifName}.${ifIndex}`,
+          `${INTERFACE_OIDS.ifDescr}.${ifIndex}`,
+        ]);
+        const rows = await this.client.get(device.snmp!.host, oids, options);
+        const byOid = new Map(rows.map((row) => [row.oid, row.value]));
+        for (const ifIndex of chunk) {
+          const name = decodeSnmpText(byOid.get(`${INTERFACE_OIDS.ifName}.${ifIndex}`));
+          const description = decodeSnmpText(byOid.get(`${INTERFACE_OIDS.ifDescr}.${ifIndex}`));
+          if (isDynamicPppoeSessionInterface({ name: name || description, description })) {
+            dynamicFound.add(ifIndex);
+          } else {
+            nonDynamicFound = true;
+          }
+        }
+      }
+    } catch {
+      // Sem evidência para classificar: não dispara descoberta em rajada; a
+      // descoberta horária programada continua sendo o caminho de reconciliação.
+      return;
+    }
+
+    if (dynamicFound.size) {
+      const entry = this.dynamicUnknownIfIndexes.get(device.id) ?? { at: now, indexes: new Set<number>() };
+      entry.at = now;
+      for (const ifIndex of dynamicFound) {
+        if (entry.indexes.size >= DYNAMIC_UNKNOWN_CACHE_MAX) {
+          const oldest = entry.indexes.values().next().value;
+          if (oldest !== undefined) entry.indexes.delete(oldest);
+        }
+        entry.indexes.add(ifIndex);
+      }
+      this.dynamicUnknownIfIndexes.set(device.id, entry);
+    }
+    if (!nonDynamicFound) return;
+
+    const newIndexes = candidates.filter((ifIndex) => !dynamicFound.has(ifIndex));
+    console.log(
+      `SNMP detectou ${newIndexes.length} novo(s) ifIndex; discovery de interfaces solicitada — Novos ifIndex detectados: ${newIndexes.join(', ')}`,
+    );
     try {
       await this.assertLease(leaseGuard);
       await this.discoverAndPersistInterfaces(device, { ...(leaseGuard ? { leaseGuard } : {}) });
@@ -1083,7 +1188,7 @@ export class SnmpService {
     try {
       let interfaces = await this.discoveryAdapter.enrichOpticalPower(
         device,
-        device.interfaces,
+        this.monitoredInterfaces(device),
         community,
         system,
       );

@@ -6,7 +6,7 @@ import type {
   OpticalLaneReading,
   OpticalThresholdsV1,
 } from '@gmj/shared';
-import { createLocalId } from '@gmj/shared';
+import { createLocalId, isDynamicPppoeSessionInterface } from '@gmj/shared';
 import type { DeviceIdentity, TopologyDiscoveryAdapter } from '../../domain/ports';
 import type { HostRepository } from '../persistence/host-repository';
 import {
@@ -347,7 +347,11 @@ export class SnmpV2cDiscoveryAdapter implements TopologyDiscoveryAdapter {
           dataSources: ['SNMP'],
         } satisfies NetworkInterface;
       });
-      return { interfaces, complete };
+      // Interfaces dinâmicas de sessão PPPoE (ex.: <pppoe-login> no RouterOS)
+      // não entram no inventário monitorado; o total PPPoE vem do contador
+      // escalar do equipamento.
+      const monitored = interfaces.filter((item) => !isDynamicPppoeSessionInterface(item));
+      return { interfaces: monitored, complete };
     } catch (error) {
       throw new Error(
         `Failed to discover interfaces: ${error instanceof Error ? error.message : String(error)}`,

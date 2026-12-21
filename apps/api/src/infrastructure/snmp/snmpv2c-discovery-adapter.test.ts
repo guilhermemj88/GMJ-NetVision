@@ -554,3 +554,49 @@ describe('SNMP IF-MIB ifIndex above INT4 (Huawei MA5800 signed/unsigned)', () =>
     expect(result.interfaces.map((item) => item.ifIndex)).toEqual(all);
   });
 });
+
+describe('SNMP IF-MIB dynamic PPPoE session exclusion', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('remove sessões dinâmicas RouterOS/Junos e preserva transporte, VLAN, LAG e interfaces físicas', async () => {
+    const rows: Array<[number, string]> = [
+      [1, 'Eth-Trunk1'],
+      [2, '<pppoe-luizalmeida>'],
+      [3, 'pp0.12345'],
+      [4, 'pppoe-out1'],
+      [5, 'Virtual-Ethernet0/2/100.100'],
+      [6, 'VLAN901-PPPoE-SERVIODOR-DE-TESTE-OUT'],
+      [7, '<pptp-josenoc>'],
+      [8, 'pp0'],
+    ];
+    vi.spyOn(SnmpClientImpl.prototype, 'walk').mockImplementation(async (_host, oid) => {
+      if (oid === '1.3.6.1.2.1.2.2.1.1') {
+        return rows.map(([ifIndex]) => ({ oid: `${oid}.${ifIndex}`, value: ifIndex }));
+      }
+      if (oid === '1.3.6.1.2.1.31.1.1.1.1') {
+        return rows.map(([ifIndex, name]) => ({ oid: `${oid}.${ifIndex}`, value: name }));
+      }
+      if (oid === '1.3.6.1.2.1.2.2.1.2') {
+        return rows.map(([ifIndex, name]) => ({ oid: `${oid}.${ifIndex}`, value: name }));
+      }
+      if (oid === '1.3.6.1.2.1.2.2.1.7' || oid === '1.3.6.1.2.1.2.2.1.8') {
+        return rows.map(([ifIndex]) => ({ oid: `${oid}.${ifIndex}`, value: 1 }));
+      }
+      return [];
+    });
+    vi.spyOn(SnmpClientImpl.prototype, 'get').mockResolvedValue([{ oid: '1.3.6.1.2.1.2.1.0', value: rows.length }]);
+
+    const result = await new SnmpV2cDiscoveryAdapter({} as HostRepository)
+      .discoverInterfacesDetailed(baseHost, 'secret');
+
+    expect(result.complete).toBe(true);
+    expect(result.interfaces.map((item) => item.name)).toEqual([
+      'Eth-Trunk1',
+      'pppoe-out1',
+      'Virtual-Ethernet0/2/100.100',
+      'VLAN901-PPPoE-SERVIODOR-DE-TESTE-OUT',
+      '<pptp-josenoc>',
+      'pp0',
+    ]);
+  });
+});

@@ -334,3 +334,16 @@ Relatorio: [`DIAGNOSTICO_VNT_SSH_READONLY_20261221.md`](./DIAGNOSTICO_VNT_SSH_RE
 | Parecer | **Nao e pico isolado nem consumo efetivo da aplicacao**; e retencao do runtime (heap V8 provavelmente no teto + ~2,3-2,4 GB nativos/externos) com retencao progressiva sob churn continuo (poller de 11,5k interfaces) + payloads gigantes de mapa/public view, agravada por 21+ `PrismaClient` (corrigido no consolidado). Sem OOM; nada alterado/reiniciado. Recomendacoes no doc |
 
 Relatorio: [`DIAGNOSTICO_MEMORIA_API_VNT_20261221.md`](./DIAGNOSTICO_MEMORIA_API_VNT_20261221.md).
+
+## 21. Monitoramento PPPoE — total agregado e exclusão de interfaces dinâmicas (2026-12-21, validação local; nada publicado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Evidencia read-only VNT | `RTR-RIO-BAR-CCR1036-BNG-01`: **11.549** interfaces (11.125 nomes `<...>`; 10.924 com descrição PPPoE; amostras `name=description=<pppoe-login>`); `RTR-CBF-VNV-CCR1036-DED-01`: 2.090 (1.996 `<...>`); `RTR-CBF-ESC-CCR1016-NOC-01`: 774 (738 `<...>`, inclui PPTP/L2TP); NE40-BNG 159 e NE8000-BNG 115 sem dinâmicas (Virtual-Ethernet/Virtual-Template estáticas) |
+| Evidencia read-only IMPLANTAR | `BHE-VTA-NE40-BRAS-01`: 141 interfaces, 0 dinâmicas PPPoE; `VTA-MX204-BGP-01`: 604, 0 `pp0.<unit>` (`pp0` base preservado); `CCR 1036 - SERVIDOR`: 118 (47 `<pptp-*>`; nenhum `<pppoe-*>` nesta amostra) |
+| Coleta total | `PppPollingService` escalar-only via SNMP GET direcionado; Huawei `1.3.6.1.4.1.2011.5.2.1.14.1.2.0`; MikroTik `1.3.6.1.4.1.9.9.150.1.1.1.0`; Juniper/Datacom/S6730/S6750 `markUnsupported`; `pppSubscriberTable` removido de `SnmpProfile`; sem WALK periódico de sessões; frescor único 180 s |
+| Exclusão dinâmicas | Classificador `isDynamicPppoeSessionInterface`: exclui `<pppoe-*>` e `pp0.<unit>`; preserva `pppoe-out*`, VLANs, LAGs, subinterfaces, `Virtual-Ethernet*`, `Virtual-Template*`, `pp0` e `<pptp>/<l2tp>`; aplicado em descoberta, persistência, leitura, status, tráfego, alarmes, gráficos, busca, coleta seletiva e snapshots |
+| Testes locais | API **364 arquivos / 5.743 testes passed** (132 skipped), shared **32 / 367**, MCP **67**; typecheck API/Web e build API/MCP OK; nenhum teste de produção/banco executado |
+| Nao executado | deploy, restart, migration (nenhuma criada), limpeza de linhas legadas, alteração de equipamentos/outras operadoras; `device.ppp.online_history` permanece `PPPOE_HISTORY_DISABLED`; `search_pppoe_sessions` indisponível |
+
+Documento: [`PPPOE_MONITORAMENTO.md`](./PPPOE_MONITORAMENTO.md).

@@ -140,4 +140,38 @@ describe('PppPollingService', () => {
     expect(repository.markUnsupported).toHaveBeenCalledWith('huawei-ppp', expect.any(Date));
     expect(repository.saveReading).not.toHaveBeenCalled();
   });
+
+  it('Juniper MX: registra limitação sem WALK periódico da subscriber table e sem GET escalar inventado', async () => {
+    const client = makeClient([]);
+    const repository = makeRepository();
+    const service = new PppPollingService(client, repository);
+    const host = makeHost({
+      id: 'juniper-mx',
+      hostname: 'MX-BNG-01',
+      vendor: 'Juniper',
+      model: 'MX204',
+      snmpEnabled: true,
+      snmp: {
+        version: 'SNMP_V2C',
+        host: '10.100.101.10',
+        port: 161,
+        username: '',
+        securityLevel: 'NO_AUTH_NO_PRIV',
+        authProtocol: null,
+        privacyProtocol: null,
+        credentialConfigured: true,
+      },
+    });
+
+    const result = await service.poll(host, 'community', {
+      vendor: 'Juniper',
+      model: 'MX204',
+      sysDescr: 'Juniper Networks MX204 Junos',
+    });
+
+    expect(result).toMatchObject({ supported: false, error: null });
+    expect(repository.markUnsupported).toHaveBeenCalledWith('juniper-mx', expect.any(Date));
+    expect(client.get).not.toHaveBeenCalled();
+    expect(repository.saveReading).not.toHaveBeenCalled();
+  });
 });

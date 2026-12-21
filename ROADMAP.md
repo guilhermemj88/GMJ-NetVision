@@ -152,3 +152,15 @@ Itens concluídos estão em [`ESTADO_DO_PROJETO.md`](./ESTADO_DO_PROJETO.md) e [
 | Exposicao de `ssh_read_host` no gateway AION/HERMES | Proposta registrada; `gateway.json` intocado | Gate 4 |
 | Homologacao RouterOS v7 e Juniper MX204 | Pendente de equipamento autorizado/acesso SSH | Acesso real |
 | Publicacao na ITOP (mesmo codigo-fonte, isolamento total) | **Fase B concluida (2026-12-21)** — [`DIAGNOSTICO_ITOP_20261221.md`](./docs/DIAGNOSTICO_ITOP_20261221.md) e [`PLANO_PUBLICACAO_ITOP.md`](./docs/PLANO_PUBLICACAO_ITOP.md); nada publicado | Gates G1 (merge features ITOP + migrations + diff Web), G2 (backup) e G3 (aprovacao) |
+
+## 6. Monitoramento PPPoE — total agregado e exclusão de sessões dinâmicas (2026-12-21)
+
+| Item | Status | Dependencia / gate |
+| --- | --- | --- |
+| Coleta somente do total por equipamento via SNMP GET direcionado (Huawei BNG/MikroTik); sem contagem de interfaces e sem WALK periódico de sessões | **Concluido em codigo e testes** (nao publicado) | Aprovacao de publicacao + backup/rollback |
+| Juniper/Datacom/S6730/S6750 sem OID agregada validada → `pppSupported=false` (limitacao registrada, sem valor inventado) | **Concluido em codigo e testes** | Idem |
+| Exclusao de interfaces PPPoE dinamicas (`<pppoe-login>` RouterOS; `pp0.<unit>` Junos) de descoberta, persistencia, trafego, erros/descartes, alarmes, graficos automaticos, busca, coleta seletiva e metricas historicas | **Concluido em codigo e testes**; preserva fisicas/VLAN/LAG/subinterfaces/transporte (`pppoe-out*`, `Virtual-Ethernet*`, `Virtual-Template*`, `pp0`) | Idem |
+| Series temporais agregadas (`device.ppp.online_history`, min/max/media) | **Bloqueado por decisao**: continua `PPPOE_HISTORY_DISABLED`; nenhuma migration criada/executada | Aprovacao especifica de migration aditiva + backup + teste em schema separado |
+| Limpeza das linhas legadas de interfaces dinamicas (~11,5 mil na VNT) | **Nao executada** (preservacao de historico) | Aprovacao especifica + backup |
+| `search_pppoe_sessions` | **Indisponivel** (sem coleta real comprovada de sessoes individuais) | Coletor real validado + autorizacao |
+| Evidencias e regras completas | [`docs/PPPOE_MONITORAMENTO.md`](./docs/PPPOE_MONITORAMENTO.md) | — |

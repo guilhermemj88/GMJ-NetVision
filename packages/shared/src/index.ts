@@ -29,6 +29,7 @@ export * from './optical-history';
 export * from './physical';
 export * from './physical-interface';
 export * from './ppp';
+export * from './pppoe-interface';
 export * from './ssh-context';
 export * from './traffic-colors';
 export * from './types';
