@@ -242,3 +242,13 @@ sudo bash deploy/update.sh
 - **Núcleo compartilhado**: código, schema genérico, catálogo de métricas, perfis SNMP genéricos, motor de gráficos, RBAC, segurança, scripts de deploy. Não contém hostnames/IDs/IPs/credenciais obrigatórias da IMPLANTAR.
 - **Configuração da operadora**: `.env`/drop-ins, banco/credenciais, hosts e fontes, catálogos declarativos por operadora (ex.: `apps/web/src/components/uplinks/catalogs/<operadora>.ts`), allowlists, feature flags e janelas de ativação.
 - **Documentação**: exemplos usam placeholders; evidências históricas podem citar a IMPLANTAR, mas não são pré-requisito de instalação. Ao criar nova instalação, siga apenas este guia e os runbooks genéricos.
+
+## 11. Publicacao em duas operadoras — IMPLANTAR (referencia) → ITOP
+
+- **Mesmo codigo-fonte oficial**: publicar somente artefatos de build do commit aprovado (`apps/api` via `tsup`, `tools/mcp-netvision` via `tsc` + `copy-assets.cjs`, que ja produz as 65 tools sem patch manual). Nao usar fork nem patch em `server.js`.
+- **Checklist obrigatorio antes de publicar em outra operadora (somente leitura):** versao ativa de API/Web/MCP e hashes; `tools/list` real e contrato por tool; `vendor`/`model`/`firmware` dos equipamentos (usar `Device` + `DeviceMetricSample.sysDescr/sysObjectId`; resolvedor em `apps/api/src/infrastructure/ssh/device-identity-resolver.ts`); `prisma migrate status` e compatibilidade de schema; funcionalidades especificas da instalacao; conta de servico do MCP e papel; `gateway.json` local; backup e rollback **independentes**.
+- **Isolamento:** nunca replicar IDs de hosts, IPs, credenciais, `.env`, `gateway.json`, allowlists ou contas da IMPLANTAR. Cada operadora tem banco, backups e rollback proprios.
+- **Homologacao propria:** repetir a matriz de 17 operacoes por fabricante/firmware real da operadora, testes negativos via MCP (incluindo `command` extra rejeitado) e impacto operacional (SNMP paralelo, coleta seletiva, governador, Fast Observer, interfaces virtuais, dashboards).
+- **Fora de escopo:** VNT e SPEEDYWAY nao sao alteradas nesta linha; AION/HERMES nao e alterado.
+- Procedimento e gates completos: [`PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md`](./PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md). Catalogo de tools: [`CATALOGO_MCP_NETVISION.md`](./CATALOGO_MCP_NETVISION.md). Compatibilidade: [`COMPATIBILIDADE_SSH_FABRICANTES.md`](./COMPATIBILIDADE_SSH_FABRICANTES.md).
+- No item 7 do checklist §9, ler "ferramentas expostas somente leitura" como o conjunto consolidado de **65 tools**, com `ssh_read_host` presente somente se o perfil/gateway local autorizar.

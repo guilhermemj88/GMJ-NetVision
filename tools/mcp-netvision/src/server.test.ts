@@ -233,6 +233,7 @@ test("patch-ssh-readonly.cjs injeta ssh_read_host em bundle de producao sem toca
     assert.ok(patched.includes("function buildSshReadHostPayload(operation, params = {})"));
     assert.ok(patched.includes('server.registerTool("existing_tool", {});'), "existing tools must be preserved");
     assert.ok(patched.includes('apiRequest("POST", `/api/hosts/${encodeURIComponent(hostId)}/ssh/read`, payload, SSH_READ_HOST_TIMEOUT_MS)'));
+    assert.ok(patched.includes("}).strict(),"), "schema do patch deve ser estrito (rejeita campo extra command)");
     assert.equal((patched.match(/return server;/g) ?? []).length, 1);
     assert.ok(patched.indexOf('registerTool("ssh_read_host"') < patched.indexOf("    return server;"));
 

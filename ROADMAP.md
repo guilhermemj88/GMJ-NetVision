@@ -133,3 +133,16 @@ Itens concluídos estão em [`ESTADO_DO_PROJETO.md`](./ESTADO_DO_PROJETO.md) e [
 4. Toda nova coleta deve preservar continuidade RX/TX, distinguir zero real de ausência de dados e respeitar limites de recursos e isolamento por operadora.
 5. Toda funcionalidade de IA deve manter execução local das ferramentas no NetVision, validação/RBAC, rascunho como autoridade local, confirmação humana para gravar, limites de custo/tokens, kill switch e ausência de segredos no prompt.
 6. A documentação deve ser atualizada no mesmo commit da alteração e validada contra links/segredos.
+
+## 5. MCP consolidado, compatibilidade SSH e duas operadoras (2026-12-21)
+
+| Item | Status | Dependencia / gate |
+| --- | --- | --- |
+| Consolidacao das 65 tools no codigo-fonte + build normal sem patch | **Concluido em codigo e testes** (nao publicado) | Gate 1: aprovacao de publicacao na IMPLANTAR |
+| `ssh_read_host` com schema `.strict()` (rejeita `command` extra antes de SSH) | **Concluido em codigo e testes** (nao publicado) | Gate 1 |
+| Compatibilidade SSH por familia/firmware (V600/V800/V200) + `OPERATION_NOT_SUPPORTED_FOR_PLATFORM` | **Concluido em codigo e testes**; pendente reteste real | Gate 1 + matriz real pos-publicacao |
+| Identidade determinística dos 11 hosts sem `vendor`/`model` | **Diagnostico concluido** (10 UPDATE + 1 UNRESOLVED); nada gravado | Gate 1 + aprovacao para aplicar `PATCH /api/hosts/:id` |
+| Conta de servico dedicada `svc-mcp-operator` (OPERATOR) | Proposta registrada | Gate 4 |
+| Exposicao de `ssh_read_host` no gateway AION/HERMES | Proposta registrada; `gateway.json` intocado | Gate 4 |
+| Homologacao RouterOS v7 e Juniper MX204 | Pendente de equipamento autorizado/acesso SSH | Acesso real |
+| Publicacao na ITOP (mesmo codigo-fonte, isolamento total) | Planejamento registrado em `docs/PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md` | Gates 2 e 3 |

@@ -97,7 +97,7 @@ const registration = `    server.registerTool("ssh_read_host", {
             count: z.number().int().min(1).max(5).optional(),
             maxHops: z.number().int().min(1).max(30).optional(),
             lines: z.number().int().min(1).max(200).optional(),
-        }),
+        }).strict(),
     }, async ({ hostId, operation, ...params }) => {
         const payload = buildSshReadHostPayload(operation, params);
         return textResult(await apiRequest("POST", \`/api/hosts/\${encodeURIComponent(hostId)}/ssh/read\`, payload, SSH_READ_HOST_TIMEOUT_MS));

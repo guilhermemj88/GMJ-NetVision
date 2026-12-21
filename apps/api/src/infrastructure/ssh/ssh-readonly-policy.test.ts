@@ -4,8 +4,10 @@ import {
   SshReadonlyPolicyError,
   assertReadonlySshCommand,
   buildSshReadonlyPlan,
+  resolveSshReadonlyPlatform,
   resolveSshReadonlyVendor,
   type SshReadonlyOperation,
+  type SshReadonlyPlatform,
   type SshReadonlyVendor,
 } from './ssh-readonly-policy';
 
@@ -367,5 +369,75 @@ describe('assertReadonlySshCommand — deny de escrita, metacaracteres e allowli
     expect(() => assertReadonlySshCommand('HUAWEI_VRP', 'display ipv6 routing-table 2001:db8:: 32')).not.toThrow();
     expect(() => assertReadonlySshCommand('JUNIPER_JUNOS', 'show route table inet.3 | no-more')).not.toThrow();
     expect(() => assertReadonlySshCommand('MIKROTIK_ROUTEROS', '/mpls ldp neighbor print')).not.toThrow();
+  });
+});
+
+describe('resolveSshReadonlyPlatform — familia/firmware por modelo (fail-closed)', () => {
+  it.each([
+    [{ vendor: 'Huawei', model: 'S6750', deviceType: 'switch' }, 'HUAWEI_S6750_V600'],
+    [{ vendor: 'Huawei', model: 'S6750-H', deviceType: 'switch' }, 'HUAWEI_S6750_V600'],
+    [{ vendor: 'Huawei', model: 'NE8000 F1A', deviceType: 'router' }, 'HUAWEI_NE8000_V800'],
+    [{ vendor: 'Huawei', model: 'NE8000 F1A-8H20Q', deviceType: 'router' }, 'HUAWEI_NE8000_V800'],
+    [{ vendor: 'Huawei', model: 'NE8', deviceType: 'router' }, 'HUAWEI_GENERIC'],
+    [{ vendor: 'Huawei', model: 'S6730', deviceType: 'switch' }, 'HUAWEI_S_V200'],
+    [{ vendor: 'Huawei', model: 'S6730-H24X6C', deviceType: 'switch' }, 'HUAWEI_S_V200'],
+    [{ vendor: 'Huawei', model: 'S6720S-26Q-EI-24S-AC', deviceType: 'switch' }, 'HUAWEI_S_V200'],
+    [{ vendor: 'Huawei', model: '', deviceType: 'switch' }, 'HUAWEI_GENERIC'],
+    [{ vendor: 'Huawei', model: 'CE6865', deviceType: 'switch' }, 'HUAWEI_GENERIC'],
+    [{ vendor: 'Juniper', model: 'MX204', deviceType: 'router' }, 'JUNIPER_JUNOS'],
+    [{ vendor: 'Mikrotik', model: 'CCR 1036', deviceType: 'router' }, 'MIKROTIK_ROUTEROS'],
+    [{ vendor: 'Huawei Integrated Access Software', model: 'MA5800', deviceType: 'olt' }, null],
+    [{ vendor: null, model: null, deviceType: null }, null],
+  ] as Array<[{ vendor?: string | null; model?: string | null; deviceType?: string | null }, SshReadonlyPlatform | null]>)(
+    '%j -> %s',
+    (device, expected) => {
+      expect(resolveSshReadonlyPlatform(device)).toBe(expected);
+    },
+  );
+});
+
+describe('buildSshReadonlyPlan — capacidades por plataforma (homologacao real IMPLANTAR 2026-12-21)', () => {
+  it('S6750 V600: ARP_TABLE e OPTICAL_TRANSCEIVERS -> OPERATION_NOT_SUPPORTED_FOR_PLATFORM', () => {
+    for (const operation of ['ARP_TABLE', 'OPTICAL_TRANSCEIVERS'] as const) {
+      const error = policyError(() => buildSshReadonlyPlan('HUAWEI_VRP', operation, undefined, 'HUAWEI_S6750_V600'));
+      expect(error.code).toBe('OPERATION_NOT_SUPPORTED_FOR_PLATFORM');
+    }
+    // Operacoes homologadas no V600 continuam disponiveis.
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'VERSION', undefined, 'HUAWEI_S6750_V600').sections).toHaveLength(1);
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'LLDP_NEIGHBORS', undefined, 'HUAWEI_S6750_V600').sections[0]!.command).toBe('display lldp neighbor brief');
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'BGP_PEERS', undefined, 'HUAWEI_S6750_V600').sections).toHaveLength(1);
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'MPLS_LDP', undefined, 'HUAWEI_S6750_V600').sections).toHaveLength(2);
+  });
+
+  it('S6750 V600: SYSTEM_RESOURCES so executa cpu (memoria nao reconhecida no V600)', () => {
+    const sections = buildSshReadonlyPlan('HUAWEI_VRP', 'SYSTEM_RESOURCES', undefined, 'HUAWEI_S6750_V600').sections;
+    expect(sections).toEqual([{ name: 'cpu', command: 'display cpu-usage' }]);
+  });
+
+  it('NE8000 V800: OPTICAL_TRANSCEIVERS -> OPERATION_NOT_SUPPORTED_FOR_PLATFORM; ARP_TABLE usa display arp all', () => {
+    const error = policyError(() => buildSshReadonlyPlan('HUAWEI_VRP', 'OPTICAL_TRANSCEIVERS', undefined, 'HUAWEI_NE8000_V800'));
+    expect(error.code).toBe('OPERATION_NOT_SUPPORTED_FOR_PLATFORM');
+    const arp = buildSshReadonlyPlan('HUAWEI_VRP', 'ARP_TABLE', undefined, 'HUAWEI_NE8000_V800').sections;
+    expect(arp).toEqual([{ name: 'arp', command: 'display arp all' }]);
+    const resources = buildSshReadonlyPlan('HUAWEI_VRP', 'SYSTEM_RESOURCES', undefined, 'HUAWEI_NE8000_V800').sections;
+    expect(resources.map((s) => s.name)).toEqual(['cpu', 'memory']);
+  });
+
+  it('S6730/S6720 V200: mantem o catalogo classico completo (17 operacoes, com parametros obrigatorios)', () => {
+    const platform: SshReadonlyPlatform = 'HUAWEI_S_V200';
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'ARP_TABLE', undefined, platform).sections).toEqual([{ name: 'arp', command: 'display arp all' }]);
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'OPTICAL_TRANSCEIVERS', undefined, platform).sections[0]!.command).toBe('display transceiver verbose');
+    expect(
+      buildSshReadonlyPlan('HUAWEI_VRP', 'OPTICAL_TRANSCEIVERS', { interfaceName: '100GE0/0/2' }, platform).sections[0]!.command,
+    ).toBe('display transceiver diagnosis interface 100GE0/0/2');
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'SYSTEM_RESOURCES', undefined, platform).sections.map((s) => s.name)).toEqual(['cpu', 'memory']);
+  });
+
+  it('plataforma padrao por fabricante preserva o template historico (HUAWEI_GENERIC)', () => {
+    const explicit = buildSshReadonlyPlan('HUAWEI_VRP', 'ARP_TABLE', undefined, 'HUAWEI_GENERIC');
+    const implicit = buildSshReadonlyPlan('HUAWEI_VRP', 'ARP_TABLE');
+    expect(implicit.sections).toEqual(explicit.sections);
+    expect(buildSshReadonlyPlan('JUNIPER_JUNOS', 'ARP_TABLE').sections[0]!.command).toBe('show arp | no-more');
+    expect(buildSshReadonlyPlan('MIKROTIK_ROUTEROS', 'MPLS_LDP').sections[0]!.command).toBe('/mpls ldp neighbor print');
   });
 });
