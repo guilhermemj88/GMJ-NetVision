@@ -9,17 +9,17 @@
 | Operadora / alvo | Estado real da OID / coleta | Parecer |
 | --- | --- | --- |
 | **VNT — BNGs Huawei NE40/NE8000** | OID agregada responde em `RTR-CBF-VNV-NE40-BNG-01` e `RTR-CBF-JDM-NE8000-BNG-MPLS-01`; **NoSuchObject** em `RTR-CBF-VNV-NE40-BGP-01` e `RTR-CBF-JDM-NE8000-BGP-01` do mesmo modelo/família | **GO** para publicar a correção e expor total somente nos equipamentos cuja OID é suportada; os demais ficam `pppSupported=false` (limitação registrada, sem valor inventado) |
-| **VNT — BNGs MikroTik CCR1036 (RIO e DED)** | OID `1.3.6.1.4.1.9.9.150.1.1.1.0` = 2 e 27; tabela de sessões ao vivo = 2 e 27, **todas PPPoE** | **GO com ressalva semântica**: a OID RouterOS soma sessões PPP ativas (PPPoE + PPTP/L2TP); nesses dois BNGs o inventário não tem sessões PPP não-PPPoE e o valor coincide com PPPoE |
-| **VNT — RB1016 NOC** | OID = 3; tabela de sessões = 2 PPTP + 1 L2TP, **0 PPPoE** | **NO-GO para “PPPoE online”**: o contador é PPP total, não PPPoE; o código passa a marcar não suportado quando há `<pptp>/<l2tp>` no inventário. Depende de fonte PPPoE-only validada |
+| **VNT — BNGs MikroTik CCR1036 (RIO e DED)** | OID `1.3.6.1.4.1.9.9.150.1.1.1.0` = 2 e 27; tabela de sessões ao vivo = 2 e 27, **todas PPPoE** | **NO-GO para “PPPoE online”**: a OID RouterOS soma sessões PPP ativas (PPPoE + PPTP/L2TP); a ausência momentânea de PPTP/L2TP não prova que o equipamento só oferece PPPoE; o perfil MikroTik deixa de declarar a OID e o equipamento fica não suportado para total PPPoE (total PPP não é apresentado como PPPoE) |
+| **VNT — RB1016 NOC** | OID = 3; tabela de sessões = 2 PPTP + 1 L2TP, **0 PPPoE** | **NO-GO para “PPPoE online”**: contador PPP total; perfil MikroTik sem OID; não suportado para total PPPoE |
 | **VNT — switches Huawei S5732/S5700 e BGP NE40/NE8000** | OID Huawei ausente (`NoSuchObject`) | **NO-GO / não suportado** para total PPPoE; sem valor inventado |
-| **VNT — CCR1072 CGNAT** | OID = 0, nenhuma sessão | **GO**: zero é valor válido |
+| **VNT — CCR1072 CGNAT** | OID = 0, nenhuma sessão | **NO-GO para PPPoE-only** pelo mesmo motivo semântico; zero continua sendo valor válido quando houver capability PPPoE comprovada (Huawei) |
 | **VNT — backport cirúrgico** | Patch candidato contra a release ativa `vnt-ssh-mikrotik-c0b56a5f`, sem migration; build offline e smoke test OK | **GO técnico para autorização**; **não publicado**; aguarda aprovação específica |
 | **IMPLANTAR — NE40 BRAS (`BHE-VTA-NE40-BRAS-01`)** | OID Huawei = 22.128 (DB 22.132 no intervalo de poll) | **GO** para publicação do código; total válido |
 | **IMPLANTAR — NE8000 F1A BGP (`BHE-VTA-F1A-BGP-01`)** | OID Huawei = **0** válido | **GO** de capability (zero preservado); é BGP, não concentrador PPPoE |
 | **IMPLANTAR — `NE8-IXBR` (NE8000 F1A)** | Mesma família/versão do F1A anterior, mas **NoSuchObject** | **NO-GO / não suportado** naquele equipamento; evidencia que a capability é por dispositivo, não só por modelo/versão |
 | **IMPLANTAR — S6730/S6750/S6720/MA5800** | `NoSuchObject` | **NO-GO / não suportado** para total PPPoE |
 | **IMPLANTAR — Juniper MX204 (`VTA-MX204-BGP-01`)** | OIDs Huawei/MikroTik ausentes; produção antiga ainda exibe `pppSupported=true, pppOnline=0, SNMP_JUNIPER` | **NO-GO** para OID agregada; o código novo remove o WALK periódico da subscriber table e marca não suportado (sem valor) |
-| **IMPLANTAR — CCR 1036 SERVIDOR** | OID = 9; tabela de sessões = 8 PPTP + 1 L2TP, **0 PPPoE** | **NO-GO para “PPPoE online”**: contador PPP total; passa a não suportado pelo guard de sessões PPP não-PPPoE |
+| **IMPLANTAR — CCR 1036 SERVIDOR** | OID = 9; tabela de sessões = 8 PPTP + 1 L2TP, **0 PPPoE** | **NO-GO para “PPPoE online”**: contador PPP total; perfil MikroTik sem OID; não suportado para total PPPoE |
 | **IMPLANTAR — `BHE-VTA-6730-MPLS-02`** | Timeout (~4 s; host já FAILED) | **Indisponível**; timeout preserva último valor válido/não gera zero artificial |
 | **`search_pppoe_sessions` (VNT e IMPLANTAR)** | Sem coleta real de sessões individuais; nenhum dado individual exposto | **NO-GO / indisponível** até existir coletor real validado e autorizado |
 
@@ -49,13 +49,13 @@ Método: `snmpget -v2c -t 2 -r 1` direcionado para a OID escalar + `sysDescr`/`s
 
 | Operadora | Equipamento | Modelo | OID escalar | Tabela de sessões ao vivo (contagem) | Veredito |
 | --- | --- | --- | ---: | --- | --- |
-| VNT | `RTR-RIO-BAR-CCR1036-BNG-01` | CCR1036 | **2** | 2 sessões, **todas PPPoE** (2/2 casadas por login; 3 interfaces `<pppoe-*>` no IF-MIB, 1 sem par na tabela) | **GO com ressalva**: OID = PPPoE hoje; monitorar semântica se surgirem PPTP/L2TP |
-| VNT | `RTR-CBF-VNV-CCR1036-DED-01` | CCR1036 | **27** | 27 sessões, **todas PPPoE** (27/27 casadas; 27 interfaces dinâmicas) | **GO com ressalva** |
-| VNT | `RTR-CBF-ESC-CCR1016-NOC-01` | RB1016 (CCR1016-12G) | **3** | 3 sessões = **2 PPTP + 1 L2TP, 0 PPPoE** | **NO-GO**: OID é total PPP, não PPPoE; guard marca não suportado |
-| VNT | `RTR-CBF-JDM-CCR1072-CGNAT-01` | CCR1072 | **0** | 0 sessões | **GO**: zero válido |
-| IMPLANTAR | `CCR 1036 - SERVIDOR` | CCR1036 | **9** | 9 sessões = **8 PPTP + 1 L2TP, 0 PPPoE** | **NO-GO**: OID é total PPP, não PPPoE; guard marca não suportado |
+| VNT | `RTR-RIO-BAR-CCR1036-BNG-01` | CCR1036 | **2** | 2 sessões, **todas PPPoE** (2/2 casadas por login; 3 interfaces `<pppoe-*>` no IF-MIB, 1 sem par na tabela) | **NO-GO para PPPoE-only**: OID = PPP total; ausência momentânea de PPTP/L2TP não é prova suficiente |
+| VNT | `RTR-CBF-VNV-CCR1036-DED-01` | CCR1036 | **27** | 27 sessões, **todas PPPoE** (27/27 casadas; 27 interfaces dinâmicas) | **NO-GO para PPPoE-only**: mesmo motivo |
+| VNT | `RTR-CBF-ESC-CCR1016-NOC-01` | RB1016 (CCR1016-12G) | **3** | 3 sessões = **2 PPTP + 1 L2TP, 0 PPPoE** | **NO-GO**: OID é total PPP, não PPPoE; perfil sem OID |
+| VNT | `RTR-CBF-JDM-CCR1072-CGNAT-01` | CCR1072 | **0** | 0 sessões | **NO-GO para PPPoE-only**: perfil MikroTik sem OID; zero válido somente quando capability comprovada |
+| IMPLANTAR | `CCR 1036 - SERVIDOR` | CCR1036 | **9** | 9 sessões = **8 PPTP + 1 L2TP, 0 PPPoE** | **NO-GO**: OID é total PPP, não PPPoE; perfil sem OID |
 
-**Semântica comprovada:** no RouterOS o escalar `1.3.6.1.4.1.9.9.150.1.1.1.0` (subárvore Cisco-style `1.3.6.1.4.1.9.9.150`, tabela `1.1.3`) conta **sessões PPP ativas**, não exclusivamente PPPoE. Em BNG puro PPPoE (RIO/DED) o valor coincide com PPPoE; em RB1016/CCR1036 com PPTP/L2TP ele superestima PPPoE. Não foi inventada outra OID; o código novo detecta evidência de sessões não-PPPoE no inventário (`<pptp-*>`, `<l2tp-*>`, `<ovpn-*>`, `<sstp-*>`) e marca o equipamento como não suportado para o total PPPoE, sem publicar o valor misto.
+**Semântica comprovada:** no RouterOS o escalar `1.3.6.1.4.1.9.9.150.1.1.1.0` (subárvore Cisco-style `1.3.6.1.4.1.9.9.150`, tabela `1.1.3`) conta **sessões PPP ativas**, não exclusivamente PPPoE. Em RIO/DED o valor coincide com PPPoE no instante observado, mas **a ausência momentânea de sessões PPTP/L2TP não comprova que o equipamento ofereça apenas PPPoE**; o perfil `mikrotik` deixou de declarar a OID como capability PPPoE e o equipamento fica não suportado para o total PPPoE (sem publicar PPP total como PPPoE). Não foi inventada outra OID.
 
 ### 2.3 Tratamento de zero, timeout e OID ausente
 
@@ -180,12 +180,12 @@ Sem criar migration nesta etapa. A proposta de tabela/agregação por equipament
 Além do commit `2d5e6d70`, esta homologação corrigiu, em código e testes:
 
 1. `PppPollingService`: `NoSuchObject`/`NoSuchInstance` (lista vazia do `net-snmp` ou texto) → `markUnsupported`, nunca zero; valor inválido continua `saveFailure` preservando o último valor; timeout preserva o último valor; zero continua válido.
-2. Guard semântico MikroTik: se o inventário do host tem sessão PPP não-PPPoE (`<pptp>/<l2tp>/<ovpn>/<sstp>`), o OID RouterOS não é publicado como PPPoE (`markUnsupported`, sem GET).
+2. MikroTik: o perfil `mikrotik` deixou de declarar `pppOnlineOid`; o escalar RouterOS é total PPP ativo e não há evidência suficiente de PPPoE-only (a ausência momentânea de PPTP/L2TP não basta). O equipamento é marcado não suportado para total PPPoE, sem GET e sem publicar PPP total como PPPoE.
 3. Perfil `huawei-ne40` explícito; `huawei-generic` e S5732/S5700/S6720/S6730/S6750 deixam de declarar a OID Huawei; apenas `huawei-ne40` e `huawei-ne8000` declaram.
 4. Teste de regressão para colisão de `ifIndex` com linha legada dinâmica em `replaceInterfaces`, confirmando preservação do histórico (linha antiga em `ifIndex` negativo).
 5. Documentação (`PPPOE_MONITORAMENTO.md`, este relatório, proposta de histórico, evidências, estado/histórico/roadmap) e artefatos de backport em `deploy/vnt-backport-pppoe/`.
 
-Testes locais após as correções (sem banco de produção): API **364 arquivos / 5.749 testes passed** (132 skipped); shared **32 arquivos / 370 testes**; MCP **80 testes**.
+Testes locais após as correções (sem banco de produção): API **364 arquivos / 5.748 testes passed** (132 skipped); shared **32 arquivos / 367 testes**; MCP **80 testes**.
 
 ## 10. Pendências e autorização
 

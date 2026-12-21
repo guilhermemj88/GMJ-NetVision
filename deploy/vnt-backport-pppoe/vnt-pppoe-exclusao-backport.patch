@@ -12,7 +12,7 @@ diff --git a/packages/shared/src/pppoe-interface.ts b/packages/shared/src/pppoe-
 new file mode 100644
 --- /dev/null
 +++ b/packages/shared/src/pppoe-interface.ts
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,39 @@
 +/**
 + * Classificação de interfaces PPPoE dinâmicas individuais (sessões de assinante).
 + *
@@ -25,7 +25,6 @@ new file mode 100644
 + */
 +
 +const ROUTEROS_DYNAMIC_PPPOE = /^<pppoe-[^>]+>$/i;
-+const ROUTEROS_DYNAMIC_NON_PPPOE_PPP = /^<(?:pptp|l2tp|ovpn|sstp)-[^>]+>$/i;
 +const JUNOS_SUBSCRIBER_PPPOE_UNIT = /^pp0\.\d+$/;
 +
 +export interface PppoeInterfaceIdentity {
@@ -52,28 +51,6 @@ new file mode 100644
 +    }
 +  }
 +  return false;
-+}
-+
-+/**
-+ * Sessões PPP dinâmicas de outro protocolo (PPTP/L2TP/OVPN/SSTP) expostas pelo
-+ * RouterOS entre `<>`. Não são PPPoE e continuam preservadas no inventário,
-+ * mas evidenciam que o contador escalar RouterOS (que soma sessões PPP ativas)
-+ * não representa somente PPPoE naquele equipamento.
-+ */
-+export function isNonPppoePppSessionInterface(candidate: PppoeInterfaceIdentity): boolean {
-+  const name = normalize(candidate.name);
-+  const description = normalize(candidate.description);
-+  for (const value of name === description ? [name] : [name, description]) {
-+    if (!value) continue;
-+    if (ROUTEROS_DYNAMIC_NON_PPPOE_PPP.test(value)) return true;
-+  }
-+  return false;
-+}
-+
-+export function hasNonPppoePppSessionInterface(
-+  interfaces: readonly PppoeInterfaceIdentity[] | null | undefined,
-+): boolean {
-+  return Boolean(interfaces?.some((item) => isNonPppoePppSessionInterface(item)));
 +}
 diff --git a/src/infrastructure/persistence/prisma-host-repository.ts b/src/infrastructure/persistence/prisma-host-repository.ts
 --- a/src/infrastructure/persistence/prisma-host-repository.ts
@@ -291,12 +268,6 @@ diff --git a/src/infrastructure/persistence/prisma-host-repository.ts b/src/infr
 diff --git a/src/infrastructure/ppp/ppp-polling-service.ts b/src/infrastructure/ppp/ppp-polling-service.ts
 --- a/src/infrastructure/ppp/ppp-polling-service.ts
 +++ b/src/infrastructure/ppp/ppp-polling-service.ts
-@@ -1,4 +1,4 @@
--import type { HostRecord, PppSource } from '@gmj/shared';
-+import { hasNonPppoePppSessionInterface, type HostRecord, type PppSource } from '@gmj/shared';
- import type { SnmpProfileIdentity } from '../snmp/profiles/types';
- import { selectSnmpProfile } from '../snmp/profiles/catalog';
- import type { PppRepository } from './ppp-repository';
 @@ -28,6 +28,16 @@
      parsed = Number(Buffer.from(value).toString('utf8').trim());
    }
@@ -314,22 +285,7 @@ diff --git a/src/infrastructure/ppp/ppp-polling-service.ts b/src/infrastructure/
  }
  
  function pppSourceFor(vendor: string | undefined): PppSource | null {
-@@ -75,12 +85,27 @@
-       return { supported: false, collectedAt: attemptedAt.toISOString(), error: null };
-     }
- 
-+    if (profile.id === 'mikrotik' && hasNonPppoePppSessionInterface(device.interfaces)) {
-+      await this.repository.markUnsupported(device.id, attemptedAt);
-+      return {
-+        supported: false,
-+        collectedAt: attemptedAt.toISOString(),
-+        error: 'non-pppoe-ppp-sessions',
-+      };
-+    }
-+
-     try {
-       const rows = await this.client.get(device.snmp.host, [oid], {
-         community,
+@@ -81,6 +91,12 @@
          version: 'v2c',
          port: device.snmp.port,
        });
@@ -430,6 +386,33 @@ diff --git a/src/infrastructure/snmp/profiles/huawei/s6750.ts b/src/infrastructu
    opticalScalarEncoding: 'CENTI_DBM',
    // YunShan ja entrega o CSV de lane em dBm (real: 0.19,0.69,1.02,0.11) — nao
    // dividir por 100.
+diff --git a/src/infrastructure/snmp/profiles/mikrotik.ts b/src/infrastructure/snmp/profiles/mikrotik.ts
+--- a/src/infrastructure/snmp/profiles/mikrotik.ts
++++ b/src/infrastructure/snmp/profiles/mikrotik.ts
+@@ -1,9 +1,14 @@
+ import type { SnmpProfile } from './types';
+-import { MIKROTIK_PPP_ONLINE_OID } from './ppp-oids';
+ 
+ /**
+- * MikroTik RouterOS profile. MikroTik exposes PPP/PPPoE active sessions via the
+- * standard AAA session MIB scalar (validated against real equipment).
++ * MikroTik RouterOS profile.
++ *
++ * O escalar Cisco-style `1.3.6.1.4.1.9.9.150.1.1.1.0` responde no RouterOS como
++ * total de sessoes PPP ativas (PPPoE + PPTP/L2TP/OVPN/SSTP). Nao ha evidencia
++ * suficiente de que represente exclusivamente PPPoE: a ausencia momentanea de
++ * sessoes PPTP/L2TP nao prova que o equipamento so oferece PPPoE. Portanto o
++ * perfil nao declara `pppOnlineOid`; o PppPollingService marca o equipamento
++ * como nao suportado para total PPPoE, sem publicar total PPP como PPPoE.
+  */
+ export const mikrotikProfile: SnmpProfile = {
+   id: 'mikrotik',
+@@ -14,5 +19,4 @@
+   sysDescrPatterns: [/routeros|mikrotik/i],
+   sysObjectIdPatterns: [/^1\.3\.6\.1\.4\.1\.14988(?:\.|$)/],
+   metrics: {},
+-  pppOnlineOid: MIKROTIK_PPP_ONLINE_OID,
+ };
 diff --git a/src/infrastructure/snmp/snmp-service.ts b/src/infrastructure/snmp/snmp-service.ts
 --- a/src/infrastructure/snmp/snmp-service.ts
 +++ b/src/infrastructure/snmp/snmp-service.ts

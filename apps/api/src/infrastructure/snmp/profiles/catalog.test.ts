@@ -5,7 +5,7 @@ import {
   selectPppOnlineOid,
   selectSnmpProfile,
 } from './catalog';
-import { HUAWEI_PPP_ONLINE_OID, MIKROTIK_PPP_ONLINE_OID } from './ppp-oids';
+import { HUAWEI_PPP_ONLINE_OID } from './ppp-oids';
 
 describe('SNMP profile catalog', () => {
   it('selects generic when no vendor identity matches', () => {
@@ -161,9 +161,9 @@ describe('SNMP profile catalog', () => {
     expect(selectSnmpProfile({ vendor: 'Huawei', model: 'NE40E-X8A' }).id).toBe('huawei-ne40');
     expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'NE40E-X8A' })).toBe(HUAWEI_PPP_ONLINE_OID);
     expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'NE8000 F1A' })).toBe(HUAWEI_PPP_ONLINE_OID);
-    expect(selectPppOnlineOid({ vendor: 'MikroTik', sysDescr: 'RouterOS 7' })).toBe(
-      MIKROTIK_PPP_ONLINE_OID,
-    );
+    // MikroTik: o escalar RouterOS soma PPP ativo (PPPoE + PPTP/L2TP); sem
+    // evidencia suficiente de PPPoE-only, o perfil nao declara capability.
+    expect(selectPppOnlineOid({ vendor: 'MikroTik', sysDescr: 'RouterOS 7' })).toBeNull();
     expect(selectPppOnlineOid({ vendor: 'Juniper' })).toBeNull();
     expect(selectPppOnlineOid({ vendor: 'Datacom' })).toBeNull();
     // OLT MA5800 nao declara PPP online (dominio de acesso, nao BRAS).

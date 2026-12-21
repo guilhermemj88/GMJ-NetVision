@@ -1,4 +1,4 @@
-import { hasNonPppoePppSessionInterface, type HostRecord, type PppSource } from '@gmj/shared';
+import type { HostRecord, PppSource } from '@gmj/shared';
 import type { SnmpProfileIdentity } from '../snmp/profiles/types';
 import { selectSnmpProfile } from '../snmp/profiles/catalog';
 import type { PppRepository } from './ppp-repository';
@@ -89,20 +89,6 @@ export class PppPollingService {
       if (leaseGuard) await leaseGuard.assertHeld();
       await this.repository.markUnsupported(device.id, attemptedAt);
       return { supported: false, collectedAt: attemptedAt.toISOString(), error: null };
-    }
-
-    // RouterOS expõe o total de sessões PPP ativas (PPPoE + PPTP/L2TP/OVPN/SSTP)
-    // no OID Cisco-style. Se o inventário monitorado prova a existência de
-    // sessões PPP não-PPPoE, o escalar não representa somente PPPoE: registrar
-    // a limitação sem inventar um total PPPoE.
-    if (profile.id === 'mikrotik' && hasNonPppoePppSessionInterface(device.interfaces)) {
-      if (leaseGuard) await leaseGuard.assertHeld();
-      await this.repository.markUnsupported(device.id, attemptedAt);
-      return {
-        supported: false,
-        collectedAt: attemptedAt.toISOString(),
-        error: 'non-pppoe-ppp-sessions',
-      };
     }
 
     try {

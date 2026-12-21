@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { HostRecord } from '@gmj/shared';
-import { makeHost, makeInterface } from '../../test-fixtures';
+import { makeHost } from '../../test-fixtures';
 import type { PppRepository } from './ppp-repository';
 import { PppPollingService } from './ppp-polling-service';
 
@@ -66,7 +66,7 @@ describe('PppPollingService', () => {
     });
   });
 
-  it('reads the MikroTik PPP online OID and tags the source as SNMP_MIKROTIK', async () => {
+  it('MikroTik: nao declara OID como PPPoE (total PPP ativo nao prova ser exclusivamente PPPoE)', async () => {
     const client = makeClient([{ oid: '1.3.6.1.4.1.9.9.150.1.1.1.0', value: 2_048 }]);
     const repository = makeRepository();
     const service = new PppPollingService(client, repository);
@@ -88,17 +88,15 @@ describe('PppPollingService', () => {
       },
     });
 
-    await service.poll(host, 'community', {
+    const result = await service.poll(host, 'community', {
       vendor: 'MikroTik',
       sysDescr: 'RouterOS CCR1036-8G-2S+',
     });
 
-    expect(repository.saveReading).toHaveBeenCalledWith('mikrotik-ppp', {
-      supported: true,
-      online: 2_048,
-      source: 'SNMP_MIKROTIK',
-      updatedAt: expect.any(Date),
-    });
+    expect(result).toMatchObject({ supported: false, error: null });
+    expect(repository.markUnsupported).toHaveBeenCalledWith('mikrotik-ppp', expect.any(Date));
+    expect(client.get).not.toHaveBeenCalled();
+    expect(repository.saveReading).not.toHaveBeenCalled();
   });
 
   it('treats zero as a valid reading (never a timeout)', async () => {
@@ -155,46 +153,6 @@ describe('PppPollingService', () => {
 
     expect(result).toMatchObject({ supported: null, error: 'invalid value' });
     expect(repository.saveFailure).toHaveBeenCalledWith('huawei-ppp', expect.any(Date), 'Valor PPP inválido via SNMP');
-    expect(repository.saveReading).not.toHaveBeenCalled();
-  });
-
-  it('MikroTik com sessões PPP não-PPPoE no inventário: marca limitação sem consultar OID ou inventar total', async () => {
-    const client = makeClient([{ oid: '1.3.6.1.4.1.9.9.150.1.1.1.0', value: 3 }]);
-    const repository = makeRepository();
-    const service = new PppPollingService(client, repository);
-    const host = makeHost({
-      id: 'mikrotik-mixed',
-      hostname: 'RB1016-NOC',
-      vendor: 'MikroTik',
-      model: 'RB1016',
-      snmpEnabled: true,
-      snmp: {
-        version: 'SNMP_V2C',
-        host: '10.100.101.11',
-        port: 161,
-        username: '',
-        securityLevel: 'NO_AUTH_NO_PRIV',
-        authProtocol: null,
-        privacyProtocol: null,
-        credentialConfigured: true,
-      },
-    });
-    host.interfaces = [makeInterface({
-      id: 'if-pptp',
-      deviceId: host.id,
-      name: '<pptp-josenoc>',
-      description: '<pptp-josenoc>',
-      ifIndex: 23,
-    })];
-
-    const result = await service.poll(host, 'community', {
-      vendor: 'MikroTik',
-      sysDescr: 'RouterOS CCR1016-12G',
-    });
-
-    expect(result).toMatchObject({ supported: false, error: 'non-pppoe-ppp-sessions' });
-    expect(repository.markUnsupported).toHaveBeenCalledWith('mikrotik-mixed', expect.any(Date));
-    expect(client.get).not.toHaveBeenCalled();
     expect(repository.saveReading).not.toHaveBeenCalled();
   });
 

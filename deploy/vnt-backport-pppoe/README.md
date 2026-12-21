@@ -9,7 +9,7 @@ Aplicar na API atualmente publicada na VNT (`vnt-ssh-mikrotik-c0b56a5f`, linhage
 - excluir interfaces dinâmicas de sessão PPPoE RouterOS `<pppoe-login>` (e unidades Junos `pp0.<unit>`) de descoberta, persistência, leitura, status, tráfego, erros/descartes, alarmes, gráficos/busca e histórico;
 - não apagar linhas legadas nem histórico existente;
 - proteger reuso de `ifIndex` (linha antiga vai para `ifIndex` sintético negativo, preservando id e amostras);
-- corrigir capability PPP: somente NE40/NE8000 declaram a OID Huawei; MikroTik com sessões PPP não-PPPoE (`<pptp>/<l2tp>`) é marcado não suportado;
+- corrigir capability PPP: somente NE40/NE8000 declaram a OID Huawei; MikroTik não declara OID como PPPoE (o escalar RouterOS é total PPP ativo e não há evidência suficiente de PPPoE-only), ficando não suportado para total PPPoE;
 - tratar `NoSuchObject`/`NoSuchInstance` como limitação (não como zero) e manter timeout preservando o último valor válido;
 - reduzir churn de descoberta causado por novas sessões (sonda leve por GET de `ifName`/`ifDescr`, cache de dinâmicos).
 
@@ -19,7 +19,7 @@ Aplicar na API atualmente publicada na VNT (`vnt-ssh-mikrotik-c0b56a5f`, linhage
 
 | Arquivo | Função |
 | --- | --- |
-| `vnt-pppoe-exclusao-backport.patch` | Patch unificado contra `vnt-backport-src.tar.gz` (fonte da release ativa) — 11 arquivos |
+| `vnt-pppoe-exclusao-backport.patch` | Patch unificado contra `vnt-backport-src.tar.gz` (fonte da release ativa) — 12 arquivos |
 | `validate-candidate.sh` | Validação offline: aplica o patch em cópia descartável, compila bundle com esbuild e executa `node --check`/contagem de rotas; **não toca produção** |
 | `rollback-vnt-pppoe.sh` | Rollback da publicação (executar somente se autorizado e após publicar; restaura o drop-in anterior) |
 
@@ -30,15 +30,16 @@ Arquivos alterados pelo patch:
 - `src/infrastructure/snmp/snmp-service.ts`;
 - `src/infrastructure/persistence/prisma-host-repository.ts`;
 - `src/infrastructure/ppp/ppp-polling-service.ts`;
+- `src/infrastructure/snmp/profiles/mikrotik.ts`;
 - `src/infrastructure/snmp/profiles/huawei/{generic,ne40,s5732,s6730,s6750}.ts`.
 
 ## 3. Validação offline já executada
 
 - Patch aplica sem conflito em `vnt-backport-src.tar.gz` (`git apply --check` OK).
-- Bundle candidato compilado com esbuild 0.28.2 (`--bundle --platform=node --format=cjs --packages=external --alias:@gmj/shared=...`) e `node --check` OK (1.753.431 bytes; baseline reconstruído 1.745.122 bytes; release ativa 1.745.009 bytes).
+- Bundle candidato compilado com esbuild 0.28.2 (`--bundle --platform=node --format=cjs --packages=external --alias:@gmj/shared=...`) e `node --check` OK (1.752.470 bytes; baseline reconstruído 1.745.122 bytes; release ativa 1.745.009 bytes).
 - **124 rotas `/api/...` idênticas** ao baseline reconstruído (0 adicionadas/removidas).
 - Marcadores do backport SSH MikroTik preservados (`executeExec`, `system identity print`).
-- Smoke test offline do `PppPollingService` da linhagem VNT: `NoSuchObject` → `markUnsupported`; `0` → `saveReading`; timeout → `saveFailure` (preserva último valor); MikroTik com `<pptp>` no inventário → `markUnsupported` sem GET.
+- Smoke test offline do `PppPollingService` da linhagem VNT: `NoSuchObject` → `markUnsupported`; `0` → `saveReading`; timeout → `saveFailure` (preserva último valor); MikroTik → `markUnsupported` sem GET (total PPP não é apresentado como PPPoE).
 - Limitação: o tar reconstruído não contém arquivos somente-tipo (ex.: `snmp/profiles/types.ts`) nem suíte de testes da linhagem VNT; a validação de runtime na VNT só pode ocorrer na janela autorizada.
 
 ## 4. Procedimento proposto (NÃO EXECUTADO)

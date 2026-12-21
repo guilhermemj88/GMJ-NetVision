@@ -24,7 +24,8 @@ model PppoeOnlineSample {
   onlineLast    Int      // última leitura válida do bucket
   onlineMin     Int      // menor leitura válida do bucket
   onlineMax     Int      // maior leitura válida do bucket
-  source        String   // SNMP_HUAWEI | SNMP_MIKROTIK
+  onlineSum     BigInt   @default(0) // soma das leituras válidas do bucket (média correta = onlineSum / validSamples)
+  source        String   // fonte com capability PPPoE validada (ex.: SNMP_HUAWEI)
   lastSampleAt  DateTime // timestamp da última leitura válida
   createdAt     DateTime @default(now())
 
@@ -38,7 +39,8 @@ model PppoeOnlineSample {
 
 - **Identidade do BNG:** `deviceId` preservado; o vínculo com operadora/hostname/modelo/fabricante vem de `Device` (sem duplicar topologia).
 - **Qualidade de cada amostra:** `validSamples` conta somente leituras válidas (zero é válido; timeout, `NoSuchObject` e valor inválido **não** entram); `lastSampleAt` registra a última leitura válida. `bucketStart` sem amostras não é criado (lacuna explícita em vez de zero).
-- **Semântica:** só gravar quando `saveReading` for chamado (capability suportada e valor não negativo); o guard MikroTik de sessões PPP não-PPPoE e o `NoSuchObject` não geram linha. O `source` é o mesmo de `pppSource`.
+- **Semântica:** só gravar quando `saveReading` for chamado (capability PPPoE comprovada e valor não negativo); `NoSuchObject`/timeout e MikroTik (escalar PPP total sem prova PPPoE-only) não geram linha. O `source` é o mesmo de `pppSource` (ex.: `SNMP_HUAWEI`).
+- **Média histórica:** `onlineSum` (BigInt) é persistido junto com `validSamples`; a média ponderada correta é `onlineSum / validSamples` (não usar média simples de `onlineLast`). `onlineAvg` pode ser exposto como campo derivado na API de consulta, sem precisar de coluna extra; `onlineMin`/`onlineMax` continuam por leitura válida.
 - **Volume:** 288 buckets/dia por equipamento a 5 min (uma linha por equipamento/intervalo). Para 100 equipamentos e retenção de 90 dias: ~2,6 M linhas (muito menor que uma amostra por sessão/interface). O intervalo pode ser configurável por instalação se necessário.
 
 ## 3. Escrita e agregação
@@ -47,13 +49,14 @@ No ciclo de poll, após `PppPollingService` obter leitura válida (mesma transa�
 
 ```sql
 INSERT INTO "PppoeOnlineSample"
-  ("deviceId", "bucketStart", "bucketSeconds", "validSamples", "onlineLast", "onlineMin", "onlineMax", "source", "lastSampleAt")
-VALUES ($deviceId, date_bin($bucketSeconds * interval '1 second', $timestamp, 'epoch'), $bucketSeconds, 1, $online, $online, $online, $source, $timestamp)
+  ("deviceId", "bucketStart", "bucketSeconds", "validSamples", "onlineLast", "onlineMin", "onlineMax", "onlineSum", "source", "lastSampleAt")
+VALUES ($deviceId, date_bin($bucketSeconds * interval '1 second', $timestamp, 'epoch'), $bucketSeconds, 1, $online, $online, $online, $online, $source, $timestamp)
 ON CONFLICT ("deviceId", "bucketStart") DO UPDATE SET
   "validSamples" = "PppoeOnlineSample"."validSamples" + 1,
   "onlineLast" = EXCLUDED."onlineLast",
   "onlineMin" = LEAST("PppoeOnlineSample"."onlineMin", EXCLUDED."onlineMin"),
   "onlineMax" = GREATEST("PppoeOnlineSample"."onlineMax", EXCLUDED."onlineMax"),
+  "onlineSum" = "PppoeOnlineSample"."onlineSum" + EXCLUDED."onlineSum",
   "source" = EXCLUDED."source",
   "lastSampleAt" = EXCLUDED."lastSampleAt";
 ```
@@ -68,7 +71,7 @@ ON CONFLICT ("deviceId", "bucketStart") DO UPDATE SET
 - Para a entrega pedida, a API de gráficos/série deve expor, por BNG:
   - **Total atual:** `Device.pppOnline` + `pppUpdatedAt`/idade/frescor (180 s; nunca apresentar valor antigo como atual — `PPP_NOT_SUPPORTED`/indisponível quando não suportado ou sem leitura fresca);
   - **Evolução 24 h:** série de `onlineLast` por bucket (lacunas onde `validSamples=0`);
-  - **Mínimo / máximo / média 24 h:** `min(onlineMin)`, `max(onlineMax)`, média ponderada por `validSamples` (ou `avg(onlineLast)` por bucket, documentada);
+  - **Mínimo / máximo / média 24 h:** `min(onlineMin)`, `max(onlineMax)` e média ponderada `sum(onlineSum) / sum(validSamples)` (usar `onlineSum`/`validSamples`, nunca média simples de `onlineLast`);
   - **Comparação com o dia anterior:** mesma agregação na janela anterior de 24 h, com delta/percentual e aviso quando a janela anterior tiver lacunas.
 - Isolamento: toda consulta filtra `deviceId` do host autorizado e o operador da sessão; nenhuma consulta cruza operadoras. Paginação/limites: limite de buckets por resposta (ex.: 1.000), `limit`/`range` validados, timeouts e rate limit do gateway de gráficos preservados.
 - Ocultação: a série contém apenas `deviceId`, timestamp, contagem total e `source`; nenhum login/IP/MAC/sessão individual. `get_pppoe_summary`/MCP continuam somente leitura e com os mesmos filtros de permissão.
