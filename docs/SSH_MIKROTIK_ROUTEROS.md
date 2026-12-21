@@ -1,6 +1,8 @@
 # SSH em MikroTik RouterOS — diagnóstico do timeout e suporte read-only via canal `exec`
 
-Documento de conhecimento e portabilidade. Registra o diagnóstico do `TIMEOUT: SSH connection timeout` no host `CCR 1036 - SERVIDOR` da IMPLANTAR (2026-12-21), a correção implementada em código/testes (ainda **não publicada**) e o roteiro para atualizar as demais operadoras (SPEEDYWAY, VNT, ITOP) com a mesma correção.
+Documento de conhecimento e portabilidade. Registra o diagnóstico do `TIMEOUT: SSH connection timeout` no host `CCR 1036 - SERVIDOR` da IMPLANTAR (2026-12-21), a correção implementada e **publicada na IMPLANTAR** (release `ssh-mikrotik-340207dd`, 2026-12-21 00:57 UTC, sem migration) e o roteiro para atualizar as demais operadoras (SPEEDYWAY, VNT, ITOP) com a mesma correção.
+
+> **Estado:** publicado e homologado na IMPLANTAR — `Testar SSH` do `CCR 1036 - SERVIDOR` → `CONNECTED` (`SSH RouterOS respondeu (identidade: DMZ SERVIDORES E TELEFONIA)`) em 2026-12-21T00:57:36Z e monitor de 60 min sem regressões. Evidências da publicação em [`PUBLICACAO_SSH_MIKROTIK_20261221.md`](./PUBLICACAO_SSH_MIKROTIK_20261221.md). Nas demais operadoras (SPEEDYWAY, VNT, ITOP) a correção **ainda não foi aplicada** (checklist §6).
 
 ## 1. Sintoma
 
@@ -22,7 +24,7 @@ Sonda executada no servidor da IMPLANTAR usando o `ssh2` 1.17.0 da release ativa
 
 Estado das fontes SSH na IMPLANTAR no momento do diagnóstico (00:35 UTC): `CONNECTED` 14, `FAILED` 4, `CONFIGURED` 1, `DISABLED` 4. Os outros três hosts com `FAILED` **não são MikroTik** e não são afetados por esta correção: `IIE-VSR-X15-OLT-01` (`SSH command timeout`), `VTA-MX204-BGP-01` e `RNS-UAY-6720-MPLS-01` (`SSH transport failed`).
 
-## 3. Correção implementada em código (commit `9123171d`, 2026-12-21) — NÃO publicada
+## 3. Correção implementada em código (commit `9123171d`, 2026-12-21) — publicada na IMPLANTAR na release `ssh-mikrotik-340207dd`
 
 | Arquivo | Mudança |
 | --- | --- |
@@ -57,11 +59,13 @@ Não há migration, alteração de schema, endpoint novo, ferramenta MCP nova ou
 | Testes estendidos | `ssh-interface-service.test.ts` 20/20 (+7 MikroTik: `CONNECTED` via exec, variantes de vendor, saída inválida/exit ≠ 0, classificação de erros, credencial ausente, bloqueio de comandos VRP, óptica intocada); `ssh-client-impl.test.ts` 25/25 (caso 4 atualizado: timeout de handshake agora é `SSH connection timeout`); `credential-governance.test.ts` 6/6 |
 | Typecheck (`npm run typecheck -w @gmj/api`) | 0 erros |
 | Build (`npm run build -w @gmj/api`) | concluído |
-| Não executado | Deploy/publicação na IMPLANTAR e nas demais operadoras, migration, homologação real (aguardam aprovação) |
+| Base de produção (`0d5c5744` + cherry-pick `9123171d` = commit `340207dd`, branch `release/ssh-mikrotik-20261221`) | suíte API **353 arquivos / 5.434 testes** passaram (21/132 skipped), typecheck 0 erros, build OK (`server.cjs` SHA-256 `5645a592f904485bc5c1eaaeece94b73bfac59589a225ad724121df9806d193f`) |
+| Publicação e homologação real na IMPLANTAR (2026-12-21 00:57 UTC) | `Testar SSH` do `CCR 1036 - SERVIDOR` → HTTP 200 em 1,814 s, `CONNECTED` com identidade `DMZ SERVIDORES E TELEFONIA`; `DeviceSourceHealth` SSH `CONNECTED`; monitor de 60 min sem regressões — ver [`PUBLICACAO_SSH_MIKROTIK_20261221.md`](./PUBLICACAO_SSH_MIKROTIK_20261221.md) |
+| Não executado | Publicação nas demais operadoras (SPEEDYWAY, VNT, ITOP), migration (não há) |
 
 ## 6. Atualização das demais operadoras (SPEEDYWAY, VNT, ITOP)
 
-A correção é **do lado do NetVision** — não exige nenhuma alteração no RouterOS (não habilitar serviço, não criar usuário, não alterar `/ip service`, firewall ou qualquer configuração). Cada operadora é atualizada de forma independente, somente após aprovação específica e com backup/rollback próprios.
+A correção é **do lado do NetVision** — não exige nenhuma alteração no RouterOS (não habilitar serviço, não criar usuário, não alterar `/ip service`, firewall ou qualquer configuração). Cada operadora é atualizada de forma independente, somente após aprovação específica e com backup/rollback próprios. A IMPLANTAR já recebeu a correção na release `ssh-mikrotik-340207dd` (commit `340207dd`, cherry-pick de `9123171d` sobre `0d5c5744`); nas demais operadoras é necessário publicar uma release que contenha o commit `9123171d` (ou `340207dd`).
 
 Checklist por operadora:
 
@@ -80,7 +84,7 @@ Observações de portabilidade:
 
 ## 7. Pendências e próximos passos
 
-1. **Aprovação para publicar na IMPLANTAR** (release versionada da API, sem migration), manter rollback, repetir **Testar SSH** no `CCR 1036 - SERVIDOR` e confirmar `CONNECTED` + identidade, monitorar logs/health por 60 min.
-2. Depois da publicação na IMPLANTAR, aplicar o checklist §6 nas demais operadoras, uma por vez, com aprovação específica.
-3. Investigar separadamente os demais hosts SSH `FAILED` (`IIE-VSR-X15-OLT-01`, `VTA-MX204-BGP-01`, `RNS-UAY-6720-MPLS-01`).
-4. Avaliar, no futuro e com escopo próprio, descoberta de interfaces RouterOS via canal `exec` (não usar a CLI VRP em MikroTik).
+1. ~~Aprovação para publicar na IMPLANTAR~~ — **concluído em 2026-12-21 00:57 UTC**: release `ssh-mikrotik-340207dd` publicada sem migration, `Testar SSH` do `CCR 1036 - SERVIDOR` → `CONNECTED` com identidade, monitor de 60 min sem regressões ([`PUBLICACAO_SSH_MIKROTIK_20261221.md`](./PUBLICACAO_SSH_MIKROTIK_20261221.md)); rollback disponível em `/opt/netvision-auto-activate/rollback/ssh-mikrotik-340207dd/`.
+2. **Pendente:** aplicar o checklist §6 nas demais operadoras (SPEEDYWAY, VNT, ITOP), uma por vez, com aprovação específica.
+3. **Pendente:** investigar separadamente os demais hosts SSH `FAILED` da IMPLANTAR (`IIE-VSR-X15-OLT-01`, `VTA-MX204-BGP-01`, `RNS-UAY-6720-MPLS-01`), que não são MikroTik.
+4. **Pendente (futuro, escopo próprio):** avaliar descoberta de interfaces RouterOS via canal `exec` (não usar a CLI VRP em MikroTik).
