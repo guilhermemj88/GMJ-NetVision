@@ -131,6 +131,18 @@ function isSafeInterfaceName(value: string): boolean {
   return INTERFACE_NAME.test(value);
 }
 
+/**
+ * Huawei VRP nao aceita CIDR com `/` em `display ip routing-table` (evidencia de homologacao
+ * 2026-12-21: S6730 V200R022 e NE8000 V800R022 rejeitam `10.100.101.0/24` com "Wrong parameter").
+ * A sintaxe documentada e `<endereco> <mask-length>` (ou apenas o endereco). IPv6 usa `display ipv6 routing-table`.
+ */
+function huaweiRoutingTableCommand(prefix: string | undefined): string {
+  if (!prefix) return 'display ip routing-table';
+  const [base, length] = prefix.split('/');
+  const family = base!.includes(':') ? 'ipv6' : 'ip';
+  return length ? `display ${family} routing-table ${base} ${length}` : `display ${family} routing-table ${base}`;
+}
+
 const PARAMS_BY_OPERATION: Record<SshReadonlyOperation, { required: readonly (keyof SshReadonlyParams)[]; optional: readonly (keyof SshReadonlyParams)[] }> = {
   VERSION: { required: [], optional: [] },
   SYSTEM_RESOURCES: { required: [], optional: [] },
@@ -248,9 +260,10 @@ function huaweiSections(operation: SshReadonlyOperation, params: SshReadonlyPara
     case 'MPLS_LSP':
       return [{ name: 'lsp', command: 'display mpls lsp' }];
     case 'ROUTING_TABLE':
-      return [{ name: 'routing_table', command: params.prefix ? `display ip routing-table ${params.prefix}` : 'display ip routing-table' }];
+      return [{ name: 'routing_table', command: huaweiRoutingTableCommand(params.prefix) }];
     case 'ARP_TABLE':
-      return [{ name: 'arp', command: 'display arp all' }];
+      // VRP V600 (S6750) rejeita `display arp all` ("Too many parameters"); `display arp` vale em V200/V600/V800.
+      return [{ name: 'arp', command: 'display arp' }];
     case 'MAC_TABLE':
       return [{ name: 'mac_table', command: 'display mac-address' }];
     case 'LLDP_NEIGHBORS':
@@ -412,8 +425,11 @@ const ALLOWED_HUAWEI: readonly RegExp[] = [
   /^display mpls ldp session$/,
   /^display mpls lsp$/,
   /^display ip routing-table$/,
-  new RegExp(`^display ip routing-table ${PREFIX}$`),
-  /^display arp all$/,
+  /^display ip routing-table \d{1,3}(?:\.\d{1,3}){3}$/,
+  /^display ip routing-table \d{1,3}(?:\.\d{1,3}){3} \d{1,2}$/,
+  /^display ipv6 routing-table [0-9A-Fa-f:]{2,39}$/,
+  /^display ipv6 routing-table [0-9A-Fa-f:]{2,39} \d{1,3}$/,
+  /^display arp$/,
   /^display mac-address$/,
   /^display lldp neighbor brief$/,
   /^display logbuffer$/,
