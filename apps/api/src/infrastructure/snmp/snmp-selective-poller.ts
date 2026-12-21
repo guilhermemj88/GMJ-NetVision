@@ -26,6 +26,12 @@ import type { SelectiveCollectionRegistry } from './selective-collection-registr
 
 export const SELECTIVE_TASK = 'POLL_SELECTIVE' as const;
 
+/**
+ * Antecedência com que o poller normal deixa de iniciar tarefas longas (auxiliares) em um host que
+ * tem grupo seletivo a vencer, para não segurar a trava do host (e o lease) na hora do grupo vencer.
+ */
+export const DEFAULT_SELECTIVE_AUX_HOLD_LEAD_MS = 30_000;
+
 export interface SelectiveHostRunMetric {
   hostId: string;
   hostname: string;
@@ -64,6 +70,8 @@ export interface SelectiveSnmpPollerOptions {
   hostLock?: HostBusyLock;
   /** Piloto: quando não vazio, apenas estes hostIds podem ser coletados. */
   hostAllowlist?: readonly string[];
+  /** Antecedência (ms) em que tarefas longas normais são adiadas em hosts com grupo seletivo a vencer. */
+  auxLeadMs?: number;
   leaseEnabled?: boolean;
   leaseTtlMs?: number;
   leaseRetryMs?: number;
@@ -145,6 +153,7 @@ export class SelectiveSnmpPoller {
   private readonly hostLimiter: HostSlotLimiter | null;
   private readonly hostLock: HostBusyLock | null;
   private readonly hostAllowlist: Set<string>;
+  private readonly auxLeadMs: number;
   private readonly leaseEnabled: boolean;
   private readonly leaseTtlMs: number;
   private readonly leaseRetryMs: number;
@@ -181,6 +190,11 @@ export class SelectiveSnmpPoller {
     this.hostLimiter = options.hostLimiter ?? null;
     this.hostLock = options.hostLock ?? null;
     this.hostAllowlist = new Set(options.hostAllowlist ?? []);
+    this.auxLeadMs = clamp(
+      Math.floor(options.auxLeadMs ?? DEFAULT_SELECTIVE_AUX_HOLD_LEAD_MS),
+      0,
+      600_000,
+    );
     this.leaseEnabled = options.leaseEnabled !== false;
     this.leaseTtlMs = clamp(Math.floor(options.leaseTtlMs ?? 60_000), 100, 3_600_000);
     this.leaseRetryMs = clamp(Math.floor(options.leaseRetryMs ?? 5_000), 10, 60_000);
@@ -285,34 +299,41 @@ export class SelectiveSnmpPoller {
 
   /**
    * Demanda imediata de prioridade para o poller normal: quantas vagas do pool global devem ficar
-   * livres e quais hosts têm grupo seletivo vencido (o poller normal não inicia tarefa neles). Sem
-   * isso, a fila de tarefas auxiliares (que esperam token AUX do governador segurando o worker)
-   * ocupa os 4 slots por minutos e mata de fome a coleta seletiva.
+   * livres, quais hosts têm grupo seletivo vencido (o poller normal não inicia nenhuma tarefa neles)
+   * e quais têm grupo a vencer dentro de `auxLeadMs` (não inicia tarefa longa/auxiliar neles, para
+   * não segurar a trava do host e o lease na hora do grupo vencer). Sem isso, a fila de tarefas
+   * auxiliares (que esperam token AUX do governador segurando o worker) ocupa os 4 slots por
+   * minutos e mata de fome a coleta seletiva.
    */
-  higherPriorityDemand(now = this.now()): { slots: number; hostIds: Set<string> } {
+  higherPriorityDemand(now = this.now()): { slots: number; hostIds: Set<string>; auxHoldHostIds: Set<string> } {
     const hostIds = new Set<string>();
-    if (this.stopped) return { slots: 0, hostIds };
-    const capacity = this.concurrency - this.active;
-    if (capacity <= 0) return { slots: 0, hostIds };
+    const auxHoldHostIds = new Set<string>();
+    if (this.stopped) return { slots: 0, hostIds, auxHoldHostIds };
+    const capacity = Math.max(0, this.concurrency - this.active);
     const hosts = this.hostsCache?.hosts ?? [];
-    let slots = 0;
+    let dueHosts = 0;
     for (const host of hosts) {
       if (!this.isEligible(host)) continue;
       const state = this.hostStates.get(host.id);
-      if (!state || state.busy) continue;
-      if (this.hostLock?.isLocked(host.id)) continue;
-      let due = false;
+      if (!state) continue;
+      let dueNow = false;
+      let dueSoon = false;
       for (const group of state.groups.values()) {
         if (group.nextDueAt <= now) {
-          due = true;
+          dueNow = true;
+          dueSoon = true;
           break;
         }
+        if (group.nextDueAt <= now + this.auxLeadMs) dueSoon = true;
       }
-      if (!due) continue;
+      if (!dueSoon) continue;
+      auxHoldHostIds.add(host.id);
+      if (!dueNow) continue;
+      if (state.busy || this.hostLock?.isLocked(host.id)) continue;
       hostIds.add(host.id);
-      if (slots < capacity) slots += 1;
+      dueHosts += 1;
     }
-    return { slots, hostIds };
+    return { slots: Math.min(capacity, dueHosts), hostIds, auxHoldHostIds };
   }
 
   private needsHostReload(version: number): boolean {

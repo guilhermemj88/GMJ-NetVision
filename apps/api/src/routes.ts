@@ -962,8 +962,14 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     priorityHostIds: config.SNMP_POLL_PRIORITY_HOST_IDS,
     hostLimiter: snmpHostLimiter,
     hostLock: snmpHostLock,
-    // Prioridade para a coleta seletiva: o poller normal cede vaga/host quando há grupo seletivo vencido.
-    ...(selectivePoller ? { higherPriorityDemand: (now: number) => selectivePoller.higherPriorityDemand(now) } : {}),
+    // Prioridade para a coleta seletiva: o poller normal cede vaga/host quando há grupo seletivo vencido e
+    // reserva 1 das 4 vagas do pool global para tarefas curtas (POLL/seletivo) ao limitar auxiliares a 3.
+    ...(selectivePoller
+      ? {
+          higherPriorityDemand: (now: number) => selectivePoller.higherPriorityDemand(now),
+          auxiliaryConcurrency: Math.max(1, config.SNMP_POLL_HOST_CONCURRENCY - 1),
+        }
+      : {}),
     separateDiscovery: config.SNMP_POLL_SEPARATE_DISCOVERY,
     discoveryConcurrency: config.SNMP_POLL_DISCOVERY_CONCURRENCY,
     separateAuxiliary: config.SNMP_POLL_SEPARATE_AUXILIARY,

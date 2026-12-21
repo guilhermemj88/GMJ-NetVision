@@ -607,7 +607,7 @@ describe('SelectiveSnmpPoller — reconciliação com o plano', () => {
 });
 
 describe('SelectiveSnmpPoller — prioridade sobre o poller normal (anti-starvation)', () => {
-  it('informa vagas e hosts vencidos ao poller normal e zera após executar ou parar', async () => {
+  it('informa vagas, hosts vencidos e hosts com grupo a vencer ao poller normal; zera após executar ou parar', async () => {
     let clock = 1_000;
     const hosts = [host('h1'), host('h2'), host('h3')];
     const repo = createRepository(hosts);
@@ -623,15 +623,28 @@ describe('SelectiveSnmpPoller — prioridade sobre o poller normal (anti-starvat
       jitterRatio: 0,
       leaseEnabled: false,
       hostLock: lock,
+      auxLeadMs: 0,
       now: () => now.value,
     });
     await poller.pollDue(now.value);
-    expect(poller.higherPriorityDemand(now.value)).toEqual({ slots: 0, hostIds: new Set() });
+    expect(poller.higherPriorityDemand(now.value)).toEqual({
+      slots: 0,
+      hostIds: new Set(),
+      auxHoldHostIds: new Set(),
+    });
 
     now.value = 120_000; // todos os grupos vencidos
-    expect(poller.higherPriorityDemand(now.value)).toEqual({ slots: 2, hostIds: new Set(['h1', 'h2', 'h3']) });
+    expect(poller.higherPriorityDemand(now.value)).toEqual({
+      slots: 2,
+      hostIds: new Set(['h1', 'h2', 'h3']),
+      auxHoldHostIds: new Set(['h1', 'h2', 'h3']),
+    });
     const release = lock.tryLock('h2')!;
-    expect(poller.higherPriorityDemand(now.value)).toEqual({ slots: 2, hostIds: new Set(['h1', 'h3']) });
+    expect(poller.higherPriorityDemand(now.value)).toEqual({
+      slots: 2,
+      hostIds: new Set(['h1', 'h3']),
+      auxHoldHostIds: new Set(['h1', 'h2', 'h3']),
+    });
     release();
 
     await poller.pollDue(now.value);
@@ -640,14 +653,66 @@ describe('SelectiveSnmpPoller — prioridade sobre o poller normal (anti-starvat
     const pending = poller.higherPriorityDemand(now.value);
     expect(pending.slots).toBe(1);
     expect(pending.hostIds.size).toBe(1);
+    expect(pending.auxHoldHostIds.size).toBe(1);
     now.value += 1;
     await poller.pollDue(now.value);
     await poller.waitForIdle();
     expect(service.pollSelectiveTraffic).toHaveBeenCalledTimes(3);
-    expect(poller.higherPriorityDemand(now.value + 1)).toEqual({ slots: 0, hostIds: new Set() });
+    expect(poller.higherPriorityDemand(now.value + 1)).toEqual({
+      slots: 0,
+      hostIds: new Set(),
+      auxHoldHostIds: new Set(),
+    });
 
     await poller.stop();
-    expect(poller.higherPriorityDemand(now.value + 120_000)).toEqual({ slots: 0, hostIds: new Set() });
+    expect(poller.higherPriorityDemand(now.value + 120_000)).toEqual({
+      slots: 0,
+      hostIds: new Set(),
+      auxHoldHostIds: new Set(),
+    });
+  });
+
+  it('antecipa em auxHoldHostIds os hosts com grupo a vencer dentro de auxLeadMs (sem bloquear o host inteiro)', async () => {
+    let clock = 1_000;
+    const hosts = [host('h1'), host('h2')];
+    const repo = createRepository(hosts);
+    const service = createService();
+    const registry = registryFor(
+      () =>
+        plan([
+          { hostId: 'h1', groups: [{ cadenceSeconds: 60, interfaceIds: ['a'] }] },
+          { hostId: 'h2', groups: [{ cadenceSeconds: 60, interfaceIds: ['b'] }] },
+        ]),
+      () => clock,
+    );
+    const now = { value: clock };
+    const poller = new SelectiveSnmpPoller(repo, service, registry, {
+      concurrency: 1,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      auxLeadMs: 20_000,
+      now: () => now.value,
+    });
+    await poller.pollDue(now.value);
+    const due = Object.fromEntries(
+      poller.snapshot().hosts.map((item) => [item.hostId, item.groups[0]!.nextDueAt]),
+    ) as Record<string, number>;
+    const earliestHost = due.h1! <= due.h2! ? 'h1' : 'h2';
+    const earliestDue = Math.min(due.h1!, due.h2!);
+    // Faltando 25 s para o vencimento mais próximo: ninguém está retido nem há vaga reservada.
+    const before = poller.higherPriorityDemand(earliestDue - 25_000);
+    expect(before.slots).toBe(0);
+    expect(before.hostIds.size).toBe(0);
+    expect(before.auxHoldHostIds.size).toBe(0);
+    // Faltando 19 s: o host mais próximo entra em auxHoldHostIds (tarefas longas adiadas), sem vaga/host bloqueado.
+    const near = poller.higherPriorityDemand(earliestDue - 19_000);
+    expect(near.slots).toBe(0);
+    expect(near.hostIds.size).toBe(0);
+    expect(near.auxHoldHostIds.has(earliestHost)).toBe(true);
+    // No vencimento: host reservado e vaga pedida.
+    const dueNow = poller.higherPriorityDemand(earliestDue + 1);
+    expect(dueNow.hostIds.has(earliestHost)).toBe(true);
+    expect(dueNow.slots).toBe(1);
   });
 
   it('não sofre starvation quando o poller normal satura o pool: roda na vaga cedida antes da fila normal', async () => {

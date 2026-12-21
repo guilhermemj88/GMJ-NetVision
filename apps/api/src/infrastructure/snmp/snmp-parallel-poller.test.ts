@@ -635,6 +635,98 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     expect(limiter.snapshot().active).toBe(0);
   });
 
+  it('limita tarefas longas a auxiliaryConcurrency vagas e mantém vaga livre para POLL', async () => {
+    const limiter = new HostSlotLimiter(4);
+    const hosts = [host('a1'), host('a2'), host('a3'), host('a4'), host('p1')];
+    let activeLong = 0;
+    let maxLong = 0;
+    let pollWhileLongFull = 0;
+    const service = createService({
+      pollHost: async () => {
+        if (activeLong === 3) pollWhileLongFull += 1;
+        await delay(5);
+        return {};
+      },
+      pollAuxiliaryTask: async () => {
+        activeLong += 1;
+        maxLong = Math.max(maxLong, activeLong);
+        await delay(40);
+        activeLong -= 1;
+        return null;
+      },
+    });
+    const poller = new ParallelSnmpPoller(createRepository(hosts), service, 3_600_000, {
+      concurrency: 4,
+      auxiliaryConcurrency: 3,
+      trafficIntervalMs: 3_600_000,
+      auxiliaryIntervalMs: 1_000,
+      hostLimiter: limiter,
+      separateDiscovery: false,
+      separateAuxiliary: true,
+      jitterRatio: 0,
+      leaseEnabled: false,
+    });
+    await poller.pollDue(1_000); // agenda: auxiliares vencem em ~1 s; POLL só em ~1 h
+    await poller.pollDue(2_500);
+    expect(activeLong).toBe(3);
+    expect(maxLong).toBe(3);
+    expect(limiter.snapshot().active).toBe(3); // 1 das 4 vagas fica livre para tarefas curtas
+
+    // Torna o POLL de um host livre vencido: ele usa a vaga reservada mesmo com as 3 tarefas longas em voo.
+    const internal = poller as unknown as {
+      hostStates: Map<string, { tasks: Record<string, { nextDueAt: number }> }>;
+    };
+    const idleHostId = poller.snapshot().hosts.find((item) => !item.busy)!.hostId;
+    internal.hostStates.get(idleHostId)!.tasks.POLL!.nextDueAt = 2_500;
+    await poller.pollDue(2_500);
+    expect(activeLong).toBe(3);
+    expect(limiter.snapshot().active).toBe(4);
+    await poller.waitForIdle();
+    expect(pollWhileLongFull).toBe(1);
+    expect(service.pollHost).toHaveBeenCalledTimes(1);
+    expect(limiter.snapshot().active).toBe(0);
+  });
+
+  it('adia apenas tarefas longas em hosts de auxHoldHostIds; POLL continua', async () => {
+    const hosts = [host('h1'), host('h2')];
+    const calls: string[] = [];
+    const service = createService({
+      pollHost: async (item) => {
+        calls.push('POLL:' + (item as HostRecord).id);
+        return {};
+      },
+      pollAuxiliaryTask: async (item, kind) => {
+        calls.push(String(kind) + ':' + (item as HostRecord).id);
+        return null;
+      },
+    });
+    let auxHold = new Set<string>(['h1']);
+    const poller = new ParallelSnmpPoller(createRepository(hosts), service, 1_000, {
+      concurrency: 4,
+      separateDiscovery: false,
+      separateAuxiliary: true,
+      trafficIntervalMs: 1_000,
+      auxiliaryIntervalMs: 1_000,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      higherPriorityDemand: () => ({ slots: 0, hostIds: new Set(), auxHoldHostIds: auxHold }),
+    });
+    await poller.pollDue(1_000);
+    await poller.pollDue(2_500);
+    await poller.waitForIdle();
+    await poller.pollDue(2_600); // POLL já terminou: agora as auxiliares de h2 (h1 retido) podem rodar
+    await poller.waitForIdle();
+    // POLL rodou nos dois hosts; auxiliares só no host fora de auxHoldHostIds.
+    expect(calls.filter((c) => c === 'POLL:h1' || c === 'POLL:h2')).toHaveLength(2);
+    expect(calls.some((c) => !c.startsWith('POLL:') && c.endsWith(':h2'))).toBe(true);
+    expect(calls.some((c) => !c.startsWith('POLL:') && c.endsWith(':h1'))).toBe(false);
+
+    auxHold = new Set();
+    await poller.pollDue(3_000);
+    await poller.waitForIdle();
+    expect(calls.some((c) => !c.startsWith('POLL:') && c.endsWith(':h1'))).toBe(true);
+  });
+
   it('exclui hosts reservados a outro poller sem afetar a allowlist', async () => {
     const hosts = [host('pilot'), host('legacy'), host('other')];
     const calls: string[] = [];

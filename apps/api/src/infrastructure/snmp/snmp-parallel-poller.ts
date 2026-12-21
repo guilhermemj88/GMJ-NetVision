@@ -40,6 +40,13 @@ export interface ParallelSnmpPollerOptions {
    * grupo seletivo vencido — evita starvation quando a fila normal satura os 4 workers.
    */
   higherPriorityDemand?: (now: number) => HigherPriorityDemand;
+  /**
+   * Máximo de tarefas longas (tudo que não é POLL: OPTICAL/MPLS/PPP/BGP/DISCOVERY) simultâneas.
+   * Elas esperam token nas categorias AUXILIARY/DISCOVERY do governador segurando o worker por
+   * dezenas de segundos; limitá-las deixa sempre ≥1 vaga do pool global para POLL/seletivo (60 s).
+   * Default = concurrency (sem limitação adicional).
+   */
+  auxiliaryConcurrency?: number;
   /** Compatibilidade: chama pollHost(host, {}) mesmo sem opções (SnmpPoller paralelo). */
   alwaysPassPollOptions?: boolean;
   separateDiscovery?: boolean;
@@ -66,6 +73,11 @@ export interface HigherPriorityDemand {
   slots: number;
   /** Hosts que aguardam coleta prioritária e não devem receber tarefa normal agora. */
   hostIds: ReadonlySet<string>;
+  /**
+   * Hosts com coleta prioritária próxima: tarefas longas (auxiliares/discovery) não devem começar
+   * neles para não segurar a trava do host quando o grupo prioritário vencer; POLL (curto) continua.
+   */
+  auxHoldHostIds?: ReadonlySet<string>;
 }
 
 export interface SnmpHostRunMetric {
@@ -218,6 +230,7 @@ export class ParallelSnmpPoller {
   private readonly hostLimiter: HostSlotLimiter | null;
   private readonly hostLock: HostBusyLock | null;
   private readonly higherPriorityDemand: ParallelSnmpPollerOptions['higherPriorityDemand'];
+  private readonly auxiliaryConcurrency: number;
   private readonly alwaysPassPollOptions: boolean;
   private readonly separateDiscovery: boolean;
   private readonly discoveryConcurrency: number;
@@ -240,6 +253,7 @@ export class ParallelSnmpPoller {
   >();
   private active = 0;
   private activeDiscovery = 0;
+  private activeLong = 0;
   private tickBusy = false;
 
   constructor(
@@ -275,6 +289,11 @@ export class ParallelSnmpPoller {
     this.hostLimiter = options.hostLimiter ?? null;
     this.hostLock = options.hostLock ?? null;
     this.higherPriorityDemand = options.higherPriorityDemand;
+    this.auxiliaryConcurrency = clamp(
+      Math.floor(options.auxiliaryConcurrency ?? this.concurrency),
+      1,
+      this.concurrency,
+    );
     this.alwaysPassPollOptions = options.alwaysPassPollOptions === true;
     this.separateDiscovery = options.separateDiscovery !== false;
     this.discoveryConcurrency = clamp(Math.floor(options.discoveryConcurrency ?? 1), 1, this.concurrency);
@@ -518,7 +537,9 @@ export class ParallelSnmpPoller {
   private pickDue(
     now: number,
     discoverySlotAvailable: boolean,
+    longSlotAvailable: boolean,
     reservedHostIds?: ReadonlySet<string>,
+    auxHoldHostIds?: ReadonlySet<string>,
   ): { host: HostRecord; state: HostState; task: SnmpPollTaskKind } | null {
     const hosts = this.hostsCache?.hosts ?? [];
     const candidates: Array<{ host: HostRecord; state: HostState; task: SnmpPollTaskKind; dueAt: number }> = [];
@@ -528,9 +549,14 @@ export class ParallelSnmpPoller {
       if (!state || state.busy) continue;
       if (this.hostLock?.isLocked(host.id)) continue;
       if (reservedHostIds?.has(host.id)) continue;
+      const auxHeld = auxHoldHostIds?.has(host.id) === true;
       const feasible = TASK_ORDER.filter((task) => {
         if (!this.isTaskEnabled(host, task)) return false;
         if (task === 'DISCOVERY' && !discoverySlotAvailable) return false;
+        if (task !== 'POLL') {
+          if (!longSlotAvailable) return false;
+          if (auxHeld) return false;
+        }
         return state.tasks[task].nextDueAt <= now;
       });
       if (!feasible.length) continue;
@@ -565,7 +591,9 @@ export class ParallelSnmpPoller {
         const candidate = this.pickDue(
           now,
           this.activeDiscovery < this.discoveryConcurrency,
+          this.activeLong < this.auxiliaryConcurrency,
           demand?.hostIds,
+          demand?.auxHoldHostIds,
         );
         if (!candidate) break;
         if (!this.launchHost(candidate.host, candidate.state, candidate.task)) break;
@@ -595,9 +623,11 @@ export class ParallelSnmpPoller {
     state.activeTask = taskKind;
     this.active += 1;
     if (taskKind === 'DISCOVERY') this.activeDiscovery += 1;
+    if (taskKind !== 'POLL') this.activeLong += 1;
     const taskPromise = this.runHostTask(host, state, taskKind).finally(() => {
       this.active -= 1;
       if (taskKind === 'DISCOVERY') this.activeDiscovery -= 1;
+      if (taskKind !== 'POLL') this.activeLong -= 1;
       if (state.activeTask === taskKind) state.activeTask = null;
       this.runningTasks.delete(taskPromise);
       releaseSlot?.();
