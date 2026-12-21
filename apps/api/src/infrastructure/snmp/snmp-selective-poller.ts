@@ -11,7 +11,7 @@
  */
 import type { HostRecord } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
-import type { SelectivePollResult, SnmpService } from './snmp-service';
+import { MIN_COUNTER_SAMPLE_SECONDS, type SelectivePollResult, type SnmpService } from './snmp-service';
 import { SnmpLeaseLostError, type SnmpLeaseGuard } from './snmp-lease';
 import type { HostBusyLock, HostSlotLimiter } from './snmp-host-limiter';
 import { runWithSnmpWaitMetrics, type SnmpGovernorWaitMetrics } from './snmp-governor';
@@ -724,6 +724,12 @@ export class SelectiveSnmpPoller {
         group.failures = 0;
         const interval = cadenceSeconds * 1_000;
         const guard = Math.min(1_000, Math.max(0, Math.floor(interval / 10)));
+        // O serviço descarta amostra quando o intervalo desde a última é < MIN_COUNTER_SAMPLE_SECONDS.
+        // Se o próximo slot da grade chegar antes desse mínimo (ciclo anterior atrasado), ele seria
+        // descartado e a amostra seguinte só viria ~2 intervalos depois; nesse caso descarta-se o slot
+        // e reancora-se a grade em finishedAt + interval (cadência nominal preservada, sem rajada e sem
+        // deriva acumulada).
+        const minSampleGap = Math.min(interval, MIN_COUNTER_SAMPLE_SECONDS * 1_000 + 1_000);
         let nextSlotIndex = group.slotIndex + 1;
         let nextSlot = group.plannedDueAt + interval;
         if (nextSlot <= finishedAt + guard) {
@@ -731,6 +737,8 @@ export class SelectiveSnmpPoller {
           const steps = Math.floor((finishedAt + guard - nextSlot) / interval) + 1;
           nextSlot += steps * interval;
           nextSlotIndex += steps;
+        } else if (nextSlot - finishedAt < minSampleGap) {
+          nextSlot = finishedAt + interval;
         }
         group.slotIndex = nextSlotIndex;
         group.plannedDueAt = nextSlot;

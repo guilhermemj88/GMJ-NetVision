@@ -413,6 +413,77 @@ describe('SelectiveSnmpPoller — falhas, slots perdidos e lease', () => {
     expect(calls).toBe(2);
   });
 
+  it('reancora a grade quando o ciclo atrasa e o próximo slot cairia antes do intervalo mínimo de amostra', async () => {
+    let clock = 1_000;
+    const hosts = [host('h1')];
+    const repo = createRepository(hosts);
+    let calls = 0;
+    let releaseSlow: (() => void) | null = null;
+    const service = createService(async (target, ids) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseSlow = resolve;
+        });
+      }
+      return okResult(target.id, ids.length);
+    });
+    const registry = registryFor(() => plan([{ hostId: 'h1', groups: [{ cadenceSeconds: 60, interfaceIds: ['a'] }] }]), () => clock);
+    const now = { value: clock };
+    const poller = new SelectiveSnmpPoller(repo, service, registry, {
+      concurrency: 1,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      now: () => now.value,
+    });
+    const running = poller.runOnce();
+    for (let i = 0; i < 50 && !releaseSlow; i += 1) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    // Ciclo atrasa 20 s (ex.: espera por vaga): o próximo slot da grade cairia só 40 s após esta amostra,
+    // abaixo do mínimo de 45 s do serviço (a amostra seria descartada e o intervalo dobraria).
+    now.value += 20_000;
+    releaseSlow!();
+    await running;
+    await poller.waitForIdle();
+    const group = poller.snapshot().hosts[0]!.groups[0]!;
+    expect(group.plannedDueAt).toBe(now.value + 60_000);
+    expect(group.nextDueAt).toBe(now.value + 60_000);
+  });
+
+  it('mantém a grade absoluta quando o atraso é pequeno (próximo slot segue acima do mínimo de amostra)', async () => {
+    let clock = 1_000;
+    const hosts = [host('h1')];
+    const repo = createRepository(hosts);
+    let calls = 0;
+    let releaseSlow: (() => void) | null = null;
+    const service = createService(async (target, ids) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseSlow = resolve;
+        });
+      }
+      return okResult(target.id, ids.length);
+    });
+    const registry = registryFor(() => plan([{ hostId: 'h1', groups: [{ cadenceSeconds: 60, interfaceIds: ['a'] }] }]), () => clock);
+    const now = { value: clock };
+    const poller = new SelectiveSnmpPoller(repo, service, registry, {
+      concurrency: 1,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      now: () => now.value,
+    });
+    const startedAt = now.value;
+    const running = poller.runOnce();
+    for (let i = 0; i < 50 && !releaseSlow; i += 1) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    now.value += 10_000; // 10 s de atraso: próximo slot fica 50 s após a amostra (≥ 45 s) → grade preservada
+    releaseSlow!();
+    await running;
+    await poller.waitForIdle();
+    const group = poller.snapshot().hosts[0]!.groups[0]!;
+    expect(group.plannedDueAt).toBe(startedAt + 60_000);
+    expect(group.nextDueAt).toBe(startedAt + 60_000);
+  });
+
   it('aplica backoff em erro e retoma a grade determinística no sucesso', async () => {
     let clock = 1_000;
     const hosts = [host('h1')];

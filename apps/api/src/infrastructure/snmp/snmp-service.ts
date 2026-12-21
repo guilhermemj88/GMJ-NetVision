@@ -65,7 +65,7 @@ const INTERFACE_OIDS = {
   outDiscards: GENERIC_INTERFACE_OIDS.ifOutDiscards,
 } as const;
 
-const MIN_COUNTER_SAMPLE_SECONDS = 45;
+export const MIN_COUNTER_SAMPLE_SECONDS = 45;
 /** PostgreSQL BIGINT (int8) é assinado; Counter64 acima disso (ex.: 2^64-1 sentinela de indisponível no MA5800) não é persistível nem deve virar zero/tráfego falso. */
 export const MAX_PERSISTABLE_COUNTER = 9223372036854775807n;
 const INTERFACE_REFRESH_MILLISECONDS = 60 * 60 * 1000;
