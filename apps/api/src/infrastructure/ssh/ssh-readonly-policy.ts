@@ -262,8 +262,11 @@ function huaweiSections(operation: SshReadonlyOperation, params: SshReadonlyPara
     case 'ROUTING_TABLE':
       return [{ name: 'routing_table', command: huaweiRoutingTableCommand(params.prefix) }];
     case 'ARP_TABLE':
-      // VRP V600 (S6750) rejeita `display arp all` ("Too many parameters"); `display arp` vale em V200/V600/V800.
-      return [{ name: 'arp', command: 'display arp' }];
+      // Homologacao 2026-12-21: o VRP V600 (S6750/S6750-H) rejeita `display arp all` ("Too many parameters") e aceita
+      // `display arp`; porem o VRP V800 (NE8000) rejeita `display arp` ("Incomplete command") e exige `display arp all`.
+      // Nao ha um comando unico para as duas familias: mantem-se o classico `display arp all` (V200/V800) e a
+      // incompatibilidade do V600 fica documentada na matriz de homologacao.
+      return [{ name: 'arp', command: 'display arp all' }];
     case 'MAC_TABLE':
       return [{ name: 'mac_table', command: 'display mac-address' }];
     case 'LLDP_NEIGHBORS':
@@ -429,7 +432,7 @@ const ALLOWED_HUAWEI: readonly RegExp[] = [
   /^display ip routing-table \d{1,3}(?:\.\d{1,3}){3} \d{1,2}$/,
   /^display ipv6 routing-table [0-9A-Fa-f:]{2,39}$/,
   /^display ipv6 routing-table [0-9A-Fa-f:]{2,39} \d{1,3}$/,
-  /^display arp$/,
+  /^display arp all$/,
   /^display mac-address$/,
   /^display lldp neighbor brief$/,
   /^display logbuffer$/,
