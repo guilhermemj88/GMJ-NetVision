@@ -19,6 +19,39 @@ const HOST = process.env.MCP_HOST ?? "127.0.0.1";
 const API_BASE_URL = process.env.NETVISION_API_URL ?? "http://127.0.0.1:3333";
 // A chamada ao vivo abre SSH (ate 45 s/sessao, 2 sessoes, prazo de 90 s na API): o padrao de 30 s cortaria a resposta.
 const VSI_TOOL_TIMEOUT_MS = 120_000;
+// Leitura SSH somente leitura: ate 45 s por comando no equipamento + handshake; o prazo da API e interno.
+const SSH_READ_HOST_TIMEOUT_MS = 90_000;
+/** Enum fechado de operacoes read-only aceitas pela API (`POST /api/hosts/:hostId/ssh/read`). */
+export const SSH_READ_HOST_OPERATIONS = [
+  "VERSION",
+  "SYSTEM_RESOURCES",
+  "INTERFACES_STATUS",
+  "INTERFACE_DETAIL",
+  "OPTICAL_TRANSCEIVERS",
+  "BGP_PEERS",
+  "ROUTING_TABLE",
+  "ARP_TABLE",
+  "MAC_TABLE",
+  "LLDP_NEIGHBORS",
+  "LOGS",
+  "ALARMS",
+  "VLAN",
+  "PING",
+  "TRACEROUTE",
+] as const;
+const SSH_READ_HOST_PARAM_KEYS = ["interfaceName", "target", "prefix", "count", "maxHops", "lines"] as const;
+
+/** Monta o corpo de `ssh_read_host` apenas com operacao + parametros tipados da allowlist (nunca texto livre). */
+export function buildSshReadHostPayload(
+  operation: (typeof SSH_READ_HOST_OPERATIONS)[number],
+  params: Partial<Record<(typeof SSH_READ_HOST_PARAM_KEYS)[number], unknown>> = {},
+): { operation: string; params?: Record<string, unknown> } {
+  const out: Record<string, unknown> = {};
+  for (const key of SSH_READ_HOST_PARAM_KEYS) {
+    if (params[key] !== undefined) out[key] = params[key];
+  }
+  return { operation, ...(Object.keys(out).length > 0 ? { params: out } : {}) };
+}
 const API_HEALTH_URL = process.env.NETVISION_API_HEALTH_URL ?? `${API_BASE_URL}/health`;
 const SERVICE_CANDIDATES = [
   "netvision-api",
@@ -464,6 +497,34 @@ export function createNetVisionMcpServer() {
     return textResult(JSON.stringify(pickHostCompact(result.body as Record<string, unknown>), null, 2));
   });
   server.registerTool("test_host_snmp", { title: "Test Host SNMP", description: "Test the stored SNMP configuration for a persisted host without exposing credentials.", inputSchema: z.object({ hostId: z.string().min(1) }) }, async ({ hostId }) => textResult(await apiRequest("POST", `/api/hosts/${encodeURIComponent(hostId)}/test/snmp`)));
+  server.registerTool(
+    "ssh_read_host",
+    {
+      title: "SSH Read-Only Host Diagnostics",
+      description:
+        "Run ONE predefined READ-ONLY CLI operation on a persisted host over SSH (Huawei VRP, Juniper Junos, MikroTik RouterOS). " +
+        "The API holds the SSH credential and enforces a per-vendor command allowlist; there is no free-text command, no configuration mode and no administrative/disconnect action. " +
+        "Operations: VERSION; SYSTEM_RESOURCES; INTERFACES_STATUS; INTERFACE_DETAIL (requires interfaceName); OPTICAL_TRANSCEIVERS (optional interfaceName); BGP_PEERS; " +
+        "ROUTING_TABLE (optional prefix, IP or CIDR); ARP_TABLE; MAC_TABLE; LLDP_NEIGHBORS; LOGS (optional lines 1-200); ALARMS; VLAN; PING (requires target, optional count 1-5); " +
+        "TRACEROUTE (requires target, optional maxHops 1-30 on Huawei/MikroTik). Some operations are not available on every vendor (e.g. ALARMS/OPTICAL_TRANSCEIVERS on RouterOS) and are refused by the API.",
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        operation: z.enum(SSH_READ_HOST_OPERATIONS),
+        interfaceName: z.string().min(1).max(64).optional(),
+        target: z.string().min(1).max(253).optional(),
+        prefix: z.string().min(1).max(49).optional(),
+        count: z.number().int().min(1).max(5).optional(),
+        maxHops: z.number().int().min(1).max(30).optional(),
+        lines: z.number().int().min(1).max(200).optional(),
+      }),
+    },
+    async ({ hostId, operation, ...params }) => {
+      const payload = buildSshReadHostPayload(operation, params);
+      return textResult(
+        await apiRequest("POST", `/api/hosts/${encodeURIComponent(hostId)}/ssh/read`, payload, SSH_READ_HOST_TIMEOUT_MS),
+      );
+    },
+  );
   server.registerTool("discover_interfaces", { title: "Discover SNMP Interfaces", description: "Run SNMP interface discovery for a persisted host and persist the discovered interfaces.", inputSchema: z.object({ hostId: z.string().min(1) }) }, async ({ hostId }) => textResult(await apiRequest("POST", `/api/hosts/${encodeURIComponent(hostId)}/interfaces/discover`)));
   server.registerTool("poll_host", { title: "Poll Host SNMP", description: "Run one manual SNMP poll for a persisted host. Automatic polling remains unchanged.", inputSchema: z.object({ hostId: z.string().min(1) }) }, async ({ hostId }) => textResult(await apiRequest("POST", `/api/hosts/${encodeURIComponent(hostId)}/poll`)));
   server.registerTool("list_interfaces", { title: "List Host Interfaces", description: "List interfaces for one known NetVision host in compact form. Use get_interface for detailed current information about one interface and get_interface_metrics for historical metrics.", inputSchema: z.object({ hostId: z.string().min(1) }) }, async ({ hostId }) => {
