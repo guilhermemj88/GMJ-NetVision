@@ -1,7 +1,7 @@
 # Plano de implantacao em duas operadoras — IMPLANTAR (referencia) e ITOP
 
 **Data:** 2026-12-21
-**Status:** planejamento registrado; **nenhuma publicacao executada** nesta etapa. Aguarda aprovacao para publicar primeiro na IMPLANTAR (referencia) e, depois de homologada e aprovada, replicar o procedimento na ITOP.
+**Status (atualizado 2026-12-21 19:06 UTC):** **Fase A concluida na IMPLANTAR** (GO; releases `mcp-consolidado-aeb6dd9f`, conta `svc-mcp-operator`, 10 hosts corrigidos, gateway v4 com perfil `ssh_readonly` para `hermes-implantar`; ver [`PUBLICACAO_MCP_CONSOLIDADO_20261221.md`](./PUBLICACAO_MCP_CONSOLIDADO_20261221.md)). **Fase B concluida na ITOP (somente leitura)** — [`DIAGNOSTICO_ITOP_20261221.md`](./DIAGNOSTICO_ITOP_20261221.md) e plano especifico [`PLANO_PUBLICACAO_ITOP.md`](./PLANO_PUBLICACAO_ITOP.md). **Fase C (publicacao na ITOP) NAO iniciada** — aguarda Gates G1-G3 do plano especifico. Hermes/AION, VNT e SPEEDYWAY nao alterados.
 **Fora de escopo:** VNT e SPEEDYWAY nao sao alteradas. AION/HERMES nao sao alterados (exposicao de `ssh_read_host` no gateway e proposta separada, ver `docs/CATALOGO_MCP_NETVISION.md` §3 e `docs/SSH_READONLY_MCP.md`).
 
 ## 1. Principios
@@ -16,17 +16,16 @@
 
 | Item | Valor |
 | --- | --- |
-| API ativa | `ssh-readonly-fix2-ea8397c4` (`server.cjs` `e077c9c1...`) |
-| MCP ativo | `mcp-ssh-readonly-ce5b1f06` (65 tools, `server.js` `e1bf2f59...`) |
-| MCP pendente de publicacao (aprovacao) | build consolidado do branch (65 tools, `ssh_read_host` `.strict()`, 9/10 arquivos `dist` identicos ao publicado) |
-| API pendente de publicacao (aprovacao) | classificacao por plataforma (`HUAWEI_S6750_V600`, `HUAWEI_NE8000_V800`, `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`), traducao RouterOS MPLS |
-| Conta do MCP | `admin` (ADMIN) — proposta de conta dedicada `svc-mcp-operator` (OPERATOR) em `docs/CATALOGO_MCP_NETVISION.md` §3.4 |
-| Gateway read-only | `netvision-mcp-readonly.service` (3344/3345), `ssh_read_host` ainda **fora** dos perfis |
+| API ativa | `mcp-consolidado-aeb6dd9f` (`SOURCE_SHA=aeb6dd9f…`; `server.cjs` `3139929c…`, 19:06 UTC) — 65 tools preservadas, classificacao por plataforma e traducao RouterOS MPLS |
+| MCP ativo | `mcp-consolidado-aeb6dd9f` (65 tools, `dist/server.js` `5a3dd0ad…`, build normal do fonte) — `tools/list` identico ao anterior (`contractDiffs=[]`) |
+| Inventario | 10 hosts com `vendor`/`model` corrigidos por evidencia SNMP; `BHE-VTA-6730-MPLS-02` UNRESOLVED |
+| Conta do MCP | **`svc-mcp-operator` (OPERATOR)** ativa (`/etc/netvision/mcp-operator.env`, `0600 root`); `admin` preservada |
+| Gateway read-only | `netvision-mcp-readonly.service` (3344/3345) **v4**: perfil `ssh_readonly` + `ssh_limits` do §11; `hermes-implantar` = `diagnostico+ssh_readonly` (35 tools; token inalterado); `openai-tunel` sem SSH |
 | Web | inalterada nesta linha de trabalho |
 
-Pre-requisitos para a publicacao na IMPLANTAR (aguardando aprovacao): executar o procedimento ja homologado (backup verificavel + hashes + `tools/list` antes/depois + rollback + homologacao real das 17 operacoes por fabricante + testes negativos via MCP + impacto operacional) descrito em `docs/HOMOLOGACAO_SSH_READONLY_MCP.md`, agora com o build consolidado e a matriz de `docs/COMPATIBILIDADE_SSH_FABRICANTES.md`.
+Pre-requisitos para a publicacao na IMPLANTAR — **cumpridos em 2026-12-21**: backup verificavel + hashes + `tools/list` antes/depois + rollback + homologacao real das 17 operacoes por fabricante + testes negativos via MCP + impacto operacional; resultados em [`PUBLICACAO_MCP_CONSOLIDADO_20261221.md`](./PUBLICACAO_MCP_CONSOLIDADO_20261221.md) e [`HOMOLOGACOES_EVIDENCIAS.md`](./HOMOLOGACOES_EVIDENCIAS.md) §17.
 
-## 3. Fase A — Publicacao na IMPLANTAR (referencia)
+## 3. Fase A — Publicacao na IMPLANTAR (referencia) — CONCLUIDA em 2026-12-21 (GO)
 
 1. Confirmar com o responsavel: aprovacao da release, janela e hash dos artefatos a publicar (build reproduzivel a partir do commit aprovado).
 2. Pre-flight somente leitura: versao ativa de API/Web/MCP, `tools/list` atual (65) e hashes; servicos systemd; drop-ins vigentes; `ls /opt/netvision-auto-activate/releases | tail`.
@@ -38,7 +37,7 @@ Pre-requisitos para a publicacao na IMPLANTAR (aguardando aprovacao): executar o
 8. Registrar evidencias e parecer GO/NO-GO por operacao/fabricante em `docs/HOMOLOGACOES_EVIDENCIAS.md` e doc de publicacao; atualizar `ESTADO_DO_PROJETO.md`, `ROADMAP.md`, `HISTORICO_IMPLEMENTACOES.md`.
 9. (Somente com aprovacao especifica e separada) preparar conta `svc-mcp-operator` e perfil restrito do gateway com `ssh_read_host`.
 
-## 4. Fase B — Preparacao da ITOP (somente leitura, antes de qualquer publicacao)
+## 4. Fase B — Preparacao da ITOP (somente leitura) — CONCLUIDA em 2026-12-21 (ver `DIAGNOSTICO_ITOP_20261221.md`)
 
 Levantamento obrigatorio na ITOP, sem alterar nada:
 
@@ -54,9 +53,9 @@ Levantamento obrigatorio na ITOP, sem alterar nada:
 | 8 | Isolamento de credenciais/dados/permissoes | hosts/IDs/usuarios/segredos da ITOP sao proprios; nenhum segredo da IMPLANTAR sera usado | confirmacao expressa no plano de execucao da ITOP |
 | 9 | Backup e rollback independentes | espaco em disco, diretorios de backup/rollback da ITOP, procedimento proprio | runbook da ITOP aprovado antes da publicacao |
 
-Saida da Fase B: documento `docs/PLANO_PUBLICACAO_ITOP.md` (a criar quando houver acesso/autorizacao) com versao-alvo, diferencas encontradas, riscos, plano de publicacao, rollback e criterios de GO/NO-GO. **Sem aprovacao sobre esse documento, nada e publicado na ITOP.**
+Saida da Fase B (concluida): [`DIAGNOSTICO_ITOP_20261221.md`](./DIAGNOSTICO_ITOP_20261221.md) e [`PLANO_PUBLICACAO_ITOP.md`](./PLANO_PUBLICACAO_ITOP.md) com versao-alvo, diferencas encontradas (repo `00d993e`; MCP 63 tools; gateway v3 33 tools; migrations divergentes com `localAs` duplicado e `BGP_TRANSIT` ausente do consolidado; conta `aion-svc` VIEWER; backup recente inexistente), riscos, plano de publicacao, rollback e criterios de GO/NO-GO. **Sem aprovacao sobre esse documento (Gate G3), nada e publicado na ITOP.**
 
-## 5. Fase C — Publicacao na ITOP (somente apos aprovacao da Fase B)
+## 5. Fase C — Publicacao na ITOP (somente apos aprovacao da Fase B) — NAO INICIADA (Gate G3 pendente; passos detalhados em `PLANO_PUBLICACAO_ITOP.md`)
 
 1. Pre-flight e backup/rollback da ITOP (independentes; nunca reutilizar backup da IMPLANTAR).
 2. Publicar exatamente os mesmos artefatos (mesmo commit, mesmos hashes) da release homologada na IMPLANTAR.
@@ -77,7 +76,7 @@ Saida da Fase B: documento `docs/PLANO_PUBLICACAO_ITOP.md` (a criar quando houve
 
 ## 7. Gates de aprovacao
 
-- **Gate 1:** aprovacao para publicar a release consolidada + compatibilidade SSH na IMPLANTAR (Fase A).
-- **Gate 2:** parecer GO da Fase A e autorizacao para o levantamento somente leitura na ITOP (Fase B).
-- **Gate 3:** aprovacao do `PLANO_PUBLICACAO_ITOP.md` e da janela para publicar na ITOP (Fase C).
-- **Gate 4 (separado):** aprovacao para conta de servico dedicada e para expor `ssh_read_host` no gateway AION/HERMES (por operadora).
+- **Gate 1 — CUMPRIDO (2026-12-21):** aprovacao para publicar a release consolidada + compatibilidade SSH na IMPLANTAR (Fase A). Resultado: GO.
+- **Gate 2 — CUMPRIDO (2026-12-21):** parecer GO da Fase A e autorizacao para o levantamento somente leitura na ITOP (Fase B). Resultado: diagnostico concluido.
+- **Gate 3 — PENDENTE:** aprovacao do `PLANO_PUBLICACAO_ITOP.md` (Gates G1-G2 do doc: merge das features ITOP/reconciliacao de migrations, diff API/Web, backup proprio) e da janela para publicar na ITOP (Fase C).
+- **Gate 4 — CUMPRIDO na IMPLANTAR (2026-12-21):** conta de servico dedicada `svc-mcp-operator` (OPERATOR) e perfil restrito `ssh_readonly` (gateway v4) exposto ao cliente Hermes da IMPLANTAR. Nas demais operadoras (ITOP/VNT/SPEEDYWAY) permanece pendente de aprovacao propria; qualquer alteracao da skill/`config.yaml` do Hermes exige autorizacao especifica.
