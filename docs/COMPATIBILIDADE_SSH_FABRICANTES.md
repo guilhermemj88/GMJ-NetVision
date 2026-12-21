@@ -72,7 +72,7 @@ A homologacao real mostrou que a CLI muda dentro do proprio Huawei VRP conforme 
 3. Fail-closed: OID x `sysDescr` conflitantes, cadastro divergente do SNMP, ausencia de `sysDescr`/`sysObjectId` -> campo nulo + motivo em `ambiguous`. `profileId` e o perfil SNMP ja selecionado por `selectSnmpProfile` (mesma descoberta existente).
 4. `buildIdentityProposal` **so preenche campos vazios**; divergencia vira nota para revisao humana (nunca sobrescreve).
 
-### 3.1 Diagnostico dos 11 equipamentos com SSH habilitado e sem vendor/model (IMPLANTAR, leitura)
+### 3.1 Diagnostico dos 11 equipamentos com SSH habilitado e sem vendor/model (IMPLANTAR — aplicado em 2026-12-21)
 
 Fonte: ultimo `DeviceMetricSample.sysDescr`/`sysObjectId` por host (consulta somente leitura, 2026-12-21). Nenhum registro de producao foi alterado.
 
@@ -90,7 +90,7 @@ Fonte: ultimo `DeviceMetricSample.sysDescr`/`sysObjectId` por host (consulta som
 | RNS-UAY-6720-MPLS-01 | 1.3.6.1.4.1.2011.2.23.354 | S6720S-26Q-EI-24S-AC, S6720 V200R019C10SPC500 | Huawei | S6720S-26Q-EI-24S-AC | S6720 V200 / V200R019C10SPC500 | HUAWEI_S_V200 | UPDATE |
 | SBA-GEN-6730-MPLS-01 | 1.3.6.1.4.1.2011.2.23.667 | S6730-H24X6C, S6730 V200R021C00SPC100 | Huawei | S6730-H24X6C | S6730 V200 / V200R021C00SPC100 | HUAWEI_S_V200 | UPDATE |
 
-Resumo: **10 UPDATE + 1 UNRESOLVED (BHE-VTA-6730-MPLS-02)**. Aplicacao em producao **nao** realizada nesta etapa (aguarda aprovacao; aplicar via `PATCH /api/hosts/:hostId` com `{vendor, model}` e registrar antes/depois).
+Resumo: **10 UPDATE + 1 UNRESOLVED (BHE-VTA-6730-MPLS-02)**. **Aplicado em 2026-12-21:** 10/10 `PATCH /api/hosts/:hostId` HTTP 200 (somente `vendor`/`model`; snapshot antes/depois em `inventory-before.json`/`inventory-patch-result.json` no backup); `BHE-VTA-6730-MPLS-02` mantido `null/null` (UNRESOLVED).
 
 ### 3.2 Observacoes em hosts ja preenchidos (somente revisao, sem escrita)
 
@@ -109,3 +109,23 @@ Resumo: **10 UPDATE + 1 UNRESOLVED (BHE-VTA-6730-MPLS-02)**. Aplicacao em produc
 - `apps/api/src/infrastructure/ssh/ssh-readonly-service.test.ts`: 422 sem abrir SSH para S6750 ARP/OPTICAL e NE8000 OPTICAL; `SYSTEM_RESOURCES` V600 so `cpu`; V200 inalterado; traducao de `bad command name mpls`.
 - `apps/api/src/infrastructure/ssh/device-identity-resolver.test.ts`: 15 casos com banners reais + conflito/ausencia/fail-closed + proposta que nunca sobrescreve.
 - `docs/SSH_READONLY_MCP.md`, `docs/SEGURANCA.md`, `docs/HOMOLOGACOES_EVIDENCIAS.md` atualizados com o novo codigo de erro e a matriz.
+
+## 5. Homologacao real pos-publicacao (IMPLANTAR, 2026-12-21)
+
+Matriz das 17 operacoes via MCP de producao (conta `svc-mcp-operator`), sequencial, com o catalogo por plataforma publicado em `mcp-consolidado-aeb6dd9f`. Detalhes e evidencias em [`PUBLICACAO_MCP_CONSOLIDADO_20261221.md`](./PUBLICACAO_MCP_CONSOLIDADO_20261221.md) §7.
+
+| Alvo | Plataforma | Funcionais | Nao suportadas / observacoes |
+| --- | --- | --- | --- |
+| SPO-EQUINEX-6730-MPLS-01 (S6730 V200R022) | `HUAWEI_S_V200` | **17/17** | — |
+| BHE-VTA-S6750-MPLS-01 (S6750 V600R024) | `HUAWEI_S6750_V600` | **15/17** | `ARP_TABLE`, `OPTICAL_TRANSCEIVERS` -> 422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM` (precheck sem SSH, 102–172 ms) |
+| SPO-EQUINIX-6750-MPLS-01 (S6750-H V600) | `HUAWEI_S6750_V600` | **15/17** | idem |
+| NE8-IXBR (NE8000 F1A V800) | `HUAWEI_NE8000_V800` | **16/17** | `OPTICAL_TRANSCEIVERS` 422; `LLDP_NEIGHBORS` parcial ("Global LLDP is not enabled" — estado do equipamento) |
+| BHE-VTA-F1A-BGP-01 (NE8000 V800) | `HUAWEI_NE8000_V800` | **16/17** | `OPTICAL_TRANSCEIVERS` 422; 1 transitorio 502 em `ALARMS` (0,101 s) resolvido em reteste 2/2 OK |
+| CCR 1036 - SERVIDOR (RouterOS 6.46.1) | `MIKROTIK_ROUTEROS` | **13/17** | 3x 422 por desenho (`ALARMS`, `OPTICAL_TRANSCEIVERS`, `MPLS_LSP`); `MPLS_LDP` 200 com erro explicito "MPLS nao suportado neste RouterOS (menu/pacote mpls ausente)" — nao suportada pelo equipamento |
+| VTA-MX204-BGP-01 (Juniper MX204) | `JUNIPER_JUNOS` | **inacessivel** | `VERSION` 502 `SSH_TIMEOUT` (8,2 s); SSH health FAILED — NO-GO |
+| IIE-VSR-X15-OLT-01 (OLT MA5800) | — | **422 `VENDOR_NOT_SUPPORTED`** | fail-closed (0,106 s) |
+| BHE-VTA-6730-MPLS-02 (sem vendor/model) | — | **422 `VENDOR_NOT_SUPPORTED`** | fail-closed (0,036 s) — UNRESOLVED |
+
+- **10 hosts corrigidos:** 9 alcancaveis -> **36/36 OK** (`VERSION`, `INTERFACES_STATUS`, `BGP_PEERS`, `MPLS_LDP`, 4 por host); `RNS-UAY-6720-MPLS-01` (S6720 V200R019) -> `VERSION` 502 `SSH_READ_FAILED` (SSH health FAILED preexistente; equipamento inacessivel, nao e incompatibilidade de catalogo).
+- **Classificacao:** 422 nunca conta como operacao funcional; nenhum erro de implementacao; RouterOS v7 nao existe na IMPLANTAR (nao homologado).
+- **ITOP (previsto, nao homologado):** modelos ainda sem teste real — `S6730S-H24X6C-A` (V200R019), `NE40E-M2K-B` (V800R021), `NE8000 M4` (V800R023) — classificados como `HUAWEI_S_V200`/`HUAWEI_NE8000_V800` pela politica atual; homologacao obrigatoria antes de expor `ssh_read_host` (ver [`PLANO_PUBLICACAO_ITOP.md`](./PLANO_PUBLICACAO_ITOP.md) §5.6). CCR1072 com SSH desligado permanece fora.

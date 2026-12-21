@@ -192,7 +192,16 @@ Conclusao: **nenhuma das 65 ferramentas exige papel ADMIN**. As rotas ADMIN-only
 
 ## 5. Pendencias
 
-- Republicar o MCP/API em producao somente apos aprovacao (o bundle publicado ainda tem o `ssh_read_host` sem `.strict()` e a API ainda sem a classificacao por plataforma `HUAWEI_S6750_V600`/`HUAWEI_NE8000_V800`).
+- ~~Republicar o MCP/API em producao somente apos aprovacao~~ — **RESOLVIDO na IMPLANTAR em 2026-12-21:** API/MCP `mcp-consolidado-aeb6dd9f` publicados do build oficial (65 tools, `contractDiffs=[]`, `ssh_read_host` `.strict()`, classificacao por plataforma homologada em campo). Nas demais operadoras, republicar somente com aprovacao propria (ITOP: Gate G3).
 - `src/server.ts` consolidado usa `// @ts-nocheck` (divida tecnica registrada; o bundle JS legado nao tem tipos). Os modulos novos (`ssh-interface-brief.ts`, `interface-brief-parser.ts`, `device-identity-resolver.ts`, `ssh-readonly-policy.ts`, `ssh-readonly-service.ts`) sao tipados e passam em `tsc`.
 - `vsi-dedicated.ts` e executavel separado do MCP dedicado; nao faz parte das 65 tools.
-- Ajustar o `gateway.json` (proposta em `docs/SSH_READONLY_MCP.md` §11) apenas quando aprovado.
+- ~~Ajustar o `gateway.json` (proposta em `docs/SSH_READONLY_MCP.md` §11) apenas quando aprovado~~ — **EXECUTADO na IMPLANTAR em 2026-12-21:** gateway v4 com perfil `ssh_readonly` + `ssh_limits` (limites do §11); `hermes-implantar` = `diagnostico+ssh_readonly` (35 tools); `openai-tunel`/`chatgpt-transicao` sem SSH; ITOP/VNT/SPEEDYWAY pendentes de aprovacao propria.
+
+## 6. Estado apos a publicacao consolidada (IMPLANTAR, 2026-12-21)
+
+- **Publicado:** API e MCP release `mcp-consolidado-aeb6dd9f` (`SOURCE_SHA=aeb6dd9fc3e896c4c80cf31c38bfb917fac6abd9`); 65 tools com `tools/list` identico ao anterior (`names_sha=e04c00a7c68360f5`, `contractDiffs=[]`).
+- **Conta ativa do MCP:** `svc-mcp-operator` (OPERATOR), credencial em `/etc/netvision/mcp-operator.env` (`0600 root`); `admin` preservada; 18 chamadas operacionais representativas sem 403 antes da troca.
+- **Ferramentas expostas ao cliente Hermes da IMPLANTAR (gateway v4, `diagnostico+ssh_readonly`): 35** = 33 do perfil `diagnostico` (as mesmas da ITOP) + `get_pppoe_online` + `ssh_read_host`. Ferramentas administrativas/dev, disparo/escrita, `get_interface_brief_ssh`, `preview_lldp_topology` e as 8 VSI continuam bloqueadas no gateway.
+- **Limites do gateway (`ssh_limits`):** por usuario+host 6/min e rajada 2/10 s; por usuario 20/min e 40/h; SSH simultaneo do cliente 2 (= limite da API) e por host 2; `PING`/`TRACEROUTE` 1/min por host. Recusas: `SSH_RATE_LIMITED_BURST`, `SSH_RATE_LIMITED_PING_TRACEROUTE`, `SSH_BUSY` etc., sem tocar API/SSH.
+- **Evidencias:** `docs/PUBLICACAO_MCP_CONSOLIDADO_20261221.md` (§8) e backup `/var/backups/netvision/20261221-mcp-consolidado-aeb6dd9f/homolog/gateway-validation.json`.
+- **ITOP:** MCP com 63 tools (sem `ssh_read_host`/`get_pppoe_online`), gateway v3 com 33 tools — ver `DIAGNOSTICO_ITOP_20261221.md` e `PLANO_PUBLICACAO_ITOP.md`.

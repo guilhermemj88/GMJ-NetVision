@@ -270,3 +270,37 @@ Relatório completo: [`HOMOLOGACAO_SSH_READONLY_MCP.md`](./HOMOLOGACAO_SSH_READO
 | Nao executado | deploy/publicacao, migration, `gateway.json`, criacao de conta, escrita em banco de producao, alteracao de equipamento, VNT/SPEEDWAY/ITOP/AION/HERMES |
 
 Relatorios: [`CATALOGO_MCP_NETVISION.md`](./CATALOGO_MCP_NETVISION.md), [`COMPATIBILIDADE_SSH_FABRICANTES.md`](./COMPATIBILIDADE_SSH_FABRICANTES.md), [`PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md`](./PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md).
+
+## 17. Publicacao do MCP consolidado, gateway v4 (`ssh_readonly`) e homologacao SSH real — IMPLANTAR (2026-12-21)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Fonte / build | `aeb6dd9f`; API `server.cjs` `3139929c…`, MCP `dist/server.js` `5a3dd0ad…` (48.264 B); releases `mcp-consolidado-aeb6dd9f` (API e MCP) com `SOURCE_SHA`; Web/bancos/migrations/retencao inalterados |
+| `tools/list` antes x depois | **65 x 65**, `names_sha=e04c00a7c68360f5`, `onlyBefore=[]`, `onlyAfter=[]`, `contractDiffs=[]` |
+| Backup / rollback | `/var/backups/netvision/20261221-mcp-consolidado-aeb6dd9f/` (tools-before/after, dump Device/User, `homolog/`) e rollback `…/rollback/mcp-consolidado-aeb6dd9f/`; gateway `…/rollback/mcp-gateway-ssh-readonly-20261221/` |
+| Inventario | 10/10 `PATCH /api/hosts/:id` HTTP 200 (Huawei S6730-H24X6C/H48X6C/S6720S-26Q-EI-24S-AC); `BHE-VTA-6730-MPLS-02` UNRESOLVED |
+| Conta de servico | `svc-mcp-operator` (OPERATOR) criada e ativada por `EnvironmentFile` (`0600`); 18 operacionais sem 403 na validacao previa; `admin` intacta; usuarios 6 |
+| Precheck 422 sem SSH | 4 chamadas 422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM` em 102–172 ms; `lastSuccess` e `ssh readonly read` inalterados; `ssh readonly refused` +4 |
+| Matriz SSH (106 chamadas) | 92 HTTP 200; 7 422 plataforma; 3 422 vendor (RouterOS por desenho); 2 422 `VENDOR_NOT_SUPPORTED` (OLT, 6730-02); 1 502 transitorio (`ALARMS` F1A, reteste 2/2 OK); 1 502 timeout (MX204). S6730 V200 **17/17**; S6750/S6750H V600 **15/17**; NE8000 V800 **16/17**; RouterOS 6.46.1 **13/17** (+MPLS_LDP nao suportada pelo equipamento); MX204 inacessivel; 422 nunca contado como funcional |
+| 10 hosts corrigidos (37 chamadas) | 9 hosts **36/36 OK** (`VERSION`, `INTERFACES_STATUS`, `BGP_PEERS`, `MPLS_LDP`); `RNS-UAY-6720-MPLS-01` 502 `SSH_READ_FAILED` (inacessivel, FAILED preexistente) |
+| Negativos (10/10 esperados) | `command` extra/operacao desconhecida/`count` >5 rejeitados pelo MCP (`-32602`, 22–35 ms, sem `ssh readonly read`); host inexistente 404; injecao 400 `PARAM_INVALID` sem SSH; MikroTik 422 |
+| Gateway v4 | `mcp_gateway.py` SHA-256 `74bda933…`; `/healthz` version 4; `hermes-implantar` = `diagnostico+ssh_readonly` -> **35 tools** (0 proibida); 15 bloqueadas recusadas; `command` extra rejeitado em 0,017 s; rajada 2 + `SSH_RATE_LIMITED_BURST`; PING 2a `SSH_RATE_LIMITED_PING_TRACEROUTE`; concorrencia 2 + `SSH_BUSY`; API `ssh readonly read` 261->267 so leituras reais; cliente temporario removido |
+| Consultas pelo gateway (20) | Todas como esperado; fonte identificada: SSH (17, inclui 1x 422 sem SSH), banco (2: `get_bgp_summary`, `list_active_alarms`), SNMP (1: `get_host_mpls`) |
+| Monitoramento pos-publicacao | units ativas `NRestarts=0`; API erros >=50 = 0; `/ready` ready; Web 200; SNMP 19 CONNECTED; SSH health 15/3/1/4 (igual baseline); seletiva p95 60,35–63,07 s; POLL p95 max 195,6 s; 31/35 virtuais; dashboards v30/v4; amostrador 80 amostras (18:57:25–19:10:58 UTC): `ready` 80/80, Fast Observer saudavel 80/80, API RSS 913–999 MB, MCP RSS 124–259 MB, WAL 128 MB/10 constante, disco 10.239–10.246 MB livres, RAM disp. min. 4.900 MB, load1 0–2, mesmos PIDs; banco 17.359.394.495 -> 17.375.753.919 B |
+| Parecer | **GO — IMPLANTAR** (publicacao consolidada + gateway v4 + `ssh_readonly` para o cliente Hermes da IMPLANTAR). ITOP nao publicada; VNT/SPEEDYWAY/AION/HERMES (config/skill) nao alterados |
+
+Relatorio: [`PUBLICACAO_MCP_CONSOLIDADO_20261221.md`](./PUBLICACAO_MCP_CONSOLIDADO_20261221.md).
+
+## 18. ITOP — Fase B somente leitura (2026-12-21, nada publicado)
+
+| Item | Resultado |
+| --- | --- |
+| Acesso | SSH administrativo `netvision` (sem sudo; `gateway.json` 0640 root nao legivel) e gateway v3 (`10.253.104.2:3345`) pelo cliente Hermes autenticado |
+| Versoes reais | Repo `/opt/GMJ-NetVision` branch `feature/vsi-ldp-discovery` HEAD `00d993e` (18/11/2026); API `server.cjs` `e565a6c0…` (sem `/ready`, sem rota SSH read-only, sem rotas `/api/vsi-mcp/*`); Web `BUILD_ID=1orBDsJAzRZLfRcPAytXB`; MCP release `mcp-busca-global-fae57483d20e` (`server.js` `6e042784…`, **63 tools**); gateway **v3** (`mcp_gateway.py` `29789309…`), perfil `diagnostico` com **33 tools** (sem `ssh_read_host`); `initialize` = `0.7.0` (constante do codigo) |
+| Banco | `netvision_itop` 5.684 MB, 60 tabelas, 38 migrations; 36 compartilhadas identicas; 2 ITOP-only (`20261022000000_bgp_peer_local_as`, `20261118000000_bgp_transit_discovery_source`); 21 do consolidado ausentes; conflito `BgpPeer.localAs` duplicado; `BGP_TRANSIT` especifico da ITOP ausente no schema consolidado; tabelas ausentes: `SnmpCollection*`, `VirtualInterface`, `ChartDashboard`, `SnmpHostLease` |
+| Equipamentos | 8 hosts, 8 SNMP CONNECTED, 0 sem vendor/model, 7 SSH CONNECTED + 1 DISABLED (`CCR 1072 - DMZ SERVIDORES`); S6730-H24X6C V200R022 (2), S6730S-H24X6C-A V200R019 (3), NE40E-M2K-B V800R021, NE8000 M4 V800R023, CCR1072 RouterOS |
+| RBAC | `admin` ADMIN, `operador` OPERATOR, **`aion-svc` VIEWER** (conta do MCP; API bloqueia qualquer nao-GET para VIEWER com 403 global) |
+| Recursos / backups | 76 GB livres (97 GB), RAM 5,2 GB livre, load 0,01; backup visivel apenas `/opt/gmj-backups/topology-20261118T140821Z` |
+| Parecer | **Diagnostico concluido; publicacao NO-GO ate Gates G1–G3** (`PLANO_PUBLICACAO_ITOP.md`): merge `feature/vsi-ldp-discovery` no repo oficial, reconciliacao de migrations, diff API/Web, backup proprio, aprovacao |
+
+Relatorios: [`DIAGNOSTICO_ITOP_20261221.md`](./DIAGNOSTICO_ITOP_20261221.md), [`PLANO_PUBLICACAO_ITOP.md`](./PLANO_PUBLICACAO_ITOP.md).
