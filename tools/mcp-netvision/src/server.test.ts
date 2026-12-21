@@ -10,6 +10,8 @@ const {
   compactBgpHistory,
   createNetVisionMcpServer,
   SSH_READ_HOST_OPERATIONS,
+  SSH_READ_HOST_TIMEOUT_MS,
+  resolveUpstreamTimeoutMs,
   buildSshReadHostPayload,
 } = await import("./server.js");
 
@@ -161,6 +163,8 @@ test("ssh_read_host is exposed as a single read-only tool (no free-text command,
     "INTERFACE_DETAIL",
     "OPTICAL_TRANSCEIVERS",
     "BGP_PEERS",
+    "MPLS_LDP",
+    "MPLS_LSP",
     "ROUTING_TABLE",
     "ARP_TABLE",
     "MAC_TABLE",
@@ -188,4 +192,11 @@ test("buildSshReadHostPayload forwards only typed allow-listed params (never fre
   const smuggled = buildSshReadHostPayload("VERSION", { command: "reboot", raw: "system-view", target: undefined } as never);
   assert.deepEqual(smuggled, { operation: "VERSION" });
   assert.doesNotMatch(JSON.stringify(smuggled), /reboot|system-view/);
+});
+
+test("ssh_read_host uses an explicit upstream timeout above the 30 s default", () => {
+  assert.equal(SSH_READ_HOST_TIMEOUT_MS, 90_000);
+  assert.ok(SSH_READ_HOST_TIMEOUT_MS > 45_000, "must exceed the API per-command PING/TRACEROUTE timeout");
+  assert.equal(resolveUpstreamTimeoutMs(undefined), 30_000);
+  assert.equal(resolveUpstreamTimeoutMs(SSH_READ_HOST_TIMEOUT_MS), SSH_READ_HOST_TIMEOUT_MS);
 });

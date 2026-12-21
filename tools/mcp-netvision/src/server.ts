@@ -19,8 +19,13 @@ const HOST = process.env.MCP_HOST ?? "127.0.0.1";
 const API_BASE_URL = process.env.NETVISION_API_URL ?? "http://127.0.0.1:3333";
 // A chamada ao vivo abre SSH (ate 45 s/sessao, 2 sessoes, prazo de 90 s na API): o padrao de 30 s cortaria a resposta.
 const VSI_TOOL_TIMEOUT_MS = 120_000;
-// Leitura SSH somente leitura: ate 45 s por comando no equipamento + handshake; o prazo da API e interno.
-const SSH_READ_HOST_TIMEOUT_MS = 90_000;
+// Leitura SSH somente leitura: ate 45 s por comando no equipamento (PING/TRACEROUTE) ou ate 2 secoes de 20 s; o prazo de 90 s e passado explicitamente ao fetch (nao usa o padrao de 30 s).
+export const SSH_READ_HOST_TIMEOUT_MS = 90_000;
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 30_000;
+/** Prazo do fetch upstream: usa o valor explicito da tool quando informado; senao o padrao de 30 s. */
+export function resolveUpstreamTimeoutMs(timeoutMs?: number): number {
+  return typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_UPSTREAM_TIMEOUT_MS;
+}
 /** Enum fechado de operacoes read-only aceitas pela API (`POST /api/hosts/:hostId/ssh/read`). */
 export const SSH_READ_HOST_OPERATIONS = [
   "VERSION",
@@ -29,6 +34,8 @@ export const SSH_READ_HOST_OPERATIONS = [
   "INTERFACE_DETAIL",
   "OPTICAL_TRANSCEIVERS",
   "BGP_PEERS",
+  "MPLS_LDP",
+  "MPLS_LSP",
   "ROUTING_TABLE",
   "ARP_TABLE",
   "MAC_TABLE",
@@ -207,7 +214,7 @@ interface ApiRequestResult {
   body: unknown;
 }
 
-async function apiFetchRaw(method: "GET" | "POST" | "PATCH", route: string, requestBody?: unknown, timeoutMs = 30_000): Promise<ApiRequestResult> {
+async function apiFetchRaw(method: "GET" | "POST" | "PATCH", route: string, requestBody?: unknown, timeoutMs?: number): Promise<ApiRequestResult> {
   const headers: Record<string, string> = { accept: "application/json" };
   if (requestBody !== undefined) headers["content-type"] = "application/json";
   if (cachedSessionCookie) headers["cookie"] = cachedSessionCookie;
@@ -215,7 +222,7 @@ async function apiFetchRaw(method: "GET" | "POST" | "PATCH", route: string, requ
     method,
     headers,
     body: requestBody !== undefined ? JSON.stringify(requestBody) : undefined,
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: AbortSignal.timeout(resolveUpstreamTimeoutMs(timeoutMs)),
   });
   const text = await response.text();
   let body: unknown = text;
@@ -505,8 +512,9 @@ export function createNetVisionMcpServer() {
         "Run ONE predefined READ-ONLY CLI operation on a persisted host over SSH (Huawei VRP, Juniper Junos, MikroTik RouterOS). " +
         "The API holds the SSH credential and enforces a per-vendor command allowlist; there is no free-text command, no configuration mode and no administrative/disconnect action. " +
         "Operations: VERSION; SYSTEM_RESOURCES; INTERFACES_STATUS; INTERFACE_DETAIL (requires interfaceName); OPTICAL_TRANSCEIVERS (optional interfaceName); BGP_PEERS; " +
+        "MPLS_LDP (LDP peers/sessions); MPLS_LSP (LSPs; Junos also returns route table inet.3); " +
         "ROUTING_TABLE (optional prefix, IP or CIDR); ARP_TABLE; MAC_TABLE; LLDP_NEIGHBORS; LOGS (optional lines 1-200); ALARMS; VLAN; PING (requires target, optional count 1-5); " +
-        "TRACEROUTE (requires target, optional maxHops 1-30 on Huawei/MikroTik). Some operations are not available on every vendor (e.g. ALARMS/OPTICAL_TRANSCEIVERS on RouterOS) and are refused by the API.",
+        "TRACEROUTE (requires target, optional maxHops 1-30 on Huawei/MikroTik). Some operations are not available on every vendor (e.g. ALARMS/OPTICAL_TRANSCEIVERS/MPLS_LSP on RouterOS) and are refused by the API.",
       inputSchema: z.object({
         hostId: z.string().min(1),
         operation: z.enum(SSH_READ_HOST_OPERATIONS),
