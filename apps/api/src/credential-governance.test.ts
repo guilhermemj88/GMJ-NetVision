@@ -51,7 +51,8 @@ describe('F-05: consumidores do cofre de credenciais SSH', () => {
       // 1 comando atras de allowedCommands, perfil com a operacao MAC exigido ANTES de ler a credencial). Revisado em 24/11/2026.
       'infrastructure/mpls/vsi-diagnostic-ssh.ts': 3,
       'infrastructure/ssh/optical-threshold-service.ts': 1, // limiares opticos
-      'infrastructure/ssh/ssh-interface-service.ts': 2, // leitura de interfaces
+      // leitura de interfaces (HTTP/Huawei) + teste de conectividade MikroTik via canal exec, somente `system identity print` (revisado em 21/12/2026)
+      'infrastructure/ssh/ssh-interface-service.ts': 3,
       'routes.ts': 1, // descoberta LLDP por SSH
       // delegacao do adaptador de demonstracao (sem cofre real)
       'infrastructure/persistence/demo-host-repository-adapter.ts': 1,

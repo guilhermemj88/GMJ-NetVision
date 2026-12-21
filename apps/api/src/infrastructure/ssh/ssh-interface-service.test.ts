@@ -256,3 +256,127 @@ describe('Huawei SSH interface enrichment', () => {
     });
   });
 });
+
+describe('MikroTik RouterOS SSH — teste de conectividade via canal exec', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function mikrotikDevice(overrides: Partial<HostRecord> = {}): HostRecord {
+    return {
+      id: 'ccr-1036',
+      vendor: 'Mikrotik',
+      sshEnabled: true,
+      ssh: { host: '172.20.0.1', port: 2222, username: 'guilherme' },
+      ...overrides,
+    } as HostRecord;
+  }
+
+  function serviceWithoutCredential(): SshInterfaceService {
+    return new SshInterfaceService({
+      getDecryptedSshCredentials: vi.fn().mockResolvedValue(null),
+    } as unknown as HostRepository);
+  }
+
+  it('considera CONNECTED quando o RouterOS responde a identidade via exec', async () => {
+    const execute = vi.spyOn(SshClientImpl.prototype, 'execute');
+    const executeExec = vi.spyOn(SshClientImpl.prototype, 'executeExec').mockResolvedValue({
+      stdout: '  name: DMZ SERVIDORES E TELEFONIA\r\n\r\n',
+      stderr: '',
+      exitCode: 0,
+    });
+
+    await expect(service().testConnectivity(mikrotikDevice())).resolves.toEqual({
+      state: 'CONNECTED',
+      message: 'SSH RouterOS respondeu (identidade: DMZ SERVIDORES E TELEFONIA)',
+    });
+    expect(executeExec).toHaveBeenCalledWith('172.20.0.1', 'system identity print');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(['Mikrotik', 'MikroTik', 'RouterOS'])(
+    'roteia o vendor %s para o canal exec, nunca para comandos VRP',
+    async (vendor) => {
+      vi.spyOn(SshClientImpl.prototype, 'execute');
+      const executeExec = vi.spyOn(SshClientImpl.prototype, 'executeExec').mockResolvedValue({
+        stdout: 'name: CCR\r\n',
+        stderr: '',
+        exitCode: 0,
+      });
+
+      await expect(
+        service().testConnectivity(mikrotikDevice({ vendor })),
+      ).resolves.toMatchObject({ state: 'CONNECTED' });
+      expect(executeExec).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('falha quando o RouterOS responde sem identidade ou com exit code != 0', async () => {
+    vi.spyOn(SshClientImpl.prototype, 'executeExec').mockResolvedValue({
+      stdout: '  name: CCR\r\n',
+      stderr: '',
+      exitCode: 1,
+    });
+    await expect(service().testConnectivity(mikrotikDevice())).resolves.toEqual({
+      state: 'FAILED',
+      message: 'SSH respondeu, mas o RouterOS não retornou a identidade',
+    });
+
+    vi.spyOn(SshClientImpl.prototype, 'executeExec').mockResolvedValue({
+      stdout: 'bad command name print',
+      stderr: '',
+      exitCode: 0,
+    });
+    await expect(service().testConnectivity(mikrotikDevice())).resolves.toMatchObject({
+      state: 'FAILED',
+    });
+  });
+
+  it('classifica erros do canal exec (auth, timeout, inacessivel, transporte)', async () => {
+    const cases: Array<[string, string]> = [
+      ['SSH authentication failed', 'AUTH_INVALID'],
+      ['SSH connection timeout', 'TIMEOUT'],
+      ['SSH host is unreachable', 'UNREACHABLE'],
+      ['SSH transport failed', 'FAILED'],
+    ];
+    for (const [message, state] of cases) {
+      vi.spyOn(SshClientImpl.prototype, 'executeExec').mockRejectedValueOnce(new Error(message));
+      await expect(service().testConnectivity(mikrotikDevice())).resolves.toEqual({
+        state,
+        message,
+      });
+    }
+  });
+
+  it('falha sem credencial configurada', async () => {
+    await expect(serviceWithoutCredential().testConnectivity(mikrotikDevice())).resolves.toEqual({
+      state: 'FAILED',
+      message: 'SSH credential not configured',
+    });
+  });
+
+  it('nao envia comandos Huawei na descoberta/enriquecimento de interfaces', async () => {
+    const execute = vi.spyOn(SshClientImpl.prototype, 'execute');
+    const executeExec = vi.spyOn(SshClientImpl.prototype, 'executeExec');
+    const interfaces = [networkInterface('ether1')];
+
+    await expect(service().enrichInterfaces(mikrotikDevice(), interfaces)).rejects.toThrow(
+      'SSH interface discovery is not supported for MikroTik RouterOS',
+    );
+    await expect(service().enrichInterfaceMetadata(mikrotikDevice(), interfaces)).rejects.toThrow(
+      'SSH interface discovery is not supported for MikroTik RouterOS',
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(executeExec).not.toHaveBeenCalled();
+  });
+
+  it('nao executa enriquecimento optico Huawei em MikroTik', async () => {
+    const execute = vi.spyOn(SshClientImpl.prototype, 'execute');
+    const executeExec = vi.spyOn(SshClientImpl.prototype, 'executeExec');
+    const interfaces = [networkInterface('ether1')];
+
+    await expect(service().enrichOpticalPower(mikrotikDevice(), interfaces)).resolves.toEqual(
+      interfaces,
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(executeExec).not.toHaveBeenCalled();
+  });
+});

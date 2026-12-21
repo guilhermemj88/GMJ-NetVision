@@ -10,7 +10,8 @@ import {
 import { hasHuaweiMultiLaneCapability } from '../topology/huawei-optical';
 import { interfaceNameKeys, mergeSnmpAndSshInterfaces } from '../topology/interface-correlation';
 import { SshClientImpl } from './ssh-client-impl';
-import { isJuniperVendor, sshDiscoveryDriverFor } from './ssh-driver-select';
+import { isJuniperVendor, isMikroTikVendor, sshDiscoveryDriverFor } from './ssh-driver-select';
+import { MIKROTIK_IDENTITY_COMMAND, parseRouterOsIdentity } from './mikrotik-routeros';
 
 function hasValidLaneData(networkInterface: NetworkInterface): boolean {
   return hasHuaweiMultiLaneCapability(networkInterface.opticalLanes);
@@ -63,6 +64,7 @@ export class SshInterfaceService {
       return { state: 'DISABLED', message: 'SSH não está habilitado para este host' };
     }
     try {
+      if (isMikroTikVendor(device.vendor)) return await this.testMikroTikConnectivity(device);
       const interfaces = await this.discoverInterfaces(device);
       return interfaces.length
         ? { state: 'CONNECTED', message: `SSH respondeu com ${interfaces.length} interfaces` }
@@ -74,6 +76,28 @@ export class SshInterfaceService {
       if (message.toLowerCase().includes('unreachable')) return { state: 'UNREACHABLE', message };
       return { state: 'FAILED', message };
     }
+  }
+
+  /**
+   * RouterOS nao tem shell utilizavel pelo ssh2: o teste usa o canal `exec`
+   * com um comando read-only (`system identity print`) e confirma a resposta.
+   */
+  private async testMikroTikConnectivity(device: HostRecord): Promise<{
+    state: Exclude<SourceConnectionState, 'CONFIGURED'>;
+    message: string;
+  }> {
+    if (!device.ssh?.host || !device.ssh.username) throw new Error('SSH credential not configured');
+    const credentials = await this.repository.getDecryptedSshCredentials(device.id);
+    if (!credentials?.password) throw new Error('SSH credential not configured');
+    const client = new SshClientImpl({
+      port: device.ssh.port,
+      username: device.ssh.username,
+      password: credentials.password,
+    });
+    const result = await client.executeExec(device.ssh.host, MIKROTIK_IDENTITY_COMMAND);
+    const identity = result.exitCode === 0 ? parseRouterOsIdentity(result.stdout) : null;
+    if (!identity) throw new Error('SSH respondeu, mas o RouterOS não retornou a identidade');
+    return { state: 'CONNECTED', message: `SSH RouterOS respondeu (identidade: ${identity.name})` };
   }
 
   /**
@@ -109,7 +133,7 @@ export class SshInterfaceService {
     // Optical enrichment e especifico do VRP (Huawei). Para outro vendor o
     // comando nao existe: sair sem tocar em nada evita rodar CLI Huawei num
     // equipamento que nao a entende.
-    if (isJuniperVendor(device.vendor)) return interfaces;
+    if (isJuniperVendor(device.vendor) || isMikroTikVendor(device.vendor)) return interfaces;
     // Capability is evaluated per interface. Two fresh SNMP lanes suppress SSH,
     // while unresolved high-capacity ports proceed through the two CLI formats.
     const multiLaneCandidates = interfaces.filter((networkInterface) =>
@@ -249,6 +273,13 @@ export class SshInterfaceService {
     if (!device.sshEnabled || !device.ssh?.host || !device.ssh.username) return [];
     const credentials = await this.repository.getDecryptedSshCredentials(device.id);
     if (!credentials?.password) throw new Error('SSH credential not configured');
+
+    // RouterOS nao entende a CLI VRP: enviar comandos Huawei a um MikroTik so
+    // produz erro/timeout. A descoberta de interfaces MikroTik por SSH ainda
+    // nao existe (as interfaces vem do SNMP).
+    if (isMikroTikVendor(device.vendor)) {
+      throw new Error('SSH interface discovery is not supported for MikroTik RouterOS');
+    }
 
     // Many imported hosts have vendor empty/unknown even when the target is
     // Huawei VRP. Do not block the explicit SSH test based on inventory metadata:
