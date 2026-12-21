@@ -318,3 +318,19 @@ Relatorios: [`DIAGNOSTICO_ITOP_20261221.md`](./DIAGNOSTICO_ITOP_20261221.md), [`
 | Plano | **Opcao A recomendada** (convergir API+MCP ao fonte oficial consolidado + gateway v4 + conta OPERATOR + homologacao real; preservar Web/envs VNT) e Opcao B (backport cirurgico); Gates V1–V3 pendentes. Nada alterado. |
 
 Relatorio: [`DIAGNOSTICO_VNT_SSH_READONLY_20261221.md`](./DIAGNOSTICO_VNT_SSH_READONLY_20261221.md).
+
+## 20. VNT — diagnostico de memoria do `netvision-api` (2026-12-21, somente leitura; nada alterado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Escopo do consumo | **Unico processo Node** `PID 570882` (inicio 15:07:05 UTC; 16 threads: MainThread, 4 V8Worker, 4 libuv-worker, 4 tokio-runtime = Prisma, DelayedTaskSche, futures-timer, SignalInspector; sem filhos); cgroup `MemoryCurrent 4.814.475.264 B`, `TasksCurrent=16` -> nao e conjunto de processos |
+| Memoria | RSS 4.734.752 kB / `VmRSS 4.676.672 kB`; PSS 4.664.265 kB; Private_Dirty 4.644.988 kB; Anonymous 4.646.604 kB; RssFile 32.320 kB; `VmSwap 65.448 kB`; `VmHWM 4.934.476 kB`; `[heap]` 45,7 MB; 41 regioes anonimas >= 32 MB = 4.216,2 MB RSS (24x128 MB + 16x64 MB) |
+| Heap | Node v24.19.0, sem `NODE_OPTIONS`; `heap_size_limit` default do binario = 2.240 MB (igual IMPLANTAR); `heapUsed`/`heapTotal` nao disponiveis sem inspector (nao habilitado; `SIGUSR1` nao usado); >= ~2,3-2,4 GB do RSS fora do heap V8 |
+| Swap/pressao | `MemAvailable` 436 MB (19:51; 555-785 MB no amostrador); swap do host 381,5 MB usados (processo 65 MB); PSI memory some avg10 2,53; `memory.events oom=0/oom_kill=0` |
+| Evolucao | 19:16 4.736 MB -> 19:51 4.735 MB -> 19:52-19:55 amostrador 4.450->4.599 MB (**+148,6 MB/193 s**, max 4.672,9 MB, queda -78 MB em GC); CPU 27,4 % medio no periodo com rajadas 100-108 %; CPU total 56,3 % de um nucleo; `pgfault` 678.146.950 (~39,7 mil/s) |
+| Tarefas/consultas | `SnmpPoller` sequencial 60 s com guard; 11 hosts, 14.882 interfaces (CCR1036-BNG **11.549**, CCR1036-DED 2.090); ~11 walks SNMP + `getLatestCounterSnapshots` + `saveSnmpPoll` por host; **ciclo efetivo ~4m48s** (8 hosts com 216-254 s de idade); `listHosts()`+`/api/maps/:id` (83, avg 11,4 s, max 164,9 s) e `/api/public/view` (147, avg 4,1 s, max 163,9 s) devolvem todas as 14.882 interfaces; alert-center 389 (avg 74,5 ms)/alarms 375 (avg 11,7 ms) a cada ~30 s; sem cache JS grande; mitigacao AUTO desligada (`SIMULATION_ONLY/MOCK`) |
+| Prisma / banco | `new PrismaClient()` em 20 arquivos (21+ instancias; 20 repositorios `Prisma*` em `routes.ts` + hosts) -> **47 conexoes do PID** (max_connections=100) e 2 timeouts de pool (15:16/15:17); banco 33 GB (`InterfaceMetricSample` 32 GB, 108.824.765 linhas, `idx_scan` 1,036 bi, `Interface.n_tup_upd` 103,57 M, `temp_bytes` 4,08 TB desde 11/11); sem `pg_stat_statements`; 47 idle + 1 ativa na coleta |
+| Comparacao IMPLANTAR | API consolidada PID 88995: RSS 1,04 GB, PSS 0,98 GB, HWM 1,09 GB, swap 0, mesmo Node/V8/16 threads/heap limit 2.240 MB; 1 `PrismaClient` compartilhado e 10 conexoes; poller paralelo 18 hosts/180 s/seletiva 15@60 s; 23 hosts/3.221 interfaces; `pgfault` ~544/s (~73x menor); CPU ~51 % |
+| Parecer | **Nao e pico isolado nem consumo efetivo da aplicacao**; e retencao do runtime (heap V8 provavelmente no teto + ~2,3-2,4 GB nativos/externos) com retencao progressiva sob churn continuo (poller de 11,5k interfaces) + payloads gigantes de mapa/public view, agravada por 21+ `PrismaClient` (corrigido no consolidado). Sem OOM; nada alterado/reiniciado. Recomendacoes no doc |
+
+Relatorio: [`DIAGNOSTICO_MEMORIA_API_VNT_20261221.md`](./DIAGNOSTICO_MEMORIA_API_VNT_20261221.md).
