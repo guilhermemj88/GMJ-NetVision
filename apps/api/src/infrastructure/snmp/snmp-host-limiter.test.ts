@@ -10,10 +10,12 @@ describe('HostSlotLimiter — pool global de workers', () => {
     expect(second).not.toBeNull();
     expect(limiter.tryAcquire()).toBeNull();
     expect(limiter.hasCapacity()).toBe(false);
+    expect(limiter.freeCount).toBe(0);
     expect(limiter.snapshot()).toEqual({ max: 2, active: 2 });
     first!();
     first!(); // liberar duas vezes não devolve dois slots
     expect(limiter.snapshot()).toEqual({ max: 2, active: 1 });
+    expect(limiter.freeCount).toBe(1);
     expect(limiter.tryAcquire()).not.toBeNull();
   });
 

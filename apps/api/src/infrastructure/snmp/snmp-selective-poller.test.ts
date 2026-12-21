@@ -3,6 +3,7 @@ import type { HostRecord, SnmpSelectivePlan } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import type { SelectivePollResult, SnmpService } from './snmp-service';
 import { HostBusyLock, HostSlotLimiter } from './snmp-host-limiter';
+import { ParallelSnmpPoller } from './snmp-parallel-poller';
 import { SelectiveCollectionRegistry } from './selective-collection-registry';
 import { SelectiveSnmpPoller, type SelectiveHostRunMetric } from './snmp-selective-poller';
 
@@ -412,6 +413,77 @@ describe('SelectiveSnmpPoller — falhas, slots perdidos e lease', () => {
     expect(calls).toBe(2);
   });
 
+  it('reancora a grade quando o ciclo atrasa e o próximo slot cairia antes do intervalo mínimo de amostra', async () => {
+    let clock = 1_000;
+    const hosts = [host('h1')];
+    const repo = createRepository(hosts);
+    let calls = 0;
+    let releaseSlow: (() => void) | null = null;
+    const service = createService(async (target, ids) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseSlow = resolve;
+        });
+      }
+      return okResult(target.id, ids.length);
+    });
+    const registry = registryFor(() => plan([{ hostId: 'h1', groups: [{ cadenceSeconds: 60, interfaceIds: ['a'] }] }]), () => clock);
+    const now = { value: clock };
+    const poller = new SelectiveSnmpPoller(repo, service, registry, {
+      concurrency: 1,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      now: () => now.value,
+    });
+    const running = poller.runOnce();
+    for (let i = 0; i < 50 && !releaseSlow; i += 1) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    // Ciclo atrasa 20 s (ex.: espera por vaga): o próximo slot da grade cairia só 40 s após esta amostra,
+    // abaixo do mínimo de 45 s do serviço (a amostra seria descartada e o intervalo dobraria).
+    now.value += 20_000;
+    releaseSlow!();
+    await running;
+    await poller.waitForIdle();
+    const group = poller.snapshot().hosts[0]!.groups[0]!;
+    expect(group.plannedDueAt).toBe(now.value + 60_000);
+    expect(group.nextDueAt).toBe(now.value + 60_000);
+  });
+
+  it('mantém a grade absoluta quando o atraso é pequeno (próximo slot segue acima do mínimo de amostra)', async () => {
+    let clock = 1_000;
+    const hosts = [host('h1')];
+    const repo = createRepository(hosts);
+    let calls = 0;
+    let releaseSlow: (() => void) | null = null;
+    const service = createService(async (target, ids) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseSlow = resolve;
+        });
+      }
+      return okResult(target.id, ids.length);
+    });
+    const registry = registryFor(() => plan([{ hostId: 'h1', groups: [{ cadenceSeconds: 60, interfaceIds: ['a'] }] }]), () => clock);
+    const now = { value: clock };
+    const poller = new SelectiveSnmpPoller(repo, service, registry, {
+      concurrency: 1,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      now: () => now.value,
+    });
+    const startedAt = now.value;
+    const running = poller.runOnce();
+    for (let i = 0; i < 50 && !releaseSlow; i += 1) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    now.value += 10_000; // 10 s de atraso: próximo slot fica 50 s após a amostra (≥ 45 s) → grade preservada
+    releaseSlow!();
+    await running;
+    await poller.waitForIdle();
+    const group = poller.snapshot().hosts[0]!.groups[0]!;
+    expect(group.plannedDueAt).toBe(startedAt + 60_000);
+    expect(group.nextDueAt).toBe(startedAt + 60_000);
+  });
+
   it('aplica backoff em erro e retoma a grade determinística no sucesso', async () => {
     let clock = 1_000;
     const hosts = [host('h1')];
@@ -602,5 +674,201 @@ describe('SelectiveSnmpPoller — reconciliação com o plano', () => {
     await poller.waitForIdle();
     expect(poller.snapshot().hosts[0]!.groups[0]!.nextDueAt).toBe(firstNext);
     expect(service.pollSelectiveTraffic).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SelectiveSnmpPoller — prioridade sobre o poller normal (anti-starvation)', () => {
+  it('informa vagas, hosts vencidos e hosts com grupo a vencer ao poller normal; zera após executar ou parar', async () => {
+    let clock = 1_000;
+    const hosts = [host('h1'), host('h2'), host('h3')];
+    const repo = createRepository(hosts);
+    const service = createService();
+    const lock = new HostBusyLock();
+    const registry = registryFor(
+      () => plan(hosts.map((item) => ({ hostId: item.id, groups: [{ cadenceSeconds: 60, interfaceIds: [item.id] }] }))),
+      () => clock,
+    );
+    const now = { value: clock };
+    const poller = new SelectiveSnmpPoller(repo, service, registry, {
+      concurrency: 2,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      hostLock: lock,
+      auxLeadMs: 0,
+      now: () => now.value,
+    });
+    await poller.pollDue(now.value);
+    expect(poller.higherPriorityDemand(now.value)).toEqual({
+      slots: 0,
+      hostIds: new Set(),
+      auxHoldHostIds: new Set(),
+    });
+
+    now.value = 120_000; // todos os grupos vencidos
+    expect(poller.higherPriorityDemand(now.value)).toEqual({
+      slots: 2,
+      hostIds: new Set(['h1', 'h2', 'h3']),
+      auxHoldHostIds: new Set(['h1', 'h2', 'h3']),
+    });
+    const release = lock.tryLock('h2')!;
+    expect(poller.higherPriorityDemand(now.value)).toEqual({
+      slots: 2,
+      hostIds: new Set(['h1', 'h3']),
+      auxHoldHostIds: new Set(['h1', 'h2', 'h3']),
+    });
+    release();
+
+    await poller.pollDue(now.value);
+    await poller.waitForIdle();
+    expect(service.pollSelectiveTraffic).toHaveBeenCalledTimes(2); // concorrência 2; o 3º host segue vencido
+    const pending = poller.higherPriorityDemand(now.value);
+    expect(pending.slots).toBe(1);
+    expect(pending.hostIds.size).toBe(1);
+    expect(pending.auxHoldHostIds.size).toBe(1);
+    now.value += 1;
+    await poller.pollDue(now.value);
+    await poller.waitForIdle();
+    expect(service.pollSelectiveTraffic).toHaveBeenCalledTimes(3);
+    expect(poller.higherPriorityDemand(now.value + 1)).toEqual({
+      slots: 0,
+      hostIds: new Set(),
+      auxHoldHostIds: new Set(),
+    });
+
+    await poller.stop();
+    expect(poller.higherPriorityDemand(now.value + 120_000)).toEqual({
+      slots: 0,
+      hostIds: new Set(),
+      auxHoldHostIds: new Set(),
+    });
+  });
+
+  it('antecipa em auxHoldHostIds os hosts com grupo a vencer dentro de auxLeadMs (sem bloquear o host inteiro)', async () => {
+    let clock = 1_000;
+    const hosts = [host('h1'), host('h2')];
+    const repo = createRepository(hosts);
+    const service = createService();
+    const registry = registryFor(
+      () =>
+        plan([
+          { hostId: 'h1', groups: [{ cadenceSeconds: 60, interfaceIds: ['a'] }] },
+          { hostId: 'h2', groups: [{ cadenceSeconds: 60, interfaceIds: ['b'] }] },
+        ]),
+      () => clock,
+    );
+    const now = { value: clock };
+    const poller = new SelectiveSnmpPoller(repo, service, registry, {
+      concurrency: 1,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      auxLeadMs: 20_000,
+      now: () => now.value,
+    });
+    await poller.pollDue(now.value);
+    const due = Object.fromEntries(
+      poller.snapshot().hosts.map((item) => [item.hostId, item.groups[0]!.nextDueAt]),
+    ) as Record<string, number>;
+    const earliestHost = due.h1! <= due.h2! ? 'h1' : 'h2';
+    const earliestDue = Math.min(due.h1!, due.h2!);
+    // Faltando 25 s para o vencimento mais próximo: ninguém está retido nem há vaga reservada.
+    const before = poller.higherPriorityDemand(earliestDue - 25_000);
+    expect(before.slots).toBe(0);
+    expect(before.hostIds.size).toBe(0);
+    expect(before.auxHoldHostIds.size).toBe(0);
+    // Faltando 19 s: o host mais próximo entra em auxHoldHostIds (tarefas longas adiadas), sem vaga/host bloqueado.
+    const near = poller.higherPriorityDemand(earliestDue - 19_000);
+    expect(near.slots).toBe(0);
+    expect(near.hostIds.size).toBe(0);
+    expect(near.auxHoldHostIds.has(earliestHost)).toBe(true);
+    // No vencimento: host reservado e vaga pedida.
+    const dueNow = poller.higherPriorityDemand(earliestDue + 1);
+    expect(dueNow.hostIds.has(earliestHost)).toBe(true);
+    expect(dueNow.slots).toBe(1);
+  });
+
+  it('não sofre starvation quando o poller normal satura o pool: roda na vaga cedida antes da fila normal', async () => {
+    let clock = 1_000;
+    const normalHosts = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'p1'].map((id) => host(id));
+    const limiter = new HostSlotLimiter(4);
+    const lock = new HostBusyLock();
+    let normalActive = 0;
+    const normalCalls: string[] = [];
+    const normalService = {
+      pollHost: vi.fn(async (item: HostRecord) => {
+        normalActive += 1;
+        normalCalls.push(item.id);
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+        normalActive -= 1;
+        return {};
+      }),
+      discoverAndPersistInterfaces: vi.fn(async () => []),
+      pollAuxiliaryTask: vi.fn(async () => null),
+      cancelHost: vi.fn(),
+    } as unknown as SnmpService;
+    const selCalls: string[] = [];
+    const selService = createService(async (target, ids) => {
+      selCalls.push(target.id);
+      return okResult(target.id, ids.length);
+    });
+    const registry = registryFor(
+      () =>
+        plan([
+          { hostId: 'p1', groups: [{ cadenceSeconds: 60, interfaceIds: ['x'] }] },
+          { hostId: 'n5', groups: [{ cadenceSeconds: 60, interfaceIds: ['y'] }] },
+        ]),
+      () => clock,
+    );
+    const now = { value: clock };
+    const sel = new SelectiveSnmpPoller(createRepository([host('p1'), host('n5')]), selService, registry, {
+      concurrency: 2,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      hostLimiter: limiter,
+      hostLock: lock,
+      now: () => now.value,
+    });
+    const normal = new ParallelSnmpPoller(createRepository(normalHosts), normalService, 1_000, {
+      concurrency: 4,
+      trafficIntervalMs: 1_000,
+      hostLimiter: limiter,
+      hostLock: lock,
+      higherPriorityDemand: (t) => sel.higherPriorityDemand(t),
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+      leaseEnabled: false,
+      now: () => now.value,
+    });
+    await sel.pollDue(now.value);
+    await normal.pollDue(now.value);
+    expect(limiter.snapshot().active).toBe(0);
+
+    const dueAt = Math.max(
+      ...sel.snapshot().hosts.map((item) => item.groups[0]!.nextDueAt),
+      2_500,
+    );
+    now.value = dueAt;
+    await normal.pollDue(now.value);
+    // Demanda seletiva vencida: poller normal usa só 2 dos 4 workers e não toca nos hosts reservados.
+    expect(normalActive).toBe(2);
+    expect(limiter.snapshot().active).toBe(2);
+    expect(normalCalls).not.toContain('p1');
+    expect(normalCalls).not.toContain('n5');
+
+    // Sem esperar a fila normal esvaziar, a coleta seletiva roda imediatamente nas vagas reservadas.
+    await sel.pollDue(now.value);
+    await sel.waitForIdle();
+    expect(selCalls.sort()).toEqual(['n5', 'p1']);
+    expect(normalCalls.length).toBe(2);
+
+    await normal.waitForIdle();
+    for (let i = 0; i < 4; i += 1) {
+      await normal.pollDue(now.value);
+      await normal.waitForIdle();
+    }
+    expect(normalCalls).toHaveLength(8);
+    expect([...normalCalls].sort()).toEqual(['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'p1']);
+    expect(limiter.snapshot().active).toBe(0);
+    expect(lock.snapshot().locked).toEqual([]);
   });
 });

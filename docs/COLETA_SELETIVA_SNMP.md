@@ -1,8 +1,8 @@
-# Coleta SNMP seletiva por interface (60 s / perfis) — implementação, arquitetura e plano de publicação
+# Coleta SNMP seletiva por interface (60 s / perfis) — implementação, arquitetura e publicação
 
-**Status (2026-12-20):** **implementado em código, testes locais e documentação; NÃO publicado e NÃO ativado em produção.** Nenhum deploy, migration, alteração de flag, alteração de equipamento, alteração de outras operadoras ou alteração de AION/HERMES foi executado nesta etapa. A coleta em produção permanece exatamente como na release ativa `snmp-scheduler-0d5c5744` (18 hosts, tráfego 180 s, auxiliares 360 s, descoberta 3600 s, concorrência 4, governador 12 req/s/rajada 24/8 em voo/2 por host). A ativação depende de aprovação explícita (ver §11 e §14).
+**Status (2026-12-21):** **publicada e homologada na IMPLANTAR** (release API `snmp-selective-41b1cdd1` / Web `545eda08…`, migration `20261220120000_snmp_selective_collection` aplicada — 57 migrations, flag `SNMP_POLL_SELECTIVE_ENABLED=true`, piloto de **15 interfaces em 6 hosts a 60 s**). Evidências, correções de agendamento descobertas na homologação (`752ee308`, `e98d149f`, `41b1cdd1`), resultados das janelas de 60 min e rollback: [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md) e §14. As seções §1–§13 preservam a arquitetura e o plano original (implementação de 2026-12-20); a expansão para outras interfaces/operadoras depende de nova aprovação. SPEEDYWAY, VNT e ITOP não foram alteradas por esta publicação.
 
-Documentos relacionados: [`COLETORES_SNMP.md`](./COLETORES_SNMP.md), [`OTIMIZACAO_AGENDAMENTO_SNMP_20261218.md`](./OTIMIZACAO_AGENDAMENTO_SNMP_20261218.md), [`INTERFACES_VIRTUAIS.md`](./INTERFACES_VIRTUAIS.md), [`GRAFICOS_OPERACAO.md`](./GRAFICOS_OPERACAO.md), [`BANCO_DE_DADOS.md`](./BANCO_DE_DADOS.md), [`INSTALACAO_PORTABILIDADE.md`](./INSTALACAO_PORTABILIDADE.md), [`SEGURANCA.md`](./SEGURANCA.md), [`HOMOLOGACOES_EVIDENCIAS.md`](./HOMOLOGACOES_EVIDENCIAS.md), [`PROPOSTA_COLETA_SELETIVA_60S.md`](./PROPOSTA_COLETA_SELETIVA_60S.md) (proposta original de 18/12, superada por este documento na arquitetura final).
+Documentos relacionados: [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md), [`COLETORES_SNMP.md`](./COLETORES_SNMP.md), [`OTIMIZACAO_AGENDAMENTO_SNMP_20261218.md`](./OTIMIZACAO_AGENDAMENTO_SNMP_20261218.md), [`INTERFACES_VIRTUAIS.md`](./INTERFACES_VIRTUAIS.md), [`GRAFICOS_OPERACAO.md`](./GRAFICOS_OPERACAO.md), [`BANCO_DE_DADOS.md`](./BANCO_DE_DADOS.md), [`INSTALACAO_PORTABILIDADE.md`](./INSTALACAO_PORTABILIDADE.md), [`SEGURANCA.md`](./SEGURANCA.md), [`HOMOLOGACOES_EVIDENCIAS.md`](./HOMOLOGACOES_EVIDENCIAS.md), [`PROPOSTA_COLETA_SELETIVA_60S.md`](./PROPOSTA_COLETA_SELETIVA_60S.md) (proposta original de 18/12, superada por este documento na arquitetura final).
 
 ---
 
@@ -113,7 +113,7 @@ Migration somente `CREATE TABLE`/`CREATE INDEX`/`ADD CONSTRAINT`; sem `DROP`, se
 
 ## 6. Evidência de capacidade em `Vlanif`/`Vlan`
 
-**Problema (pendência registrada):** `RNS-FLOR Vlanif3048`, `RNS-UAY Vlanif3048` e `SPO-EQUINEX-6730 Vlanif4005` reportam `speedBps = 1 Gbps` no IF-MIB, mas transportam tráfego real > 5 Gbps; a guarda de capacidade (`ABOVE_CAPACITY`) convertia todas as amostras em baseline sentinela `-1` (lacunas artificiais).
+**Problema (pendência registrada):** `RNS-FLOR Vlanif3048`, `RNS-UAY Vlanif3048` e `SPO-EQUINEX-6730 Vlanif4005` reportam `speedBps = 1 Gbps` no IF-MIB, mas transportam tráfego real acima da nominal — nas Vlanif3048 em períodos de pico (~5 Gbps no sentido TX em 19–20/12, ex.: +114,35e9 octetos em ~180 s ≈ 5,05 Gbps) e na Vlanif4005 de forma contínua (~6–7 Gbps); a guarda de capacidade (`ABOVE_CAPACITY`) convertia essas amostras em baseline sentinela `-1` (lacunas artificiais).
 
 **Decisão:** em interfaces `Vlanif`/`Vlan` (nome padronizado `^vlan(if)?\d+`), o `speedBps` do IF-MIB é uma taxa **nominal**, não a capacidade real. A evidência de capacidade passa a usar a **soma das capacidades físicas positivas do equipamento** (mesma soma já usada como teto conservador para lógicas sem `speedBps`) quando ela é maior que o valor explícito:
 
@@ -185,6 +185,8 @@ Migration somente `CREATE TABLE`/`CREATE INDEX`/`ADD CONSTRAINT`; sem `DROP`, se
 
 ## 9. Critérios de homologação específicos da coleta de 60 s (para a futura janela real)
 
+> **Critérios aprovados para a publicação de 2026-12-21 (prevalecem sobre a meta inicial mais estrita deste §9):** média por interface próxima de 60 s, **p95 seletivo ≤ 90 s**, **intervalo máximo ≤ 120 s** nas interfaces saudáveis, POLL normal p95 ≤ 230 s por equipamento, nenhuma duplicidade, nenhum zero artificial e nenhuma violação do governador. A meta inicial abaixo (p95 ≤ 72 s / máx ≤ 90 s por grupo) foi a referência de projeto do agendador. Resultados em [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md) §7.
+
 Não usar apenas a média. Janela mínima de 60 min após estabilização, com o mesmo rigor da expansão (p95 por equipamento, não agregado):
 
 1. **Cadência por grupo:** intervalo real entre execuções do mesmo grupo (medido pelas linhas `snmp_selective_task`) com média ≈ 60 s, **p95 ≤ 72 s e máximo ≤ 90 s por (host, cadência)**; nenhum grupo com lacuna > 120 s.
@@ -218,11 +220,11 @@ Não usar apenas a média. Janela mínima de 60 min após estabilização, com o
   - `interface-capacity.test.ts` (+5) e `traffic-rate.test.ts` (+3) para a regra Vlanif (escrita e leitura).
   - `virtual-interface-auto-cadence.test.ts` (+1): membros todos a 60 s → AUTO converge para 60 s preservando histórico.
   - Web: `snmp-collection-api.test.ts` (9): rotas, `PUT`/`POST` JSON, query string, erros/`extra`, rede/abort, formatação de cadência/idade/alerta.
-- **Não executados (sem acesso/escopo):** testes PostgreSQL/laboratório (21 arquivos skipped pelo guard existente), homologação real na IMPLANTAR (aguarda aprovação) e qualquer deploy/migration.
+- **Não executados nesta fase (local):** testes PostgreSQL/laboratório (21 arquivos skipped pelo guard existente). Publicação, migration, ativação do piloto e homologação real na IMPLANTAR foram executadas em 2026-12-21 — ver §14 e [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md).
 
 ---
 
-## 11. Plano de publicação (aguarda aprovação — NÃO executado)
+## 11. Plano de publicação (executado em 2026-12-21 — ver §14 e [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md))
 
 1. **Pré-requisitos:** aprovação explícita; leitura SSH/API à IMPLANTAR para confirmar `interfaceId`/`ifIndex`/`alias`/`operStatus`/`speedBps` dos candidatos (§8); conferir `SNMP_POLL_INTERVAL_SECONDS` efetivo (esperado 60) e o estado das variáveis do `pilot.env`.
 2. **Backup verificado** (padrão da casa: dump + manifesto + TOC) e rollback individual preparado (release anterior + cópia do `pilot.env`).
@@ -238,10 +240,11 @@ Não usar apenas a média. Janela mínima de 60 min após estabilização, com o
 
 ## 12. Riscos e pendências conhecidas
 
-- **SSH/API de produção indisponível durante a implementação** → IDs/ifIndex do piloto não confirmados; estado atual de `100GE0/0/1` do `SPO-EQUINIX-6730` divergente entre snapshot (UP) e docs (DOWN) — confirmar antes de aplicar.
-- **Disco:** 12,89 GB livres com crescimento de 25–35 MB/h (pré-existente); o piloto é pequeno (+~9 MB/dia), mas a expansão para muitos alvos exige plano de retenção aprovado.
+- **SSH/API de produção indisponível durante a implementação (2026-12-20) — resolvido em 2026-12-21:** IDs/ifIndex confirmados em produção (15 interfaces em 6 hosts; `BHE-VTA-F1A-BGP-01 Eth-Trunk1.2193` ficou de fora por `UNKNOWN`/0 amostras; `SPO-EQUINIX-6730-MPLS-01 100GE0/0/1` está UP, 100 Gbps). Ver [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md) §6.
+- **Disco:** ~9,3 GB livres ao final da publicação (crescimento de ~30 MB/h, regime pré-existente); o piloto é pequeno (+~9 MB/dia), mas a expansão para muitos alvos exige plano de retenção aprovado.
 - **Fast Observer** não usa a evidência Vlanif (sem inventário no caminho) e `rxUtilization` continua baseada em `speedBps` — limitações documentadas; não afetam a coleta seletiva.
-- **Vlanif:** a correção altera o teto de proteção apenas para `Vlanif`/`Vlan` (some física, sem tolerância); interfaces físicas/agregados mantêm a regra anterior. Validar em produção as três interfaces citadas após publicação.
+- **Vlanif — validada em produção em 2026-12-21:** `SPO-EQUINIX-6730-MPLS-01 Vlanif4005` deixou de gravar `-1` (222/222 em 20/12) e passou a gravar valores reais — Run 2: 20 amostras, rx 6,99–7,78 Gbps, tx máx. 1,19 Gbps (`64/HC`), 0 negativas/quarentena. `RNS-FLOR Vlanif3048` e `RNS-UAY Vlanif3048`: os períodos de tráfego alto (ex.: 12-19 21:00–23:59 UTC e 12-20 00:00–04:00 UTC, ~5 Gbps) que gravavam `-1` (104 e 90/89 amostras negativas) passam a ser aceitos pela nova evidência; na janela do Run 2 essas duas interfaces estavam em período de tráfego baixo (rx 6,08–6,59 kbps, tx máx. 6,60 kbps) e gravaram valores reais, 0 negativas/quarentena — a janela não contém amostra > 1 Gbps delas (o teto novo é comprovado em `Vlanif4005` e nos testes). A regra vale só para `Vlanif`/`Vlan`; físicas/`Eth-Trunk` mantêm a regra anterior.
+- **Starvation/atraso da coleta seletiva sob saturação do poller normal — corrigido e homologado (commits `752ee308`, `e98d149f`, `41b1cdd1`):** prioridade por demanda (vagas + hosts), vaga reservada (auxiliares limitadas a 3 das 4 vagas quando a coleta seletiva está ativa) + `auxHoldHostIds` (antecedência de 30 s sem tarefas longas em hosts com grupo a vencer) e reancoragem da grade quando um ciclo atrasado faria o próximo slot cair abaixo do mínimo de 45 s entre amostras. Ver [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md) §2 e §7.
 - **Registry no arranque:** até o primeiro `refresh()` (executado antes do primeiro tick do poller seletivo), `ownedInterfaceIds` é vazio; nesse instante o POLL normal pode gravar uma primeira amostra (baseline) de uma interface que acabou de se tornar seletiva — sem duplicidade de taxa (a primeira amostra é baseline) e sem efeito após o carregamento.
 - **`SNMP_POLL_SELECTIVE_ENABLED=true` sem modo paralelo:** o coletor seletivo não é criado (a feature exige o poller paralelo, que é o modo homologado); a configuração continua editável e o estado `enabled` fica `false`.
 - **Configuração de um host fora da allowlist:** o poller seletivo respeita a allowlist; interfaces configuradas em hosts fora dela não são coletadas até o host entrar na allowlist (comportamento intencional para o piloto).
@@ -260,3 +263,14 @@ Não usar apenas a média. Janela mínima de 60 min após estabilização, com o
 - `apps/api/src/snmp-collection-routes.ts` (+ teste), `apps/api/src/config.ts`, `apps/api/src/routes.ts`
 - `apps/web/src/components/snmp-collection/snmp-collection-workspace.tsx` (+ `.module.css`), `apps/web/src/lib/snmp-collection-api.ts`, `apps/web/src/lib/snmp-collection-format.ts` (+ testes), `apps/web/src/components/top-bar.tsx`, `apps/web/src/components/network-workspace.tsx`, `apps/web/src/store/map-store.ts`
 - `apps/api/src/infrastructure/virtual-interfaces/virtual-interface-auto-cadence.test.ts`
+- Publicação/homologação (2026-12-21): `docs/PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`; `snmp-parallel-poller.ts` (`higherPriorityDemand`, `auxiliaryConcurrency`), `snmp-host-limiter.ts` (`freeCount`), `snmp-selective-poller.ts` (`higherPriorityDemand`, `auxLeadMs`, reancoragem da grade), `routes.ts` (ordem de criação do poller seletivo + `auxiliaryConcurrency`), `snmp-service.ts` (`MIN_COUNTER_SAMPLE_SECONDS` exportado).
+
+---
+
+## 14. Publicação e homologação real (IMPLANTAR, 2026-12-21)
+
+- **Release API final:** `/opt/netvision-auto-activate/releases/snmp-selective-41b1cdd1` (`SOURCE_SHA=41b1cdd1…`; commits `752ee308`, `e98d149f`, `41b1cdd1` sobre `545eda08`); **Web** `545eda08…`; **migration** `20261220120000_snmp_selective_collection` aplicada (57 migrations); flag `true` desde 13:08 UTC.
+- **Piloto ativo:** 15 interfaces em 6 hosts a 60 s (6 grupos, 8 req/min, 0,133 req/s); `BHE-VTA-F1A-BGP-01 Eth-Trunk1.2193` excluída (`UNKNOWN`, 0 amostras).
+- **Correções de agendamento achadas na homologação:** prioridade por demanda (`752ee308`), vaga reservada + `auxHoldHostIds` (`e98d149f`) e reancoragem da grade após atraso (`41b1cdd1`).
+- **Run 2 oficial (14:57:43–15:57:43 UTC, release `snmp-selective-41b1cdd1`, 246 amostras de monitor):** 369 tarefas seletivas todas OK (0 skipped, 0 falhas, 554 GETs, 923 amostras); por interface, n=61–62, média 59,99–60,02 s, p95 60,25–66,17 s, máx. 61,14–68,08 s, 0 lacunas > 90 s/120 s, 0 duplicidades, 100 % 64/HC, 0 quarentena; POLL normal 974 tarefas 0 não-OK, p95 por host ≤ 196,5 s (máx. 214,4 s); governador 14.715 amostras 0 erros (global máx. 23 < 24; FAST mín. 3,621); Fast Observer 246/246 saudável; 31/31 virtuais READY ao final (a virtual `SAM24H-SAM01-TOTAL` ficou 2 buckets sem READY por reset de contadores de 10 subinterfaces do `VTA-MX204-BGP-01` às 15:22–15:28 UTC — lacuna real preservada, baseline `-1`); disco 9.246→9.201 MB; banco +37 MB/61 min; SSH do CCR `CONNECTED` 246/246 e `Testar SSH` `CONNECTED` ao final; gráfico RAW 60 s com 59 pontos/0 lacunas/100 % de cobertura.
+- **Resultado:** parecer **GO** para o piloto; resultados detalhados (Run 1 e Run 2), governador, recursos, virtuais, gráficos, Vlanif, SSH MikroTik, rollback e pendências em [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md).

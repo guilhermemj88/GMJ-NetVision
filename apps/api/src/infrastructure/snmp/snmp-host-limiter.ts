@@ -11,6 +11,10 @@ export class HostSlotLimiter {
     return this.active;
   }
 
+  get freeCount(): number {
+    return Math.max(0, this.max - this.active);
+  }
+
   hasCapacity(): boolean {
     return this.active < this.max;
   }

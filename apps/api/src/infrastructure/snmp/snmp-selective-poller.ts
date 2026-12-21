@@ -11,7 +11,7 @@
  */
 import type { HostRecord } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
-import type { SelectivePollResult, SnmpService } from './snmp-service';
+import { MIN_COUNTER_SAMPLE_SECONDS, type SelectivePollResult, type SnmpService } from './snmp-service';
 import { SnmpLeaseLostError, type SnmpLeaseGuard } from './snmp-lease';
 import type { HostBusyLock, HostSlotLimiter } from './snmp-host-limiter';
 import { runWithSnmpWaitMetrics, type SnmpGovernorWaitMetrics } from './snmp-governor';
@@ -25,6 +25,12 @@ import {
 import type { SelectiveCollectionRegistry } from './selective-collection-registry';
 
 export const SELECTIVE_TASK = 'POLL_SELECTIVE' as const;
+
+/**
+ * Antecedência com que o poller normal deixa de iniciar tarefas longas (auxiliares) em um host que
+ * tem grupo seletivo a vencer, para não segurar a trava do host (e o lease) na hora do grupo vencer.
+ */
+export const DEFAULT_SELECTIVE_AUX_HOLD_LEAD_MS = 30_000;
 
 export interface SelectiveHostRunMetric {
   hostId: string;
@@ -64,6 +70,8 @@ export interface SelectiveSnmpPollerOptions {
   hostLock?: HostBusyLock;
   /** Piloto: quando não vazio, apenas estes hostIds podem ser coletados. */
   hostAllowlist?: readonly string[];
+  /** Antecedência (ms) em que tarefas longas normais são adiadas em hosts com grupo seletivo a vencer. */
+  auxLeadMs?: number;
   leaseEnabled?: boolean;
   leaseTtlMs?: number;
   leaseRetryMs?: number;
@@ -145,6 +153,7 @@ export class SelectiveSnmpPoller {
   private readonly hostLimiter: HostSlotLimiter | null;
   private readonly hostLock: HostBusyLock | null;
   private readonly hostAllowlist: Set<string>;
+  private readonly auxLeadMs: number;
   private readonly leaseEnabled: boolean;
   private readonly leaseTtlMs: number;
   private readonly leaseRetryMs: number;
@@ -163,6 +172,7 @@ export class SelectiveSnmpPoller {
   >();
   private active = 0;
   private tickBusy = false;
+  private stopped = false;
 
   constructor(
     private readonly repository: HostRepository,
@@ -180,6 +190,11 @@ export class SelectiveSnmpPoller {
     this.hostLimiter = options.hostLimiter ?? null;
     this.hostLock = options.hostLock ?? null;
     this.hostAllowlist = new Set(options.hostAllowlist ?? []);
+    this.auxLeadMs = clamp(
+      Math.floor(options.auxLeadMs ?? DEFAULT_SELECTIVE_AUX_HOLD_LEAD_MS),
+      0,
+      600_000,
+    );
     this.leaseEnabled = options.leaseEnabled !== false;
     this.leaseTtlMs = clamp(Math.floor(options.leaseTtlMs ?? 60_000), 100, 3_600_000);
     this.leaseRetryMs = clamp(Math.floor(options.leaseRetryMs ?? 5_000), 10, 60_000);
@@ -193,6 +208,7 @@ export class SelectiveSnmpPoller {
 
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     void this.pollDue().catch((error) => {
       this.log?.('falha no disparo do poller seletivo SNMP', { error: error instanceof Error ? error.name : 'unknown' });
     });
@@ -205,6 +221,7 @@ export class SelectiveSnmpPoller {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -278,6 +295,45 @@ export class SelectiveSnmpPoller {
       };
     });
     return { enabled: true, concurrency: this.concurrency, active: this.active, groups, hosts };
+  }
+
+  /**
+   * Demanda imediata de prioridade para o poller normal: quantas vagas do pool global devem ficar
+   * livres, quais hosts têm grupo seletivo vencido (o poller normal não inicia nenhuma tarefa neles)
+   * e quais têm grupo a vencer dentro de `auxLeadMs` (não inicia tarefa longa/auxiliar neles, para
+   * não segurar a trava do host e o lease na hora do grupo vencer). Sem isso, a fila de tarefas
+   * auxiliares (que esperam token AUX do governador segurando o worker) ocupa os 4 slots por
+   * minutos e mata de fome a coleta seletiva.
+   */
+  higherPriorityDemand(now = this.now()): { slots: number; hostIds: Set<string>; auxHoldHostIds: Set<string> } {
+    const hostIds = new Set<string>();
+    const auxHoldHostIds = new Set<string>();
+    if (this.stopped) return { slots: 0, hostIds, auxHoldHostIds };
+    const capacity = Math.max(0, this.concurrency - this.active);
+    const hosts = this.hostsCache?.hosts ?? [];
+    let dueHosts = 0;
+    for (const host of hosts) {
+      if (!this.isEligible(host)) continue;
+      const state = this.hostStates.get(host.id);
+      if (!state) continue;
+      let dueNow = false;
+      let dueSoon = false;
+      for (const group of state.groups.values()) {
+        if (group.nextDueAt <= now) {
+          dueNow = true;
+          dueSoon = true;
+          break;
+        }
+        if (group.nextDueAt <= now + this.auxLeadMs) dueSoon = true;
+      }
+      if (!dueSoon) continue;
+      auxHoldHostIds.add(host.id);
+      if (!dueNow) continue;
+      if (state.busy || this.hostLock?.isLocked(host.id)) continue;
+      hostIds.add(host.id);
+      dueHosts += 1;
+    }
+    return { slots: Math.min(capacity, dueHosts), hostIds, auxHoldHostIds };
   }
 
   private needsHostReload(version: number): boolean {
@@ -668,6 +724,12 @@ export class SelectiveSnmpPoller {
         group.failures = 0;
         const interval = cadenceSeconds * 1_000;
         const guard = Math.min(1_000, Math.max(0, Math.floor(interval / 10)));
+        // O serviço descarta amostra quando o intervalo desde a última é < MIN_COUNTER_SAMPLE_SECONDS.
+        // Se o próximo slot da grade chegar antes desse mínimo (ciclo anterior atrasado), ele seria
+        // descartado e a amostra seguinte só viria ~2 intervalos depois; nesse caso descarta-se o slot
+        // e reancora-se a grade em finishedAt + interval (cadência nominal preservada, sem rajada e sem
+        // deriva acumulada).
+        const minSampleGap = Math.min(interval, MIN_COUNTER_SAMPLE_SECONDS * 1_000 + 1_000);
         let nextSlotIndex = group.slotIndex + 1;
         let nextSlot = group.plannedDueAt + interval;
         if (nextSlot <= finishedAt + guard) {
@@ -675,6 +737,8 @@ export class SelectiveSnmpPoller {
           const steps = Math.floor((finishedAt + guard - nextSlot) / interval) + 1;
           nextSlot += steps * interval;
           nextSlotIndex += steps;
+        } else if (nextSlot - finishedAt < minSampleGap) {
+          nextSlot = finishedAt + interval;
         }
         group.slotIndex = nextSlotIndex;
         group.plannedDueAt = nextSlot;
