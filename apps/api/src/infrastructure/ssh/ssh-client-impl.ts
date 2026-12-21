@@ -47,6 +47,17 @@ interface SshClientOptions {
   username: string;
   password: string;
   readyTimeout?: number;
+  /**
+   * Keepalive do ssh2 (`keepalive@openssh.com`), em ms. 0/ausente = desligado
+   * (default): servidores que ignoram global requests — RouterOS, por exemplo —
+   * nao respondem ao keepalive e o ssh2 derruba a sessao com "Keepalive timeout"
+   * ~6 s apos o handshake. O tempo da sessao ja e limitado por `readyTimeout`,
+   * `shellTimeoutMs` e `execTimeoutMs`.
+   */
+  keepaliveIntervalMs?: number;
+  keepaliveCountMax?: number;
+  /** Timeout do canal `exec` (ms). Default: `shellTimeoutMs ?? readyTimeout + 7000`. */
+  execTimeoutMs?: number;
   /** Optional host context command executed before the real commands. */
   contextCommand?: string | null;
   /**
@@ -177,13 +188,7 @@ export class SshClientImpl implements SshClient {
     let diagnosticKeyStoreFailed = false;
     const connection = new Client();
     const config: ConnectConfig = {
-      host,
-      port: this.options.port,
-      username: this.options.username,
-      password: this.options.password,
-      readyTimeout: this.options.readyTimeout ?? 8_000,
-      keepaliveInterval: 2_000,
-      keepaliveCountMax: 2,
+      ...this.connectConfig(host),
       ...(diagnostic
         ? {
             tryKeyboard: false,
@@ -664,13 +669,142 @@ export class SshClientImpl implements SshClient {
     });
   }
 
-  private safeError(error: Error & { code?: unknown }): Error {
+  /**
+   * Executa UM comando pelo canal `exec` (sem shell interativo, sem prompt).
+   *
+   * Necessario para equipamentos cujo CLI nao responde ao shell de canal cru do
+   * ssh2 — o RouterOS imprime banner/ajuda e pede posicao de cursor (ESC[6n)
+   * sem nunca devolver prompt. `contextCommand` nao se aplica: cada `exec` e um
+   * processo independente no equipamento.
+   */
+  async executeExec(host: string, command: string): Promise<CommandResult> {
+    const start = Date.now();
+    if (this.options.diagnostic) throw new Error('SSH_DIAGNOSTIC_POLICY_BLOCKED');
+    const normalized = command.trim();
+    if (!normalized || normalized.length > 512 || /[\r\n\0]/.test(normalized)) {
+      throw new Error('SSH command rejected');
+    }
+    let connectionMs: number | null = null,
+      commandStarted: number | null = null,
+      ok = false,
+      timeout = false;
+    const connection = new Client();
+    let rejectConnectionFailure: (error: Error) => void = () => undefined;
+    const connectionFailure = new Promise<never>((_resolve, reject) => {
+      rejectConnectionFailure = reject;
+    });
+    connection.on('error', (error) => rejectConnectionFailure(this.safeError(error)));
+    connection.once('close', () => rejectConnectionFailure(new Error('SSH transport closed')));
+    const ready = new Promise<void>((resolve) => {
+      connection.once('ready', resolve);
+      connection.connect(this.connectConfig(host));
+    });
+    const timeoutMs =
+      this.options.execTimeoutMs ??
+      this.options.shellTimeoutMs ??
+      (this.options.readyTimeout ?? 8_000) + 7_000;
+    try {
+      await Promise.race([ready, connectionFailure]);
+      connectionMs = Date.now() - start;
+      commandStarted = Date.now();
+      const result = await Promise.race([
+        this.executeExecChannel(connection, normalized, timeoutMs),
+        connectionFailure,
+      ]);
+      ok = true;
+      return result;
+    } catch (error) {
+      timeout = error instanceof Error && /timeout/i.test(error.message);
+      throw error;
+    } finally {
+      connection.end();
+      try {
+        this.options.metrics?.({
+          connectionMs,
+          commandMs: commandStarted === null ? null : Date.now() - commandStarted,
+          totalMs: Date.now() - start,
+          ok,
+          timeout,
+          retries: 0,
+        });
+      } catch {
+        /* Observability must not affect a completed SSH operation. */
+      }
+    }
+  }
+
+  private executeExecChannel(
+    connection: Client,
+    command: string,
+    timeoutMs: number,
+  ): Promise<CommandResult> {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (settle: () => void): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        settle();
+      };
+      connection.exec(command, (error, stream: ClientChannel) => {
+        if (error) {
+          finish(() => reject(this.safeError(error)));
+          return;
+        }
+        let stdout = '';
+        let stderr = '';
+        timer = setTimeout(() => {
+          finish(() => {
+            stream.close();
+            reject(new Error('SSH command timeout'));
+          });
+        }, timeoutMs);
+        stream.setEncoding('utf8');
+        stream.on('data', (chunk: string | Buffer) => {
+          stdout += chunk.toString();
+        });
+        stream.stderr.setEncoding('utf8');
+        stream.stderr.on('data', (chunk: string | Buffer) => {
+          stderr += chunk.toString();
+        });
+        stream.once('close', (code?: number | null) => {
+          finish(() => resolve({ stdout, stderr, exitCode: typeof code === 'number' ? code : 0 }));
+        });
+        stream.once('error', (streamError: Error) => {
+          finish(() => reject(this.safeError(streamError)));
+        });
+      });
+    });
+  }
+
+  private connectConfig(host: string): ConnectConfig {
+    const keepaliveInterval = Math.max(0, Math.floor(this.options.keepaliveIntervalMs ?? 0));
+    return {
+      host,
+      port: this.options.port,
+      username: this.options.username,
+      password: this.options.password,
+      readyTimeout: this.options.readyTimeout ?? 8_000,
+      ...(keepaliveInterval > 0
+        ? { keepaliveInterval, keepaliveCountMax: this.options.keepaliveCountMax ?? 2 }
+        : {}),
+    };
+  }
+
+  private safeError(error: Error & { code?: unknown; level?: unknown }): Error {
     const code = String(error.code ?? '').toLowerCase();
+    const level = String(error.level ?? '').toLowerCase();
     const message = String(error.message ?? '').toLowerCase();
-    if (code.includes('auth') || message.includes('authentication')) {
+    if (code.includes('auth') || level.includes('auth') || message.includes('authentication')) {
       return new Error('SSH authentication failed');
     }
-    if (code.includes('timeout') || message.includes('timeout'))
+    if (
+      code.includes('timeout') ||
+      level.includes('timeout') ||
+      message.includes('timeout') ||
+      message.includes('timed out')
+    )
       return new Error('SSH connection timeout');
     if (
       code.includes('refused') ||

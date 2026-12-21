@@ -186,3 +186,18 @@ Implementação em código/testes, **sem deploy/migration/ativação** ([`COLETA
 | Testes novos — coleta seletiva | `snmp-collection.test.ts` 9/9; `snmp-collection-service.test.ts` 10/10; `snmp-selective-poller.test.ts` 13/13; `snmp-service.selective.test.ts` 12/12; `snmp-collection-routes.test.ts` 5/5; `snmp-host-limiter.test.ts` 4/4; `snmp-collection-api.test.ts` 9/9 |
 | Testes novos — Vlanif/virtuais/trava | `interface-capacity.test.ts` 9/9 (+5); `traffic-rate.test.ts` (+3); `virtual-interface-auto-cadence.test.ts` (+1: todos os membros a 60 s → AUTO 60 s); `snmp-parallel-poller.test.ts` (+1: `hostLock`) |
 | Não executado | Testes PostgreSQL/laboratório (21 arquivos skipped pelo guard existente), homologação real na IMPLANTAR e qualquer deploy/migration (aguardam aprovação) |
+
+## 12. SSH em MikroTik RouterOS — diagnóstico e validação local (2026-12-21)
+
+Diagnóstico somente leitura em produção e correção em código/testes (commit `9123171d`), **sem deploy/migration** ([`SSH_MIKROTIK_ROUTEROS.md`](./SSH_MIKROTIK_ROUTEROS.md)).
+
+| Verificação | Resultado |
+| --- | --- |
+| Evidência de produção (leitura) | `Device` `CCR 1036 - SERVIDOR`: `vendor=Mikrotik`, `model=CCR 1036`, `sshHost=172.20.0.1`, `sshPort=2222`, `sshEnabled=true`, `sshContextCommand=null`, credencial presente; `DeviceSourceHealth` SSH `FAILED`/`SSH connection timeout` (00:32:12 UTC) e SNMP `CONNECTED` (00:34:53 UTC); 3 `POST /api/hosts/<id>/test/ssh` no log da API (00:30:22/00:31:18/00:32:04 UTC) respondendo 200 em 7,85–7,96 s |
+| Sonda SSH (somente leitura) | `ready` em ~1,77 s; keepalive `keepalive@openssh.com` sem resposta em ~3,77 s e ~5,77 s; `Keepalive timeout` (`client-timeout`) em ~7,78 s; shell de canal cru sem prompt (banner + `ESC[6n`); `exec('system identity print')` → `name: DMZ SERVIDORES E TELEFONIA`, exit code 0 |
+| Fontes SSH na IMPLANTAR (00:35 UTC) | `CONNECTED` 14, `FAILED` 4 (`CCR 1036 - SERVIDOR`, `IIE-VSR-X15-OLT-01`, `VTA-MX204-BGP-01`, `RNS-UAY-6720-MPLS-01`), `CONFIGURED` 1 (`BHE-VTA-6730-MPLS-02`), `DISABLED` 4 |
+| Suíte API completa (`npm test -w @gmj/api -- --run`) | **358 arquivos passaram, 21 skipped (379)**; **5.488 testes passaram, 132 skipped (5.620)**; 0 falhas |
+| Typecheck (`npm run typecheck -w @gmj/api`) e build (`npm run build -w @gmj/api`) | 0 erros; build concluído (`server.cjs` 3,63 MB + workers) |
+| Testes novos | `ssh-client-exec.test.ts` 10/10; `mikrotik-routeros.test.ts` 5/5; `snmp-service.ssh-vendor.test.ts` 4/4 |
+| Testes estendidos | `ssh-interface-service.test.ts` 20/20 (+7 MikroTik); `ssh-client-impl.test.ts` 25/25; `credential-governance.test.ts` 6/6 (inventário revisado: 3 pontos em `ssh-interface-service.ts`) |
+| Não executado | Publicação na IMPLANTAR/outras operadoras, homologação real do **Testar SSH** no `CCR 1036` e aplicação nas demais operadoras (aguardam aprovação) |

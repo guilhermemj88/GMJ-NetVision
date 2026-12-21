@@ -556,16 +556,16 @@ describe('SshClientImpl — fallback controlado de KEX legado', () => {
     expect(mockState.connectConfigs).toHaveLength(1);
   });
 
-  it('4) timeout de handshake nao dispara retry legado (mensagem generica na release ativa)', async () => {
+  it('4) timeout de handshake nao dispara retry legado e e classificado como timeout', async () => {
     mockState.connectErrors.push(Object.assign(
       new Error('Timed out while waiting for handshake'),
       { level: 'client-timeout' },
     ));
 
-    // `safeError` classifica por `code`/`message`: o `level` do ssh2 nao entra,
-    // entao o timeout de handshake vira "SSH transport failed" (lacuna registrada).
+    // `safeError` considera `code`, `level` (ssh2) e `message`: o timeout de
+    // handshake chega ao operador como TIMEOUT, sem retry.
     await expect(makeClient().execute('10.0.0.1', ['display clock'])).rejects.toThrow(
-      'SSH transport failed',
+      'SSH connection timeout',
     );
     expect(mockState.connectConfigs).toHaveLength(1);
   });
