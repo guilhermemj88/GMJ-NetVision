@@ -930,6 +930,26 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     config.SNMP_POLL_SELECTIVE_INTERFACES_PER_REQUEST,
   );
   const snmpHostLimiter = new HostSlotLimiter(config.SNMP_POLL_HOST_CONCURRENCY);
+  // Coleta seletiva: só roda com a flag ligada, modo paralelo ativo e banco disponível. Compartilha o pool
+  // global de workers, a trava por host, o lease/fencing e o governador SNMP (categoria POLL) homologados.
+  const selectivePoller =
+    config.SNMP_POLL_SELECTIVE_ENABLED && config.SNMP_POLL_PARALLEL_ENABLED && snmpCollectionService
+      ? new SelectiveSnmpPoller(hosts, snmp, selectiveRegistry, {
+          concurrency: config.SNMP_POLL_SELECTIVE_CONCURRENCY,
+          hostTimeoutMs: config.SNMP_POLL_HOST_TIMEOUT_MS,
+          maxBackoffMs: config.SNMP_POLL_HOST_MAX_BACKOFF_MS,
+          maxFailures: config.SNMP_POLL_HOST_MAX_FAILURES,
+          jitterRatio: config.SNMP_POLL_JITTER_RATIO,
+          hostLimiter: snmpHostLimiter,
+          hostLock: snmpHostLock,
+          ...(config.SNMP_POLL_HOST_ALLOWLIST.length > 0 ? { hostAllowlist: config.SNMP_POLL_HOST_ALLOWLIST } : {}),
+          leaseEnabled: config.SNMP_POLL_LEASE_ENABLED,
+          leaseTtlMs: config.SNMP_POLL_LEASE_TTL_SECONDS * 1000,
+          leaseRetryMs: config.SNMP_POLL_LEASE_RETRY_SECONDS * 1000,
+          log: (message, meta) => app.log.warn({ snmpSelectivePoller: meta }, message),
+          onHostRun: (metric) => app.log.info({ snmpSelective: metric }, 'snmp_selective_task'),
+        })
+      : null;
   const parallelPollerOptions = {
     concurrency: config.SNMP_POLL_HOST_CONCURRENCY,
     trafficIntervalMs: config.SNMP_POLL_TRAFFIC_INTERVAL_SECONDS * 1000,
@@ -942,6 +962,8 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     priorityHostIds: config.SNMP_POLL_PRIORITY_HOST_IDS,
     hostLimiter: snmpHostLimiter,
     hostLock: snmpHostLock,
+    // Prioridade para a coleta seletiva: o poller normal cede vaga/host quando há grupo seletivo vencido.
+    ...(selectivePoller ? { higherPriorityDemand: (now: number) => selectivePoller.higherPriorityDemand(now) } : {}),
     separateDiscovery: config.SNMP_POLL_SEPARATE_DISCOVERY,
     discoveryConcurrency: config.SNMP_POLL_DISCOVERY_CONCURRENCY,
     separateAuxiliary: config.SNMP_POLL_SEPARATE_AUXILIARY,
@@ -987,26 +1009,6 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
         })()
       : new ParallelSnmpPoller(hosts, snmp, config.SNMP_POLL_INTERVAL_SECONDS * 1000, parallelPollerOptions)
     : new SnmpPoller(hosts, snmp, legacyIntervalSeconds * 1000, legacyPollerOptions);
-  // Coleta seletiva: só roda com a flag ligada, modo paralelo ativo e banco disponível. Compartilha o pool
-  // global de workers, a trava por host, o lease/fencing e o governador SNMP (categoria POLL) homologados.
-  const selectivePoller =
-    config.SNMP_POLL_SELECTIVE_ENABLED && config.SNMP_POLL_PARALLEL_ENABLED && snmpCollectionService
-      ? new SelectiveSnmpPoller(hosts, snmp, selectiveRegistry, {
-          concurrency: config.SNMP_POLL_SELECTIVE_CONCURRENCY,
-          hostTimeoutMs: config.SNMP_POLL_HOST_TIMEOUT_MS,
-          maxBackoffMs: config.SNMP_POLL_HOST_MAX_BACKOFF_MS,
-          maxFailures: config.SNMP_POLL_HOST_MAX_FAILURES,
-          jitterRatio: config.SNMP_POLL_JITTER_RATIO,
-          hostLimiter: snmpHostLimiter,
-          hostLock: snmpHostLock,
-          ...(config.SNMP_POLL_HOST_ALLOWLIST.length > 0 ? { hostAllowlist: config.SNMP_POLL_HOST_ALLOWLIST } : {}),
-          leaseEnabled: config.SNMP_POLL_LEASE_ENABLED,
-          leaseTtlMs: config.SNMP_POLL_LEASE_TTL_SECONDS * 1000,
-          leaseRetryMs: config.SNMP_POLL_LEASE_RETRY_SECONDS * 1000,
-          log: (message, meta) => app.log.warn({ snmpSelectivePoller: meta }, message),
-          onHostRun: (metric) => app.log.info({ snmpSelective: metric }, 'snmp_selective_task'),
-        })
-      : null;
   const zabbix =
     config.ZABBIX_URL && config.ZABBIX_TOKEN
       ? new ZabbixAdapter(config.ZABBIX_URL, config.ZABBIX_TOKEN, config.ZABBIX_AUTH_MODE)

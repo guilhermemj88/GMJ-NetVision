@@ -589,6 +589,52 @@ describe('ParallelSnmpPoller — pool, agendamento e lease', () => {
     expect(lock.isLocked('h1')).toBe(false);
   });
 
+  it('cede vaga no pool e adia hosts com demanda de maior prioridade (coleta seletiva)', async () => {
+    const limiter = new HostSlotLimiter(4);
+    const lock = new HostBusyLock();
+    const hosts = [host('h1'), host('h2'), host('h3'), host('h4'), host('h5'), host('h6'), host('pilot')];
+    let active = 0;
+    let maxActive = 0;
+    const calls: string[] = [];
+    const service = createService({
+      pollHost: async (item) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        calls.push((item as HostRecord).id);
+        await delay(15);
+        active -= 1;
+        return {};
+      },
+    });
+    let demand = { slots: 1, hostIds: new Set<string>(['h6', 'pilot']) };
+    const poller = new ParallelSnmpPoller(createRepository(hosts), service, 1_000, {
+      concurrency: 4,
+      hostLimiter: limiter,
+      hostLock: lock,
+      higherPriorityDemand: () => demand,
+      separateDiscovery: false,
+      separateAuxiliary: false,
+      jitterRatio: 0,
+      leaseEnabled: false,
+    });
+    await poller.pollDue(1_000); // apenas agenda a primeira grade (fase determinística)
+    expect(limiter.snapshot().active).toBe(0);
+    await poller.pollDue(2_500); // todos os hosts vencidos: demanda ativa reserva 1 vaga e 2 hosts
+    expect(active).toBe(3);
+    expect(maxActive).toBe(3);
+    expect(calls).not.toContain('h6');
+    expect(calls).not.toContain('pilot');
+    expect(limiter.freeCount).toBe(1);
+    await poller.waitForIdle();
+    expect(limiter.snapshot().active).toBe(0);
+    demand = { slots: 0, hostIds: new Set() };
+    await poller.pollDue(3_000);
+    await poller.waitForIdle();
+    expect([...new Set(calls)].sort()).toEqual(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pilot']);
+    expect(calls).toHaveLength(7);
+    expect(limiter.snapshot().active).toBe(0);
+  });
+
   it('exclui hosts reservados a outro poller sem afetar a allowlist', async () => {
     const hosts = [host('pilot'), host('legacy'), host('other')];
     const calls: string[] = [];

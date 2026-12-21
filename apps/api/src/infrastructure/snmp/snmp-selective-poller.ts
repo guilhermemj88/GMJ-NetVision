@@ -163,6 +163,7 @@ export class SelectiveSnmpPoller {
   >();
   private active = 0;
   private tickBusy = false;
+  private stopped = false;
 
   constructor(
     private readonly repository: HostRepository,
@@ -193,6 +194,7 @@ export class SelectiveSnmpPoller {
 
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     void this.pollDue().catch((error) => {
       this.log?.('falha no disparo do poller seletivo SNMP', { error: error instanceof Error ? error.name : 'unknown' });
     });
@@ -205,6 +207,7 @@ export class SelectiveSnmpPoller {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -278,6 +281,38 @@ export class SelectiveSnmpPoller {
       };
     });
     return { enabled: true, concurrency: this.concurrency, active: this.active, groups, hosts };
+  }
+
+  /**
+   * Demanda imediata de prioridade para o poller normal: quantas vagas do pool global devem ficar
+   * livres e quais hosts têm grupo seletivo vencido (o poller normal não inicia tarefa neles). Sem
+   * isso, a fila de tarefas auxiliares (que esperam token AUX do governador segurando o worker)
+   * ocupa os 4 slots por minutos e mata de fome a coleta seletiva.
+   */
+  higherPriorityDemand(now = this.now()): { slots: number; hostIds: Set<string> } {
+    const hostIds = new Set<string>();
+    if (this.stopped) return { slots: 0, hostIds };
+    const capacity = this.concurrency - this.active;
+    if (capacity <= 0) return { slots: 0, hostIds };
+    const hosts = this.hostsCache?.hosts ?? [];
+    let slots = 0;
+    for (const host of hosts) {
+      if (!this.isEligible(host)) continue;
+      const state = this.hostStates.get(host.id);
+      if (!state || state.busy) continue;
+      if (this.hostLock?.isLocked(host.id)) continue;
+      let due = false;
+      for (const group of state.groups.values()) {
+        if (group.nextDueAt <= now) {
+          due = true;
+          break;
+        }
+      }
+      if (!due) continue;
+      hostIds.add(host.id);
+      if (slots < capacity) slots += 1;
+    }
+    return { slots, hostIds };
   }
 
   private needsHostReload(version: number): boolean {

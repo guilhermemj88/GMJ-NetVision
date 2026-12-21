@@ -34,6 +34,12 @@ export interface ParallelSnmpPollerOptions {
   hostLimiter?: HostSlotLimiter;
   /** Exclusão por host compartilhada com a coleta seletiva (evita POLL e seletivo no mesmo host ao mesmo tempo). */
   hostLock?: HostBusyLock;
+  /**
+   * Demanda imediata de um poller de maior prioridade (coleta seletiva): o poller normal deixa
+   * `slots` vagas livres no pool global e não inicia tarefas nos hosts de `hostIds` enquanto houver
+   * grupo seletivo vencido — evita starvation quando a fila normal satura os 4 workers.
+   */
+  higherPriorityDemand?: (now: number) => HigherPriorityDemand;
   /** Compatibilidade: chama pollHost(host, {}) mesmo sem opções (SnmpPoller paralelo). */
   alwaysPassPollOptions?: boolean;
   separateDiscovery?: boolean;
@@ -54,6 +60,13 @@ export interface ParallelSnmpPollerOptions {
 }
 
 export type SnmpTaskOutcome = 'OK' | 'ERROR' | 'TIMEOUT' | 'SKIPPED';
+
+export interface HigherPriorityDemand {
+  /** Quantas vagas do pool global precisam ficar livres para o poller prioritário. */
+  slots: number;
+  /** Hosts que aguardam coleta prioritária e não devem receber tarefa normal agora. */
+  hostIds: ReadonlySet<string>;
+}
 
 export interface SnmpHostRunMetric {
   hostId: string;
@@ -204,6 +217,7 @@ export class ParallelSnmpPoller {
   private readonly hostExcludeIds: Set<string>;
   private readonly hostLimiter: HostSlotLimiter | null;
   private readonly hostLock: HostBusyLock | null;
+  private readonly higherPriorityDemand: ParallelSnmpPollerOptions['higherPriorityDemand'];
   private readonly alwaysPassPollOptions: boolean;
   private readonly separateDiscovery: boolean;
   private readonly discoveryConcurrency: number;
@@ -260,6 +274,7 @@ export class ParallelSnmpPoller {
     this.hostExcludeIds = new Set(options.hostExcludeIds ?? []);
     this.hostLimiter = options.hostLimiter ?? null;
     this.hostLock = options.hostLock ?? null;
+    this.higherPriorityDemand = options.higherPriorityDemand;
     this.alwaysPassPollOptions = options.alwaysPassPollOptions === true;
     this.separateDiscovery = options.separateDiscovery !== false;
     this.discoveryConcurrency = clamp(Math.floor(options.discoveryConcurrency ?? 1), 1, this.concurrency);
@@ -503,6 +518,7 @@ export class ParallelSnmpPoller {
   private pickDue(
     now: number,
     discoverySlotAvailable: boolean,
+    reservedHostIds?: ReadonlySet<string>,
   ): { host: HostRecord; state: HostState; task: SnmpPollTaskKind } | null {
     const hosts = this.hostsCache?.hosts ?? [];
     const candidates: Array<{ host: HostRecord; state: HostState; task: SnmpPollTaskKind; dueAt: number }> = [];
@@ -511,6 +527,7 @@ export class ParallelSnmpPoller {
       const state = this.hostStates.get(host.id);
       if (!state || state.busy) continue;
       if (this.hostLock?.isLocked(host.id)) continue;
+      if (reservedHostIds?.has(host.id)) continue;
       const feasible = TASK_ORDER.filter((task) => {
         if (!this.isTaskEnabled(host, task)) return false;
         if (task === 'DISCOVERY' && !discoverySlotAvailable) return false;
@@ -538,8 +555,18 @@ export class ParallelSnmpPoller {
   private async dispatchDue(now: number, waitForAll: boolean): Promise<void> {
     const launch = (): void => {
       while (this.active < this.concurrency) {
-        if (this.hostLimiter && !this.hostLimiter.hasCapacity()) break;
-        const candidate = this.pickDue(now, this.activeDiscovery < this.discoveryConcurrency);
+        const demand = this.higherPriorityDemand?.(now);
+        const reserve = Math.max(0, Math.floor(demand?.slots ?? 0));
+        if (this.hostLimiter) {
+          if (this.hostLimiter.freeCount <= reserve) break;
+        } else if (this.active + reserve >= this.concurrency) {
+          break;
+        }
+        const candidate = this.pickDue(
+          now,
+          this.activeDiscovery < this.discoveryConcurrency,
+          demand?.hostIds,
+        );
         if (!candidate) break;
         if (!this.launchHost(candidate.host, candidate.state, candidate.task)) break;
       }
