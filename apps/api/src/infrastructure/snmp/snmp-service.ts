@@ -16,6 +16,7 @@ import { SnmpClientImpl } from './snmp-client-impl';
 import { SnmpV2cDiscoveryAdapter, type SnmpInterfaceDiscoveryResult } from './snmpv2c-discovery-adapter';
 import { SnmpLeaseLostError, type SnmpLeaseGuard } from './snmp-lease';
 import type { SshInterfaceService } from '../ssh/ssh-interface-service';
+import { supportsSshInterfaceDiscovery } from '../ssh/ssh-driver-select';
 import type { OpticalThresholdService } from '../ssh/optical-threshold-service';
 import { SnmpProfileMetricService } from './profile-metric-service';
 import type { SnmpProfileDiagnostic } from './profiles/types';
@@ -336,7 +337,7 @@ export class SnmpService {
     const discovered = discovery.interfaces;
     if (!discovered.length) throw new Error('SNMP IF-MIB returned no valid interfaces');
     let merged = discovered;
-    if (device.sshEnabled && this.sshInterfaces) {
+    if (device.sshEnabled && this.sshInterfaces && supportsSshInterfaceDiscovery(device.vendor)) {
       try {
         merged = mode === 'FULL'
           ? await this.sshInterfaces.enrichInterfaces(device, discovered)
