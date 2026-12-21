@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { HostRecord } from '@gmj/shared';
 import {
+  SSH_READONLY_CONCURRENCY_LIMIT,
   SSH_READONLY_OUTPUT_LIMITS,
   SshReadonlyError,
   SshReadonlyService,
@@ -327,5 +328,32 @@ describe('SshReadonlyService — redacao, linhas e truncamento', () => {
     const total = response.sections.reduce((sum, section) => sum + Buffer.byteLength(section.output, 'utf8'), 0);
     expect(total).toBeLessThanOrEqual(SSH_READONLY_OUTPUT_LIMITS.maxTotalBytes + 64);
     expect(response.sections.every((section) => section.truncated)).toBe(true);
+  });
+
+  it('limita leituras SSH simultaneas (429 SSH_READ_BUSY) e libera a vaga ao terminar', async () => {
+    const { repository } = makeRepo(host());
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = 0;
+    const fake = makeClient({
+      execute: async () => {
+        started += 1;
+        await gate;
+        return [result({ stdout: '' }), result({ stdout: 'ok' })];
+      },
+    });
+    const service = new SshReadonlyService(repository, fake.factory);
+    const first = service.read('host-1', { operation: 'VERSION' });
+    const second = service.read('host-1', { operation: 'VERSION' });
+    await vi.waitFor(() => expect(started).toBe(SSH_READONLY_CONCURRENCY_LIMIT));
+    const third = await expectReadonlyError(service.read('host-1', { operation: 'VERSION' }));
+    expect(third.status).toBe(429);
+    expect(third.code).toBe('SSH_READ_BUSY');
+    release();
+    await Promise.all([first, second]);
+    const again = await service.read('host-1', { operation: 'VERSION' });
+    expect(again.sections[0]!.ok).toBe(true);
   });
 });
