@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 process.env.MCP_SKIP_LISTEN = "1";
 
@@ -199,4 +204,46 @@ test("ssh_read_host uses an explicit upstream timeout above the 30 s default", (
   assert.ok(SSH_READ_HOST_TIMEOUT_MS > 45_000, "must exceed the API per-command PING/TRACEROUTE timeout");
   assert.equal(resolveUpstreamTimeoutMs(undefined), 30_000);
   assert.equal(resolveUpstreamTimeoutMs(SSH_READ_HOST_TIMEOUT_MS), SSH_READ_HOST_TIMEOUT_MS);
+});
+
+test("patch-ssh-readonly.cjs injeta ssh_read_host em bundle de producao sem tocar nas tools existentes", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const script = path.resolve(here, "../scripts/patch-ssh-readonly.cjs");
+  const dir = mkdtempSync(path.join(tmpdir(), "mcp-patch-"));
+  try {
+    const input = path.join(dir, "server.js");
+    const output = path.join(dir, "server.patched.js");
+    const bundle = [
+      'import { z } from "zod";',
+      "export function createNetVisionMcpServer() {",
+      "    const server = { registerTool() {} };",
+      "    function apiRequest() {}",
+      "    function textResult() {}",
+      '    server.registerTool("existing_tool", {});',
+      "    return server;",
+      "}",
+      "",
+    ].join("\n");
+    writeFileSync(input, bundle, "utf8");
+
+    const first = execFileSync(process.execPath, [script, input, output], { encoding: "utf8" });
+    assert.match(first, /patched/);
+    const patched = readFileSync(output, "utf8");
+    assert.ok(patched.includes('server.registerTool("ssh_read_host"'));
+    assert.ok(patched.includes("function buildSshReadHostPayload(operation, params = {})"));
+    assert.ok(patched.includes('server.registerTool("existing_tool", {});'), "existing tools must be preserved");
+    assert.ok(patched.includes('apiRequest("POST", `/api/hosts/${encodeURIComponent(hostId)}/ssh/read`, payload, SSH_READ_HOST_TIMEOUT_MS)'));
+    assert.equal((patched.match(/return server;/g) ?? []).length, 1);
+    assert.ok(patched.indexOf('registerTool("ssh_read_host"') < patched.indexOf("    return server;"));
+
+    const second = execFileSync(process.execPath, [script, output, output], { encoding: "utf8" });
+    assert.match(second, /ja_patchado/);
+    assert.equal(readFileSync(output, "utf8"), patched, "patch must be idempotent");
+
+    const incompatible = path.join(dir, "incompatible.js");
+    writeFileSync(incompatible, 'import { z } from "zod";\nexport const x = 1;\n', "utf8");
+    assert.throws(() => execFileSync(process.execPath, [script, incompatible, incompatible], { stdio: "pipe" }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
