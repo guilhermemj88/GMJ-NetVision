@@ -90,7 +90,11 @@ describe('templates Huawei VRP', () => {
       'display transceiver diagnosis interface 100GE0/0/2',
     );
     expect(plan('HUAWEI_VRP', 'ROUTING_TABLE').sections[0]!.command).toBe('display ip routing-table');
-    expect(plan('HUAWEI_VRP', 'ROUTING_TABLE', { prefix: '10.0.0.0/24' }).sections[0]!.command).toBe('display ip routing-table 10.0.0.0/24');
+    expect(plan('HUAWEI_VRP', 'ROUTING_TABLE', { prefix: '10.0.0.0/24' }).sections[0]!.command).toBe('display ip routing-table 10.0.0.0 24');
+    expect(plan('HUAWEI_VRP', 'ROUTING_TABLE', { prefix: '8.8.8.8' }).sections[0]!.command).toBe('display ip routing-table 8.8.8.8');
+    expect(plan('HUAWEI_VRP', 'ROUTING_TABLE', { prefix: '2001:db8::/32' }).sections[0]!.command).toBe(
+      'display ipv6 routing-table 2001:db8:: 32',
+    );
     expect(plan('HUAWEI_VRP', 'ARP_TABLE').sections[0]!.command).toBe('display arp all');
     expect(plan('HUAWEI_VRP', 'MAC_TABLE').sections[0]!.command).toBe('display mac-address');
     expect(plan('HUAWEI_VRP', 'LLDP_NEIGHBORS').sections[0]!.command).toBe('display lldp neighbor brief');
@@ -281,6 +285,10 @@ describe('assertReadonlySshCommand — deny de escrita, metacaracteres e allowli
     'tracert -m 15 8.8.8.8; system-view',
     'display mpls lsp; reset mpls lsp',
     'display mpls ldp peer extra',
+    'display arp',
+    'display ip routing-table 10.0.0.0/24',
+    'display ipv6 routing-table 2001:db8::/32',
+    'display arp all; reboot',
     'save',
     'reboot',
     'undo snmp-agent',
@@ -354,6 +362,9 @@ describe('assertReadonlySshCommand — deny de escrita, metacaracteres e allowli
     expect(() => assertReadonlySshCommand('MIKROTIK_ROUTEROS', 'ping 2001:db8::1 count=5')).not.toThrow();
     expect(() => assertReadonlySshCommand('HUAWEI_VRP', 'tracert ipv6 -m 15 2001:db8::1')).not.toThrow();
     expect(() => assertReadonlySshCommand('HUAWEI_VRP', 'display mpls ldp peer')).not.toThrow();
+    expect(() => assertReadonlySshCommand('HUAWEI_VRP', 'display arp all')).not.toThrow();
+    expect(() => assertReadonlySshCommand('HUAWEI_VRP', 'display ip routing-table 10.100.101.0 24')).not.toThrow();
+    expect(() => assertReadonlySshCommand('HUAWEI_VRP', 'display ipv6 routing-table 2001:db8:: 32')).not.toThrow();
     expect(() => assertReadonlySshCommand('JUNIPER_JUNOS', 'show route table inet.3 | no-more')).not.toThrow();
     expect(() => assertReadonlySshCommand('MIKROTIK_ROUTEROS', '/mpls ldp neighbor print')).not.toThrow();
   });
