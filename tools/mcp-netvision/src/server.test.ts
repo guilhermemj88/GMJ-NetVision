@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 process.env.MCP_SKIP_LISTEN = "1";
 
@@ -9,6 +14,10 @@ const {
   compactBgpPeer,
   compactBgpHistory,
   createNetVisionMcpServer,
+  SSH_READ_HOST_OPERATIONS,
+  SSH_READ_HOST_TIMEOUT_MS,
+  resolveUpstreamTimeoutMs,
+  buildSshReadHostPayload,
 } = await import("./server.js");
 
 test("list_bgp_peers default scope is MONITORED", () => {
@@ -141,5 +150,101 @@ test("no destructive BGP administrative tool is exposed through MCP", () => {
   const names = Object.keys(registered._registeredTools);
   for (const name of names) {
     assert.doesNotMatch(name, /disable|enable|admin_state|ignore|shutdown/i, `unexpected tool ${name}`);
+  }
+});
+
+test("ssh_read_host is exposed as a single read-only tool (no free-text command, no admin tool)", () => {
+  const server = createNetVisionMcpServer();
+  const registered = server as unknown as { _registeredTools: Record<string, unknown> };
+  const names = Object.keys(registered._registeredTools);
+  assert.ok(names.includes("ssh_read_host"), "missing tool ssh_read_host");
+  for (const forbidden of names) {
+    assert.doesNotMatch(forbidden, /ssh_exec|ssh_command|run_command|exec_command|raw_command|shell|disconnect|reset_session/i, `unexpected tool ${forbidden}`);
+  }
+  for (const operation of [
+    "VERSION",
+    "SYSTEM_RESOURCES",
+    "INTERFACES_STATUS",
+    "INTERFACE_DETAIL",
+    "OPTICAL_TRANSCEIVERS",
+    "BGP_PEERS",
+    "MPLS_LDP",
+    "MPLS_LSP",
+    "ROUTING_TABLE",
+    "ARP_TABLE",
+    "MAC_TABLE",
+    "LLDP_NEIGHBORS",
+    "LOGS",
+    "ALARMS",
+    "VLAN",
+    "PING",
+    "TRACEROUTE",
+  ]) {
+    assert.ok((SSH_READ_HOST_OPERATIONS as readonly string[]).includes(operation), `missing ssh operation ${operation}`);
+  }
+});
+
+test("buildSshReadHostPayload forwards only typed allow-listed params (never free text)", () => {
+  assert.deepEqual(buildSshReadHostPayload("VERSION", {}), { operation: "VERSION" });
+  assert.deepEqual(buildSshReadHostPayload("PING", { target: "8.8.8.8", count: 3, interfaceName: undefined }), {
+    operation: "PING",
+    params: { target: "8.8.8.8", count: 3 },
+  });
+  assert.deepEqual(buildSshReadHostPayload("TRACEROUTE", { target: "2001:db8::1", maxHops: 10 }), {
+    operation: "TRACEROUTE",
+    params: { target: "2001:db8::1", maxHops: 10 },
+  });
+  const smuggled = buildSshReadHostPayload("VERSION", { command: "reboot", raw: "system-view", target: undefined } as never);
+  assert.deepEqual(smuggled, { operation: "VERSION" });
+  assert.doesNotMatch(JSON.stringify(smuggled), /reboot|system-view/);
+});
+
+test("ssh_read_host uses an explicit upstream timeout above the 30 s default", () => {
+  assert.equal(SSH_READ_HOST_TIMEOUT_MS, 90_000);
+  assert.ok(SSH_READ_HOST_TIMEOUT_MS > 45_000, "must exceed the API per-command PING/TRACEROUTE timeout");
+  assert.equal(resolveUpstreamTimeoutMs(undefined), 30_000);
+  assert.equal(resolveUpstreamTimeoutMs(SSH_READ_HOST_TIMEOUT_MS), SSH_READ_HOST_TIMEOUT_MS);
+});
+
+test("patch-ssh-readonly.cjs injeta ssh_read_host em bundle de producao sem tocar nas tools existentes", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const script = path.resolve(here, "../scripts/patch-ssh-readonly.cjs");
+  const dir = mkdtempSync(path.join(tmpdir(), "mcp-patch-"));
+  try {
+    const input = path.join(dir, "server.js");
+    const output = path.join(dir, "server.patched.js");
+    const bundle = [
+      'import { z } from "zod";',
+      "export function createNetVisionMcpServer() {",
+      "    const server = { registerTool() {} };",
+      "    function apiRequest() {}",
+      "    function textResult() {}",
+      '    server.registerTool("existing_tool", {});',
+      "    return server;",
+      "}",
+      "",
+    ].join("\n");
+    writeFileSync(input, bundle, "utf8");
+
+    const first = execFileSync(process.execPath, [script, input, output], { encoding: "utf8" });
+    assert.match(first, /patched/);
+    const patched = readFileSync(output, "utf8");
+    assert.ok(patched.includes('server.registerTool("ssh_read_host"'));
+    assert.ok(patched.includes("function buildSshReadHostPayload(operation, params = {})"));
+    assert.ok(patched.includes('server.registerTool("existing_tool", {});'), "existing tools must be preserved");
+    assert.ok(patched.includes('apiRequest("POST", `/api/hosts/${encodeURIComponent(hostId)}/ssh/read`, payload, SSH_READ_HOST_TIMEOUT_MS)'));
+    assert.ok(patched.includes("}).strict(),"), "schema do patch deve ser estrito (rejeita campo extra command)");
+    assert.equal((patched.match(/return server;/g) ?? []).length, 1);
+    assert.ok(patched.indexOf('registerTool("ssh_read_host"') < patched.indexOf("    return server;"));
+
+    const second = execFileSync(process.execPath, [script, output, output], { encoding: "utf8" });
+    assert.match(second, /ja_patchado/);
+    assert.equal(readFileSync(output, "utf8"), patched, "patch must be idempotent");
+
+    const incompatible = path.join(dir, "incompatible.js");
+    writeFileSync(incompatible, 'import { z } from "zod";\nexport const x = 1;\n', "utf8");
+    assert.throws(() => execFileSync(process.execPath, [script, incompatible, incompatible], { stdio: "pipe" }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

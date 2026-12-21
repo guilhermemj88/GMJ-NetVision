@@ -3,6 +3,7 @@ import {
   aggregateMetricHistoryByBucket,
   aggregateOpticalHistory,
   createLocalId,
+  isDynamicPppoeSessionInterface,
   normalizeSshContextCommand,
   opticalSampleFromInterface,
   type ConnectionTestResult,
@@ -75,6 +76,14 @@ function statusFromDb(value: string): InterfaceStatus {
 
 /** Nome que identifica a interface; descarta fallback `if<ifIndex>` e texto numerico invalido. */
 const MAX_PG_BIGINT = 9_223_372_036_854_775_807n;
+
+/**
+ * Filtro SQL da maior família dinâmica PPPoE (RouterOS `<pppoe-login>`).
+ * `pp0.<unit>` (Junos) é complementado em memória por `isDynamicPppoeSessionInterface`.
+ */
+const MONITORED_INTERFACE_WHERE: Prisma.InterfaceWhereInput = {
+  name: { not: { startsWith: '<pppoe-' } },
+};
 
 function toDbIfIndex(value: number): bigint {
   return BigInt(Math.trunc(value));
@@ -249,18 +258,25 @@ export class PrismaHostRepository implements HostRepository {
   async listHosts(): Promise<HostRecord[]> {
     const devices = await this.prisma.device.findMany({
       include: {
-        interfaces: { orderBy: { ifIndex: 'asc' } },
+        // A esmagadora maioria das interfaces dinâmicas PPPoE (RouterOS <pppoe-*>)
+        // é descartada já no SQL; pp0.* (Junos) é filtrado em memória abaixo.
+        interfaces: { where: MONITORED_INTERFACE_WHERE, orderBy: { ifIndex: 'asc' } },
         mapNodes: { select: { mapId: true } },
         sourceHealth: true,
       },
       orderBy: { hostname: 'asc' },
     });
-    const latest = await this.loadLatestMetrics(devices.flatMap((device) => device.interfaces.map((item) => item.id)));
+    const visibleByDevice = new Map(
+      devices.map((device) => [device.id, device.interfaces.filter((item) => !isDynamicPppoeSessionInterface(item))]),
+    );
+    const latest = await this.loadLatestMetrics(
+      [...visibleByDevice.values()].flatMap((items) => items.map((item) => item.id)),
+    );
     const latestSysNames = await this.loadLatestDeviceSysNames(devices.map((device) => device.id));
     return devices.map((device) => this.toHostRecord({
       ...device,
       metricSamples: latestSysNames.has(device.id) ? [{ sysName: latestSysNames.get(device.id)! }] : [],
-      interfaces: device.interfaces.map((item) => ({
+      interfaces: visibleByDevice.get(device.id)!.map((item) => ({
         ...item,
         metricSamples: latest.has(item.id) ? [latest.get(item.id)!] : [],
       })),
@@ -290,23 +306,29 @@ export class PrismaHostRepository implements HostRepository {
     const normalized = query.trim();
     const numericIfIndex = searchIfIndexFilter(normalized);
     return {
-      OR: [
-        { name: { contains: normalized, mode: 'insensitive' } },
-        { alias: { contains: normalized, mode: 'insensitive' } },
-        { description: { contains: normalized, mode: 'insensitive' } },
-        ...(numericIfIndex === null ? [] : [{ ifIndex: numericIfIndex }]),
+      AND: [
         {
-          device: {
-            is: {
-              OR: [
-                { hostname: { contains: normalized, mode: 'insensitive' } },
-                { displayName: { contains: normalized, mode: 'insensitive' } },
-                { name: { contains: normalized, mode: 'insensitive' } },
-                { managementIp: { contains: normalized, mode: 'insensitive' } },
-              ],
+          OR: [
+            { name: { contains: normalized, mode: 'insensitive' } },
+            { alias: { contains: normalized, mode: 'insensitive' } },
+            { description: { contains: normalized, mode: 'insensitive' } },
+            ...(numericIfIndex === null ? [] : [{ ifIndex: numericIfIndex }]),
+            {
+              device: {
+                is: {
+                  OR: [
+                    { hostname: { contains: normalized, mode: 'insensitive' } },
+                    { displayName: { contains: normalized, mode: 'insensitive' } },
+                    { name: { contains: normalized, mode: 'insensitive' } },
+                    { managementIp: { contains: normalized, mode: 'insensitive' } },
+                  ],
+                },
+              },
             },
-          },
+          ],
         },
+        MONITORED_INTERFACE_WHERE,
+        { name: { not: { startsWith: 'pp0.' } } },
       ],
     };
   }
@@ -398,18 +420,19 @@ export class PrismaHostRepository implements HostRepository {
     const device = await this.prisma.device.findUnique({
       where: { id: hostId },
       include: {
-        interfaces: { orderBy: { ifIndex: 'asc' } },
+        interfaces: { where: MONITORED_INTERFACE_WHERE, orderBy: { ifIndex: 'asc' } },
         mapNodes: { select: { mapId: true } },
         sourceHealth: true,
       },
     });
     if (!device) return null;
-    const latest = await this.loadLatestMetrics(device.interfaces.map((item) => item.id));
+    const visibleInterfaces = device.interfaces.filter((item) => !isDynamicPppoeSessionInterface(item));
+    const latest = await this.loadLatestMetrics(visibleInterfaces.map((item) => item.id));
     const latestSysNames = await this.loadLatestDeviceSysNames([device.id]);
     return this.toHostRecord({
       ...device,
       metricSamples: latestSysNames.has(device.id) ? [{ sysName: latestSysNames.get(device.id)! }] : [],
-      interfaces: device.interfaces.map((item) => ({
+      interfaces: visibleInterfaces.map((item) => ({
         ...item,
         metricSamples: latest.has(item.id) ? [latest.get(item.id)!] : [],
       })),
@@ -418,6 +441,7 @@ export class PrismaHostRepository implements HostRepository {
 
   async createHost(input: CreateHostInput, interfaces: NetworkInterface[] = []): Promise<HostRecord> {
     this.assertCredentialEncryption(input);
+    interfaces = interfaces.filter((item) => !isDynamicPppoeSessionInterface(item));
     const duplicate = await this.prisma.device.findFirst({
       where: {
         OR: [
@@ -738,13 +762,23 @@ export class PrismaHostRepository implements HostRepository {
     interfaces: NetworkInterface[],
     options: ReplaceInterfacesOptions = {},
   ): Promise<NetworkInterface[]> {
+    const monitored = interfaces.filter((item) => !isDynamicPppoeSessionInterface(item));
+    const monitoredIfIndexes = monitored.map((item) => toDbIfIndex(item.ifIndex));
     await this.prisma.$transaction(async (tx) => {
-      const existing = (await tx.interface.findMany({ where: { deviceId: hostId } }))
+      const existing = (await tx.interface.findMany({
+        where: {
+          deviceId: hostId,
+          OR: [
+            MONITORED_INTERFACE_WHERE,
+            ...(monitoredIfIndexes.length ? [{ ifIndex: { in: monitoredIfIndexes } }] : []),
+          ],
+        },
+      }))
         .map((row) => ({ ...row, ifIndex: fromDbIfIndex(row.ifIndex) }));
       const existingByIndex = new Map(existing.map((item) => [item.ifIndex, item]));
       const usedIfIndexes = new Set(existing.map((item) => item.ifIndex));
       const presentIfIndexes = new Set<number>();
-      for (const item of interfaces) {
+      for (const item of monitored) {
         presentIfIndexes.add(item.ifIndex);
         const previous = existingByIndex.get(item.ifIndex);
         if (previous && interfaceIdentityChanged(previous.name, item.name, item.ifIndex)) {
@@ -768,10 +802,11 @@ export class PrismaHostRepository implements HostRepository {
           update: this.interfaceUpdateData(item, previous),
         });
       }
-      if (options.reconcileMissing && interfaces.length > 0) {
+      if (options.reconcileMissing && monitored.length > 0) {
         const missingIds = existing
           .filter((item) => item.ifIndex > 0
             && !presentIfIndexes.has(item.ifIndex)
+            && !isDynamicPppoeSessionInterface(item)
             && (item.operStatus !== 'UNKNOWN' || item.adminStatus !== 'UNKNOWN'))
           .map((item) => item.id);
         if (missingIds.length > 0) {
@@ -1004,6 +1039,7 @@ export class PrismaHostRepository implements HostRepository {
         s."fcsErrors" AS "fcsErrors",
         s."operStatus"::text AS "operStatus"
       FROM "Interface" i
+      JOIN "Device" d ON d."id" = i."deviceId"
       JOIN LATERAL (
         SELECT
           m."interfaceId",
@@ -1026,6 +1062,10 @@ export class PrismaHostRepository implements HostRepository {
         LIMIT 1
       ) s ON TRUE
       WHERE i."deviceId" = ${hostId}
+        AND NOT (
+          i."name" LIKE '<pppoe-%'
+          OR (upper(COALESCE(d."vendor", '')) LIKE '%JUNIPER%' AND i."name" ~ '^pp0\\.[0-9]+$')
+        )
     `);
     return new Map(rows.map((row) => [fromDbIfIndex(row.ifIndex), {
       interfaceId: row.interfaceId,
@@ -1052,7 +1092,14 @@ export class PrismaHostRepository implements HostRepository {
     since: Date,
   ): Promise<InterfaceMetricWindowRow[]> {
     return this.prisma.interfaceMetricSample.findMany({
-      where: { timestamp: { gte: since }, interface: { deviceId } },
+      where: {
+        timestamp: { gte: since },
+        interface: {
+          deviceId,
+          name: { not: { startsWith: '<pppoe-' } },
+          NOT: { AND: [{ name: { startsWith: 'pp0.' } }, { device: { vendor: { contains: 'juniper', mode: 'insensitive' } } }] },
+        },
+      },
       orderBy: [{ interfaceId: 'asc' }, { timestamp: 'asc' }],
       take: 20_000,
       select: {
@@ -1409,7 +1456,9 @@ export class PrismaHostRepository implements HostRepository {
       }),
     ) as HostRecord['sourceHealth'];
 
-    const interfaces: NetworkInterface[] = device.interfaces.map((item) => {
+    const interfaces: NetworkInterface[] = device.interfaces
+      .filter((item) => !isDynamicPppoeSessionInterface(item))
+      .map((item) => {
       const sample = item.metricSamples[0];
       const speedBps = safeNumber(item.speedBps);
       const rxBps = sample?.rxBps ?? 0;

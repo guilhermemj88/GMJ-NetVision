@@ -1,0 +1,623 @@
+diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
+--- a/packages/shared/src/index.ts
++++ b/packages/shared/src/index.ts
+@@ -15,5 +15,6 @@
+ export * from './optical-history';
+ export * from './physical-interface';
+ export * from './ppp';
++export * from './pppoe-interface';
+ export * from './ssh-context';
+ export * from './types';
+diff --git a/packages/shared/src/pppoe-interface.ts b/packages/shared/src/pppoe-interface.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/shared/src/pppoe-interface.ts
+@@ -0,0 +1,39 @@
++/**
++ * Classificação de interfaces PPPoE dinâmicas individuais (sessões de assinante).
++ *
++ * A coleta de PPPoE do NetVision é agregada por equipamento (contador escalar).
++ * Interfaces individuais de sessão não podem entrar em descoberta permanente,
++ * coleta de tráfego/erros, agendamento SNMP, gráficos automáticos, alarmes ou
++ * histórico. As regras abaixo são deliberadamente estritas para preservar
++ * interfaces físicas, VLANs, subinterfaces de serviço, LAGs e transporte PPPoE
++ * (ex.: `pppoe-out*`, `Virtual-Ethernet*`, `Virtual-Template*`, `pp0` base).
++ */
++
++const ROUTEROS_DYNAMIC_PPPOE = /^<pppoe-[^>]+>$/i;
++const JUNOS_SUBSCRIBER_PPPOE_UNIT = /^pp0\.\d+$/;
++
++export interface PppoeInterfaceIdentity {
++  name?: string | null;
++  description?: string | null;
++}
++
++function normalize(value: string | null | undefined): string {
++  return typeof value === 'string' ? value.trim() : '';
++}
++
++/**
++ * `true` somente para interface dinâmica individual de sessão PPPoE:
++ * - RouterOS: interface dinâmica do PPPoE Server é exposta entre `<>`, ex. `<pppoe-login>`;
++ * - Junos: unidade lógica de assinante PPPoE `pp0.<unit>` (a interface base `pp0` é preservada).
++ */
++export function isDynamicPppoeSessionInterface(candidate: PppoeInterfaceIdentity): boolean {
++  const name = normalize(candidate.name);
++  const description = normalize(candidate.description);
++  for (const value of name === description ? [name] : [name, description]) {
++    if (!value) continue;
++    if (ROUTEROS_DYNAMIC_PPPOE.test(value) || JUNOS_SUBSCRIBER_PPPOE_UNIT.test(value)) {
++      return true;
++    }
++  }
++  return false;
++}
+diff --git a/src/infrastructure/persistence/prisma-host-repository.ts b/src/infrastructure/persistence/prisma-host-repository.ts
+--- a/src/infrastructure/persistence/prisma-host-repository.ts
++++ b/src/infrastructure/persistence/prisma-host-repository.ts
+@@ -2,6 +2,7 @@
+   aggregateMetricHistory,
+   aggregateOpticalHistory,
+   createLocalId,
++  isDynamicPppoeSessionInterface,
+   normalizeSshContextCommand,
+   opticalSampleFromInterface,
+   type ConnectionTestResult,
+@@ -43,6 +44,27 @@
+ import { normalizeLegacySnmpText } from '../snmp/snmp-text';
+ import { isOpticalThresholdSource, parseOpticalThresholdsV1 } from '../topology/optical-thresholds';
+ 
++/** Filtro SQL da familia dinamica RouterOS `<pppoe-login>`; `pp0.<unit>` e descricao sao complementados em memoria. */
++const MONITORED_INTERFACE_WHERE: Prisma.InterfaceWhereInput = {
++  name: { not: { startsWith: '<pppoe-' } },
++};
++
++function hasMeaningfulInterfaceName(name: unknown, ifIndex: number): name is string {
++  if (typeof name !== 'string') return false;
++  const normalized = normalizeLegacySnmpText(name).trim();
++  if (!normalized || normalized === `if${ifIndex}`) return false;
++  return !/^\d+(?:,\d+)+$/.test(normalized);
++}
++
++/**
++ * ifIndex igual com nome valido diferente indica reuso do indice por outra
++ * interface: o historico antigo nao pode ser herdado pela nova identidade.
++ */
++function interfaceIdentityChanged(existingName: unknown, discoveredName: unknown, ifIndex: number): boolean {
++  if (!hasMeaningfulInterfaceName(existingName, ifIndex) || !hasMeaningfulInterfaceName(discoveredName, ifIndex)) return false;
++  return normalizeLegacySnmpText(existingName).trim() !== normalizeLegacySnmpText(discoveredName).trim();
++}
++
+ function disabledHealth(): SourceHealth {
+   return { state: 'DISABLED', lastSuccess: null, lastFailure: null, lastErrorSafe: null };
+ }
+@@ -148,18 +170,19 @@
+   async listHosts(): Promise<HostRecord[]> {
+     const devices = await this.prisma.device.findMany({
+       include: {
+-        interfaces: { orderBy: { ifIndex: 'asc' } },
++        interfaces: { where: MONITORED_INTERFACE_WHERE, orderBy: { ifIndex: 'asc' } },
+         mapNodes: { select: { mapId: true } },
+         sourceHealth: true,
+       },
+       orderBy: { hostname: 'asc' },
+     });
+-    const latest = await this.loadLatestMetrics(devices.flatMap((device) => device.interfaces.map((item) => item.id)));
++    const visible = devices.map((device) => device.interfaces.filter((item) => !isDynamicPppoeSessionInterface(item)));
++    const latest = await this.loadLatestMetrics(visible.flatMap((items) => items.map((item) => item.id)));
+     const latestSysNames = await this.loadLatestDeviceSysNames(devices.map((device) => device.id));
+-    return devices.map((device) => this.toHostRecord({
++    return devices.map((device, index) => this.toHostRecord({
+       ...device,
+       metricSamples: latestSysNames.has(device.id) ? [{ sysName: latestSysNames.get(device.id)! }] : [],
+-      interfaces: device.interfaces.map((item) => ({
++      interfaces: visible[index]!.map((item) => ({
+         ...item,
+         metricSamples: latest.has(item.id) ? [latest.get(item.id)!] : [],
+       })),
+@@ -175,22 +198,27 @@
+     const normalized = query.trim();
+     const numericIfIndex = /^\d+$/.test(normalized) ? Number(normalized) : null;
+     return {
+-      OR: [
+-        { name: { contains: normalized, mode: 'insensitive' } },
+-        { alias: { contains: normalized, mode: 'insensitive' } },
+-        { description: { contains: normalized, mode: 'insensitive' } },
+-        ...(numericIfIndex === null ? [] : [{ ifIndex: numericIfIndex }]),
++      AND: [
++        MONITORED_INTERFACE_WHERE,
+         {
+-          device: {
+-            is: {
+-              OR: [
+-                { hostname: { contains: normalized, mode: 'insensitive' } },
+-                { displayName: { contains: normalized, mode: 'insensitive' } },
+-                { name: { contains: normalized, mode: 'insensitive' } },
+-                { managementIp: { contains: normalized, mode: 'insensitive' } },
+-              ],
++          OR: [
++            { name: { contains: normalized, mode: 'insensitive' } },
++            { alias: { contains: normalized, mode: 'insensitive' } },
++            { description: { contains: normalized, mode: 'insensitive' } },
++            ...(numericIfIndex === null ? [] : [{ ifIndex: numericIfIndex }]),
++            {
++              device: {
++                is: {
++                  OR: [
++                    { hostname: { contains: normalized, mode: 'insensitive' } },
++                    { displayName: { contains: normalized, mode: 'insensitive' } },
++                    { name: { contains: normalized, mode: 'insensitive' } },
++                    { managementIp: { contains: normalized, mode: 'insensitive' } },
++                  ],
++                },
++              },
+             },
+-          },
++          ],
+         },
+       ],
+     };
+@@ -283,18 +311,19 @@
+     const device = await this.prisma.device.findUnique({
+       where: { id: hostId },
+       include: {
+-        interfaces: { orderBy: { ifIndex: 'asc' } },
++        interfaces: { where: MONITORED_INTERFACE_WHERE, orderBy: { ifIndex: 'asc' } },
+         mapNodes: { select: { mapId: true } },
+         sourceHealth: true,
+       },
+     });
+     if (!device) return null;
+-    const latest = await this.loadLatestMetrics(device.interfaces.map((item) => item.id));
++    const visibleInterfaces = device.interfaces.filter((item) => !isDynamicPppoeSessionInterface(item));
++    const latest = await this.loadLatestMetrics(visibleInterfaces.map((item) => item.id));
+     const latestSysNames = await this.loadLatestDeviceSysNames([device.id]);
+     return this.toHostRecord({
+       ...device,
+       metricSamples: latestSysNames.has(device.id) ? [{ sysName: latestSysNames.get(device.id)! }] : [],
+-      interfaces: device.interfaces.map((item) => ({
++      interfaces: visibleInterfaces.map((item) => ({
+         ...item,
+         metricSamples: latest.has(item.id) ? [latest.get(item.id)!] : [],
+       })),
+@@ -303,6 +332,7 @@
+ 
+   async createHost(input: CreateHostInput, interfaces: NetworkInterface[] = []): Promise<HostRecord> {
+     this.assertCredentialEncryption(input);
++    interfaces = interfaces.filter((item) => !isDynamicPppoeSessionInterface(item));
+     const duplicate = await this.prisma.device.findFirst({
+       where: {
+         OR: [
+@@ -577,14 +607,39 @@
+   }
+ 
+   async replaceInterfaces(hostId: string, interfaces: NetworkInterface[]): Promise<NetworkInterface[]> {
++    const monitored = interfaces.filter((item) => !isDynamicPppoeSessionInterface(item));
+     await this.prisma.$transaction(async (tx) => {
+-      const existing = await tx.interface.findMany({ where: { deviceId: hostId } });
++      const existing = await tx.interface.findMany({
++        where: {
++          deviceId: hostId,
++          OR: [
++            MONITORED_INTERFACE_WHERE,
++            ...(monitored.length ? [{ ifIndex: { in: monitored.map((item) => item.ifIndex) } }] : []),
++          ],
++        },
++      });
+       const existingByIndex = new Map(existing.map((item) => [item.ifIndex, item]));
+-      for (const item of interfaces) {
++      const usedIfIndexes = new Set(existing.map((item) => item.ifIndex));
++      for (const item of monitored) {
++        const previous = existingByIndex.get(item.ifIndex);
++        if (previous && interfaceIdentityChanged(previous.name, item.name, item.ifIndex)) {
++          // Reuso de ifIndex: preserva a linha legada e seu historico num
++          // ifIndex sintetico negativo e cria uma nova identidade sem historico.
++          let retiredIfIndex = -(Math.abs(item.ifIndex) + 1);
++          while (usedIfIndexes.has(retiredIfIndex)) retiredIfIndex -= 1;
++          usedIfIndexes.add(retiredIfIndex);
++          await tx.interface.update({
++            where: { id: previous.id },
++            data: { ifIndex: retiredIfIndex, operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' },
++          });
++          await tx.interface.create({ data: { deviceId: hostId, ...this.interfaceCreateData(item) } });
++          existingByIndex.delete(item.ifIndex);
++          continue;
++        }
+         await tx.interface.upsert({
+           where: { deviceId_ifIndex: { deviceId: hostId, ifIndex: item.ifIndex } },
+           create: { deviceId: hostId, ...this.interfaceCreateData(item) },
+-          update: this.interfaceUpdateData(item, existingByIndex.get(item.ifIndex)),
++          update: this.interfaceUpdateData(item, previous),
+         });
+       }
+       await tx.device.update({ where: { id: hostId }, data: { lastDiscoveryAt: new Date() } });
+@@ -641,7 +696,7 @@
+     if (!interfaces.length) return;
+     const uniqueByIfIndex = new Map<number, NetworkInterface>();
+     for (const item of interfaces) {
+-      if (item.deviceId === hostId && !uniqueByIfIndex.has(item.ifIndex)) {
++      if (item.deviceId === hostId && !isDynamicPppoeSessionInterface(item) && !uniqueByIfIndex.has(item.ifIndex)) {
+         uniqueByIfIndex.set(item.ifIndex, item);
+       }
+     }
+@@ -827,6 +882,9 @@
+         LIMIT 1
+       ) s ON TRUE
+       WHERE i."deviceId" = ${hostId}
++        AND i."name" NOT LIKE '<pppoe-%'
++        AND COALESCE(i."description", '') NOT LIKE '<pppoe-%'
++        AND i."name" NOT LIKE 'pp0.%'
+     `);
+     return new Map(rows.map((row) => [row.ifIndex, {
+       interfaceId: row.interfaceId,
+@@ -851,7 +909,13 @@
+     since: Date,
+   ): Promise<InterfaceMetricWindowRow[]> {
+     return this.prisma.interfaceMetricSample.findMany({
+-      where: { timestamp: { gte: since }, interface: { deviceId } },
++      where: {
++        timestamp: { gte: since },
++        interface: {
++          deviceId,
++          name: { not: { startsWith: '<pppoe-' } },
++        },
++      },
+       orderBy: [{ interfaceId: 'asc' }, { timestamp: 'asc' }],
+       take: 20_000,
+       select: {
+diff --git a/src/infrastructure/ppp/ppp-polling-service.ts b/src/infrastructure/ppp/ppp-polling-service.ts
+--- a/src/infrastructure/ppp/ppp-polling-service.ts
++++ b/src/infrastructure/ppp/ppp-polling-service.ts
+@@ -28,6 +28,16 @@
+     parsed = Number(Buffer.from(value).toString('utf8').trim());
+   }
+   return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : null;
++}
++
++function isNoSuchObjectValue(value: string | number | Uint8Array | undefined): boolean {
++  if (value === undefined) return false;
++  const text = typeof value === 'string'
++    ? value
++    : value instanceof Uint8Array
++      ? Buffer.from(value).toString('utf8')
++      : '';
++  return /no such (?:object|instance)/i.test(text);
+ }
+ 
+ function pppSourceFor(vendor: string | undefined): PppSource | null {
+@@ -81,6 +91,12 @@
+         version: 'v2c',
+         port: device.snmp.port,
+       });
++      if (rows.length === 0 || isNoSuchObjectValue(rows[0]?.value)) {
++        // NoSuchObject/NoSuchInstance (net-snmp devolve lista vazia): registrar
++        // limitacao do equipamento, nunca zero artificial.
++        await this.repository.markUnsupported(device.id, attemptedAt);
++        return { supported: false, collectedAt: attemptedAt.toISOString(), error: null };
++      }
+       const online = toNonNegativeInteger(rows[0]?.value);
+       if (online === null) {
+         // The device answered but with an invalid value; preserve last valid.
+diff --git a/src/infrastructure/snmp/profiles/huawei/generic.ts b/src/infrastructure/snmp/profiles/huawei/generic.ts
+--- a/src/infrastructure/snmp/profiles/huawei/generic.ts
++++ b/src/infrastructure/snmp/profiles/huawei/generic.ts
+@@ -1,5 +1,4 @@
+ import type { SnmpProfile } from '../types';
+-import { HUAWEI_PPP_ONLINE_OID } from '../ppp-oids';
+ 
+ export const HUAWEI_ENTITY_NAME_OID = '1.3.6.1.2.1.47.1.1.1.1.7';
+ export const HUAWEI_ENTITY_CPU_USAGE_OID = '1.3.6.1.4.1.2011.5.25.31.1.1.1.1.5';
+@@ -12,7 +11,9 @@
+   vendorPatterns: [/huawei/i],
+   sysDescrPatterns: [/huawei|vrp/i],
+   sysObjectIdPatterns: [/^1\.3\.6\.1\.4\.1\.2011(?:\.|$)/],
+-  pppOnlineOid: HUAWEI_PPP_ONLINE_OID,
++  // Sem pppOnlineOid: a OID agregada nao e universal do VRP (S5732/S5700/S6720
++  // responderam NoSuchObject em campo em 2026-12-21). Apenas NE40/NE8000
++  // declaram a capability; os demais ficam explicitamente nao suportados.
+   // VRP classico: .8/.9 em MICRO_WATTS (evidencia real S6730). Mantem o
+   // comportamento historico dos modelos Huawei nao classificados.
+   opticalScalarEncoding: 'MICRO_WATTS',
+diff --git a/src/infrastructure/snmp/profiles/huawei/ne40.ts b/src/infrastructure/snmp/profiles/huawei/ne40.ts
+--- a/src/infrastructure/snmp/profiles/huawei/ne40.ts
++++ b/src/infrastructure/snmp/profiles/huawei/ne40.ts
+@@ -1,4 +1,5 @@
+ import type { SnmpProfile } from '../types';
++import { HUAWEI_PPP_ONLINE_OID } from '../ppp-oids';
+ import { huaweiGenericProfile } from './generic';
+ 
+ /** Huawei NE40E: igual ao VRP generico (CPU, PPP, CLI), com a optica comprovada. */
+@@ -10,6 +11,7 @@
+   modelPatterns: [/\bNE\s*40E?(?![0-9])/i],
+   sysDescrPatterns: [/NetEngine\s*40E?(?![0-9])/i],
+   sysObjectIdPatterns: [/^\.?1\.3\.6\.1\.4\.1\.2011\.2\.62\.30(?:\.|$)/],
++  pppOnlineOid: HUAWEI_PPP_ONLINE_OID,
+   // Evidencia SNMP + CLI (RTR-CBF-VNV-NE40-BNG-01, NE40E-M2K-B V800R011C10SPC100,
+   // 04/12/2026): .8/.9, .32/.33 e limites em CENTI_DBM; em modulo de 4 lanes o
+   // .8/.9 e a soma em mW das lanes.
+diff --git a/src/infrastructure/snmp/profiles/huawei/s5732.ts b/src/infrastructure/snmp/profiles/huawei/s5732.ts
+--- a/src/infrastructure/snmp/profiles/huawei/s5732.ts
++++ b/src/infrastructure/snmp/profiles/huawei/s5732.ts
+@@ -1,5 +1,4 @@
+ import type { SnmpProfile } from '../types';
+-import { HUAWEI_PPP_ONLINE_OID } from '../ppp-oids';
+ import { huaweiGenericProfile } from './generic';
+ 
+ /**
+@@ -41,7 +40,6 @@
+   modelPatterns: [/S5732/i],
+   sysDescrPatterns: [/S5732/i],
+   sysObjectIdPatterns: [/^\.?1\.3\.6\.1\.4\.1\.2011\.2\.23\.699$/],
+-  pppOnlineOid: HUAWEI_PPP_ONLINE_OID,
+   // .8/.9 em micro-watts (756 => -1.21 dBm). CENTI_DBM no scalar daria +7.56 dBm.
+   opticalScalarEncoding: 'MICRO_WATTS',
+   // .32/.33 em centi-dBm: dividir por 100 e obrigatorio (ver evidencia acima).
+diff --git a/src/infrastructure/snmp/profiles/huawei/s6730.ts b/src/infrastructure/snmp/profiles/huawei/s6730.ts
+--- a/src/infrastructure/snmp/profiles/huawei/s6730.ts
++++ b/src/infrastructure/snmp/profiles/huawei/s6730.ts
+@@ -1,5 +1,4 @@
+ import type { SnmpProfile } from '../types';
+-import { HUAWEI_PPP_ONLINE_OID } from '../ppp-oids';
+ import { huaweiGenericProfile } from './generic';
+ 
+ export const huaweiS6730Profile: SnmpProfile = {
+@@ -10,7 +9,6 @@
+   vendorPatterns: [/huawei/i],
+   modelPatterns: [/S6730/i],
+   sysDescrPatterns: [/S6730/i],
+-  pppOnlineOid: HUAWEI_PPP_ONLINE_OID,
+   // Evidencia real (BHE-VTA-6730-MPLS-01): .8/.9 em MICRO_WATTS e .13-.16 em
+   // centi-dBm (raw / 100).
+   opticalScalarEncoding: 'MICRO_WATTS',
+diff --git a/src/infrastructure/snmp/profiles/huawei/s6750.ts b/src/infrastructure/snmp/profiles/huawei/s6750.ts
+--- a/src/infrastructure/snmp/profiles/huawei/s6750.ts
++++ b/src/infrastructure/snmp/profiles/huawei/s6750.ts
+@@ -1,5 +1,4 @@
+ import type { SnmpProfile } from '../types';
+-import { HUAWEI_PPP_ONLINE_OID } from '../ppp-oids';
+ import { huaweiGenericProfile } from './generic';
+ 
+ /**
+@@ -25,7 +24,6 @@
+   vendorPatterns: [/huawei/i],
+   modelPatterns: [/S6750/i],
+   sysObjectIdPatterns: [/^\.?1\.3\.6\.1\.4\.1\.2011\.2\.23\.1247$/],
+-  pppOnlineOid: HUAWEI_PPP_ONLINE_OID,
+   opticalScalarEncoding: 'CENTI_DBM',
+   // YunShan ja entrega o CSV de lane em dBm (real: 0.19,0.69,1.02,0.11) — nao
+   // dividir por 100.
+diff --git a/src/infrastructure/snmp/profiles/mikrotik.ts b/src/infrastructure/snmp/profiles/mikrotik.ts
+--- a/src/infrastructure/snmp/profiles/mikrotik.ts
++++ b/src/infrastructure/snmp/profiles/mikrotik.ts
+@@ -1,9 +1,14 @@
+ import type { SnmpProfile } from './types';
+-import { MIKROTIK_PPP_ONLINE_OID } from './ppp-oids';
+ 
+ /**
+- * MikroTik RouterOS profile. MikroTik exposes PPP/PPPoE active sessions via the
+- * standard AAA session MIB scalar (validated against real equipment).
++ * MikroTik RouterOS profile.
++ *
++ * O escalar Cisco-style `1.3.6.1.4.1.9.9.150.1.1.1.0` responde no RouterOS como
++ * total de sessoes PPP ativas (PPPoE + PPTP/L2TP/OVPN/SSTP). Nao ha evidencia
++ * suficiente de que represente exclusivamente PPPoE: a ausencia momentanea de
++ * sessoes PPTP/L2TP nao prova que o equipamento so oferece PPPoE. Portanto o
++ * perfil nao declara `pppOnlineOid`; o PppPollingService marca o equipamento
++ * como nao suportado para total PPPoE, sem publicar total PPP como PPPoE.
+  */
+ export const mikrotikProfile: SnmpProfile = {
+   id: 'mikrotik',
+@@ -14,5 +19,4 @@
+   sysDescrPatterns: [/routeros|mikrotik/i],
+   sysObjectIdPatterns: [/^1\.3\.6\.1\.4\.1\.14988(?:\.|$)/],
+   metrics: {},
+-  pppOnlineOid: MIKROTIK_PPP_ONLINE_OID,
+ };
+diff --git a/src/infrastructure/snmp/snmp-service.ts b/src/infrastructure/snmp/snmp-service.ts
+--- a/src/infrastructure/snmp/snmp-service.ts
++++ b/src/infrastructure/snmp/snmp-service.ts
+@@ -4,7 +4,7 @@
+   NetworkInterface,
+   SourceConnectionState,
+ } from '@gmj/shared';
+-import { opticalReadingsForAlarms, opticalSampleFromInterface } from '@gmj/shared';
++import { isDynamicPppoeSessionInterface, opticalReadingsForAlarms, opticalSampleFromInterface } from '@gmj/shared';
+ import { selectOpticalPlatformFacts } from './profiles/catalog';
+ import type {
+   DeviceMetricSampleInput,
+@@ -62,6 +62,10 @@
+ const MIN_COUNTER_SAMPLE_SECONDS = 45;
+ const INTERFACE_REFRESH_MILLISECONDS = 60 * 60 * 1000;
+ const INTERFACE_DISCOVERY_COOLDOWN_MILLISECONDS = 5 * 60 * 1000;
++const UNKNOWN_INTERFACE_PROBE_LIMIT = 64;
++const UNKNOWN_INTERFACE_PROBE_BATCH = 8;
++const DYNAMIC_UNKNOWN_CACHE_TTL_MS = 60 * 60 * 1000;
++const DYNAMIC_UNKNOWN_CACHE_MAX = 4096;
+ 
+ /**
+  * Anti-spam do óptico quando o poll é MANUAL (`forceOptical`): o intervalo de
+@@ -138,6 +142,8 @@
+   private readonly profileMetrics: SnmpProfileMetricService;
+   private readonly lastOpticalAttempts = new Map<string, number>();
+   private readonly lastInterfaceDiscoveryAttempts = new Map<string, number>();
++  /** ifIndex dinâmicos já classificados por sonda leve (evita descoberta completa repetida). */
++  private readonly dynamicUnknownIfIndexes = new Map<string, { at: number; indexes: Set<number> }>();
+ 
+   constructor(
+     private readonly repository: HostRepository,
+@@ -245,7 +251,8 @@
+         });
+       }
+     }
+-    return this.repository.replaceInterfaces(device.id, merged);
++    const monitored = merged.filter((item) => !isDynamicPppoeSessionInterface(item));
++    return this.repository.replaceInterfaces(device.id, monitored);
+   }
+ 
+   async pollHost(device: HostRecord, options: SnmpPollOptions = {}): Promise<SnmpPollResult> {
+@@ -292,9 +299,18 @@
+     const snmp = currentDevice.snmp;
+     if (!snmp) throw new Error('SNMP não está habilitado para este host');
+ 
++    currentDevice = {
++      ...currentDevice,
++      interfaces: currentDevice.interfaces.filter((item) => !isDynamicPppoeSessionInterface(item)),
++    };
++    const monitoredIndexes = new Set(currentDevice.interfaces.map((item) => item.ifIndex));
++
+     const statuses = await this.collectInterfaceStatuses(currentDevice, community);
++    const monitoredStatuses = new Map(
++      [...statuses.entries()].filter(([ifIndex]) => monitoredIndexes.has(ifIndex)),
++    );
+     const transitions = await this.repository.updateInterfaceStatuses(currentDevice.id, [
+-      ...statuses.values(),
++      ...monitoredStatuses.values(),
+     ]);
+     if (this.alarms) {
+       try {
+@@ -447,7 +463,7 @@
+       }
+     }
+ 
+-    await this.discoverUnknownInterfaces(currentDevice, unknownIfIndexes);
++    await this.discoverUnknownInterfaces(currentDevice, unknownIfIndexes, community);
+     const optical = await this.refreshOpticalPower(currentDevice, community, system, {
+       force: options.forceOptical === true,
+     });
+@@ -456,14 +472,14 @@
+     await this.refreshBgp(currentDevice, community);
+     await this.repository.updateSourceHealth(currentDevice.id, {
+       source: 'SNMP',
+-      state: 'CONNECTED',      message: `Polling SNMP concluído com ${statuses.size} interfaces verificadas e ${samples.length} amostras`,
++      state: 'CONNECTED',      message: `Polling SNMP concluído com ${monitoredStatuses.size} interfaces verificadas e ${samples.length} amostras`,
+       checkedAt: system.timestamp.toISOString(),
+     });
+ 
+     return {
+       hostId: currentDevice.id,
+       polledAt: system.timestamp.toISOString(),
+-      interfacesChecked: statuses.size,
++      interfacesChecked: monitoredStatuses.size,
+       interfaceSamples: samples.length,
+       telemetry: {
+         samples: samples.length - baselineSamples,
+@@ -484,18 +500,87 @@
+   private async discoverUnknownInterfaces(
+     device: HostRecord,
+     unknownIfIndexes: Set<number>,
++    community: string,
+   ): Promise<void> {
+     if (!unknownIfIndexes.size) return;
+     const now = Date.now();
++    const cached = this.dynamicUnknownIfIndexes.get(device.id);
++    if (cached && now - cached.at >= DYNAMIC_UNKNOWN_CACHE_TTL_MS) {
++      this.dynamicUnknownIfIndexes.delete(device.id);
++    }
++    const knownDynamic = this.dynamicUnknownIfIndexes.get(device.id)?.indexes;
++    const candidates = [...unknownIfIndexes]
++      .filter((ifIndex) => !knownDynamic?.has(ifIndex))
++      .sort((a, b) => a - b);
++    if (!candidates.length) return;
+     const lastAttempt = this.lastInterfaceDiscoveryAttempts.get(device.id) ?? 0;
+     if (now - lastAttempt < INTERFACE_DISCOVERY_COOLDOWN_MILLISECONDS) return;
+     this.lastInterfaceDiscoveryAttempts.set(device.id, now);
+ 
+-    const indexes = [...unknownIfIndexes].sort((a, b) => a - b).join(', ');
++    const identity = `${device.vendor ?? ''} ${device.model ?? ''}`;
++    const pppoeVendor = !device.vendor?.trim() || /mikrotik|routeros|juniper/i.test(identity);
++    if (!pppoeVendor) {
++      const indexes = [...unknownIfIndexes].sort((a, b) => a - b).join(', ');
++      console.log(
++        `SNMP detectou ${unknownIfIndexes.size} novo(s) ifIndex; discovery de interfaces solicitada — Novos ifIndex detectados: ${indexes}`,
++      );
++      try {
++        await this.discoverAndPersistInterfaces(device);
++      } catch {
++        // Best-effort refresh triggered by unknown ifIndex; never invalidates IF-MIB polling.
++      }
++      return;
++    }
++
++    // Rajadas de ifIndex novo em BNG sao sessoes PPPoE dinamicas (churn); a
++    // descoberta horaria programada continua reconciliando portas fisicas.
++    if (candidates.length > UNKNOWN_INTERFACE_PROBE_LIMIT) return;
++
++    const options = { community, version: 'v2c' as const, port: device.snmp?.port ?? 161 };
++    const dynamicFound = new Set<number>();
++    let nonDynamicFound = false;
++    try {
++      for (let offset = 0; offset < candidates.length; offset += UNKNOWN_INTERFACE_PROBE_BATCH) {
++        const chunk = candidates.slice(offset, offset + UNKNOWN_INTERFACE_PROBE_BATCH);
++        const oids = chunk.flatMap((ifIndex) => [
++          `${GENERIC_INTERFACE_OIDS.ifName}.${ifIndex}`,
++          `${GENERIC_INTERFACE_OIDS.ifDescr}.${ifIndex}`,
++        ]);
++        const rows = await this.client.get(device.snmp!.host, oids, options);
++        const byOid = new Map(rows.map((row) => [row.oid, row.value]));
++        for (const ifIndex of chunk) {
++          const name = decodeSnmpText(byOid.get(`${GENERIC_INTERFACE_OIDS.ifName}.${ifIndex}`));
++          const description = decodeSnmpText(byOid.get(`${GENERIC_INTERFACE_OIDS.ifDescr}.${ifIndex}`));
++          if (isDynamicPppoeSessionInterface({ name: name || description, description })) {
++            dynamicFound.add(ifIndex);
++          } else {
++            nonDynamicFound = true;
++          }
++        }
++      }
++    } catch {
++      // Sem evidencia para classificar: nao dispara descoberta em rajada.
++      return;
++    }
++
++    if (dynamicFound.size) {
++      const entry = this.dynamicUnknownIfIndexes.get(device.id) ?? { at: now, indexes: new Set<number>() };
++      entry.at = now;
++      for (const ifIndex of dynamicFound) {
++        if (entry.indexes.size >= DYNAMIC_UNKNOWN_CACHE_MAX) {
++          const oldest = entry.indexes.values().next().value;
++          if (oldest !== undefined) entry.indexes.delete(oldest);
++        }
++        entry.indexes.add(ifIndex);
++      }
++      this.dynamicUnknownIfIndexes.set(device.id, entry);
++    }
++    if (!nonDynamicFound) return;
++
++    const newIndexes = candidates.filter((ifIndex) => !dynamicFound.has(ifIndex));
+     console.log(
+-      `SNMP detectou ${unknownIfIndexes.size} novo(s) ifIndex; discovery de interfaces solicitada — Novos ifIndex detectados: ${indexes}`,
++      `SNMP detectou ${newIndexes.length} novo(s) ifIndex; discovery de interfaces solicitada — Novos ifIndex detectados: ${newIndexes.join(', ')}`,
+     );
+-
+     try {
+       await this.discoverAndPersistInterfaces(device);
+     } catch {
+diff --git a/src/infrastructure/snmp/snmpv2c-discovery-adapter.ts b/src/infrastructure/snmp/snmpv2c-discovery-adapter.ts
+--- a/src/infrastructure/snmp/snmpv2c-discovery-adapter.ts
++++ b/src/infrastructure/snmp/snmpv2c-discovery-adapter.ts
+@@ -6,7 +6,7 @@
+   OpticalLaneReading,
+   OpticalThresholdsV1,
+ } from '@gmj/shared';
+-import { createLocalId } from '@gmj/shared';
++import { createLocalId, isDynamicPppoeSessionInterface } from '@gmj/shared';
+ import type { DeviceIdentity, TopologyDiscoveryAdapter } from '../../domain/ports';
+ import type { HostRepository } from '../persistence/host-repository';
+ import {
+@@ -189,7 +189,7 @@
+       const aliasByIndex = this.indexMap(aliases, IF_MIB_OIDS.ifAlias);
+       const now = new Date().toISOString();
+ 
+-      return indices.flatMap((indexVb) => {
++      const discovered = indices.flatMap((indexVb) => {
+         const ifIndex = parseInt(decodeSnmpText(indexVb.value), 10);
+         if (!Number.isInteger(ifIndex) || ifIndex <= 0) return [];
+         const suffix = String(ifIndex);
+@@ -232,6 +232,7 @@
+           dataSources: ['SNMP'],
+         } satisfies NetworkInterface];
+       });
++      return discovered.filter((item) => !isDynamicPppoeSessionInterface(item));
+     } catch (error) {
+       throw new Error(
+         `Failed to discover interfaces: ${error instanceof Error ? error.message : String(error)}`,

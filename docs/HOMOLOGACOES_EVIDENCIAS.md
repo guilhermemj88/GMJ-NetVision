@@ -237,3 +237,130 @@ Relatório completo: [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACA
 | SSH MikroTik | `CCR 1036 - SERVIDOR` `CONNECTED` em toda a janela; `Testar SSH` revalidado ao final |
 | VNT | Correção SSH MikroTik instalada em 15:07 UTC (release `vnt-ssh-mikrotik-c0b56a5f`, backport na linhagem `vnt-hosts-perf-1feab410`, bundle `c0b56a5f…`); `/health` 200 (porta 3333), PID 570882, `NRestarts=0`, 6 units `active`, `/api/hosts` 200 (11), `DeviceSourceHealth` inalterado; hosts MikroTik com `sshEnabled=false` → `test/ssh` `DISABLED` |
 | Evidências | `/var/backups/netvision/20261221-snmp-selective-545eda08/` (`homolog/run1/`, `homolog/` Run 2, `ui/`, dumps e hashes); rollback `/opt/netvision-auto-activate/rollback/snmp-selective-41b1cdd1/README-rollback.txt`; VNT `/opt/GMJ-NetVision-backups/vnt-ssh-mikrotik-20261221T150659Z/` |
+
+## 15. Publicação e homologação real do MCP SSH somente leitura (`ssh_read_host`) — IMPLANTAR (2026-12-21)
+
+Relatório completo: [`HOMOLOGACAO_SSH_READONLY_MCP.md`](./HOMOLOGACAO_SSH_READONLY_MCP.md). **Parecer geral: GO com ressalvas por fabricante/operação; Juniper MX204: NO-GO** (SSH do equipamento inacessível, condição pré-existente). Outras operadoras não alteradas.
+
+| Verificação | Resultado |
+| --- | --- |
+| Releases publicadas | API **`ssh-readonly-fix2-ea8397c4`** (`SOURCE_SHA=ea8397c42ed01e388d3b2f8cf6f24af727540fff`, `server.cjs` `e077c9c1…`; sequência `ssh-readonly-ce5b1f06` `489235fb…` → `ssh-readonly-fix1-511035a9` `b72025c5…` → fix2); MCP **`mcp-ssh-readonly-ce5b1f06`** (`mcp-pppoe-online-20261213` + `patch-ssh-readonly.cjs`; `server.js` `e1bf2f59…`; **65 tools** = 64 anteriores + `ssh_read_host`, `missing=[]`); Web não alterada; nenhuma migration |
+| Rollback | `/opt/netvision-auto-activate/rollback/ssh-readonly-ce5b1f06/`, `…/ssh-readonly-fix1-511035a9/`, `…/ssh-readonly-fix2-ea8397c4/` (README + hashes); backup `/var/backups/netvision/20261221-ssh-readonly-ce5b1f06/` (`before-state.txt`, `tools-before.json` 64 tools, `mcp-server.js.before`, `homolog/`) |
+| Matriz real (MCP `127.0.0.1:3335/mcp`, seqüencial) | 132 chamadas (`ssh_read_host`): 5 Huawei VRP (S6730 V200R022 — **17/17 OK**; S6750/S6750-H V600R024 — 14/17; NE8000 F1A/IXBR V800R022 — 16/17; LLDP do IXBR desabilitado no equipamento), MikroTik CCR 1036 RouterOS 6.46.1 (14/17; `ALARMS`/`OPTICAL`/`MPLS_LSP` 422 por design; `MPLS_LDP` sem menu `mpls`), OLT MA5800 422 fail-closed; **Juniper MX204: 5 tentativas → 502 `SSH_TIMEOUT` ~8,3 s (TCP 22 sem resposta)** |
+| Correções descobertas e publicadas na janela | `511035a9`: Huawei `ROUTING_TABLE` com prefixo passa a `<ip> <mask-length>` / `display ipv6 routing-table <ipv6> <len>` (5/5 hosts OK; IPv6 OK no F1A; tabela completa OK no S6750). `ea8397c4`: `ARP_TABLE` mantém `display arp all` (V200/V800 OK; V600 rejeita `all` e `display arp` falha no V800 — sem comando único) |
+| Testes negativos | MCP 9/9 (operação inexistente/count alto barrados pelo schema; `command` extra descartado; host inexistente 404; injeções 400; operação incompatível 422) e API 21/21 (401; 404; 400 `SSH_READ_REQUEST_INVALID`/`PARAM_INVALID`; 413; 409 SSH_DISABLED; 422 OLT/vendor vazio; concorrência `[200,200,429]` `SSH_READ_BUSY`; VIEWER temporário 403 e removido; 0 vazamento de credencial) |
+| Tempos | API `durationMs` mediana 2,4–3,4 s por operação; `TRACEROUTE` máx. 32,7 s (limite 45 s); MCP ponta a ponta mediana 3 s / p95 6 s / máx. 33 s (timeout MCP 90 s > pior caso API 56 s); Juniper inacessível 8,2–8,4 s |
+| Impacto | 6 units `active`, `NRestarts=0`; `/ready` `ready` (`snmpGovernor.degraded=false`); Fast Observer `healthy=true` (`failures=0`); SNMP 19 `CONNECTED`, 10 187 amostras/10 min (coleta normal + seletiva 60 s contínuas); SSH health inalterado (15 CONNECTED/3 FAILED/1 CONFIGURED/4 DISABLED; MX204 `FAILED`→`TIMEOUT`); 0 erros ≥50 API/MCP; load1 1,55–3,72 (mediana 2,26); API RSS pico 974 MB → 573 MB; MCP ≤252 MB; disco 10 371→10 326 MB; WAL 128 MB estável; banco +5,8 MB/14 min (~25 MB/h) |
+| Pendências | Juniper MX204 SSH inacessível (investigar rede/ACL antes de homologar Junos); 11/19 hosts sem `vendor`/`model` → 422 fail-closed; V600/NE8000 sem `OPTICAL_TRANSCEIVERS` (comando não reconhecido) e V600 sem `ARP_TABLE`/`SYSTEM_RESOURCES.memory`; RouterOS 6.46.1 sem MPLS; `ssh_read_host` não exposto nos perfis do gateway AION/HERMES (decisão deliberada; exige autorização); conta do MCP é `admin`/ADMIN (preferível OPERATOR dedicada no futuro); consolidar linhagem do bundle MCP na branch |
+| Evidências | `/var/backups/netvision/20261221-ssh-readonly-ce5b1f06/homolog/` (`out/` 117 arquivos, `out_fix1/`, `impact.csv`, `progress.log`, `neg_api.json`, scripts); testes locais: policy 156, service 21, rotas 21, MCP 16, subset SSH/auth **425 testes em 16 arquivos**; typecheck 0; build OK |
+
+## 16. Consolidacao do MCP (65 tools) e compatibilidade SSH por plataforma — validacao local (2026-12-21, nada publicado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Build MCP oficial | `cd tools/mcp-netvision && npm run build` -> 65 tools; `tools/list` comparado JSON a JSON com o `tools/list` real de producao (`mcp-pppoe-online-20261213` + patch): `onlyProd=[]`, `onlyLocal=[]`, `diff count=0` (nomes, titulos, descricoes, annotations, `inputSchema`) |
+| Artefatos `dist` | 9/10 `dist/*.js` byte a byte iguais ao bundle publicado (`interface-brief-parser`, `ssh-interface-brief`, `vsi-dedicated*`, `vsi-tools`); `engineering-tools.js` identico em conteudo (782 linhas; so CRLF×LF); `server.js` difere apenas pelas mudancas consolidadas/intencionais |
+| `ssh_read_host` estrito | Schema `.strict()`; teste pelo protocolo MCP real (Cliente + `InMemoryTransport` contra API HTTP falsa): `{hostId, operation:"VERSION", command:"system-view"}` -> `isError`, **0 requisoes HTTP/SSH**; chamada valida envia `{"operation":"VERSION"}` |
+| Testes MCP | `npm test -w mcp-netvision`: **80/80** (`server.test.ts`, `interface-brief.test.ts`, `engineering-tools.test.js`, `ssh-readonly-strict.test.ts`) |
+| Testes API SSH/identidade/governanca | 4 arquivos SSH + `credential-governance.test.ts`: **243/243**; incluem 422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM` sem abrir SSH (S6750 ARP/OPTICAL; NE8000 OPTICAL), `SYSTEM_RESOURCES` V600 so `cpu`, traducao `bad command name mpls`, 15 testes do resolvedor de identidade |
+| API completa | `npx vitest run`: **362 arquivos / 5.733 testes passaram**, 132 skipped (ambiente), 0 falhas |
+| API typecheck | `npx tsc --noEmit`: **0 erros** |
+| Resolvedor de identidade (19 hosts `sshEnabled` reais, leitura) | 10 dos 11 hosts sem `vendor`/`model` com proposta `UPDATE` (Huawei S6730-H24X6C/S6730-H48X6C/S6720S-26Q-EI-24S-AC); `BHE-VTA-6730-MPLS-02` `UNRESOLVED` (sem `DeviceMetricSample`); nenhum registro alterado |
+| Conta do MCP (leitura) | `netvision-mcp.service` -> `NETVISION_MCP_USERNAME=admin` (papel ADMIN no banco); `svc-mcp-vsi` OPERATOR restrita a rotas VSI; senha nao lida |
+| Nao executado | deploy/publicacao, migration, `gateway.json`, criacao de conta, escrita em banco de producao, alteracao de equipamento, VNT/SPEEDWAY/ITOP/AION/HERMES |
+
+Relatorios: [`CATALOGO_MCP_NETVISION.md`](./CATALOGO_MCP_NETVISION.md), [`COMPATIBILIDADE_SSH_FABRICANTES.md`](./COMPATIBILIDADE_SSH_FABRICANTES.md), [`PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md`](./PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md).
+
+## 17. Publicacao do MCP consolidado, gateway v4 (`ssh_readonly`) e homologacao SSH real — IMPLANTAR (2026-12-21)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Fonte / build | `aeb6dd9f`; API `server.cjs` `3139929c…`, MCP `dist/server.js` `5a3dd0ad…` (48.264 B); releases `mcp-consolidado-aeb6dd9f` (API e MCP) com `SOURCE_SHA`; Web/bancos/migrations/retencao inalterados |
+| `tools/list` antes x depois | **65 x 65**, `names_sha=e04c00a7c68360f5`, `onlyBefore=[]`, `onlyAfter=[]`, `contractDiffs=[]` |
+| Backup / rollback | `/var/backups/netvision/20261221-mcp-consolidado-aeb6dd9f/` (tools-before/after, dump Device/User, `homolog/`) e rollback `…/rollback/mcp-consolidado-aeb6dd9f/`; gateway `…/rollback/mcp-gateway-ssh-readonly-20261221/` |
+| Inventario | 10/10 `PATCH /api/hosts/:id` HTTP 200 (Huawei S6730-H24X6C/H48X6C/S6720S-26Q-EI-24S-AC); `BHE-VTA-6730-MPLS-02` UNRESOLVED |
+| Conta de servico | `svc-mcp-operator` (OPERATOR) criada e ativada por `EnvironmentFile` (`0600`); 18 operacionais sem 403 na validacao previa; `admin` intacta; usuarios 6 |
+| Precheck 422 sem SSH | 4 chamadas 422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM` em 102–172 ms; `lastSuccess` e `ssh readonly read` inalterados; `ssh readonly refused` +4 |
+| Matriz SSH (106 chamadas) | 92 HTTP 200; 7 422 plataforma; 3 422 vendor (RouterOS por desenho); 2 422 `VENDOR_NOT_SUPPORTED` (OLT, 6730-02); 1 502 transitorio (`ALARMS` F1A, reteste 2/2 OK); 1 502 timeout (MX204). S6730 V200 **17/17**; S6750/S6750H V600 **15/17**; NE8000 V800 **16/17**; RouterOS 6.46.1 **13/17** (+MPLS_LDP nao suportada pelo equipamento); MX204 inacessivel; 422 nunca contado como funcional |
+| 10 hosts corrigidos (37 chamadas) | 9 hosts **36/36 OK** (`VERSION`, `INTERFACES_STATUS`, `BGP_PEERS`, `MPLS_LDP`); `RNS-UAY-6720-MPLS-01` 502 `SSH_READ_FAILED` (inacessivel, FAILED preexistente) |
+| Negativos (10/10 esperados) | `command` extra/operacao desconhecida/`count` >5 rejeitados pelo MCP (`-32602`, 22–35 ms, sem `ssh readonly read`); host inexistente 404; injecao 400 `PARAM_INVALID` sem SSH; MikroTik 422 |
+| Gateway v4 | `mcp_gateway.py` SHA-256 `74bda933…`; `/healthz` version 4; `hermes-implantar` = `diagnostico+ssh_readonly` -> **35 tools** (0 proibida); 15 bloqueadas recusadas; `command` extra rejeitado em 0,017 s; rajada 2 + `SSH_RATE_LIMITED_BURST`; PING 2a `SSH_RATE_LIMITED_PING_TRACEROUTE`; concorrencia 2 + `SSH_BUSY`; API `ssh readonly read` 261->267 so leituras reais; cliente temporario removido |
+| Consultas pelo gateway (20) | Todas como esperado; fonte identificada: SSH (17, inclui 1x 422 sem SSH), banco (2: `get_bgp_summary`, `list_active_alarms`), SNMP (1: `get_host_mpls`) |
+| Monitoramento pos-publicacao | units ativas `NRestarts=0`; API erros >=50 = 0; `/ready` ready; Web 200; SNMP 19 CONNECTED; SSH health 15/3/1/4 (igual baseline); seletiva p95 60,35–63,07 s; POLL p95 max 195,6 s; 31/35 virtuais; dashboards v30/v4; amostrador 80 amostras (18:57:25–19:10:58 UTC): `ready` 80/80, Fast Observer saudavel 80/80, API RSS 913–999 MB, MCP RSS 124–259 MB, WAL 128 MB/10 constante, disco 10.239–10.246 MB livres, RAM disp. min. 4.900 MB, load1 0–2, mesmos PIDs; banco 17.359.394.495 -> 17.375.753.919 B |
+| Parecer | **GO — IMPLANTAR** (publicacao consolidada + gateway v4 + `ssh_readonly` para o cliente Hermes da IMPLANTAR). ITOP nao publicada; VNT/SPEEDYWAY/AION/HERMES (config/skill) nao alterados |
+
+Relatorio: [`PUBLICACAO_MCP_CONSOLIDADO_20261221.md`](./PUBLICACAO_MCP_CONSOLIDADO_20261221.md).
+
+## 18. ITOP — Fase B somente leitura (2026-12-21, nada publicado)
+
+| Item | Resultado |
+| --- | --- |
+| Acesso | SSH administrativo `netvision` (sem sudo; `gateway.json` 0640 root nao legivel) e gateway v3 (`10.253.104.2:3345`) pelo cliente Hermes autenticado |
+| Versoes reais | Repo `/opt/GMJ-NetVision` branch `feature/vsi-ldp-discovery` HEAD `00d993e` (18/11/2026); API `server.cjs` `e565a6c0…` (sem `/ready`, sem rota SSH read-only, sem rotas `/api/vsi-mcp/*`); Web `BUILD_ID=1orBDsJAzRZLfRcPAytXB`; MCP release `mcp-busca-global-fae57483d20e` (`server.js` `6e042784…`, **63 tools**); gateway **v3** (`mcp_gateway.py` `29789309…`), perfil `diagnostico` com **33 tools** (sem `ssh_read_host`); `initialize` = `0.7.0` (constante do codigo) |
+| Banco | `netvision_itop` 5.684 MB, 60 tabelas, 38 migrations; 36 compartilhadas identicas; 2 ITOP-only (`20261022000000_bgp_peer_local_as`, `20261118000000_bgp_transit_discovery_source`); 21 do consolidado ausentes; conflito `BgpPeer.localAs` duplicado; `BGP_TRANSIT` especifico da ITOP ausente no schema consolidado; tabelas ausentes: `SnmpCollection*`, `VirtualInterface`, `ChartDashboard`, `SnmpHostLease` |
+| Equipamentos | 8 hosts, 8 SNMP CONNECTED, 0 sem vendor/model, 7 SSH CONNECTED + 1 DISABLED (`CCR 1072 - DMZ SERVIDORES`); S6730-H24X6C V200R022 (2), S6730S-H24X6C-A V200R019 (3), NE40E-M2K-B V800R021, NE8000 M4 V800R023, CCR1072 RouterOS |
+| RBAC | `admin` ADMIN, `operador` OPERATOR, **`aion-svc` VIEWER** (conta do MCP; API bloqueia qualquer nao-GET para VIEWER com 403 global) |
+| Recursos / backups | 76 GB livres (97 GB), RAM 5,2 GB livre, load 0,01; backup visivel apenas `/opt/gmj-backups/topology-20261118T140821Z` |
+| Parecer | **Diagnostico concluido; publicacao NO-GO ate Gates G1–G3** (`PLANO_PUBLICACAO_ITOP.md`): merge `feature/vsi-ldp-discovery` no repo oficial, reconciliacao de migrations, diff API/Web, backup proprio, aprovacao |
+
+Relatorios: [`DIAGNOSTICO_ITOP_20261221.md`](./DIAGNOSTICO_ITOP_20261221.md), [`PLANO_PUBLICACAO_ITOP.md`](./PLANO_PUBLICACAO_ITOP.md).
+
+## 19. VNT — diagnostico SSH READ-ONLY (2026-12-21, somente leitura; nada publicado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Gateway via Hermes (`10.253.103.2:3345`) | `healthz` version 3; `initialize` `gmj-netvision-vnt` `0.7.0`; **33 tools**; `ssh_read_host` ausente (chamada recusada: `ferramenta nao autorizada para este cliente`); chamadas de leitura OK (`api_health` 200, `service_status`, `list_hosts`, `list_maps`) |
+| MCP principal (127.0.0.1:3335, via `netvision-mcp-gw`) | **64 tools** (33 + 23 + 8 VSI); `serverInfo` `gmj-netvision` `0.7.0`; sem `ssh_read_host`; `get_pppoe_online` e VSI presentes |
+| API | release `vnt-ssh-mikrotik-c0b56a5f` (`server.cjs` `c0b56a5f…`); sem `ssh/read`/`ssh-readonly`/`OPERATION_NOT_SUPPORTED_FOR_PLATFORM` (0 marcadores; 0/17 operacoes); `/health` 200 (2 timeouts transitorios de 8 s sob memoria baixa); `/ready` 404; Web responsiva 200 |
+| Banco | `netvision` 33 GB (`InterfaceMetricSample` 32 GB), 60 tabelas, 35 migrations (checksum identico ao blob oficial em 35/35), 22 migrations aditivas pendentes, sem conflito; sem tabelas novas; usuarios `admin` ADMIN / `noc` VIEWER |
+| Equipamentos | 11 hosts, 0 sem vendor/model; SNMP 11 CONNECTED; SSH 5 CONNECTED (2 NE8000 V800R022, 2 NE40E-M2K-B V800R011, 1 S5732 V200R022) / 2 FAILED (S5732 auth failed, S5700 transport failed) / 4 DISABLED (MikroTik) |
+| Recursos | RAM 5,9 GB com ~0,3 GB disponiveis (API RSS 4,7 GB / 78 %); disco 40.013 MB livres; WAL 81 MB/6; sem dump atual do banco |
+| Plano | **Opcao A recomendada** (convergir API+MCP ao fonte oficial consolidado + gateway v4 + conta OPERATOR + homologacao real; preservar Web/envs VNT) e Opcao B (backport cirurgico); Gates V1–V3 pendentes. Nada alterado. |
+
+Relatorio: [`DIAGNOSTICO_VNT_SSH_READONLY_20261221.md`](./DIAGNOSTICO_VNT_SSH_READONLY_20261221.md).
+
+## 20. VNT — diagnostico de memoria do `netvision-api` (2026-12-21, somente leitura; nada alterado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Escopo do consumo | **Unico processo Node** `PID 570882` (inicio 15:07:05 UTC; 16 threads: MainThread, 4 V8Worker, 4 libuv-worker, 4 tokio-runtime = Prisma, DelayedTaskSche, futures-timer, SignalInspector; sem filhos); cgroup `MemoryCurrent 4.814.475.264 B`, `TasksCurrent=16` -> nao e conjunto de processos |
+| Memoria | RSS 4.734.752 kB / `VmRSS 4.676.672 kB`; PSS 4.664.265 kB; Private_Dirty 4.644.988 kB; Anonymous 4.646.604 kB; RssFile 32.320 kB; `VmSwap 65.448 kB`; `VmHWM 4.934.476 kB`; `[heap]` 45,7 MB; 41 regioes anonimas >= 32 MB = 4.216,2 MB RSS (24x128 MB + 16x64 MB) |
+| Heap | Node v24.19.0, sem `NODE_OPTIONS`; `heap_size_limit` default do binario = 2.240 MB (igual IMPLANTAR); `heapUsed`/`heapTotal` nao disponiveis sem inspector (nao habilitado; `SIGUSR1` nao usado); >= ~2,3-2,4 GB do RSS fora do heap V8 |
+| Swap/pressao | `MemAvailable` 436 MB (19:51; 555-785 MB no amostrador); swap do host 381,5 MB usados (processo 65 MB); PSI memory some avg10 2,53; `memory.events oom=0/oom_kill=0` |
+| Evolucao | 19:16 4.736 MB -> 19:51 4.735 MB -> 19:52-19:55 amostrador 4.450->4.599 MB (**+148,6 MB/193 s**, max 4.672,9 MB, queda -78 MB em GC); CPU 27,4 % medio no periodo com rajadas 100-108 %; CPU total 56,3 % de um nucleo; `pgfault` 678.146.950 (~39,7 mil/s) |
+| Tarefas/consultas | `SnmpPoller` sequencial 60 s com guard; 11 hosts, 14.882 interfaces (CCR1036-BNG **11.549**, CCR1036-DED 2.090); ~11 walks SNMP + `getLatestCounterSnapshots` + `saveSnmpPoll` por host; **ciclo efetivo ~4m48s** (8 hosts com 216-254 s de idade); `listHosts()`+`/api/maps/:id` (83, avg 11,4 s, max 164,9 s) e `/api/public/view` (147, avg 4,1 s, max 163,9 s) devolvem todas as 14.882 interfaces; alert-center 389 (avg 74,5 ms)/alarms 375 (avg 11,7 ms) a cada ~30 s; sem cache JS grande; mitigacao AUTO desligada (`SIMULATION_ONLY/MOCK`) |
+| Prisma / banco | `new PrismaClient()` em 20 arquivos (21+ instancias; 20 repositorios `Prisma*` em `routes.ts` + hosts) -> **47 conexoes do PID** (max_connections=100) e 2 timeouts de pool (15:16/15:17); banco 33 GB (`InterfaceMetricSample` 32 GB, 108.824.765 linhas, `idx_scan` 1,036 bi, `Interface.n_tup_upd` 103,57 M, `temp_bytes` 4,08 TB desde 11/11); sem `pg_stat_statements`; 47 idle + 1 ativa na coleta |
+| Comparacao IMPLANTAR | API consolidada PID 88995: RSS 1,04 GB, PSS 0,98 GB, HWM 1,09 GB, swap 0, mesmo Node/V8/16 threads/heap limit 2.240 MB; 1 `PrismaClient` compartilhado e 10 conexoes; poller paralelo 18 hosts/180 s/seletiva 15@60 s; 23 hosts/3.221 interfaces; `pgfault` ~544/s (~73x menor); CPU ~51 % |
+| Parecer | **Nao e pico isolado nem consumo efetivo da aplicacao**; e retencao do runtime (heap V8 provavelmente no teto + ~2,3-2,4 GB nativos/externos) com retencao progressiva sob churn continuo (poller de 11,5k interfaces) + payloads gigantes de mapa/public view, agravada por 21+ `PrismaClient` (corrigido no consolidado). Sem OOM; nada alterado/reiniciado. Recomendacoes no doc |
+
+Relatorio: [`DIAGNOSTICO_MEMORIA_API_VNT_20261221.md`](./DIAGNOSTICO_MEMORIA_API_VNT_20261221.md).
+
+## 21. Monitoramento PPPoE — total agregado e exclusão de interfaces dinâmicas (2026-12-21, validação local; nada publicado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Evidencia read-only VNT | `RTR-RIO-BAR-CCR1036-BNG-01`: **11.549** interfaces (11.125 nomes `<...>`; 10.924 com descrição PPPoE; amostras `name=description=<pppoe-login>`); `RTR-CBF-VNV-CCR1036-DED-01`: 2.090 (1.996 `<...>`); `RTR-CBF-ESC-CCR1016-NOC-01`: 774 (738 `<...>`, inclui PPTP/L2TP); NE40-BNG 159 e NE8000-BNG 115 sem dinâmicas (Virtual-Ethernet/Virtual-Template estáticas) |
+| Evidencia read-only IMPLANTAR | `BHE-VTA-NE40-BRAS-01`: 141 interfaces, 0 dinâmicas PPPoE; `VTA-MX204-BGP-01`: 604, 0 `pp0.<unit>` (`pp0` base preservado); `CCR 1036 - SERVIDOR`: 118 (47 `<pptp-*>`; nenhum `<pppoe-*>` nesta amostra) |
+| Coleta total | `PppPollingService` escalar-only via SNMP GET direcionado; Huawei `1.3.6.1.4.1.2011.5.2.1.14.1.2.0`; MikroTik `1.3.6.1.4.1.9.9.150.1.1.1.0`; Juniper/Datacom/S6730/S6750 `markUnsupported`; `pppSubscriberTable` removido de `SnmpProfile`; sem WALK periódico de sessões; frescor único 180 s |
+| Exclusão dinâmicas | Classificador `isDynamicPppoeSessionInterface`: exclui `<pppoe-*>` e `pp0.<unit>`; preserva `pppoe-out*`, VLANs, LAGs, subinterfaces, `Virtual-Ethernet*`, `Virtual-Template*`, `pp0` e `<pptp>/<l2tp>`; aplicado em descoberta, persistência, leitura, status, tráfego, alarmes, gráficos, busca, coleta seletiva e snapshots |
+| Testes locais | API **364 arquivos / 5.743 testes passed** (132 skipped), shared **32 / 367**, MCP **67**; typecheck API/Web e build API/MCP OK; nenhum teste de produção/banco executado |
+| Nao executado | deploy, restart, migration (nenhuma criada), limpeza de linhas legadas, alteração de equipamentos/outras operadoras; `device.ppp.online_history` permanece `PPPOE_HISTORY_DISABLED`; `search_pppoe_sessions` indisponível |
+
+Documento: [`PPPOE_MONITORAMENTO.md`](./PPPOE_MONITORAMENTO.md).
+
+## 22. Homologação real PPPoE — VNT e IMPLANTAR (2026-12-21, somente leitura; nada publicado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| OIDs Huawei (GET direcionado) | VNT NE40-BNG **9.733** e NE8000-BNG-MPLS **48** (DB 9.730→9.781 e 48); IMPLANTAR NE40-BRAS **22.128** (DB 22.132) e F1A-BGP **0 válido**; NoSuchObject em NE40/NE8000 BGP (VNT), NE8-IXBR, S5732/S5700/S6720/S6730/S6750/MA5800 e MX204; timeout em `BHE-VTA-6730-MPLS-02` |
+| OIDs MikroTik (GET direcionado) | VNT RIO CCR1036 **2** (2 sessões PPPoE), DED CCR1036 **27** (27 PPPoE), CGNAT CCR1072 **0**, NOC RB1016 **3** = 2 PPTP + 1 L2TP (0 PPPoE); IMPLANTAR CCR 1036 **9** = 8 PPTP + 1 L2TP (0 PPPoE) |
+| Semântica RouterOS | OID `1.3.6.1.4.1.9.9.150.1.1.1.0` soma sessões PPP ativas (PPPoE + PPTP/L2TP); ausência momentânea de PPTP/L2TP não prova PPPoE-only; perfil `mikrotik` não declara `pppOnlineOid` e o equipamento fica não suportado para total PPPoE (total PPP não é apresentado como PPPoE) |
+| Classificador VNT (inventário real) | 14.882 interfaces: **13.134 dinâmicas excluídas** (88,25 %; 11.138 RIO + 1.996 DED), 1.748 preservadas: 704 claras + 35 PPPoE estáticas/transporte + 738 PPTP/L2TP + 271 ambíguas `if<ifIndex>` (RIO; 266 UNKNOWN/5 UP, não excluídas) |
+| Classificador IMPLANTAR (inventário real) | 3.222 interfaces: **0 dinâmicas**; 3.222 preservadas (31 PPPoE estáticas/transporte, 48 PPTP/L2TP no CCR, 0 ambíguas); MX204 604 sem `pp0.<unit>` |
+| WALKs ao vivo (IF-MIB) | VNT RIO 142 (3 dinâmicas), DED 121 (27), NOC 39 (0 `<pppoe-*>`, 2 PPTP + 1 L2TP), CGNAT 20 (0), NE40-BNG 157 (0), NE8000-BNG 111 (0); IMPLANTAR CCR 80 (0 `<pppoe-*>`), NE40 140 (0), F1A 196 (0), MX204 604 (0). Filtro pós-WALK reduz processamento/gravação, não o tráfego SNMP do WALK |
+| Histórico VNT | `InterfaceMetricSample` 108.848.760 linhas / 32 GB; amostra `TABLESAMPLE SYSTEM (0.2)` (221.937 linhas): 22.022 (9,92 %) dinâmicas → estimativa ~10,8 M linhas (~3,2 GB proporcionais; RIO ~7,2 M, DED ~3,6 M); nenhuma varredura completa/limpeza executada |
+| Segurança do histórico | `replaceInterfaces` só usa upsert/update/create; não deleta; `reconcileMissing` só marca UNKNOWN; cascatas de `Interface` só ocorreriam em delete (não existe em descoberta); reuso de `ifIndex` preserva linha legada em `ifIndex` sintético negativo; 0 linhas negativas na VNT; nenhum DELETE/DROP/TRUNCATE executado |
+| Backport VNT | Patch 12 arquivos em `deploy/vnt-backport-pppoe/` contra `vnt-backport-src.tar.gz`; aplica limpo; bundle esbuild 1.752.470 B / `node --check` OK; 124 rotas `/api` idênticas; marcadores SSH MikroTik preservados; smoke test de `PppPollingService` OK; sem migration (VNT 35 vs consolidado 57); **não publicado** |
+| Correções de código desta etapa | `PppPollingService` NoSuchObject→`markUnsupported`/texto; perfil `mikrotik` sem `pppOnlineOid`; perfil `huawei-ne40` explícito; `huawei-generic`/S5732/S5700/S6720/S6730/S6750 sem OID; teste de regressão de colisão de `ifIndex` legado dinâmico |
+| Documentos | [`HOMOLOGACAO_PPPOE_VNT_IMPLANTAR_20261221.md`](./HOMOLOGACAO_PPPOE_VNT_IMPLANTAR_20261221.md); [`PROPOSTA_HISTORICO_PPPOE_AGREGADO.md`](./PROPOSTA_HISTORICO_PPPOE_AGREGADO.md); [`PPPOE_MONITORAMENTO.md`](./PPPOE_MONITORAMENTO.md) |
+| Nao executado | deploy, restart, migration, limpeza de histórico/linhas legadas, alteração de equipamentos, VNT/ITOP/SPEEDYWAY; `search_pppoe_sessions` indisponível; `device.ppp.online_history` segue `PPPOE_HISTORY_DISABLED` |

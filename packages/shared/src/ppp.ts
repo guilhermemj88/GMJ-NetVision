@@ -70,16 +70,16 @@ export interface PppTotalComputation {
 export const PPP_FRESHNESS_WINDOW_MS = 180_000;
 
 /**
- * Janela propria do Juniper: a subscriber table e coletada a cada 300 s, entao a
- * janela de 180 s marcaria a leitura como velha em quase metade do ciclo. 660 s
- * cobre dois ciclos + margem sem mascarar uma fonte realmente parada.
+ * Janela legada do Juniper (subscriber table removida da coleta periódica).
+ * Mantida exportada apenas por compatibilidade de contrato: nenhuma leitura
+ * PPPoE antiga do Juniper pode ser tratada como atual.
  */
-export const PPP_JUNIPER_FRESHNESS_WINDOW_MS = 660_000;
+export const PPP_JUNIPER_FRESHNESS_WINDOW_MS = 180_000;
 
 export function pppFreshnessWindowMs(
-  source: HostRecord['pppSource'] | null | undefined,
+  _source: HostRecord['pppSource'] | null | undefined,
 ): number {
-  return source === 'SNMP_JUNIPER' ? PPP_JUNIPER_FRESHNESS_WINDOW_MS : PPP_FRESHNESS_WINDOW_MS;
+  return PPP_FRESHNESS_WINDOW_MS;
 }
 
 function isFresh(

@@ -74,3 +74,10 @@ Este guia consolida inventário, interfaces fantasmas, reconciliação segura, p
 - Prisma/PostgreSQL/API/Web/MCP: `ifIndex` BIGINT com serialização numérica; filtros/escritas convertem para `BigInt`; `findUnique` composto `(deviceId, ifIndex)` preservado.
 - `MplsAc` e `MitigationTrafficObservation` também usam BIGINT; `MitigationTrafficObservation` é a maior tabela (milhões de linhas), exigindo janela e backup em qualquer alteração futura.
 - Não há VLAN como atributo estruturado nem IP por interface; a busca global retorna `vlan: null` e o IP de gerenciamento do equipamento (ver [`HOST_INVENTORY.md`](./HOST_INVENTORY.md)).
+
+## 6. Exclusão de interfaces PPPoE dinâmicas (2026-12-21, em código — não publicado)
+
+- Interfaces dinâmicas individuais de sessão PPPoE **não fazem parte do inventário monitorado**: `<pppoe-login>` (RouterOS; par dinâmico entre `<>`) e `pp0.<unit>` (unidade lógica de assinante Junos). A regra central é `isDynamicPppoeSessionInterface` em `packages/shared/src/pppoe-interface.ts`.
+- A exclusão é aplicada em descoberta IF-MIB, persistência (`replaceInterfaces`/`createHost`), leitura de inventário (`listHosts`/`getHost`/busca global), status/alarmes/amostras do poll, snapshot de contadores, coleta seletiva (inventário/plano/políticas), gráficos automáticos e resolução de alvos.
+- São preservadas: interfaces físicas, VLANs, subinterfaces de serviço, LAGs e transporte PPPoE (`pppoe-out*`, `Virtual-Ethernet*`, `Virtual-Template*`, `pp0` base, `<pptp-*>`/`<l2tp-*>`).
+- Linhas legadas de sessões dinâmicas não são apagadas nem alteradas (preservação de histórico); ficam apenas fora do monitoramento. O histórico agregado `device.ppp.online_history` segue desabilitado por ausência de migration autorizada. Ver [`PPPOE_MONITORAMENTO.md`](./PPPOE_MONITORAMENTO.md).

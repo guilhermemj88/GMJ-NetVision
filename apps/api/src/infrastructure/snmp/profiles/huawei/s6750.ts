@@ -1,5 +1,4 @@
 import type { SnmpProfile } from '../types';
-import { HUAWEI_PPP_ONLINE_OID } from '../ppp-oids';
 import { huaweiOpticalCapability } from '../../../topology/huawei-optical';
 import { huaweiGenericProfile } from './generic';
 
@@ -29,7 +28,6 @@ export const huaweiS6750Profile: SnmpProfile = {
   vendorPatterns: [/huawei/i],
   modelPatterns: [/S6750/i],
   sysObjectIdPatterns: [/^\.?1\.3\.6\.1\.4\.1\.2011\.2\.23\.1247$/],
-  pppOnlineOid: HUAWEI_PPP_ONLINE_OID,
   optical: huaweiOpticalCapability({
     scalarEncoding: 'CENTI_DBM',
     scalarSemantics: 'LANE_0',

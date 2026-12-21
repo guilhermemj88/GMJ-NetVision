@@ -358,9 +358,9 @@ export function createDedicatedServer(cfg: DedicatedConfig, deps: Deps = {}): De
         return json(res, 401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
       }
       if (req.method !== "POST") return json(res, 405, { error: "method not allowed" }, { allow: "POST" });
-      const transport = new StreamableHTTPServerTransport({});
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as unknown as () => string });
       const mcp = build(correlationIdOf(req));
-      await mcp.connect(transport);
+      await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
       res.on("close", () => { void transport.close(); void mcp.close(); });
       await transport.handleRequest(req, res);
     } catch {

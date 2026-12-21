@@ -156,12 +156,14 @@ export function countPppoeActive(
 }
 
 /**
- * Collector PPPoE do Juniper via JUNIPER-SUBSCRIBER-MIB.
+ * Collector PPPoE do Juniper via JUNIPER-SUBSCRIBER-MIB — SOMENTE diagnóstico
+ * sob demanda autorizado. Não é instanciado pelo polling periódico: a política
+ * de monitoramento PPPoE proíbe WALK periódico da tabela de sessões para obter
+ * o total, e o Juniper não possui OID agregada validada apenas de PPPoE.
  *
  * - exatamente dois walks (clientType, depois state), nunca em paralelo;
- * - cadencia propria (300 s por padrao), independente do poll de 60 s;
- * - protecao por device: nao inicia uma segunda coleta enquanto a anterior roda;
- * - qualquer falha devolve online = null (o chamador preserva o ultimo valor).
+ * - proteção por device: não inicia uma segunda coleta enquanto a anterior roda;
+ * - qualquer falha devolve online = null (nunca inventa valor).
  */
 export class JuniperPppSubscriberCollector {
   private readonly inFlight = new Map<string, Promise<JuniperPppResult>>();

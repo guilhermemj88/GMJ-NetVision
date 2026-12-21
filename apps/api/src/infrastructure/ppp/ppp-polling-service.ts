@@ -3,10 +3,6 @@ import type { SnmpProfileIdentity } from '../snmp/profiles/types';
 import { selectSnmpProfile } from '../snmp/profiles/catalog';
 import type { PppRepository } from './ppp-repository';
 import { SnmpLeaseLostError, type SnmpLeaseGuard } from '../snmp/snmp-lease';
-import {
-  JuniperPppSubscriberCollector,
-  type PppWalkClient,
-} from './juniper-ppp-subscriber-collector';
 
 export interface PppScalarClient {
   get(
@@ -35,6 +31,16 @@ function toNonNegativeInteger(value: string | number | Uint8Array | undefined): 
   return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : null;
 }
 
+function isNoSuchObjectValue(value: string | number | Uint8Array | undefined): boolean {
+  if (value === undefined) return false;
+  const text = typeof value === 'string'
+    ? value
+    : value instanceof Uint8Array
+      ? Buffer.from(value).toString('utf8')
+      : '';
+  return /no such (?:object|instance)/i.test(text);
+}
+
 function pppSourceFor(vendor: string | undefined): PppSource | null {
   const normalized = (vendor ?? '').toLowerCase();
   if (normalized.includes('mikrotik')) return 'SNMP_MIKROTIK';
@@ -47,60 +53,17 @@ function pppSourceFor(vendor: string | undefined): PppSource | null {
  * as the rest of the SNMP polling (no independent per-host loop is created).
  *
  * Capability detection is profile based: the selected vendor profile declares
- * the scalar OID when (and only when) it is validated. A timeout or read error
- * is reported as a failure without touching the last valid value; a device
- * whose profile has no PPP OID is marked unsupported.
+ * the scalar OID when (and only when) it is validated. Only directed SNMP GET
+ * is used; periodic WALK of the PPPoE session table is never performed to
+ * obtain the total. A timeout or read error is reported as a failure without
+ * touching the last valid value; a device whose profile has no validated
+ * aggregate OID is marked unsupported (limitation recorded, value not invented).
  */
 export class PppPollingService {
-  private readonly subscriberCollector: JuniperPppSubscriberCollector | null;
-
   constructor(
     private readonly client: PppScalarClient,
     private readonly repository: PppRepository,
-    walkClient?: PppWalkClient,
-  ) {
-    this.subscriberCollector = walkClient
-      ? new JuniperPppSubscriberCollector(walkClient)
-      : null;
-  }
-
-  private async pollSubscriberTable(
-    device: HostRecord,
-    community: string,
-    table: NonNullable<ReturnType<typeof selectSnmpProfile>['pppSubscriberTable']>,
-    attemptedAt: Date,
-    leaseGuard?: SnmpLeaseGuard,
-  ): Promise<PppPollOutcome> {
-    if (!this.subscriberCollector) {
-      return { supported: null, collectedAt: attemptedAt.toISOString(), error: null };
-    }
-    const result = await this.subscriberCollector.collect(
-      { deviceId: device.id, host: device.snmp!.host, port: device.snmp!.port },
-      community,
-      table,
-    );
-    if (result === null) {
-      // Janela de 300 s ainda nao vencida ou coleta anterior em andamento:
-      // nao faz walk, nao grava failure e nao toca pppUpdatedAt.
-      return { supported: null, collectedAt: attemptedAt.toISOString(), error: null };
-    }
-    if (leaseGuard) await leaseGuard.assertHeld();
-    if (result.online === null) {
-      await this.repository.saveFailure(
-        device.id,
-        attemptedAt,
-        result.error ?? 'Falha na coleta PPP via subscriber table',
-      );
-      return { supported: null, collectedAt: attemptedAt.toISOString(), error: result.error };
-    }
-    await this.repository.saveReading(device.id, {
-      supported: true,
-      online: result.online,
-      source: table.source,
-      updatedAt: attemptedAt,
-    });
-    return { supported: true, collectedAt: attemptedAt.toISOString(), error: null };
-  }
+  ) {}
 
   async poll(
     device: HostRecord,
@@ -114,14 +77,6 @@ export class PppPollingService {
     }
 
     const profile = selectSnmpProfile(identity);
-
-    // Estrategia por subscriber table (Juniper). Nao existe scalar de PPPoE
-    // online nessa familia, entao a capability declara os dois OIDs da tabela.
-    const table = profile.pppSubscriberTable;
-    if (table) {
-      return this.pollSubscriberTable(device, community, table, attemptedAt, leaseGuard);
-    }
-
     const oid = profile.pppOnlineOid;
     if (!oid) {
       if (leaseGuard) await leaseGuard.assertHeld();
@@ -142,8 +97,14 @@ export class PppPollingService {
         version: 'v2c',
         port: device.snmp.port,
       });
-      const online = toNonNegativeInteger(rows[0]?.value);
       if (leaseGuard) await leaseGuard.assertHeld();
+      if (rows.length === 0 || isNoSuchObjectValue(rows[0]?.value)) {
+        // O agente não implementa o OID (net-snmp filtra NoSuchObject/NoSuchInstance
+        // e devolve lista vazia): registrar limitação, nunca zero artificial.
+        await this.repository.markUnsupported(device.id, attemptedAt);
+        return { supported: false, collectedAt: attemptedAt.toISOString(), error: null };
+      }
+      const online = toNonNegativeInteger(rows[0]?.value);
       if (online === null) {
         // The device answered but with an invalid value; preserve last valid.
         await this.repository.saveFailure(device.id, attemptedAt, 'Valor PPP inválido via SNMP');

@@ -44,7 +44,7 @@ Tabela `SnmpHostLease` (`hostId` PK, `ownerId`, `acquiredAt`, `expiresAt`, `upda
 | `POLL` | status + counters + amostras de tráfego + persistência + alarmes dependentes | `SNMP_POLL_TRAFFIC_INTERVAL_SECONDS=180` |
 | `OPTICAL` | óptica/DDM (SNMP/SSH fallback), respeitando `OPTICAL_POLL_INTERVAL_SECONDS=300` | 360 s |
 | `MPLS` | coleta MPLS/VSI/AC/PW | 360 s |
-| `PPP` | contagem PPPoE/PPP online (Huawei/MikroTik/Juniper) | 360 s |
+| `PPP` | contagem agregada PPPoE online por SNMP GET direcionado (Huawei BNG/MikroTik; Juniper sem OID agregada validada) | 360 s |
 | `BGP` | peers BGP; somente hosts com `bgpMonitoringEnabled` | 360 s |
 | `DISCOVERY` | descoberta IF-MIB independente; não antecipa `POLL` (correção `b84f98ab`) | 3600 s, concorrência própria 1 |
 
@@ -54,7 +54,7 @@ A frequência das métricas auxiliares **não** aumenta indiscriminadamente: ela
 
 - **Protocolos**: SNMP v2c e v3 conforme cadastro/credencial (`SnmpCredential` criptografada); SSH apenas para enriquecimento de identidade/descrição e fallback óptico quando habilitado; nunca para polling periódico de tráfego.
 - **Perfis**: catálogo em `apps/api/src/infrastructure/snmp/profiles`, escolhido por `model`, `sysDescr`, `sysObjectID` e `vendor` (`modelo/família → fabricante → generic`). Perfis cobrem **Huawei** (NE8000, S6730, S6750, genéricos), **Juniper** (MX etc.) e **MikroTik**; demais equipamentos usam IF-MIB genérico e perfis existentes. Não inventar OIDs; novos perfis exigem MIB oficial, candidatos, escala, faixa plausível e testes.
-- **Coleta PPPoE/PPP online** (`apps/api/src/infrastructure/ppp/`): `ppp-polling-service.ts` lê contadores por fabricante e persiste a fonte (`SNMP_HUAWEI`, `SNMP_MIKROTIK`, `SNMP_JUNIPER`); `juniper-ppp-subscriber-collector.ts` usa `JUNIPER-SUBSCRIBER-MIB` (cliente PPPoE e estado ativo) para sessões/contagem. O coletor Juniper que existia apenas na release ativa foi reconciliado no branch consolidado. A coleta de **sessões individuais** não está publicada/comprovada em produção; `search_pppoe_sessions` permanece desabilitado por padrão (`NETVISION_MCP_PPPOE_SESSIONS!=1`).
+- **Coleta PPPoE/PPP online** (`apps/api/src/infrastructure/ppp/`): `ppp-polling-service.ts` lê **somente** o contador escalar agregado por SNMP GET direcionado (`HUAWEI_PPP_ONLINE_OID` em perfis Huawei BNG e `MIKROTIK_PPP_ONLINE_OID` em RouterOS) e persiste `Device.pppOnline/pppUpdatedAt/pppSource/pppSupported` (`SNMP_HUAWEI`/`SNMP_MIKROTIK`). Perfil sem OID agregada validada (Juniper/Datacom; S6730/S6750 não são concentradores) é marcado como não suportado (`pppSupported=false`), sem valor inventado. **Não há WALK periódico da tabela de sessões PPPoE** para obter o total: o coletor `juniper-ppp-subscriber-collector.ts` permanece apenas como primitiva de diagnóstico sob demanda autorizado, não declarado em `SnmpProfile` nem instanciado pelo polling. A coleta de **sessões individuais** não está publicada/comprovada em produção e `search_pppoe_sessions` permanece indisponível. A regra completa, a classificação de interfaces dinâmicas e a evidência de produção estão em [`PPPOE_MONITORAMENTO.md`](./PPPOE_MONITORAMENTO.md).
 - **MPLS/VSI**: coleta SNMP + fallback SSH opcional (com auditoria e lease próprios); não confundir com MCP-VSI (diagnóstico dedicado).
 - **BGP**: coleta apenas em hosts com monitoramento habilitado; perfis Juniper/Huawei; dados usados por UPLINKS BGP e alarmes.
 

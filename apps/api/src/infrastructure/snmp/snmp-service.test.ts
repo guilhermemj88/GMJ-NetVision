@@ -2245,3 +2245,118 @@ describe('SnmpService — proveniência de contadores IF-MIB', () => {
     expect(result.telemetry).toEqual({ samples: 0, skipped: 0, baselines: 1, retryAfterSeconds: null });
   });
 });
+
+describe('SnmpService dynamic PPPoE session exclusion', () => {
+  function stubPollDependencies(service: SnmpService, timestamp: Date): void {
+    const internals = service as unknown as {
+      collectSystem: () => Promise<DeviceMetricSampleInput>;
+      profileMetrics: { collect: () => Promise<Record<string, never>> };
+      refreshOpticalPower: () => Promise<null>;
+    };
+    vi.spyOn(internals, 'collectSystem').mockResolvedValue({ timestamp });
+    vi.spyOn(internals.profileMetrics, 'collect').mockResolvedValue({});
+    internals.refreshOpticalPower = async () => null;
+  }
+
+  it('não atualiza status, não gera alarme e não grava amostras para sessão PPPoE dinâmica', async () => {
+    const now = new Date('2026-08-23T12:00:30.000Z');
+    const repo = repository();
+    const service = new SnmpService(repo, undefined, Number.POSITIVE_INFINITY);
+    stubPollDependencies(service, now);
+    const physical = networkInterface('GE0/0/1', 1, 'UP');
+    const dynamic = networkInterface('<pppoe-luizalmeida>', 99, 'UP');
+    vi.spyOn(service, 'collectInterfaceStatuses').mockResolvedValue(
+      new Map([
+        [1, statusRow(1)],
+        [99, statusRow(99)],
+      ]),
+    );
+    vi.spyOn(service, 'collectCounters').mockResolvedValue(
+      new Map([
+        [1, counterRow(1, now)],
+        [99, counterRow(99, now)],
+      ]),
+    );
+
+    const result = await service.pollHost(snmpHost([physical, dynamic]));
+
+    expect(repo.updateInterfaceStatuses).toHaveBeenCalledWith('test-1', [
+      { ifIndex: 1, adminStatus: 'UP', operStatus: 'UP' },
+    ]);
+    expect(repo.saveSnmpPoll).toHaveBeenCalledWith('test-1', expect.any(Object), [
+      expect.objectContaining({ interfaceId: 'if-1', ifIndex: 1 }),
+    ]);
+    expect(result.interfacesChecked).toBe(1);
+    expect(result.interfaceSamples).toBe(1);
+  });
+
+  it('não dispara descoberta completa quando o ifIndex novo é sessão PPPoE dinâmica do RouterOS', async () => {
+    const now = new Date('2026-08-23T12:00:30.000Z');
+    const repo = repository();
+    const service = new SnmpService(repo, undefined, Number.POSITIVE_INFINITY);
+    stubPollDependencies(service, now);
+    const discover = vi.spyOn(service, 'discoverAndPersistInterfaces').mockResolvedValue([]);
+    const internals = service as unknown as {
+      client: { get: (host: string, oids: string[], options?: unknown) => Promise<Array<{ oid: string; value: unknown }>> };
+    };
+    vi.spyOn(internals.client, 'get').mockImplementation(async (_host, oids) =>
+      oids.map((oid) => ({
+        oid,
+        value: oid.includes('.2.2.1.2.') ? '<pppoe-luizalmeida>' : '<pppoe-luizalmeida>',
+      })),
+    );
+    vi.spyOn(service, 'collectInterfaceStatuses').mockResolvedValue(
+      new Map([
+        [1, statusRow(1)],
+        [2193, statusRow(2193)],
+      ]),
+    );
+    vi.spyOn(service, 'collectCounters').mockResolvedValue(
+      new Map([
+        [1, counterRow(1, now)],
+        [2193, counterRow(2193, now)],
+      ]),
+    );
+
+    await service.pollHost(snmpHost([networkInterface('GE0/0/1', 1, 'UP')], {
+      vendor: 'MikroTik',
+      model: 'CCR1036',
+    }));
+
+    expect(discover).not.toHaveBeenCalled();
+    expect(repo.saveSnmpPoll).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispara descoberta quando o ifIndex novo do RouterOS não é sessão dinâmica', async () => {
+    const now = new Date('2026-08-23T12:00:30.000Z');
+    const repo = repository();
+    const service = new SnmpService(repo, undefined, Number.POSITIVE_INFINITY);
+    stubPollDependencies(service, now);
+    const discover = vi.spyOn(service, 'discoverAndPersistInterfaces').mockResolvedValue([]);
+    const internals = service as unknown as {
+      client: { get: (host: string, oids: string[], options?: unknown) => Promise<Array<{ oid: string; value: unknown }>> };
+    };
+    vi.spyOn(internals.client, 'get').mockImplementation(async (_host, oids) =>
+      oids.map((oid) => ({ oid, value: 'sfp-sfpplus2' })),
+    );
+    vi.spyOn(service, 'collectInterfaceStatuses').mockResolvedValue(
+      new Map([
+        [1, statusRow(1)],
+        [2193, statusRow(2193)],
+      ]),
+    );
+    vi.spyOn(service, 'collectCounters').mockResolvedValue(
+      new Map([
+        [1, counterRow(1, now)],
+        [2193, counterRow(2193, now)],
+      ]),
+    );
+
+    await service.pollHost(snmpHost([networkInterface('GE0/0/1', 1, 'UP')], {
+      vendor: 'MikroTik',
+      model: 'CCR1036',
+    }));
+
+    expect(discover).toHaveBeenCalledTimes(1);
+  });
+});

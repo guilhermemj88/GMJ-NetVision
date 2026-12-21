@@ -2,7 +2,8 @@
  * Alvos e variáveis do módulo GRÁFICOS (POP, equipamento, interface, peer BGP). SOMENTE LEITURA, colunas mínimas:
  * nada de IP de gerência, credenciais, comunidade SNMP ou usuário SSH sai daqui.
  */
-import type { PrismaClient } from '../../generated/prisma/index.js';
+import { isDynamicPppoeSessionInterface } from '@gmj/shared';
+import type { Prisma, PrismaClient } from '../../generated/prisma/index.js';
 import type { BgpPeerTarget, ChartInventory, DeviceTarget, InterfaceTarget, Page, PageRequest } from './chart-source';
 
 const DEVICE_SELECT = {
@@ -26,7 +27,7 @@ const INTERFACE_SELECT = {
   description: true,
   speedBps: true,
   deviceId: true,
-  device: { select: { hostname: true, displayName: true, site: true } },
+  device: { select: { hostname: true, displayName: true, site: true, vendor: true, model: true } },
 } as const;
 
 const PEER_SELECT = {
@@ -58,7 +59,7 @@ type InterfaceRow = {
   description: string | null;
   speedBps: bigint | null;
   deviceId: string;
-  device: { hostname: string; displayName: string | null; site: string | null };
+  device: { hostname: string; displayName: string | null; site: string | null; vendor: string | null; model: string | null };
 };
 
 type PeerRow = {
@@ -111,7 +112,8 @@ export class PrismaChartInventory implements ChartInventory {
 
   async getInterface(id: string): Promise<InterfaceTarget | null> {
     const row = await this.prisma.interface.findUnique({ where: { id }, select: INTERFACE_SELECT });
-    return row ? toInterface(row as InterfaceRow) : null;
+    if (!row || isDynamicPppoeSessionInterface(row)) return null;
+    return toInterface(row as InterfaceRow);
   }
 
   async getDevice(id: string): Promise<DeviceTarget | null> {
@@ -147,7 +149,7 @@ export class PrismaChartInventory implements ChartInventory {
   }
 
   async listInterfaces(page: PageRequest & { deviceIds: string[]; ids?: string[] }): Promise<Page<InterfaceTarget>> {
-    const where = {
+    const baseWhere: Prisma.InterfaceWhereInput = {
       ...(page.deviceIds.length ? { deviceId: { in: page.deviceIds } } : {}),
       ...(page.ids?.length ? { id: { in: page.ids } } : {}),
       ...(page.q
@@ -161,6 +163,27 @@ export class PrismaChartInventory implements ChartInventory {
             ],
           }
         : {}),
+    };
+    const where: Prisma.InterfaceWhereInput = {
+      AND: [
+        baseWhere,
+        { name: { not: { startsWith: '<pppoe-' } } },
+        {
+          NOT: {
+            AND: [
+              { name: { startsWith: 'pp0.' } },
+              {
+                device: {
+                  OR: [
+                    { vendor: { contains: 'juniper', mode: 'insensitive' } },
+                    { model: { contains: 'mx', mode: 'insensitive' } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ],
     };
     const [rows, total] = await Promise.all([
       this.prisma.interface.findMany({ where, select: INTERFACE_SELECT, orderBy: [{ deviceId: 'asc' }, { ifIndex: 'asc' }], skip: page.offset, take: page.limit }),

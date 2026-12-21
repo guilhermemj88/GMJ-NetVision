@@ -1,4 +1,4 @@
-import { observedCadenceSeconds } from '@gmj/shared';
+import { isDynamicPppoeSessionInterface, observedCadenceSeconds } from '@gmj/shared';
 import { Prisma, PrismaClient } from '../../generated/prisma/index.js';
 import type {
   SnmpCollectionAssignRecord,
@@ -182,6 +182,13 @@ export class PrismaSnmpCollectionRepository implements SnmpCollectionRepository 
         LEFT JOIN "SnmpCollectionInterfacePolicy" ip ON ip."interfaceId" = i."id" AND ip."operator" = ${operator}
         LEFT JOIN "SnmpCollectionDevicePolicy" dp ON dp."deviceId" = d."id" AND dp."operator" = ${operator}
         LEFT JOIN "SnmpCollectionSetting" s ON s."operator" = ${operator}
+        WHERE NOT (
+          i."name" LIKE '<pppoe-%'
+          OR (
+            (upper(COALESCE(d."vendor", '')) LIKE '%JUNIPER%' OR upper(COALESCE(d."model", '')) LIKE 'MX%')
+            AND i."name" ~ '^pp0\\.[0-9]+$'
+          )
+        )
       )
     `;
   }
@@ -278,9 +285,11 @@ export class PrismaSnmpCollectionRepository implements SnmpCollectionRepository 
     if (!interfaceIds.length) return [];
     const rows = await this.prisma.interface.findMany({
       where: { id: { in: [...interfaceIds] } },
-      select: { id: true, deviceId: true },
+      select: { id: true, deviceId: true, name: true, description: true },
     });
-    return rows.map((row) => ({ interfaceId: row.id, deviceId: row.deviceId }));
+    return rows
+      .filter((row) => !isDynamicPppoeSessionInterface(row))
+      .map((row) => ({ interfaceId: row.id, deviceId: row.deviceId }));
   }
 
   async getDeviceIdentity(deviceId: string): Promise<{ deviceId: string; deviceName: string } | null> {

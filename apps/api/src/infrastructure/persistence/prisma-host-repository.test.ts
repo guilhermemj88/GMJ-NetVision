@@ -526,3 +526,77 @@ describe('PrismaHostRepository SNMP host lease', () => {
     await expect(repository.renewSnmpHostLease('host-1', 'owner-1', 60_000)).resolves.toBe(false);
   });
 });
+
+describe('PrismaHostRepository dynamic PPPoE session exclusion', () => {
+  it('não persiste sessões PPPoE dinâmicas na descoberta e mantém apenas interfaces monitoráveis', async () => {
+    const upsert = vi.fn().mockResolvedValue({ id: 'iface-1' });
+    const findMany = vi.fn().mockResolvedValue([]);
+    const transactionClient = {
+      interface: { findMany, upsert },
+      device: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) =>
+        operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [
+      networkInterface({ ifIndex: 1, name: 'Eth-Trunk1' }),
+      networkInterface({ ifIndex: 2, name: '<pppoe-luizalmeida>', description: '<pppoe-luizalmeida>' }),
+      networkInterface({ ifIndex: 3, name: 'pp0.12345', description: 'pp0.12345' }),
+    ], { reconcileMissing: true });
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { deviceId_ifIndex: { deviceId: 'device-1', ifIndex: 1n } },
+    }));
+  });
+
+  it('preserva linha legada dinâmica em colisão de ifIndex (sem apagar histórico) e cria nova identidade', async () => {
+    const upsert = vi.fn();
+    const update = vi.fn().mockResolvedValue({ id: 'legacy-dyn' });
+    const create = vi.fn().mockResolvedValue({ id: 'new-if' });
+    const updateMany = vi.fn();
+    const findMany = vi.fn().mockResolvedValue([
+      existingRow({ id: 'legacy-dyn', ifIndex: 23, name: '<pppoe-old-login>', description: '<pppoe-old-login>' }),
+    ]);
+    const transactionClient = {
+      interface: { findMany, upsert, update, create, updateMany },
+      device: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) => operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [
+      networkInterface({ ifIndex: 23, name: 'Eth-Trunk23', description: 'Eth-Trunk23', operStatus: 'UP', adminStatus: 'UP' }),
+    ], { reconcileMissing: true });
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'legacy-dyn' },
+      data: expect.objectContaining({ ifIndex: expect.any(BigInt), operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' }),
+    });
+    expect(update.mock.calls[0]?.[0]?.data.ifIndex).toBeLessThan(0n);
+    expect(create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ deviceId: 'device-1', ifIndex: 23n, name: 'Eth-Trunk23' }),
+    });
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('ignora sessões PPPoE dinâmicas ao carregar o último snapshot de contadores do poll', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const repository = new PrismaHostRepository({ $queryRaw: queryRaw } as never, null);
+
+    await repository.getLatestCounterSnapshots('device-1');
+
+    const query = queryRaw.mock.calls[0]?.[0] as { strings?: string[] };
+    const text = Array.isArray(query?.strings) ? query.strings.join('?') : '';
+    expect(text).toContain(`LIKE '<pppoe-%'`);
+    expect(text).toContain('pp0');
+  });
+});
