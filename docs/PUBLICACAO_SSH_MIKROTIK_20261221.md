@@ -2,7 +2,7 @@
 
 Documento de evidência da publicação controlada, exclusivamente na **IMPLANTAR**, da correção que faz o **Testar SSH** de hosts MikroTik RouterOS responder via canal `exec` (`system identity print`) com o keepalive do `ssh2` desligado por padrão. Diagnóstico e portabilidade em [`SSH_MIKROTIK_ROUTEROS.md`](./SSH_MIKROTIK_ROUTEROS.md); histórico em [`HISTORICO_IMPLEMENTACOES.md`](../HISTORICO_IMPLEMENTACOES.md) §18.
 
-**Parecer: GO — IMPLANTAR.** SPEEDYWAY, VNT e ITOP **não** foram alteradas (checklist pendente em `SSH_MIKROTIK_ROUTEROS.md` §6, exige aprovação específica).
+**Parecer: GO — IMPLANTAR.** SPEEDYWAY, VNT e ITOP **não** foram alteradas nesta publicação (checklist pendente em `SSH_MIKROTIK_ROUTEROS.md` §6, exige aprovação específica). **Atualização posterior (2026-12-21 15:07 UTC):** a **VNT** recebeu a mesma correção em release própria (`vnt-ssh-mikrotik-c0b56a5f`, backport na linhagem de produção da VNT) — ver [`PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md`](./PUBLICACAO_COLETA_SELETIVA_SNMP_20261221.md) §17; SPEEDYWAY e ITOP seguem não alteradas.
 
 ## 1. Resumo
 
