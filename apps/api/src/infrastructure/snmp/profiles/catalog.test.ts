@@ -158,7 +158,9 @@ describe('SNMP profile catalog', () => {
   });
 
   it('resolves Huawei and MikroTik PPP OIDs without inventing values', () => {
+    expect(selectSnmpProfile({ vendor: 'Huawei', model: 'NE40E-X8A' }).id).toBe('huawei-ne40');
     expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'NE40E-X8A' })).toBe(HUAWEI_PPP_ONLINE_OID);
+    expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'NE8000 F1A' })).toBe(HUAWEI_PPP_ONLINE_OID);
     expect(selectPppOnlineOid({ vendor: 'MikroTik', sysDescr: 'RouterOS 7' })).toBe(
       MIKROTIK_PPP_ONLINE_OID,
     );
@@ -169,6 +171,11 @@ describe('SNMP profile catalog', () => {
     // Switches S6730/S6750 nao sao concentradores PPPoE: sem OID agregada.
     expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'S6730-H48X6C' })).toBeNull();
     expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'S6750-H' })).toBeNull();
+    // VRP generico nao assume capability: S5732/S5700/S6720 responderam NoSuchObject.
+    expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'S5732-H24S6Q' })).toBeNull();
+    expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'S5700-28X-LI-AC' })).toBeNull();
+    expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'S6720S-26Q-EI-24S-AC' })).toBeNull();
+    expect(selectPppOnlineOid({ vendor: 'Huawei', model: 'Unknown' })).toBeNull();
     // Juniper nao pode declarar walk periodico da subscriber table como capability de total.
     expect(selectSnmpProfile({ vendor: 'Juniper', model: 'MX204' })).not.toHaveProperty('pppSubscriberTable');
   });

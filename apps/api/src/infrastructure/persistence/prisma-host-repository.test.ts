@@ -554,6 +554,40 @@ describe('PrismaHostRepository dynamic PPPoE session exclusion', () => {
     }));
   });
 
+  it('preserva linha legada dinâmica em colisão de ifIndex (sem apagar histórico) e cria nova identidade', async () => {
+    const upsert = vi.fn();
+    const update = vi.fn().mockResolvedValue({ id: 'legacy-dyn' });
+    const create = vi.fn().mockResolvedValue({ id: 'new-if' });
+    const updateMany = vi.fn();
+    const findMany = vi.fn().mockResolvedValue([
+      existingRow({ id: 'legacy-dyn', ifIndex: 23, name: '<pppoe-old-login>', description: '<pppoe-old-login>' }),
+    ]);
+    const transactionClient = {
+      interface: { findMany, upsert, update, create, updateMany },
+      device: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: vi.fn(async (operation: (tx: typeof transactionClient) => Promise<void>) => operation(transactionClient)),
+    };
+    const repository = new PrismaHostRepository(prisma as never, null);
+    vi.spyOn(repository, 'getHost').mockResolvedValue({ interfaces: [] } as unknown as HostRecord);
+
+    await repository.replaceInterfaces('device-1', [
+      networkInterface({ ifIndex: 23, name: 'Eth-Trunk23', description: 'Eth-Trunk23', operStatus: 'UP', adminStatus: 'UP' }),
+    ], { reconcileMissing: true });
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'legacy-dyn' },
+      data: expect.objectContaining({ ifIndex: expect.any(BigInt), operStatus: 'UNKNOWN', adminStatus: 'UNKNOWN' }),
+    });
+    expect(update.mock.calls[0]?.[0]?.data.ifIndex).toBeLessThan(0n);
+    expect(create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ deviceId: 'device-1', ifIndex: 23n, name: 'Eth-Trunk23' }),
+    });
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
   it('ignora sessões PPPoE dinâmicas ao carregar o último snapshot de contadores do poll', async () => {
     const queryRaw = vi.fn().mockResolvedValue([]);
     const repository = new PrismaHostRepository({ $queryRaw: queryRaw } as never, null);

@@ -1,5 +1,4 @@
 import type { SnmpProfile } from '../types';
-import { HUAWEI_PPP_ONLINE_OID } from '../ppp-oids';
 import { huaweiOpticalCapability } from '../../../topology/huawei-optical';
 
 export const HUAWEI_ENTITY_NAME_OID = '1.3.6.1.2.1.47.1.1.1.1.7';
@@ -20,7 +19,9 @@ export const huaweiGenericProfile: SnmpProfile = {
   vendorPatterns: [/huawei/i],
   sysDescrPatterns: [/huawei|vrp/i],
   sysObjectIdPatterns: [/^1\.3\.6\.1\.4\.1\.2011(?:\.|$)/],
-  pppOnlineOid: HUAWEI_PPP_ONLINE_OID,
+  // Sem pppOnlineOid: a OID agregada nao e universal do VRP (S5732/S5700/S6720
+  // responderam NoSuchObject em campo em 2026-12-21). Apenas NE40/NE8000
+  // declaram a capability; os demais ficam explicitamente nao suportados.
   optical: huaweiOpticalCapability({
     scalarEncoding: 'MICRO_WATTS',
     scalarSemantics: 'UNKNOWN',

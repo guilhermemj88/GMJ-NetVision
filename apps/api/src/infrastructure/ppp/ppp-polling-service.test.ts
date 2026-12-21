@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { HostRecord } from '@gmj/shared';
-import { makeHost } from '../../test-fixtures';
+import { makeHost, makeInterface } from '../../test-fixtures';
 import type { PppRepository } from './ppp-repository';
 import { PppPollingService } from './ppp-polling-service';
 
@@ -48,7 +48,8 @@ describe('PppPollingService', () => {
 
     const result = await service.poll(huaweiHost(), 'community', {
       vendor: 'Huawei',
-      sysObjectId: '1.3.6.1.4.1.2011.2.23.1',
+      model: 'NE40E-X8A',
+      sysObjectId: '1.3.6.1.4.1.2011.2.62.30',
     });
 
     expect(result).toMatchObject({ supported: true, error: null });
@@ -105,7 +106,7 @@ describe('PppPollingService', () => {
     const repository = makeRepository();
     const service = new PppPollingService(client, repository);
 
-    const result = await service.poll(huaweiHost(), 'community', { vendor: 'Huawei' });
+    const result = await service.poll(huaweiHost(), 'community', { vendor: 'Huawei', model: 'NE40E-X8A' });
 
     expect(result.supported).toBe(true);
     expect(repository.saveReading).toHaveBeenCalledWith('huawei-ppp', {
@@ -117,12 +118,92 @@ describe('PppPollingService', () => {
     expect(repository.saveFailure).not.toHaveBeenCalled();
   });
 
+  it('marks unsupported when the device answers NoSuchObject (net-snmp returns empty varbinds)', async () => {
+    const client = makeClient([]);
+    const repository = makeRepository();
+    const service = new PppPollingService(client, repository);
+
+    const result = await service.poll(huaweiHost(), 'community', { vendor: 'Huawei', model: 'NE40E-X8A' });
+
+    expect(result).toMatchObject({ supported: false, error: null });
+    expect(repository.markUnsupported).toHaveBeenCalledWith('huawei-ppp', expect.any(Date));
+    expect(repository.saveFailure).not.toHaveBeenCalled();
+    expect(repository.saveReading).not.toHaveBeenCalled();
+  });
+
+  it('marks unsupported when a client returns textual No Such Object', async () => {
+    const client = makeClient([{
+      oid: '1.3.6.1.4.1.2011.5.2.1.14.1.2.0',
+      value: 'No Such Object available on this agent at this OID',
+    }]);
+    const repository = makeRepository();
+    const service = new PppPollingService(client, repository);
+
+    const result = await service.poll(huaweiHost(), 'community', { vendor: 'Huawei', model: 'NE40E-X8A' });
+
+    expect(result).toMatchObject({ supported: false, error: null });
+    expect(repository.markUnsupported).toHaveBeenCalledWith('huawei-ppp', expect.any(Date));
+    expect(repository.saveReading).not.toHaveBeenCalled();
+  });
+
+  it('preserva o último valor válido em valor inválido (não trata como zero)', async () => {
+    const client = makeClient([{ oid: '1.3.6.1.4.1.2011.5.2.1.14.1.2.0', value: 'not-a-number' }]);
+    const repository = makeRepository();
+    const service = new PppPollingService(client, repository);
+
+    const result = await service.poll(huaweiHost(), 'community', { vendor: 'Huawei', model: 'NE40E-X8A' });
+
+    expect(result).toMatchObject({ supported: null, error: 'invalid value' });
+    expect(repository.saveFailure).toHaveBeenCalledWith('huawei-ppp', expect.any(Date), 'Valor PPP inválido via SNMP');
+    expect(repository.saveReading).not.toHaveBeenCalled();
+  });
+
+  it('MikroTik com sessões PPP não-PPPoE no inventário: marca limitação sem consultar OID ou inventar total', async () => {
+    const client = makeClient([{ oid: '1.3.6.1.4.1.9.9.150.1.1.1.0', value: 3 }]);
+    const repository = makeRepository();
+    const service = new PppPollingService(client, repository);
+    const host = makeHost({
+      id: 'mikrotik-mixed',
+      hostname: 'RB1016-NOC',
+      vendor: 'MikroTik',
+      model: 'RB1016',
+      snmpEnabled: true,
+      snmp: {
+        version: 'SNMP_V2C',
+        host: '10.100.101.11',
+        port: 161,
+        username: '',
+        securityLevel: 'NO_AUTH_NO_PRIV',
+        authProtocol: null,
+        privacyProtocol: null,
+        credentialConfigured: true,
+      },
+    });
+    host.interfaces = [makeInterface({
+      id: 'if-pptp',
+      deviceId: host.id,
+      name: '<pptp-josenoc>',
+      description: '<pptp-josenoc>',
+      ifIndex: 23,
+    })];
+
+    const result = await service.poll(host, 'community', {
+      vendor: 'MikroTik',
+      sysDescr: 'RouterOS CCR1016-12G',
+    });
+
+    expect(result).toMatchObject({ supported: false, error: 'non-pppoe-ppp-sessions' });
+    expect(repository.markUnsupported).toHaveBeenCalledWith('mikrotik-mixed', expect.any(Date));
+    expect(client.get).not.toHaveBeenCalled();
+    expect(repository.saveReading).not.toHaveBeenCalled();
+  });
+
   it('preserves the last valid value on timeout (never turns it into zero)', async () => {
     const client = { get: vi.fn().mockRejectedValue(new Error('SNMP timeout')) };
     const repository = makeRepository();
     const service = new PppPollingService(client, repository);
 
-    const result = await service.poll(huaweiHost(), 'community', { vendor: 'Huawei' });
+    const result = await service.poll(huaweiHost(), 'community', { vendor: 'Huawei', model: 'NE40E-X8A' });
 
     expect(result).toMatchObject({ supported: null, error: 'SNMP timeout' });
     expect(repository.saveReading).not.toHaveBeenCalled();

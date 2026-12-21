@@ -2,7 +2,7 @@
 
 **Data:** 2026-12-21  
 **Escopo:** código-fonte oficial (`consolidation/graficos-implantar-20261217`), padrão para **todas as operadoras** (não é flag exclusiva da VNT).  
-**Sem alteração de produção:** nenhum deploy, restart, migration ou escrita em equipamento foi executado. A única inspeção em instalações reais foi leitura (consultas SQL somente leitura na VNT e na IMPLANTAR).
+**Sem alteração de produção:** nenhum deploy, restart, migration ou escrita em equipamento foi executado. A única inspeção em instalações reais foi leitura (consultas SQL somente leitura e SNMP/SSH somente leitura na VNT e na IMPLANTAR). **Homologação real, OIDs validadas, classificador sobre inventários reais, auditoria de histórico e viabilidade do backport VNT:** [`HOMOLOGACAO_PPPOE_VNT_IMPLANTAR_20261221.md`](./HOMOLOGACAO_PPPOE_VNT_IMPLANTAR_20261221.md). **Proposta de histórico agregado:** [`PROPOSTA_HISTORICO_PPPOE_AGREGADO.md`](./PROPOSTA_HISTORICO_PPPOE_AGREGADO.md).
 
 ## 1. Definição
 
@@ -76,11 +76,12 @@ A regra é única para todas as operadoras e não depende de hostname, vendor ou
 ### 4.4 Coleta do total PPPoE (sem WALK periódico)
 
 - `PppPollingService` agora é **escalar e somente GET direcionado**:
-  - Huawei BNG/NE40E/NE8000: `HUAWEI_PPP_ONLINE_OID = 1.3.6.1.4.1.2011.5.2.1.14.1.2.0`;
-  - MikroTik RouterOS: `MIKROTIK_PPP_ONLINE_OID = 1.3.6.1.4.1.9.9.150.1.1.1.0`;
+  - Huawei NE40/NE8000: `HUAWEI_PPP_ONLINE_OID = 1.3.6.1.4.1.2011.5.2.1.14.1.2.0`, declarada somente nos perfis `huawei-ne40` (novo) e `huawei-ne8000`; `huawei-generic`, S5732/S5700/S6720/S6730/S6750 não declaram OID (validação real 2026-12-21: mesmos modelos/famílias podem responder valor ou `NoSuchObject` por dispositivo);
+  - MikroTik RouterOS: `MIKROTIK_PPP_ONLINE_OID = 1.3.6.1.4.1.9.9.150.1.1.1.0` (escalar que o RouterOS responde como total de sessões **PPP ativas**, PPPoE + PPTP/L2TP); se o inventário contém `<pptp>/<l2tp>/<ovpn>/<sstp>`, o equipamento é marcado não suportado para PPPoE (`markUnsupported`, sem GET) — validado em RIO/DED (PPPoE puro) e NOC/CCR IMPLANTAR (PPTP+L2TP);
   - Juniper/Datacom: sem OID agregada validada que conte somente PPPoE (`jnxSubscriberActiveCount` soma PPPoE + DHCP + outros) → `markUnsupported` (`pppSupported=false`), sem valor inventado;
   - perfis `huawei-s6730`/`huawei-s6750` (switches, não concentradores) deixaram de declarar `pppOnlineOid`.
 - `SnmpProfile.pppSubscriberTable` foi removido; `juniper-ppp-subscriber-collector.ts` e as constantes `JUNIPER_SUBSCRIBER_*` permanecem apenas como primitiva de diagnóstico sob demanda autorizado, sem instanciação pelo polling.
+- `NoSuchObject`/`NoSuchInstance` (lista vazia devolvida pelo `net-snmp` ou texto equivalente) → `markUnsupported`, registrando a limitação e evitando valor antigo como atual; nunca vira zero artificial.
 - Falha/timeout continua preservando o último valor válido (`saveFailure` não grava); valor inválido também não sobrescreve; zero é leitura válida.
 - Frescor: janela única de 180 s (`PPP_FRESHNESS_WINDOW_MS`); a janela legada de 660 s do Juniper não é mais usada para apresentar leitura antiga como atual. `get_pppoe_online` no MCP reflete a mesma janela e informa Juniper como não suportado.
 - Gráficos: valor atual `device.ppp.online` e o contrato `device.ppp.online_history` (avg/min/max) foram preservados. O histórico agregado continua **desabilitado** (`PPPOE_HISTORY_DISABLED` / migration pendente) porque a criação de tabela/migration não foi autorizada nesta etapa.
@@ -95,21 +96,22 @@ A regra é única para todas as operadoras e não depende de hostname, vendor ou
 | API | `apps/api/src/infrastructure/snmp/snmp-service.test.ts` | status/alarmes/amostras não incluem dinâmicas; sonda RouterOS não dispara descoberta para `<pppoe-*>` e dispara para interface nova real |
 | API | `apps/api/src/infrastructure/snmp/prisma-snmp-collection-repository.test.ts` | CTE seletiva exclui `<pppoe-*`/`pp0` em inventário/resumos/plano; `findInterfaces` rejeita dinâmicas |
 | API | `apps/api/src/infrastructure/charts/prisma-chart-inventory.test.ts` | `getInterface`/`listInterfaces` excluem dinâmicas |
-| API | `apps/api/src/infrastructure/ppp/ppp-polling-service.test.ts` | Huawei/MikroTik GET direcionado; zero válido; falha preserva último valor; Juniper marca não suportado sem GET/WALK |
-| API | `apps/api/src/infrastructure/snmp/profiles/catalog.test.ts` | OIDs Huawei/MikroTik; Juniper/Datacom/MA5800/S6730/S6750 sem OID; Juniper sem `pppSubscriberTable` |
+| API | `apps/api/src/infrastructure/ppp/ppp-polling-service.test.ts` | Huawei/MikroTik GET direcionado; zero válido; `NoSuchObject` vazio/textual → não suportado; valor inválido/timeout preservam último valor; MikroTik com `<pptp>` no inventário → não suportado sem GET; Juniper marca não suportado sem GET/WALK |
+| API | `apps/api/src/infrastructure/snmp/profiles/catalog.test.ts` | OIDs Huawei NE40/NE8000 e MikroTik; VRP genérico/S5732/S5700/S6720/S6730/S6750/MA5800/Juniper/Datacom sem OID; Juniper sem `pppSubscriberTable` |
+| API | `packages/shared/src/pppoe-interface.test.ts` | Classificador PPPoE + helper de sessões PPP não-PPPoE (`<pptp>/<l2tp>/<ovpn>/<sstp>`) para o guard semântico MikroTik |
 
 Resultados (2026-12-21, ambiente local, sem banco de produção):
 
-- `npm test -w @gmj/api -- --run`: **364 arquivos passaram / 21 skipped; 5.743 testes passaram / 132 skipped**.
-- `npm test -w @gmj/shared -- --run`: **32 arquivos; 367 testes passaram**.
-- MCP (`node --import tsx --test ...`): **67 testes passaram**.
+- `npm test -w @gmj/api -- --run`: **364 arquivos passaram / 21 skipped; 5.749 testes passaram / 132 skipped** (após correções da homologação).
+- `npm test -w @gmj/shared -- --run`: **32 arquivos; 370 testes passaram**.
+- MCP (`node --import tsx --test ...`): **80 testes passaram**.
 - `npm run typecheck -w @gmj/api`, `npm run typecheck -w @gmj/web`, `npm run build -w @gmj/api`, `npm run build -w mcp-netvision`: **OK**.
 
 ## 6. Pendências e limites (nada aplicado em produção)
 
 1. **Publicação**: exige autorização específica, backup e rollback; este documento não autoriza deploy.
-2. **Migration/histórico agregado**: `PppoeOnlineSample` não existe no schema consolidado; a série temporal (`device.ppp.online_history` com min/max/média) continua indisponível até migration aditiva aprovada. Nenhuma migration foi criada/executada nesta etapa.
-3. **Linhas legadas**: as ~11,5 mil linhas `<pppoe-*>` da VNT e demais instalações não são apagadas nem alteradas por esta entrega; ficam ocultas do monitoramento e do inventário operacional. Qualquer limpeza/compactação exige aprovação e backup.
-4. **Equipamentos sem OID agregada**: Juniper (MX), Datacom e switches S6730/S6750 permanecem explicitamente não suportados para total PPPoE; se surgir OID oficial validada em campo que conte somente PPPoE, ela pode ser declarada no perfil correspondente.
+2. **Migration/histórico agregado**: `PppoeOnlineSample` não existe no schema consolidado; a série temporal (`device.ppp.online_history` com min/max/média) continua indisponível até migration aditiva aprovada. Nenhuma migration foi criada/executada nesta etapa; proposta em [`PROPOSTA_HISTORICO_PPPOE_AGREGADO.md`](./PROPOSTA_HISTORICO_PPPOE_AGREGADO.md).
+3. **Linhas legadas**: as 13.134 linhas dinâmicas da VNT (11.138 no RIO + 1.996 no DED) não são apagadas nem alteradas por esta entrega; ficam ocultas do monitoramento e do inventário operacional, preservando ~10,8 M amostras históricas estimadas. Há ainda 271 interfaces ambíguas `if<ifIndex>` no RIO (266 UNKNOWN/5 UP) mantidas por segurança; limpeza/compactação exige aprovação e backup.
+4. **Equipamentos sem OID agregada / semântica mista**: Juniper (MX), Datacom, switches, BGP Huawei sem OID e RouterOS com sessões PPTP/L2TP permanecem explicitamente não suportados para total PPPoE; se surgir OID oficial validada em campo que conte somente PPPoE, ela pode ser declarada no perfil correspondente. O backport VNT está preparado em `deploy/vnt-backport-pppoe/` (não publicado).
 5. **MCP `get_pppoe_online`**: mantém o contrato existente; a descrição e a janela de frescor foram atualizadas para refletir Juniper não suportado/180 s. Após publicação, reconciliar `tools/list` conforme procedimento padrão.
 6. **Diagnóstico individual**: `search_pppoe_sessions` continua indisponível; a coleta real de sessões individuais não foi implementada (nenhum OID inventado).

@@ -1,6 +1,7 @@
 import { genericProfile } from './generic';
 import { huaweiGenericProfile } from './huawei/generic';
 import { huaweiMa5800Profile } from './huawei/ma5800';
+import { huaweiNe40Profile } from './huawei/ne40';
 import { huaweiNe8000Profile } from './huawei/ne8000';
 import { huaweiS6730Profile } from './huawei/s6730';
 import { huaweiS6750Profile } from './huawei/s6750';
@@ -15,6 +16,7 @@ import {
 
 export const SNMP_PROFILES: SnmpProfile[] = [
   huaweiNe8000Profile,
+  huaweiNe40Profile,
   huaweiMa5800Profile,
   huaweiS6750Profile,
   huaweiS6730Profile,

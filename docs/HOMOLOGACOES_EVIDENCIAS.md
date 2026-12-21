@@ -347,3 +347,20 @@ Relatorio: [`DIAGNOSTICO_MEMORIA_API_VNT_20261221.md`](./DIAGNOSTICO_MEMORIA_API
 | Nao executado | deploy, restart, migration (nenhuma criada), limpeza de linhas legadas, alteração de equipamentos/outras operadoras; `device.ppp.online_history` permanece `PPPOE_HISTORY_DISABLED`; `search_pppoe_sessions` indisponível |
 
 Documento: [`PPPOE_MONITORAMENTO.md`](./PPPOE_MONITORAMENTO.md).
+
+## 22. Homologação real PPPoE — VNT e IMPLANTAR (2026-12-21, somente leitura; nada publicado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| OIDs Huawei (GET direcionado) | VNT NE40-BNG **9.733** e NE8000-BNG-MPLS **48** (DB 9.730→9.781 e 48); IMPLANTAR NE40-BRAS **22.128** (DB 22.132) e F1A-BGP **0 válido**; NoSuchObject em NE40/NE8000 BGP (VNT), NE8-IXBR, S5732/S5700/S6720/S6730/S6750/MA5800 e MX204; timeout em `BHE-VTA-6730-MPLS-02` |
+| OIDs MikroTik (GET direcionado) | VNT RIO CCR1036 **2** (2 sessões PPPoE), DED CCR1036 **27** (27 PPPoE), CGNAT CCR1072 **0**, NOC RB1016 **3** = 2 PPTP + 1 L2TP (0 PPPoE); IMPLANTAR CCR 1036 **9** = 8 PPTP + 1 L2TP (0 PPPoE) |
+| Semântica RouterOS | OID `1.3.6.1.4.1.9.9.150.1.1.1.0` soma sessões PPP ativas (PPPoE + PPTP/L2TP); guard `hasNonPppoePppSessionInterface` marca não suportado quando há `<pptp>/<l2tp>/<ovpn>/<sstp>` no inventário; RIO/DED (PPPoE puro) permanecem válidos |
+| Classificador VNT (inventário real) | 14.882 interfaces: **13.134 dinâmicas excluídas** (88,25 %; 11.138 RIO + 1.996 DED), 1.748 preservadas: 704 claras + 35 PPPoE estáticas/transporte + 738 PPTP/L2TP + 271 ambíguas `if<ifIndex>` (RIO; 266 UNKNOWN/5 UP, não excluídas) |
+| Classificador IMPLANTAR (inventário real) | 3.222 interfaces: **0 dinâmicas**; 3.222 preservadas (31 PPPoE estáticas/transporte, 48 PPTP/L2TP no CCR, 0 ambíguas); MX204 604 sem `pp0.<unit>` |
+| WALKs ao vivo (IF-MIB) | VNT RIO 142 (3 dinâmicas), DED 121 (27), NOC 39 (0 `<pppoe-*>`, 2 PPTP + 1 L2TP), CGNAT 20 (0), NE40-BNG 157 (0), NE8000-BNG 111 (0); IMPLANTAR CCR 80 (0 `<pppoe-*>`), NE40 140 (0), F1A 196 (0), MX204 604 (0). Filtro pós-WALK reduz processamento/gravação, não o tráfego SNMP do WALK |
+| Histórico VNT | `InterfaceMetricSample` 108.848.760 linhas / 32 GB; amostra `TABLESAMPLE SYSTEM (0.2)` (221.937 linhas): 22.022 (9,92 %) dinâmicas → estimativa ~10,8 M linhas (~3,2 GB proporcionais; RIO ~7,2 M, DED ~3,6 M); nenhuma varredura completa/limpeza executada |
+| Segurança do histórico | `replaceInterfaces` só usa upsert/update/create; não deleta; `reconcileMissing` só marca UNKNOWN; cascatas de `Interface` só ocorreriam em delete (não existe em descoberta); reuso de `ifIndex` preserva linha legada em `ifIndex` sintético negativo; 0 linhas negativas na VNT; nenhum DELETE/DROP/TRUNCATE executado |
+| Backport VNT | Patch 11 arquivos em `deploy/vnt-backport-pppoe/` contra `vnt-backport-src.tar.gz`; aplica limpo; bundle esbuild 1.753.431 B / `node --check` OK; 124 rotas `/api` idênticas; marcadores SSH MikroTik preservados; smoke test de `PppPollingService` OK; sem migration (VNT 35 vs consolidado 57); **não publicado** |
+| Correções de código desta etapa | `PppPollingService` NoSuchObject→`markUnsupported`/texto; guard MikroTik misto; perfil `huawei-ne40` explícito; `huawei-generic`/S5732/S5700/S6720/S6730/S6750 sem OID; teste de regressão de colisão de `ifIndex` legado dinâmico |
+| Documentos | [`HOMOLOGACAO_PPPOE_VNT_IMPLANTAR_20261221.md`](./HOMOLOGACAO_PPPOE_VNT_IMPLANTAR_20261221.md); [`PROPOSTA_HISTORICO_PPPOE_AGREGADO.md`](./PROPOSTA_HISTORICO_PPPOE_AGREGADO.md); [`PPPOE_MONITORAMENTO.md`](./PPPOE_MONITORAMENTO.md) |
+| Nao executado | deploy, restart, migration, limpeza de histórico/linhas legadas, alteração de equipamentos, VNT/ITOP/SPEEDYWAY; `search_pppoe_sessions` indisponível; `device.ppp.online_history` segue `PPPOE_HISTORY_DISABLED` |

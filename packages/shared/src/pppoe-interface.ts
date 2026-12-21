@@ -10,6 +10,7 @@
  */
 
 const ROUTEROS_DYNAMIC_PPPOE = /^<pppoe-[^>]+>$/i;
+const ROUTEROS_DYNAMIC_NON_PPPOE_PPP = /^<(?:pptp|l2tp|ovpn|sstp)-[^>]+>$/i;
 const JUNOS_SUBSCRIBER_PPPOE_UNIT = /^pp0\.\d+$/;
 
 export interface PppoeInterfaceIdentity {
@@ -36,4 +37,26 @@ export function isDynamicPppoeSessionInterface(candidate: PppoeInterfaceIdentity
     }
   }
   return false;
+}
+
+/**
+ * Sessões PPP dinâmicas de outro protocolo (PPTP/L2TP/OVPN/SSTP) expostas pelo
+ * RouterOS entre `<>`. Não são PPPoE e continuam preservadas no inventário,
+ * mas evidenciam que o contador escalar RouterOS (que soma sessões PPP ativas)
+ * não representa somente PPPoE naquele equipamento.
+ */
+export function isNonPppoePppSessionInterface(candidate: PppoeInterfaceIdentity): boolean {
+  const name = normalize(candidate.name);
+  const description = normalize(candidate.description);
+  for (const value of name === description ? [name] : [name, description]) {
+    if (!value) continue;
+    if (ROUTEROS_DYNAMIC_NON_PPPOE_PPP.test(value)) return true;
+  }
+  return false;
+}
+
+export function hasNonPppoePppSessionInterface(
+  interfaces: readonly PppoeInterfaceIdentity[] | null | undefined,
+): boolean {
+  return Boolean(interfaces?.some((item) => isNonPppoePppSessionInterface(item)));
 }
