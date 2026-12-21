@@ -8,7 +8,7 @@
  * executado e o template fixo do fabricante em `ssh-readonly-policy.ts`. A credencial SSH fica no servidor.
  * RBAC: ADMIN/OPERATOR; VIEWER -> 403. Sessao ausente -> 401 (hook global + verificacao local).
  * `Cache-Control: no-store`. Operacao/parametro invalido -> 400; fabricante nao suportado -> 422;
- * SSH desabilitado/sem credencial -> 409; falha de transporte -> 502.
+ * SSH desabilitado/sem credencial -> 409; falha de transporte -> 502; limite de concorrencia -> 429.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';

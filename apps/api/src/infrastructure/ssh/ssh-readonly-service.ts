@@ -86,6 +86,9 @@ export const SSH_READONLY_OUTPUT_LIMITS = {
   maxErrorChars: 240,
 } as const;
 
+/** Maximo de leituras SSH simultaneas no processo da API (protecao dos equipamentos e do servidor). Excedente -> 429 SSH_READ_BUSY. */
+export const SSH_READONLY_CONCURRENCY_LIMIT = 2;
+
 const DEFAULT_TIMEOUT_MS = 20_000;
 const PING_TRACEROUTE_TIMEOUT_MS = 45_000;
 
@@ -236,6 +239,8 @@ async function runSection(
 }
 
 export class SshReadonlyService {
+  private activeReads = 0;
+
   constructor(
     private readonly repository: Pick<HostRepository, 'getHost' | 'getDecryptedSshCredentials' | 'updateSourceHealth'>,
     private readonly clientFactory: SshReadonlyClientFactory = defaultClientFactory,
@@ -270,51 +275,59 @@ export class SshReadonlyService {
     if (!credentials?.password) {
       throw new SshReadonlyError(409, 'SSH_CREDENTIAL_NOT_CONFIGURED', 'Credencial SSH não configurada para este host');
     }
-    const timeoutMs = timeoutFor(plan.operation);
-    const client = this.clientFactory({
-      vendor: plan.vendor,
-      port: host.ssh.port,
-      username: host.ssh.username,
-      password: credentials.password,
-      contextCommand: host.ssh.contextCommand ?? null,
-      timeoutMs,
-    });
-    const sections: SshReadonlySectionResult[] = [];
-    let remainingBytes = SSH_READONLY_OUTPUT_LIMITS.maxTotalBytes;
-    const logLines = plan.operation === 'LOGS' ? (typeof request.params?.lines === 'number' ? request.params.lines : SSH_READONLY_LIMITS.defaultLines) : null;
-    try {
-      for (const section of plan.sections) {
-        const raw = await runSection(client, plan, host.ssh.host, section.command);
-        let output = redactSshReadonlyOutput(raw.stdout ?? '');
-        if (logLines !== null) output = tailLines(output, logLines);
-        const budget = Math.max(0, Math.min(SSH_READONLY_OUTPUT_LIMITS.maxSectionBytes, remainingBytes));
-        const limited = logLines !== null ? tailLinesToBudget(output, budget) : truncateUtf8(output, budget);
-        remainingBytes -= Buffer.byteLength(limited.text, 'utf8');
-        sections.push({
-          name: section.name,
-          ok: raw.ok,
-          exitCode: raw.exitCode,
-          output: limited.text,
-          truncated: limited.truncated,
-          ...(raw.error ? { error: raw.error } : {}),
-        });
-      }
-    } catch (error) {
-      const failure = classifyTransportError(error);
-      await this.safeUpdateHealth(host, failure.state, `SSH somente leitura: ${failure.message}`);
-      throw new SshReadonlyError(502, failure.code, failure.message);
+    if (this.activeReads >= SSH_READONLY_CONCURRENCY_LIMIT) {
+      throw new SshReadonlyError(429, 'SSH_READ_BUSY', 'Limite de leituras SSH simultâneas atingido; tente novamente em instantes');
     }
-    await this.safeUpdateHealth(host, 'CONNECTED', `SSH somente leitura (${plan.operation})`);
-    return {
-      hostId: host.id,
-      hostname: host.hostname,
-      vendor: host.vendor,
-      platform: plan.vendor,
-      operation: plan.operation,
-      collectedAt: new Date().toISOString(),
-      durationMs: Date.now() - startedAt,
-      sections,
-    };
+    this.activeReads += 1;
+    try {
+      const timeoutMs = timeoutFor(plan.operation);
+      const client = this.clientFactory({
+        vendor: plan.vendor,
+        port: host.ssh.port,
+        username: host.ssh.username,
+        password: credentials.password,
+        contextCommand: host.ssh.contextCommand ?? null,
+        timeoutMs,
+      });
+      const sections: SshReadonlySectionResult[] = [];
+      let remainingBytes = SSH_READONLY_OUTPUT_LIMITS.maxTotalBytes;
+      const logLines = plan.operation === 'LOGS' ? (typeof request.params?.lines === 'number' ? request.params.lines : SSH_READONLY_LIMITS.defaultLines) : null;
+      try {
+        for (const section of plan.sections) {
+          const raw = await runSection(client, plan, host.ssh.host, section.command);
+          let output = redactSshReadonlyOutput(raw.stdout ?? '');
+          if (logLines !== null) output = tailLines(output, logLines);
+          const budget = Math.max(0, Math.min(SSH_READONLY_OUTPUT_LIMITS.maxSectionBytes, remainingBytes));
+          const limited = logLines !== null ? tailLinesToBudget(output, budget) : truncateUtf8(output, budget);
+          remainingBytes -= Buffer.byteLength(limited.text, 'utf8');
+          sections.push({
+            name: section.name,
+            ok: raw.ok,
+            exitCode: raw.exitCode,
+            output: limited.text,
+            truncated: limited.truncated,
+            ...(raw.error ? { error: raw.error } : {}),
+          });
+        }
+      } catch (error) {
+        const failure = classifyTransportError(error);
+        await this.safeUpdateHealth(host, failure.state, `SSH somente leitura: ${failure.message}`);
+        throw new SshReadonlyError(502, failure.code, failure.message);
+      }
+      await this.safeUpdateHealth(host, 'CONNECTED', `SSH somente leitura (${plan.operation})`);
+      return {
+        hostId: host.id,
+        hostname: host.hostname,
+        vendor: host.vendor,
+        platform: plan.vendor,
+        operation: plan.operation,
+        collectedAt: new Date().toISOString(),
+        durationMs: Date.now() - startedAt,
+        sections,
+      };
+    } finally {
+      this.activeReads -= 1;
+    }
   }
 
   private async safeUpdateHealth(

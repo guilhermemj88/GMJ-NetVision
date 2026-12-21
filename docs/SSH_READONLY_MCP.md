@@ -84,6 +84,7 @@ Resposta `200` (`Cache-Control: no-store`):
 | Fabricante/modelo não suportado (inclui OLT Huawei e vendor desconhecido) | 422 | `VENDOR_NOT_SUPPORTED` |
 | Operação sem template no fabricante | 422 | `OPERATION_NOT_SUPPORTED_FOR_VENDOR` |
 | Falha de transporte SSH | 502 | `SSH_TIMEOUT` / `SSH_AUTH_FAILED` / `SSH_UNREACHABLE` / `SSH_READ_FAILED` |
+| Limite de 2 leituras SSH simultâneas no processo da API excedido | 429 | `SSH_READ_BUSY` |
 | Guarda interna recusou o comando (não deve ocorrer) | 500 | `COMMAND_NOT_ALLOWED` |
 
 Garantias:
@@ -91,7 +92,8 @@ Garantias:
 - `DeviceSourceHealth` (fonte `SSH`) é atualizada com `CONNECTED` em leitura concluída e com o estado de transporte (`TIMEOUT`, `AUTH_INVALID`, `UNREACHABLE`, `FAILED`) em falha de conexão — erro de CLI do próprio comando não marca a fonte como falha;
 - o log estruturado registra apenas `hostId`, `platform`, `operation`, nº de seções, `allOk`, `durationMs` (nunca a saída nem credenciais);
 - saída: redação de segredos comuns (`password=…`, `community: …`, `snmp-agent community read/write …`, `password cipher …`, `cipher simple/complex …`), limite de 32 KiB por seção e 64 KiB no total (`truncated=true`), `LOGS` limitado às últimas `lines` linhas;
-- timeouts: 20 s por comando (45 s para `PING`/`TRACEROUTE`); cada seção abre a própria sessão curta (Huawei/Junos) ou execução `exec` (RouterOS).
+- **concorrência:** `SSH_READONLY_CONCURRENCY_LIMIT = 2` — no máximo 2 leituras SSH simultâneas no processo da API (a vaga é ocupada só depois de validados host/fabricante/operação/credencial e liberada em `finally`); excedente → `429 SSH_READ_BUSY`, sem abrir SSH. Não há fila: o chamador tenta novamente;
+- **prazo total por operação:** cada seção abre uma sessão curta com no máximo `readyTimeout` 8 s (conexão/autenticação) + `shellTimeoutMs`/`execTimeoutMs` de 20 s (comando) = **28 s por seção**; `PING`/`TRACEROUTE` (seção única) 8 s + 45 s = **53 s**; o máximo do catálogo é 2 seções (`MPLS_LDP` Huawei/Junos, `MPLS_LSP` Junos, `SYSTEM_RESOURCES` Huawei/Junos, `VERSION` RouterOS) = **56 s**. O timeout MCP de 90 s é maior que o pior caso (56 s) mais a sobrecarga de API/vault/health — não cancela operação válida. Sessões são encerradas em `finally` (`connection.end()`) mesmo em timeout.
 
 ## 5. MCP
 
@@ -123,10 +125,10 @@ ssh_read_host(hostId, operation, interfaceName?, target?, prefix?, count?, maxHo
 - `tools/mcp-netvision/src/server.ts` — tool `ssh_read_host`, `SSH_READ_HOST_OPERATIONS`, `SSH_READ_HOST_TIMEOUT_MS`, `resolveUpstreamTimeoutMs`, `buildSshReadHostPayload`.
 - Testes (todos locais, sem produção):
   - `ssh-readonly-policy.test.ts` — 152 testes: resolução de fabricante (inclui OLT/contradição/desconhecido), catálogo exaustivo (17 operações × 3 fabricantes) passando na allowlist, templates (inclui `MPLS_LDP`/`MPLS_LSP` e `MPLS_LSP` indisponível no RouterOS), validação de parâmetros, tentativas de injeção/escrita (`;`, `&&`, `|`, `$()`, crases, redirecionamento, multilinha, verbos proibidos), comando de um fabricante recusado no guard de outro.
-  - `ssh-readonly-service.test.ts` — 20 testes: transporte Huawei/Juniper/RouterOS, `screen-length 0 temporary` só no Huawei, `exec` só no RouterOS, recusas antes de qualquer SSH (host/SSH desabilitado/fabricante/operação/parâmetros/credencial), erro de CLI como seção `ok=false`, falhas de transporte mapeadas (sem vazar senha), redação, `LOGS` tail, truncamento por seção e orçamento total.
-  - `ssh-readonly-routes.test.ts` — 20 testes: 401/403/200, operação/campo extra/parametro inválido → 400, repasse de `PING`/`MPLS_LDP`/`MPLS_LSP`, mapeamento de erros do serviço, `no-store`, ausência de credenciais na resposta.
+  - `ssh-readonly-service.test.ts` — 21 testes: transporte Huawei/Juniper/RouterOS, `screen-length 0 temporary` só no Huawei, `exec` só no RouterOS, recusas antes de qualquer SSH (host/SSH desabilitado/fabricante/operação/parâmetros/credencial), erro de CLI como seção `ok=false`, falhas de transporte mapeadas (sem vazar senha), redação, `LOGS` tail, truncamento por seção e orçamento total, limite de concorrência (2 simultâneas; terceira → `429 SSH_READ_BUSY`; vaga liberada ao terminar).
+  - `ssh-readonly-routes.test.ts` — 21 testes: 401/403/200, operação/campo extra/parametro inválido → 400, repasse de `PING`/`MPLS_LDP`/`MPLS_LSP`, mapeamento de erros do serviço (inclui 429 `SSH_READ_BUSY`), `no-store`, ausência de credenciais na resposta.
   - `tools/mcp-netvision/src/server.test.ts` — 15 testes: tool registrada, enum completo (inclui `MPLS_LDP`/`MPLS_LSP`/`PING`/`TRACEROUTE`), sem tools administrativas, `buildSshReadHostPayload` só encaminha parâmetros tipados, prazo upstream explícito de 90 s acima do default de 30 s.
-  - Suítes existentes revalidadas: `src/infrastructure/ssh/*`, `host-routes.test.ts`, `security-p0-auth-bypass.test.ts` (rota nova nasce protegida pelo hook global) e `vsi-mcp-service-account-guard.test.ts` (conta de serviço do MCP-VSI continua sem acesso à rota nova) — 419 testes passando em 16 arquivos; typecheck API e MCP sem erros; build `tsup` da API OK.
+  - Suítes existentes revalidadas: `src/infrastructure/ssh/*`, `host-routes.test.ts`, `security-p0-auth-bypass.test.ts` (rota nova nasce protegida pelo hook global) e `vsi-mcp-service-account-guard.test.ts` (conta de serviço do MCP-VSI continua sem acesso à rota nova) — 421 testes passando em 16 arquivos; typecheck API e MCP sem erros; build `tsup` da API OK.
 
 ## 7. Limitações e pendências
 
@@ -137,6 +139,7 @@ ssh_read_host(hostId, operation, interfaceName?, target?, prefix?, count?, maxHo
 - `OPTICAL_TRANSCEIVERS`, `ALARMS` e `MPLS_LSP` indisponíveis no MikroTik nesta versão.
 - Sem paginação de saída além do corte por bytes/linhas; `display logbuffer`/`/log print` são reduzidos no servidor.
 - A conta de serviço do **MCP-VSI dedicado** continua bloqueada para a rota nova (allowlist própria); o `netvision-mcp` usa a conta configurada em `NETVISION_MCP_USERNAME` — deve ser **OPERATOR** (preferível) ou ADMIN; `VIEWER` → 403.
+- Limite de concorrência é por processo da API (2 leituras simultâneas) e não há fila: chamadas concorrentes acima disso recebem `429 SSH_READ_BUSY` e devem ser repetidas pelo chamador.
 - Operação `TRACEROUTE` no Junos não aceita `maxHops` (opção de CLI não homologada); usar sem o parâmetro.
 
 ## 8. Como adicionar uma operação nova
@@ -154,5 +157,5 @@ ssh_read_host(hostId, operation, interfaceName?, target?, prefix?, count?, maxHo
 3. Publicar API + MCP (sem migration, sem flag); validar `/health`, `/ready` e restart limpo.
 4. Habilitar SSH em pelo menos 1 host por fabricante (MikroTik exige mudança de config — só com autorização); confirmar `Testar SSH` = `CONNECTED`.
 5. Sondar barato → caro: `VERSION` → `INTERFACES_STATUS` → `OPTICAL_TRANSCEIVERS` → `MPLS_LDP`/`MPLS_LSP` → `BGP_PEERS` → `PING count=1` → `TRACEROUTE`; cruzar óptica/status com SNMP e saída manual.
-6. Controles negativos: host falso (404), SSH desabilitado (409), campo `command` extra (400), operação fora do enum (400), injeção no `target`/`interfaceName` (400), operação não suportada no fabricante (422), `VIEWER` (403).
+6. Controles negativos: host falso (404), SSH desabilitado (409), campo `command` extra (400), operação fora do enum (400), injeção no `target`/`interfaceName` (400), operação não suportada no fabricante (422), `VIEWER` (403), excesso de concorrência (429 `SSH_READ_BUSY`).
 7. Evidência sanitizada por operação e parecer GO/NO-GO por fabricante; registrar no `HISTORICO_IMPLEMENTACOES.md` e em `HOMOLOGACOES_EVIDENCIAS.md`.

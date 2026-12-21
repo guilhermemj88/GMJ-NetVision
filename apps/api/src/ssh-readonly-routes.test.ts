@@ -178,6 +178,7 @@ describe('POST /api/hosts/:hostId/ssh/read — mapeamento de erros do servico', 
     [400, 'PARAM_REQUIRED', "Parametro 'target' e obrigatorio para PING"],
     [502, 'SSH_TIMEOUT', 'Tempo esgotado na leitura SSH'],
     [502, 'SSH_AUTH_FAILED', 'Falha de autenticacao SSH'],
+    [429, 'SSH_READ_BUSY', 'Limite de leituras SSH simultâneas atingido; tente novamente em instantes'],
   ])('erro %i %s vira HTTP %i com codigo seguro', async (status, code, message) => {
     const { app } = await harness(async () => {
       throw new SshReadonlyError(status, code, message);
