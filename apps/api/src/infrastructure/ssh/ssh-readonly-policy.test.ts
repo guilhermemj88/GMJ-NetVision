@@ -79,6 +79,11 @@ describe('templates Huawei VRP', () => {
     expect(plan('HUAWEI_VRP', 'VERSION').sections).toEqual([{ name: 'version', command: 'display version' }]);
     expect(plan('HUAWEI_VRP', 'INTERFACES_STATUS').sections[0]!.command).toBe('display interface brief');
     expect(plan('HUAWEI_VRP', 'BGP_PEERS').sections[0]!.command).toBe('display bgp peer');
+    expect(plan('HUAWEI_VRP', 'MPLS_LDP').sections.map((s) => s.command)).toEqual([
+      'display mpls ldp peer',
+      'display mpls ldp session',
+    ]);
+    expect(plan('HUAWEI_VRP', 'MPLS_LSP').sections[0]!.command).toBe('display mpls lsp');
     expect(plan('HUAWEI_VRP', 'INTERFACE_DETAIL', { interfaceName: 'Eth-Trunk23' }).sections[0]!.command).toBe('display interface Eth-Trunk23');
     expect(plan('HUAWEI_VRP', 'OPTICAL_TRANSCEIVERS').sections[0]!.command).toBe('display transceiver verbose');
     expect(plan('HUAWEI_VRP', 'OPTICAL_TRANSCEIVERS', { interfaceName: '100GE0/0/2' }).sections[0]!.command).toBe(
@@ -118,6 +123,14 @@ describe('templates Juniper Junos', () => {
       'show interfaces ae0.3998 | no-more',
     );
     expect(plan('JUNIPER_JUNOS', 'BGP_PEERS').sections[0]!.command).toBe('show bgp summary | no-more');
+    expect(plan('JUNIPER_JUNOS', 'MPLS_LDP').sections.map((s) => s.command)).toEqual([
+      'show ldp neighbor | no-more',
+      'show ldp session | no-more',
+    ]);
+    expect(plan('JUNIPER_JUNOS', 'MPLS_LSP').sections.map((s) => s.command)).toEqual([
+      'show mpls lsp | no-more',
+      'show route table inet.3 | no-more',
+    ]);
     expect(plan('JUNIPER_JUNOS', 'ROUTING_TABLE').sections[0]!.command).toBe('show route | no-more');
     expect(plan('JUNIPER_JUNOS', 'ROUTING_TABLE', { prefix: '2001:db8::/32' }).sections[0]!.command).toBe('show route 2001:db8::/32 | no-more');
     expect(plan('JUNIPER_JUNOS', 'ARP_TABLE').sections[0]!.command).toBe('show arp | no-more');
@@ -160,6 +173,7 @@ describe('templates MikroTik RouterOS (canal exec, somente print/ping/traceroute
       '/interface print detail where name=ether1',
     );
     expect(plan('MIKROTIK_ROUTEROS', 'BGP_PEERS').sections[0]!.command).toBe('/routing bgp peer print');
+    expect(plan('MIKROTIK_ROUTEROS', 'MPLS_LDP').sections[0]!.command).toBe('/mpls ldp neighbor print');
     expect(plan('MIKROTIK_ROUTEROS', 'ROUTING_TABLE').sections[0]!.command).toBe('/ip route print');
     expect(plan('MIKROTIK_ROUTEROS', 'ROUTING_TABLE', { prefix: '10.0.0.0/24' }).sections[0]!.command).toBe(
       '/ip route print where dst-address=10.0.0.0/24',
@@ -178,6 +192,7 @@ describe('templates MikroTik RouterOS (canal exec, somente print/ping/traceroute
   it('operacoes sem equivalente RouterOS sao recusadas explicitamente', () => {
     expect(policyError(() => plan('MIKROTIK_ROUTEROS', 'ALARMS')).code).toBe('OPERATION_NOT_SUPPORTED_FOR_VENDOR');
     expect(policyError(() => plan('MIKROTIK_ROUTEROS', 'OPTICAL_TRANSCEIVERS')).code).toBe('OPERATION_NOT_SUPPORTED_FOR_VENDOR');
+    expect(policyError(() => plan('MIKROTIK_ROUTEROS', 'MPLS_LSP')).code).toBe('OPERATION_NOT_SUPPORTED_FOR_VENDOR');
   });
 });
 
@@ -264,6 +279,8 @@ describe('assertReadonlySshCommand — deny de escrita, metacaracteres e allowli
     'display interface Eth-Trunk23 extra',
     'ping -c 3 8.8.8.8; reboot',
     'tracert -m 15 8.8.8.8; system-view',
+    'display mpls lsp; reset mpls lsp',
+    'display mpls ldp peer extra',
     'save',
     'reboot',
     'undo snmp-agent',
@@ -288,6 +305,10 @@ describe('assertReadonlySshCommand — deny de escrita, metacaracteres e allowli
     'set system host-name x',
     'show log messages | last 5000 | no-more',
     'show version | no-more\nconfigure',
+    'show ldp neighbor | match no',
+    'show route table inet.3; restart routing',
+    'show route table inet.4 | no-more',
+    'show mpls lsp | save /tmp/x | no-more',
   ];
   it.each(juniperRejects)('Junos recusa: %j', (command) => {
     expect(policyError(() => assertReadonlySshCommand('JUNIPER_JUNOS', command)).code).toBe('COMMAND_NOT_ALLOWED');
@@ -306,6 +327,9 @@ describe('assertReadonlySshCommand — deny de escrita, metacaracteres e allowli
     '/system identity print extra',
     '/interface set ether1 disabled=yes',
     '/ip address add address=1.2.3.4/32 interface=ether1',
+    '/mpls ldp neighbor print; /system reboot',
+    '/mpls ldp neighbor print detail',
+    '/mpls ldp interface set disabled=yes',
   ];
   it.each(mikrotikRejects)('RouterOS recusa: %j', (command) => {
     expect(policyError(() => assertReadonlySshCommand('MIKROTIK_ROUTEROS', command)).code).toBe('COMMAND_NOT_ALLOWED');
@@ -318,6 +342,8 @@ describe('assertReadonlySshCommand — deny de escrita, metacaracteres e allowli
     expect(policyError(() => assertReadonlySshCommand('JUNIPER_JUNOS', '/system resource print')).code).toBe('COMMAND_NOT_ALLOWED');
     expect(policyError(() => assertReadonlySshCommand('JUNIPER_JUNOS', 'display version')).code).toBe('COMMAND_NOT_ALLOWED');
     expect(policyError(() => assertReadonlySshCommand('MIKROTIK_ROUTEROS', 'show version | no-more')).code).toBe('COMMAND_NOT_ALLOWED');
+    expect(policyError(() => assertReadonlySshCommand('HUAWEI_VRP', 'show ldp neighbor | no-more')).code).toBe('COMMAND_NOT_ALLOWED');
+    expect(policyError(() => assertReadonlySshCommand('MIKROTIK_ROUTEROS', 'display mpls lsp')).code).toBe('COMMAND_NOT_ALLOWED');
   });
 
   it('aceita os comandos especiais legitimos do catalogo', () => {
@@ -327,5 +353,8 @@ describe('assertReadonlySshCommand — deny de escrita, metacaracteres e allowli
     expect(() => assertReadonlySshCommand('MIKROTIK_ROUTEROS', '/ip route print where dst-address=10.0.0.0/24')).not.toThrow();
     expect(() => assertReadonlySshCommand('MIKROTIK_ROUTEROS', 'ping 2001:db8::1 count=5')).not.toThrow();
     expect(() => assertReadonlySshCommand('HUAWEI_VRP', 'tracert ipv6 -m 15 2001:db8::1')).not.toThrow();
+    expect(() => assertReadonlySshCommand('HUAWEI_VRP', 'display mpls ldp peer')).not.toThrow();
+    expect(() => assertReadonlySshCommand('JUNIPER_JUNOS', 'show route table inet.3 | no-more')).not.toThrow();
+    expect(() => assertReadonlySshCommand('MIKROTIK_ROUTEROS', '/mpls ldp neighbor print')).not.toThrow();
   });
 });

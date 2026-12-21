@@ -140,6 +140,20 @@ describe('POST /api/hosts/:hostId/ssh/read — validacao do corpo (sem texto liv
     expect(serviceRead).toHaveBeenCalledWith('host-1', { operation: 'PING', params: { target: '8.8.8.8', count: 3 } });
   });
 
+  it('aceita MPLS_LDP e MPLS_LSP (sem parametros) e repassa ao servico', async () => {
+    const { app, serviceRead } = await harness();
+    for (const operation of ['MPLS_LDP', 'MPLS_LSP']) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/hosts/host-1/ssh/read',
+        headers: { 'x-user': 'operator' },
+        payload: { operation },
+      });
+      expect(res.statusCode, operation).toBe(200);
+      expect(serviceRead).toHaveBeenCalledWith('host-1', { operation });
+    }
+  });
+
   it('corpo vazio -> 400', async () => {
     const { app, serviceRead } = await harness();
     const res = await app.inject({

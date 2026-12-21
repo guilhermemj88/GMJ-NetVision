@@ -23,6 +23,8 @@ export const SSH_READONLY_OPERATIONS = [
   'INTERFACE_DETAIL',
   'OPTICAL_TRANSCEIVERS',
   'BGP_PEERS',
+  'MPLS_LDP',
+  'MPLS_LSP',
   'ROUTING_TABLE',
   'ARP_TABLE',
   'MAC_TABLE',
@@ -136,6 +138,8 @@ const PARAMS_BY_OPERATION: Record<SshReadonlyOperation, { required: readonly (ke
   INTERFACE_DETAIL: { required: ['interfaceName'], optional: [] },
   OPTICAL_TRANSCEIVERS: { required: [], optional: ['interfaceName'] },
   BGP_PEERS: { required: [], optional: [] },
+  MPLS_LDP: { required: [], optional: [] },
+  MPLS_LSP: { required: [], optional: [] },
   ROUTING_TABLE: { required: [], optional: ['prefix'] },
   ARP_TABLE: { required: [], optional: [] },
   MAC_TABLE: { required: [], optional: [] },
@@ -236,6 +240,13 @@ function huaweiSections(operation: SshReadonlyOperation, params: SshReadonlyPara
       ];
     case 'BGP_PEERS':
       return [{ name: 'bgp_peers', command: 'display bgp peer' }];
+    case 'MPLS_LDP':
+      return [
+        { name: 'ldp_peer', command: 'display mpls ldp peer' },
+        { name: 'ldp_session', command: 'display mpls ldp session' },
+      ];
+    case 'MPLS_LSP':
+      return [{ name: 'lsp', command: 'display mpls lsp' }];
     case 'ROUTING_TABLE':
       return [{ name: 'routing_table', command: params.prefix ? `display ip routing-table ${params.prefix}` : 'display ip routing-table' }];
     case 'ARP_TABLE':
@@ -289,6 +300,16 @@ function juniperSections(operation: SshReadonlyOperation, params: SshReadonlyPar
       ];
     case 'BGP_PEERS':
       return [{ name: 'bgp_peers', command: 'show bgp summary | no-more' }];
+    case 'MPLS_LDP':
+      return [
+        { name: 'ldp_neighbor', command: 'show ldp neighbor | no-more' },
+        { name: 'ldp_session', command: 'show ldp session | no-more' },
+      ];
+    case 'MPLS_LSP':
+      return [
+        { name: 'lsp', command: 'show mpls lsp | no-more' },
+        { name: 'inet3', command: 'show route table inet.3 | no-more' },
+      ];
     case 'ROUTING_TABLE':
       return [{ name: 'routing_table', command: params.prefix ? `show route ${params.prefix} | no-more` : 'show route | no-more' }];
     case 'ARP_TABLE':
@@ -333,6 +354,8 @@ function mikroTikSections(operation: SshReadonlyOperation, params: SshReadonlyPa
       return [{ name: 'interface', command: `/interface print detail where name=${params.interfaceName}` }];
     case 'BGP_PEERS':
       return [{ name: 'bgp_peers', command: '/routing bgp peer print' }];
+    case 'MPLS_LDP':
+      return [{ name: 'ldp_neighbor', command: '/mpls ldp neighbor print' }];
     case 'ROUTING_TABLE':
       return [{ name: 'routing_table', command: params.prefix ? `/ip route print where dst-address=${params.prefix}` : '/ip route print' }];
     case 'ARP_TABLE':
@@ -385,6 +408,9 @@ const ALLOWED_HUAWEI: readonly RegExp[] = [
   /^display transceiver verbose$/,
   new RegExp(`^display transceiver diagnosis interface ${IFACE}$`),
   /^display bgp peer$/,
+  /^display mpls ldp peer$/,
+  /^display mpls ldp session$/,
+  /^display mpls lsp$/,
   /^display ip routing-table$/,
   new RegExp(`^display ip routing-table ${PREFIX}$`),
   /^display arp all$/,
@@ -408,6 +434,10 @@ const ALLOWED_JUNIPER: readonly RegExp[] = [
   /^show interfaces diagnostics optics$/,
   new RegExp(`^show interfaces diagnostics optics ${IFACE}$`),
   /^show bgp summary$/,
+  /^show ldp neighbor$/,
+  /^show ldp session$/,
+  /^show mpls lsp$/,
+  /^show route table inet\.3$/,
   /^show route$/,
   new RegExp(`^show route ${PREFIX}$`),
   /^show arp$/,
@@ -428,6 +458,7 @@ const ALLOWED_MIKROTIK: readonly RegExp[] = [
   /^\/interface print$/,
   new RegExp(`^/interface print detail where name=${IFACE}$`),
   /^\/routing bgp peer print$/,
+  /^\/mpls ldp neighbor print$/,
   /^\/ip route print$/,
   new RegExp(`^/ip route print where dst-address=${PREFIX}$`),
   /^\/ip arp print$/,

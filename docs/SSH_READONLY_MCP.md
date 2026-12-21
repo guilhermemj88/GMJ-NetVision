@@ -8,7 +8,7 @@ Documento de referência da evolução do MCP para consultas SSH **estritamente 
 
 - **Uma única tool MCP `ssh_read_host(hostId, operation, ...params)`** com `operation` em **enum fechado** e parâmetros tipados opcionais (`interfaceName`, `target`, `prefix`, `count`, `maxHops`, `lines`).
 - O MCP é só o "cardápio": **a trava fica na API** (`apps/api/src/infrastructure/ssh/ssh-readonly-policy.ts`), que é quem tem a credencial SSH. Nenhum comando montado pelo MCP é aceito; o texto do comando nasce exclusivamente de templates fixos do fabricante.
-- Por que tool única: um único ponto de guarda/auditoria/versionamento; o enum aparece no schema (o agente vê exatamente o que pode pedir); evita inflar a lista de tools (hoje ~39); schema plano é mais compatível entre clientes MCP do que uniões discriminadas. Tools compostas de alto nível (ex.: `diagnose_device_ssh`) podem ser adicionadas depois sem quebrar o contrato.
+- Por que tool única: um único ponto de guarda/auditoria/versionamento; o enum aparece no schema (o agente vê exatamente o que pode pedir); evita inflar a lista de tools (a quantidade varia por instância/release — 33 na VNT na última medição); schema plano é mais compatível entre clientes MCP do que uniões discriminadas. Tools compostas de alto nível (ex.: `diagnose_device_ssh`) podem ser adicionadas depois sem quebrar o contrato.
 
 ## 2. Catálogo de operações e comandos (templates fixos)
 
@@ -22,6 +22,8 @@ Documento de referência da evolução do MCP para consultas SSH **estritamente 
 | `INTERFACE_DETAIL` | `interfaceName` (obrigatório) | `display interface <if>` | `show interfaces <if> \| no-more` | `/interface print detail where name=<if>` |
 | `OPTICAL_TRANSCEIVERS` | `interfaceName` (opcional) | `display transceiver verbose` ou `display transceiver diagnosis interface <if>` | `show interfaces diagnostics optics [<if>] \| no-more` | — |
 | `BGP_PEERS` | — | `display bgp peer` | `show bgp summary \| no-more` | `/routing bgp peer print` (RouterOS v6) |
+| `MPLS_LDP` | — | `display mpls ldp peer` + `display mpls ldp session` | `show ldp neighbor \| no-more` + `show ldp session \| no-more` | `/mpls ldp neighbor print` |
+| `MPLS_LSP` | — | `display mpls lsp` | `show mpls lsp \| no-more` + `show route table inet.3 \| no-more` | — |
 | `ROUTING_TABLE` | `prefix` (opcional, IP/CIDR) | `display ip routing-table [<prefix>]` | `show route [<prefix>] \| no-more` | `/ip route print [where dst-address=<prefix>]` |
 | `ARP_TABLE` | — | `display arp all` | `show arp \| no-more` | `/ip arp print` |
 | `MAC_TABLE` | — | `display mac-address` | `show ethernet-switching table \| no-more` | `/interface bridge host print` |
@@ -35,12 +37,14 @@ Documento de referência da evolução do MCP para consultas SSH **estritamente 
 Notas de fabricante:
 - **Huawei VRP**: executado em sessão curta de shell com `screen-length 0 temporary` (user view, não é configuração) seguido de **um** comando. OLT Huawei (`MA5xxx`) e modelos não-VRP (`EA/CX/ME`) são recusados (`VENDOR_NOT_SUPPORTED`).
 - **Juniper Junos**: `\| no-more` (e `\| last N` em `LOGS`) fazem parte do template; nenhum outro pipe é aceito. `maxHops` em `TRACEROUTE` é recusado (`PARAM_NOT_ALLOWED`) para não enviar opção de CLI não homologada.
-- **MikroTik RouterOS**: executado pelo canal `exec` (um comando por conexão), só comandos `... print` / `ping` / `/tool traceroute`. `OPTICAL_TRANSCEIVERS` e `ALARMS` não têm equivalente um-comando seguro no RouterOS e ficam fora. `BGP_PEERS` usa a sintaxe do RouterOS v6 (`/routing bgp peer print`); versões v7 podem exigir template próprio (ver §7).
+- **Huawei VRP**: `MPLS_LDP` abre duas seções (`display mpls ldp peer` e `display mpls ldp session`); se a versão não reconhecer um dos comandos, só aquela seção volta `ok=false`. `MPLS_LSP` usa `display mpls lsp` (rede MPLS/LDP). O anel MPLS da VNT (LDP não exposto pelo SNMP) é o caso de uso principal de `MPLS_LDP`/`MPLS_LSP`. `display transceiver diagnosis interface <if>` pode ter comportamento/saída diferente por modelo VRP (ex.: pedir confirmação) — validar no teste real (ver §7).
+- **Juniper Junos**: `MPLS_LDP` usa `show ldp neighbor` + `show ldp session`; `MPLS_LSP` usa `show mpls lsp` + `show route table inet.3` (rotas sinalizadas LDP/RSVP). Em roteador sem MPLS/RSVP configurado, `show mpls lsp` volta erro de CLI como seção `ok=false` e `inet.3` mostra o que houver.
+- **MikroTik RouterOS**: executado pelo canal `exec` (um comando por conexão), só comandos `... print` / `ping` / `/tool traceroute`. `OPTICAL_TRANSCEIVERS`, `ALARMS` e `MPLS_LSP` não têm equivalente um-comando seguro no RouterOS e ficam fora. `MPLS_LDP` usa `/mpls ldp neighbor print` (validar em RouterOS v6/v7 no teste real). `BGP_PEERS` usa a sintaxe do RouterOS v6 (`/routing bgp peer print`); versões v7 podem exigir template próprio (ver §7).
 - Saídas variam por modelo/versão; comando não reconhecido no equipamento vira **seção `ok=false`** com erro seguro, sem derrubar a resposta.
 
 ## 3. Validação de entrada (nada do chamador entra no comando sem validação)
 
-- `operation`: enum fechado (`VERSION`, `SYSTEM_RESOURCES`, `INTERFACES_STATUS`, `INTERFACE_DETAIL`, `OPTICAL_TRANSCEIVERS`, `BGP_PEERS`, `ROUTING_TABLE`, `ARP_TABLE`, `MAC_TABLE`, `LLDP_NEIGHBORS`, `LOGS`, `ALARMS`, `VLAN`, `PING`, `TRACEROUTE`); corpo com campo desconhecido (ex.: `command`) é recusado (`400 SSH_READ_REQUEST_INVALID`).
+- `operation`: enum fechado (`VERSION`, `SYSTEM_RESOURCES`, `INTERFACES_STATUS`, `INTERFACE_DETAIL`, `OPTICAL_TRANSCEIVERS`, `BGP_PEERS`, `MPLS_LDP`, `MPLS_LSP`, `ROUTING_TABLE`, `ARP_TABLE`, `MAC_TABLE`, `LLDP_NEIGHBORS`, `LOGS`, `ALARMS`, `VLAN`, `PING`, `TRACEROUTE`); corpo com campo desconhecido (ex.: `command`) é recusado (`400 SSH_READ_REQUEST_INVALID`).
 - `interfaceName`: `^[A-Za-z0-9][A-Za-z0-9._/:-]{0,63}$`.
 - `target` (ping/tracert): IPv4, IPv6 ou hostname RFC-1123 (`[A-Za-z0-9.-]{1,253}`); nada de espaços, `-inicial`, `;`, `|`, `$`, crases, parênteses.
 - `prefix`: IP ou CIDR IPv4/IPv6 válido (octetos/prefixo 0–32 ou 0–128).
@@ -96,12 +100,16 @@ Tool `ssh_read_host` em `tools/mcp-netvision/src/server.ts`:
 ssh_read_host(hostId, operation, interfaceName?, target?, prefix?, count?, maxHops?, lines?)
 ```
 - `buildSshReadHostPayload` encaminha somente `operation` + chaves tipadas da allowlist (qualquer campo extra que chegue ao handler é descartado — nunca vira comando nem é repassado).
-- O MCP continua sem guardar credencial SSH; timeout da chamada 90 s; resposta já sanitizada pelo `sanitize` existente (`password/token/secret/...` → `[REDACTED]`).
+- O MCP continua sem guardar credencial SSH; resposta já sanitizada pelo `sanitize` existente (`password/token/secret/...` → `[REDACTED]`).
+- **Prazo upstream (não é 30 s nesta tool):** `apiFetchRaw` usa `resolveUpstreamTimeoutMs(timeoutMs)` — o padrão de 30 s só vale para tools que **não** informam prazo; `ssh_read_host` passa `SSH_READ_HOST_TIMEOUT_MS = 90_000` (maior que os 45 s por comando de `PING`/`TRACEROUTE` na API e que os 40 s de 2 seções de 20 s), do mesmo modo que as tools VSI usam 120 s. O corte de 30 s medido em outras tools é o default delas. O cliente MCP (host do agente) pode ter prazo próprio menor — se ocorrer, ajustar no cliente, não no servidor.
+- **Conta do `netvision-mcp`:** precisa ser **OPERATOR** (preferível — menor privilégio) ou **ADMIN**; `VIEWER` recebe `403 FORBIDDEN` em toda chamada. Conferir com `GET /api/auth/me` usando a mesma conta (`NETVISION_MCP_USERNAME`) antes de publicar; se a conta da instância for `VIEWER`, promover ou usar outra conta (com aprovação).
 - Exemplos:
 ```json
 { "hostId": "host-…", "operation": "VERSION" }
 { "hostId": "host-…", "operation": "INTERFACE_DETAIL", "interfaceName": "Eth-Trunk23" }
 { "hostId": "host-…", "operation": "BGP_PEERS" }
+{ "hostId": "host-…", "operation": "MPLS_LDP" }
+{ "hostId": "host-…", "operation": "MPLS_LSP" }
 { "hostId": "host-…", "operation": "PING", "target": "8.8.8.8", "count": 3 }
 { "hostId": "host-…", "operation": "TRACEROUTE", "target": "2001:db8::1", "maxHops": 10 }
 ```
@@ -112,23 +120,23 @@ ssh_read_host(hostId, operation, interfaceName?, target?, prefix?, count?, maxHo
 - `apps/api/src/infrastructure/ssh/ssh-readonly-policy.ts` — enum, resolução fail-closed de fabricante (`resolveSshReadonlyVendor`), validação de parâmetros, templates por fabricante, `assertReadonlySshCommand`, `buildSshReadonlyPlan`.
 - `apps/api/src/infrastructure/ssh/ssh-readonly-service.ts` — execução, transporte por fabricante, redação/truncamento, saúde da fonte, `redactSshReadonlyOutput`.
 - `apps/api/src/ssh-readonly-routes.ts` — rota `POST /api/hosts/:hostId/ssh/read` (RBAC, schema estrito, mapeamento de erros, `no-store`); registrada em `apps/api/src/routes.ts`.
-- `tools/mcp-netvision/src/server.ts` — tool `ssh_read_host`, `SSH_READ_HOST_OPERATIONS`, `buildSshReadHostPayload`.
+- `tools/mcp-netvision/src/server.ts` — tool `ssh_read_host`, `SSH_READ_HOST_OPERATIONS`, `SSH_READ_HOST_TIMEOUT_MS`, `resolveUpstreamTimeoutMs`, `buildSshReadHostPayload`.
 - Testes (todos locais, sem produção):
-  - `ssh-readonly-policy.test.ts` — 137 testes: resolução de fabricante (inclui OLT/contradição/desconhecido), catálogo exaustivo (15 operações × 3 fabricantes) passando na allowlist, templates, validação de parâmetros, tentativas de injeção/escrita (`;`, `&&`, `|`, `$()`, crases, redirecionamento, multilinha, verbos proibidos), comando de um fabricante recusado no guard de outro.
+  - `ssh-readonly-policy.test.ts` — 152 testes: resolução de fabricante (inclui OLT/contradição/desconhecido), catálogo exaustivo (17 operações × 3 fabricantes) passando na allowlist, templates (inclui `MPLS_LDP`/`MPLS_LSP` e `MPLS_LSP` indisponível no RouterOS), validação de parâmetros, tentativas de injeção/escrita (`;`, `&&`, `|`, `$()`, crases, redirecionamento, multilinha, verbos proibidos), comando de um fabricante recusado no guard de outro.
   - `ssh-readonly-service.test.ts` — 20 testes: transporte Huawei/Juniper/RouterOS, `screen-length 0 temporary` só no Huawei, `exec` só no RouterOS, recusas antes de qualquer SSH (host/SSH desabilitado/fabricante/operação/parâmetros/credencial), erro de CLI como seção `ok=false`, falhas de transporte mapeadas (sem vazar senha), redação, `LOGS` tail, truncamento por seção e orçamento total.
-  - `ssh-readonly-routes.test.ts` — 19 testes: 401/403/200, operação/campo extra/parametro inválido → 400, mapeamento de erros do serviço, `no-store`, ausência de credenciais na resposta.
-  - `tools/mcp-netvision/src/server.test.ts` — tool registrada, enum completo (inclui `PING`/`TRACEROUTE`), sem tools administrativas, `buildSshReadHostPayload` só encaminha parâmetros tipados.
-  - Suítes existentes revalidadas: `src/infrastructure/ssh/*`, `host-routes.test.ts`, `security-p0-auth-bypass.test.ts` (rota nova nasce protegida pelo hook global) e `vsi-mcp-service-account-guard.test.ts` (conta de serviço do MCP-VSI continua sem acesso à rota nova) — 403 testes passando.
+  - `ssh-readonly-routes.test.ts` — 20 testes: 401/403/200, operação/campo extra/parametro inválido → 400, repasse de `PING`/`MPLS_LDP`/`MPLS_LSP`, mapeamento de erros do serviço, `no-store`, ausência de credenciais na resposta.
+  - `tools/mcp-netvision/src/server.test.ts` — 15 testes: tool registrada, enum completo (inclui `MPLS_LDP`/`MPLS_LSP`/`PING`/`TRACEROUTE`), sem tools administrativas, `buildSshReadHostPayload` só encaminha parâmetros tipados, prazo upstream explícito de 90 s acima do default de 30 s.
+  - Suítes existentes revalidadas: `src/infrastructure/ssh/*`, `host-routes.test.ts`, `security-p0-auth-bypass.test.ts` (rota nova nasce protegida pelo hook global) e `vsi-mcp-service-account-guard.test.ts` (conta de serviço do MCP-VSI continua sem acesso à rota nova) — 419 testes passando em 16 arquivos; typecheck API e MCP sem erros; build `tsup` da API OK.
 
 ## 7. Limitações e pendências
 
 - **Não publicado**: falta release da API + MCP e drop-in/restart (com aprovação). Nada foi alterado em produção.
 - Sem teste real em equipamento ainda; homologação sugerida: 1 host Huawei (ex.: IMPLANTAR), 1 Juniper MX204, 1 MikroTik com SSH habilitado (hoje os 4 MikroTik da VNT estão com `sshEnabled=false`) — somente comandos de leitura, comparando com SNMP/saída manual.
-- RouterOS v7 (BGP) e alguns modelos podem exigir templates adicionais; comandos não suportados retornam seção `ok=false` (não quebram a leitura).
+- RouterOS v7 (BGP), `/mpls ldp neighbor print` em RouterOS v6/v7 e `display transceiver diagnosis` em alguns modelos VRP podem exigir template/comportamento próprio — só o teste real em equipamento fecha (o restante já está coberto por seção `ok=false`). `show mpls lsp`/`show ldp session` no Junos e `display mpls ldp session` no VRP dependem de MPLS/LDP habilitado e da versão; comando não reconhecido retorna seção `ok=false` (não quebra a leitura).
 - `MAC_TABLE` no Junos usa `show ethernet-switching table` (EX/QFX); em MX o comando não existe e volta `ok=false`. `MAC_TABLE` no RouterOS depende de bridge (`/interface bridge host print`).
-- `OPTICAL_TRANSCEIVERS`/`ALARMS` indisponíveis no MikroTik nesta versão.
+- `OPTICAL_TRANSCEIVERS`, `ALARMS` e `MPLS_LSP` indisponíveis no MikroTik nesta versão.
 - Sem paginação de saída além do corte por bytes/linhas; `display logbuffer`/`/log print` são reduzidos no servidor.
-- A conta de serviço do **MCP-VSI dedicado** continua bloqueada para a rota nova (allowlist própria); o `netvision-mcp` usa a conta configurada em `NETVISION_MCP_USERNAME` (precisa ser ADMIN ou OPERATOR).
+- A conta de serviço do **MCP-VSI dedicado** continua bloqueada para a rota nova (allowlist própria); o `netvision-mcp` usa a conta configurada em `NETVISION_MCP_USERNAME` — deve ser **OPERATOR** (preferível) ou ADMIN; `VIEWER` → 403.
 - Operação `TRACEROUTE` no Junos não aceita `maxHops` (opção de CLI não homologada); usar sem o parâmetro.
 
 ## 8. Como adicionar uma operação nova
@@ -138,3 +146,13 @@ ssh_read_host(hostId, operation, interfaceName?, target?, prefix?, count?, maxHo
 3. Criar o template em `huaweiSections`/`juniperSections`/`mikroTikSections` (ou omitir para "não suportado").
 4. Adicionar o padrão ancorado correspondente em `ALLOWED_HUAWEI`/`ALLOWED_JUNIPER`/`ALLOWED_MIKROTIK`.
 5. Cobrir com teste de template + tentativa de injeção; rodar `ssh-readonly-policy.test.ts`, `ssh-readonly-service.test.ts`, `ssh-readonly-routes.test.ts` e `tools/mcp-netvision` (`npm test`).
+
+## 9. Checklist de publicação e homologação real (quando aprovado)
+
+1. Congelar `tools/list` da instância antes/depois (quantidade de tools varia por release — 33 na VNT na última medição) e confirmar `ssh_read_host` presente, sem tools administrativas.
+2. Confirmar o papel da conta do `netvision-mcp` (`GET /api/auth/me`): `OPERATOR` (preferível) ou `ADMIN`; `VIEWER` → 403.
+3. Publicar API + MCP (sem migration, sem flag); validar `/health`, `/ready` e restart limpo.
+4. Habilitar SSH em pelo menos 1 host por fabricante (MikroTik exige mudança de config — só com autorização); confirmar `Testar SSH` = `CONNECTED`.
+5. Sondar barato → caro: `VERSION` → `INTERFACES_STATUS` → `OPTICAL_TRANSCEIVERS` → `MPLS_LDP`/`MPLS_LSP` → `BGP_PEERS` → `PING count=1` → `TRACEROUTE`; cruzar óptica/status com SNMP e saída manual.
+6. Controles negativos: host falso (404), SSH desabilitado (409), campo `command` extra (400), operação fora do enum (400), injeção no `target`/`interfaceName` (400), operação não suportada no fabricante (422), `VIEWER` (403).
+7. Evidência sanitizada por operação e parecer GO/NO-GO por fabricante; registrar no `HISTORICO_IMPLEMENTACOES.md` e em `HOMOLOGACOES_EVIDENCIAS.md`.
