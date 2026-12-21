@@ -61,10 +61,38 @@ export interface SshReadonlyPlan {
 
 export type SshReadonlyPolicyErrorCode =
   | 'OPERATION_NOT_SUPPORTED_FOR_VENDOR'
+  | 'OPERATION_NOT_SUPPORTED_FOR_PLATFORM'
   | 'PARAM_REQUIRED'
   | 'PARAM_NOT_ALLOWED'
   | 'PARAM_INVALID'
   | 'COMMAND_NOT_ALLOWED';
+
+/**
+ * Familia/firmware do equipamento (evidencia de homologacao real na IMPLANTAR, 2026-12-21).
+ * A CLI varia dentro do proprio Huawei VRP:
+ *  - S6750 (S6700 V600R024): `display arp all` e `display transceiver ...` nao existem; `display memory-usage` nao existe;
+ *  - NE8000 (NetEngine 8000 V800R022): `display transceiver ...` nao existe; `display arp` exige `all`;
+ *  - S6730/S6720 (V200): comandos classicos (`display arp all`, `display transceiver diagnosis interface`, `display memory-usage`).
+ */
+export type SshReadonlyPlatform =
+  | 'HUAWEI_S6750_V600'
+  | 'HUAWEI_NE8000_V800'
+  | 'HUAWEI_S_V200'
+  | 'HUAWEI_GENERIC'
+  | 'JUNIPER_JUNOS'
+  | 'MIKROTIK_ROUTEROS';
+
+export function resolveSshReadonlyPlatform(device: { vendor?: string | null; model?: string | null; deviceType?: string | null }): SshReadonlyPlatform | null {
+  const vendor = resolveSshReadonlyVendor(device);
+  if (!vendor) return null;
+  if (vendor === 'JUNIPER_JUNOS') return 'JUNIPER_JUNOS';
+  if (vendor === 'MIKROTIK_ROUTEROS') return 'MIKROTIK_ROUTEROS';
+  const model = (device.model ?? '').trim().toUpperCase();
+  if (/^S6750(?:-|$|\s)/.test(model)) return 'HUAWEI_S6750_V600';
+  if (/^NE(?:8000|8\d{3}|40E|40|20)/.test(model)) return 'HUAWEI_NE8000_V800';
+  if (/^(?:S6730|S6720|S5730|S5735|S5720|S12700|S7700|S9700)/.test(model)) return 'HUAWEI_S_V200';
+  return 'HUAWEI_GENERIC';
+}
 
 export class SshReadonlyPolicyError extends Error {
   constructor(readonly code: SshReadonlyPolicyErrorCode, message: string) {
@@ -228,15 +256,22 @@ export function validateSshReadonlyParams(
   return out;
 }
 
-function huaweiSections(operation: SshReadonlyOperation, params: SshReadonlyParams): SshReadonlySectionPlan[] | null {
+function huaweiSections(
+  operation: SshReadonlyOperation,
+  params: SshReadonlyParams,
+  platform: SshReadonlyPlatform,
+): SshReadonlySectionPlan[] | null {
   switch (operation) {
     case 'VERSION':
       return [{ name: 'version', command: 'display version' }];
     case 'SYSTEM_RESOURCES':
-      return [
-        { name: 'cpu', command: 'display cpu-usage' },
-        { name: 'memory', command: 'display memory-usage' },
-      ];
+      // S6750 V600 nao reconhece `display memory-usage`; `display cpu-usage` funciona (resposta parcial real).
+      return platform === 'HUAWEI_S6750_V600'
+        ? [{ name: 'cpu', command: 'display cpu-usage' }]
+        : [
+            { name: 'cpu', command: 'display cpu-usage' },
+            { name: 'memory', command: 'display memory-usage' },
+          ];
     case 'INTERFACES_STATUS':
       return [{ name: 'interfaces', command: 'display interface brief' }];
     case 'INTERFACE_DETAIL':
@@ -262,10 +297,8 @@ function huaweiSections(operation: SshReadonlyOperation, params: SshReadonlyPara
     case 'ROUTING_TABLE':
       return [{ name: 'routing_table', command: huaweiRoutingTableCommand(params.prefix) }];
     case 'ARP_TABLE':
-      // Homologacao 2026-12-21: o VRP V600 (S6750/S6750-H) rejeita `display arp all` ("Too many parameters") e aceita
-      // `display arp`; porem o VRP V800 (NE8000) rejeita `display arp` ("Incomplete command") e exige `display arp all`.
-      // Nao ha um comando unico para as duas familias: mantem-se o classico `display arp all` (V200/V800) e a
-      // incompatibilidade do V600 fica documentada na matriz de homologacao.
+      // V200/V800: `display arp all` (V800 exige `all`). V600 e bloqueado em assertPlatformCapability (nao ha comando
+      // unico entre as familias: `display arp` funciona no V600 mas falha no V800).
       return [{ name: 'arp', command: 'display arp all' }];
     case 'MAC_TABLE':
       return [{ name: 'mac_table', command: 'display mac-address' }];
@@ -520,19 +553,40 @@ export function assertReadonlySshCommand(vendor: SshReadonlyVendor, command: str
   if (!ALLOWED_BY_VENDOR[vendor].some((pattern) => pattern.test(core))) reject();
 }
 
+/** Operacoes sem comandos homologados em determinada familia/firmware (fail-closed, 422 especifico). */
+function assertPlatformCapability(platform: SshReadonlyPlatform, operation: SshReadonlyOperation): void {
+  const unsupported: Partial<Record<SshReadonlyPlatform, readonly SshReadonlyOperation[]>> = {
+    HUAWEI_S6750_V600: ['ARP_TABLE', 'OPTICAL_TRANSCEIVERS'],
+    HUAWEI_NE8000_V800: ['OPTICAL_TRANSCEIVERS'],
+  };
+  if (unsupported[platform]?.includes(operation)) {
+    throw new SshReadonlyPolicyError(
+      'OPERATION_NOT_SUPPORTED_FOR_PLATFORM',
+      `Operacao ${operation} nao e suportada para ${platform}`,
+    );
+  }
+}
+
+function defaultPlatformFor(vendor: SshReadonlyVendor): SshReadonlyPlatform {
+  return vendor === 'HUAWEI_VRP' ? 'HUAWEI_GENERIC' : vendor === 'JUNIPER_JUNOS' ? 'JUNIPER_JUNOS' : 'MIKROTIK_ROUTEROS';
+}
+
 /**
- * Monta o plano de execucao (secoes + comandos) para (fabricante, operacao, parametros).
+ * Monta o plano de execucao (secoes + comandos) para (fabricante, operacao, parametros, plataforma).
  * Operacao sem template para o fabricante -> OPERATION_NOT_SUPPORTED_FOR_VENDOR.
+ * Operacao sem comando homologado na familia/firmware -> OPERATION_NOT_SUPPORTED_FOR_PLATFORM.
  */
 export function buildSshReadonlyPlan(
   vendor: SshReadonlyVendor,
   operation: SshReadonlyOperation,
   rawParams?: Record<string, unknown>,
+  platform: SshReadonlyPlatform = defaultPlatformFor(vendor),
 ): SshReadonlyPlan {
+  assertPlatformCapability(platform, operation);
   const params = validateSshReadonlyParams(operation, rawParams, vendor);
   const sections =
     vendor === 'HUAWEI_VRP'
-      ? huaweiSections(operation, params)
+      ? huaweiSections(operation, params, platform)
       : vendor === 'JUNIPER_JUNOS'
         ? juniperSections(operation, params)
         : mikroTikSections(operation, params);

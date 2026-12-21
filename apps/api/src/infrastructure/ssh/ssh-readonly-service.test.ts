@@ -213,7 +213,7 @@ describe('SshReadonlyService — recusas antes de qualquer SSH', () => {
 
 describe('SshReadonlyService — falhas de comando e de transporte', () => {
   it('erro de CLI Huawei (exit 0 com "Error:") vira secao ok=false sem derrubar a leitura', async () => {
-    const { repository, updateSourceHealth } = makeRepo(host());
+    const { repository, updateSourceHealth } = makeRepo(host({ model: 'S6730' }));
     const fake = makeClient({
       execute: async (_h, commands) => {
         const command = commands.at(-1);
@@ -319,7 +319,7 @@ describe('SshReadonlyService — redacao, linhas e truncamento', () => {
   });
 
   it('orcamento total de 64 KiB e respeitado entre secoes', async () => {
-    const { repository } = makeRepo(host());
+    const { repository } = makeRepo(host({ model: 'S6730' }));
     const big = 'x'.repeat(50_000);
     const fake = makeClient({
       execute: async (_h, commands) => [result({ stdout: '' }), result({ stdout: `${commands.at(-1)} ${big}` })],
@@ -355,5 +355,66 @@ describe('SshReadonlyService — redacao, linhas e truncamento', () => {
     await Promise.all([first, second]);
     const again = await service.read('host-1', { operation: 'VERSION' });
     expect(again.sections[0]!.ok).toBe(true);
+  });
+});
+
+describe('SshReadonlyService — compatibilidade por familia/firmware (homologacao 2026-12-21)', () => {
+  it('S6750 (V600): ARP_TABLE e OPTICAL_TRANSCEIVERS retornam 422 OPERATION_NOT_SUPPORTED_FOR_PLATFORM sem abrir SSH', async () => {
+    const { repository, getDecryptedSshCredentials } = makeRepo(host({ model: 'S6750' }));
+    const fake = makeClient();
+    const service = new SshReadonlyService(repository, fake.factory);
+    for (const operation of ['ARP_TABLE', 'OPTICAL_TRANSCEIVERS'] as const) {
+      const error = await expectReadonlyError(service.read('host-1', { operation }));
+      expect(error.status).toBe(422);
+      expect(error.code).toBe('OPERATION_NOT_SUPPORTED_FOR_PLATFORM');
+    }
+    expect(getDecryptedSshCredentials).not.toHaveBeenCalled();
+    expect(fake.factory).not.toHaveBeenCalled();
+  });
+
+  it('S6750 (V600): SYSTEM_RESOURCES executa somente display cpu-usage', async () => {
+    const { repository } = makeRepo(host({ model: 'S6750-H' }));
+    const fake = makeClient({
+      execute: async (_h, commands) => [result({ stdout: '' }), result({ stdout: `CPU ${commands.at(-1)}` })],
+    });
+    const response = await new SshReadonlyService(repository, fake.factory).read('host-1', { operation: 'SYSTEM_RESOURCES' });
+    expect(response.sections.map((section) => section.name)).toEqual(['cpu']);
+    expect(fake.execute).toHaveBeenCalledWith('10.0.0.1', ['screen-length 0 temporary', 'display cpu-usage']);
+  });
+
+  it('NE8000 (V800): OPTICAL_TRANSCEIVERS retorna 422 de plataforma; ARP_TABLE usa display arp all', async () => {
+    const { repository } = makeRepo(host({ model: 'NE8000 F1A', hostname: 'NE8-IXBR' }));
+    const fake = makeClient({
+      execute: async (_h, commands) => [result({ stdout: '' }), result({ stdout: commands.at(-1) === 'display arp all' ? 'IP ADDRESS MAC' : '' })],
+    });
+    const service = new SshReadonlyService(repository, fake.factory);
+    const optical = await expectReadonlyError(service.read('host-1', { operation: 'OPTICAL_TRANSCEIVERS' }));
+    expect(optical.status).toBe(422);
+    expect(optical.code).toBe('OPERATION_NOT_SUPPORTED_FOR_PLATFORM');
+    const arp = await service.read('host-1', { operation: 'ARP_TABLE' });
+    expect(arp.sections[0]).toMatchObject({ name: 'arp', ok: true });
+    expect(fake.execute).toHaveBeenCalledWith('10.0.0.1', ['screen-length 0 temporary', 'display arp all']);
+  });
+
+  it('S6730 (V200): mantem ARP_TABLE e OPTICAL_TRANSCEIVERS com interface', async () => {
+    const { repository } = makeRepo(host({ model: 'S6730-H24X6C' }));
+    const fake = makeClient({
+      execute: async (_h, commands) => [result({ stdout: '' }), result({ stdout: commands.at(-1) ?? '' })],
+    });
+    const service = new SshReadonlyService(repository, fake.factory);
+    const arp = await service.read('host-1', { operation: 'ARP_TABLE' });
+    expect(arp.sections[0]).toMatchObject({ name: 'arp', ok: true });
+    expect(fake.execute).toHaveBeenLastCalledWith('10.0.0.1', ['screen-length 0 temporary', 'display arp all']);
+    const optical = await service.read('host-1', { operation: 'OPTICAL_TRANSCEIVERS', params: { interfaceName: '100GE0/0/2' } });
+    expect(optical.sections[0]).toMatchObject({ name: 'optical', ok: true });
+    expect(fake.execute).toHaveBeenLastCalledWith('10.0.0.1', ['screen-length 0 temporary', 'display transceiver diagnosis interface 100GE0/0/2']);
+  });
+
+  it('RouterOS: "bad command name mpls" vira erro explicito de funcionalidade ausente', async () => {
+    const { repository } = makeRepo(host({ vendor: 'Mikrotik', model: 'CCR 1036', hostname: 'CCR 1036 - SERVIDOR' }));
+    const fake = makeClient({ executeExec: async () => result({ stdout: 'bad command name mpls (line 1 column 7)\n' }) });
+    const response = await new SshReadonlyService(repository, fake.factory).read('host-1', { operation: 'MPLS_LDP' });
+    expect(response.sections[0]).toMatchObject({ name: 'ldp_neighbor', ok: false });
+    expect(response.sections[0]!.error).toContain('MPLS nao suportado neste RouterOS');
   });
 });

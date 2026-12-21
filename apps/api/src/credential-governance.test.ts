@@ -53,6 +53,8 @@ describe('F-05: consumidores do cofre de credenciais SSH', () => {
       'infrastructure/ssh/optical-threshold-service.ts': 1, // limiares opticos
       // leitura de interfaces (HTTP/Huawei) + teste de conectividade MikroTik via canal exec, somente `system identity print` (revisado em 21/12/2026)
       'infrastructure/ssh/ssh-interface-service.ts': 3,
+      // ssh_read_host (MCP): credencial descriptografada por chamada na API, nunca retornada; comandos so de template read-only (revisado em 21/12/2026)
+      'infrastructure/ssh/ssh-readonly-service.ts': 1,
       'routes.ts': 1, // descoberta LLDP por SSH
       // delegacao do adaptador de demonstracao (sem cofre real)
       'infrastructure/persistence/demo-host-repository-adapter.ts': 1,

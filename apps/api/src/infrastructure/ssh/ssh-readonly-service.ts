@@ -4,6 +4,7 @@ import { SshClientImpl } from './ssh-client-impl';
 import {
   SshReadonlyPolicyError,
   buildSshReadonlyPlan,
+  resolveSshReadonlyPlatform,
   resolveSshReadonlyVendor,
   SSH_READONLY_LIMITS,
   type SshReadonlyOperation,
@@ -190,6 +191,7 @@ function classifyTransportError(error: unknown): { code: string; state: Exclude<
 function policyStatus(code: SshReadonlyPolicyError['code']): number {
   switch (code) {
     case 'OPERATION_NOT_SUPPORTED_FOR_VENDOR':
+    case 'OPERATION_NOT_SUPPORTED_FOR_PLATFORM':
       return 422;
     case 'PARAM_REQUIRED':
     case 'PARAM_INVALID':
@@ -234,7 +236,19 @@ async function runSection(
     return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, ok, error: ok ? null : firstErrorLine(result, JUNOS_CLI_ERROR) ?? 'Comando SSH falhou' };
   }
   const result = await client.executeExec(host, command);
-  const ok = result.exitCode === 0 && !ROUTEROS_CLI_ERROR.test(`${result.stdout}\n${result.stderr}`);
+  const cliOutput = `${result.stdout}\n${result.stderr}`;
+  const ok = result.exitCode === 0 && !ROUTEROS_CLI_ERROR.test(cliOutput);
+  // RouterOS v6 sem o pacote `mpls` instalado responde "bad command name mpls" a `/mpls ...`: e ausencia de
+  // funcionalidade, nao erro de sintaxe do template (homologado no CCR1036 6.46.1 em 2026-12-21).
+  if (!ok && command.startsWith('/mpls') && /bad command name mpls/i.test(cliOutput)) {
+    return {
+      stdout: result.stdout,
+      stderr: result.stderr,
+      exitCode: result.exitCode,
+      ok: false,
+      error: 'MPLS nao suportado neste RouterOS (menu/pacote mpls ausente)',
+    };
+  }
   return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, ok, error: ok ? null : firstErrorLine(result, ROUTEROS_CLI_ERROR) ?? 'Comando SSH falhou' };
 }
 
@@ -264,7 +278,8 @@ export class SshReadonlyService {
     }
     let plan: SshReadonlyPlan;
     try {
-      plan = buildSshReadonlyPlan(vendor, request.operation, request.params);
+      const platform = resolveSshReadonlyPlatform(host);
+      plan = buildSshReadonlyPlan(vendor, request.operation, request.params, platform ?? undefined);
     } catch (error) {
       if (error instanceof SshReadonlyPolicyError) {
         throw new SshReadonlyError(policyStatus(error.code), error.code, error.message);

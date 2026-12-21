@@ -34,6 +34,8 @@ A **produção alterada neste ciclo** foi exclusivamente a operadora **IMPLANTAR
 
 ## 2. Estado publicado na IMPLANTAR (snapshot atualizado em 2026-12-21)
 
+> Nota: o snapshot desta secao antecede a publicacao SSH/MCP de 21/12 (API ativa `ssh-readonly-fix2-ea8397c4`, MCP `mcp-ssh-readonly-ce5b1f06` com 65 tools — ver `docs/HOMOLOGACAO_SSH_READONLY_MCP.md`); o estado do codigo consolidado pos-consolidacao esta na §8.
+
 | Item | Estado atual |
 | --- | --- |
 | Operadora | **IMPLANTAR** (única alterada) |
@@ -169,3 +171,19 @@ Detalhes, tabela dos 18 equipamentos e procedimento em [`docs/OTIMIZACAO_AGENDAM
 - Candidato de integração: `prep/integracao-main-20261217` (merge limpo com `feature/physical-ne40e-m2k-b`; sem merge na `main`).
 - Checkout oficial `C:\projetos\GMJ-NetVision`: branch `feature/physical-ne40e-m2k-b` preservada com **115 alterações locais** (37 rastreadas + 78 caminhos não rastreados), protegidas fora do repositório em `C:\Users\g_men\.copilot\session-state\6fa58105-098f-4fc5-99de-750cfb0e847a\files\feature-physical-protection-20261217\`.
 - `main` local `d7261827` / remoto `79d6ec16`; nenhum merge definitivo foi executado.
+
+## 8. MCP consolidado e compatibilidade SSH (2026-12-21 — em codigo, NAO publicado)
+
+| Item | Estado |
+| --- | --- |
+| MCP publicado ativo (IMPLANTAR) | `mcp-ssh-readonly-ce5b1f06` (65 tools, bundle patchado) — inalterado nesta etapa |
+| API publicada ativa (IMPLANTAR) | `ssh-readonly-fix2-ea8397c4` — inalterada nesta etapa (o snapshot da §2 antecede a publicacao SSH de 21/12) |
+| MCP no branch `consolidation/graficos-implantar-20261217` | **65 tools no codigo-fonte** (`server.ts` + `engineering-tools.js` + `vsi-tools.ts`); build normal sem patch manual; `tools/list` identico ao publicado (diff 0); `ssh_read_host` com schema `.strict()` |
+| Compatibilidade SSH por plataforma | S6750 V600 e NE8000 V800 com capacidades explicitas (`OPERATION_NOT_SUPPORTED_FOR_PLATFORM` 422); S6730/S6720 V200 preservado; RouterOS MPLS ausente com erro explicito; Juniper MX204 e RouterOS v7 seguem sem homologacao real |
+| Identidade deterministica | `device-identity-resolver.ts` + testes; 10 hosts sem `vendor`/`model` com proposta `UPDATE`, `BHE-VTA-6730-MPLS-02` `UNRESOLVED`; **nada gravado em producao** |
+| Conta de servico do MCP | hoje `admin` (ADMIN); proposta `svc-mcp-operator` (OPERATOR, fora de `VSI_MCP_SERVICE_ACCOUNTS`) registrada em `docs/CATALOGO_MCP_NETVISION.md` §3.4; nao executada |
+| Gateway AION/HERMES | `ssh_read_host` ainda fora dos perfis; proposta de perfil restrito registrada; `gateway.json` nao alterado |
+| Validacao local | MCP 80/80; API 362 arquivos/5.733 testes (132 skipped, 0 falhas); API typecheck 0; build MCP identico ao publicado |
+| Plano de duas operadoras | `docs/PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md` (IMPLANTAR referencia → ITOP); Gates 1–4 pendentes de aprovacao |
+
+Pendencias novas: (1) aprovar e publicar a release consolidada API+MCP na IMPLANTAR (Gate 1); (2) apos publicar, repetir a matriz real das 17 operacoes com a classificacao por plataforma e aplicar (se aprovado) a proposta de identidade dos 10 hosts; (3) homologar RouterOS v7 e Juniper MX204 quando houver acesso; (4) aprovar conta `svc-mcp-operator`; (5) executar a Fase B somente leitura na ITOP (Gate 2).

@@ -253,3 +253,20 @@ Relatório completo: [`HOMOLOGACAO_SSH_READONLY_MCP.md`](./HOMOLOGACAO_SSH_READO
 | Impacto | 6 units `active`, `NRestarts=0`; `/ready` `ready` (`snmpGovernor.degraded=false`); Fast Observer `healthy=true` (`failures=0`); SNMP 19 `CONNECTED`, 10 187 amostras/10 min (coleta normal + seletiva 60 s contínuas); SSH health inalterado (15 CONNECTED/3 FAILED/1 CONFIGURED/4 DISABLED; MX204 `FAILED`→`TIMEOUT`); 0 erros ≥50 API/MCP; load1 1,55–3,72 (mediana 2,26); API RSS pico 974 MB → 573 MB; MCP ≤252 MB; disco 10 371→10 326 MB; WAL 128 MB estável; banco +5,8 MB/14 min (~25 MB/h) |
 | Pendências | Juniper MX204 SSH inacessível (investigar rede/ACL antes de homologar Junos); 11/19 hosts sem `vendor`/`model` → 422 fail-closed; V600/NE8000 sem `OPTICAL_TRANSCEIVERS` (comando não reconhecido) e V600 sem `ARP_TABLE`/`SYSTEM_RESOURCES.memory`; RouterOS 6.46.1 sem MPLS; `ssh_read_host` não exposto nos perfis do gateway AION/HERMES (decisão deliberada; exige autorização); conta do MCP é `admin`/ADMIN (preferível OPERATOR dedicada no futuro); consolidar linhagem do bundle MCP na branch |
 | Evidências | `/var/backups/netvision/20261221-ssh-readonly-ce5b1f06/homolog/` (`out/` 117 arquivos, `out_fix1/`, `impact.csv`, `progress.log`, `neg_api.json`, scripts); testes locais: policy 156, service 21, rotas 21, MCP 16, subset SSH/auth **425 testes em 16 arquivos**; typecheck 0; build OK |
+
+## 16. Consolidacao do MCP (65 tools) e compatibilidade SSH por plataforma — validacao local (2026-12-21, nada publicado)
+
+| Verificacao | Resultado |
+| --- | --- |
+| Build MCP oficial | `cd tools/mcp-netvision && npm run build` -> 65 tools; `tools/list` comparado JSON a JSON com o `tools/list` real de producao (`mcp-pppoe-online-20261213` + patch): `onlyProd=[]`, `onlyLocal=[]`, `diff count=0` (nomes, titulos, descricoes, annotations, `inputSchema`) |
+| Artefatos `dist` | 9/10 `dist/*.js` byte a byte iguais ao bundle publicado (`interface-brief-parser`, `ssh-interface-brief`, `vsi-dedicated*`, `vsi-tools`); `engineering-tools.js` identico em conteudo (782 linhas; so CRLF×LF); `server.js` difere apenas pelas mudancas consolidadas/intencionais |
+| `ssh_read_host` estrito | Schema `.strict()`; teste pelo protocolo MCP real (Cliente + `InMemoryTransport` contra API HTTP falsa): `{hostId, operation:"VERSION", command:"system-view"}` -> `isError`, **0 requisoes HTTP/SSH**; chamada valida envia `{"operation":"VERSION"}` |
+| Testes MCP | `npm test -w mcp-netvision`: **80/80** (`server.test.ts`, `interface-brief.test.ts`, `engineering-tools.test.js`, `ssh-readonly-strict.test.ts`) |
+| Testes API SSH/identidade/governanca | 4 arquivos SSH + `credential-governance.test.ts`: **243/243**; incluem 422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM` sem abrir SSH (S6750 ARP/OPTICAL; NE8000 OPTICAL), `SYSTEM_RESOURCES` V600 so `cpu`, traducao `bad command name mpls`, 15 testes do resolvedor de identidade |
+| API completa | `npx vitest run`: **362 arquivos / 5.733 testes passaram**, 132 skipped (ambiente), 0 falhas |
+| API typecheck | `npx tsc --noEmit`: **0 erros** |
+| Resolvedor de identidade (19 hosts `sshEnabled` reais, leitura) | 10 dos 11 hosts sem `vendor`/`model` com proposta `UPDATE` (Huawei S6730-H24X6C/S6730-H48X6C/S6720S-26Q-EI-24S-AC); `BHE-VTA-6730-MPLS-02` `UNRESOLVED` (sem `DeviceMetricSample`); nenhum registro alterado |
+| Conta do MCP (leitura) | `netvision-mcp.service` -> `NETVISION_MCP_USERNAME=admin` (papel ADMIN no banco); `svc-mcp-vsi` OPERATOR restrita a rotas VSI; senha nao lida |
+| Nao executado | deploy/publicacao, migration, `gateway.json`, criacao de conta, escrita em banco de producao, alteracao de equipamento, VNT/SPEEDWAY/ITOP/AION/HERMES |
+
+Relatorios: [`CATALOGO_MCP_NETVISION.md`](./CATALOGO_MCP_NETVISION.md), [`COMPATIBILIDADE_SSH_FABRICANTES.md`](./COMPATIBILIDADE_SSH_FABRICANTES.md), [`PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md`](./PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md).
