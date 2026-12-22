@@ -2,6 +2,8 @@
 
 **Escopo:** validar em campo o commit `2d5e6d70` (total PPPoE agregado por SNMP GET direcionado + exclusão de interfaces dinâmicas), sem deploy, sem restart, sem migration e sem alteração de equipamentos. **Nada foi publicado, migrado, limpo ou alterado em produção.** As únicas ações em produção foram consultas SQL `SELECT`/estatísticas e SNMP/SSH somente leitura nos equipamentos autorizados.
 
+> **Nota de atualização (2026-12-22):** o backport VNT descrito neste relatório foi **publicado e homologado na VNT em 2026-12-21 22:55:47 UTC** (release `vnt-pppoe-20261221T225530Z`; janela de 60 min; 0 amostras dinâmicas; GO com ressalva de memória). Ver [`PUBLICACAO_PPPOE_VNT_20261221.md`](./PUBLICACAO_PPPOE_VNT_20261221.md). As demais operadoras e a publicação do consolidado seguem não executadas.
+
 **Base de código validada:** `consolidation/graficos-implantar-20261217`, commit `2d5e6d70` + correções desta homologação (ver §9).
 
 ## 1. Resumo executivo e GO/NO-GO por operadora
