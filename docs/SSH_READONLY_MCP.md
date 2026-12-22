@@ -212,8 +212,10 @@ Pior caso por fabricante (soma real): Huawei `8 + 20 = 28 s` (PING/TRACEROUTE `8
 - `sshHostConcurrencyLimit(host)`: **Juniper = 1**, demais = `null` (sem limite novo).
 - Portao **global do processo** (`getSharedSshHostGate()`) compartilhado por `SshClientImpl` (`hostGate`), portanto vale para `ssh_read_host`, coletor BGP Junos (`JuniperJunosBgpSshProvider`), descoberta de interfaces (`SshInterfaceService`) e LLDP SSH.
 - **Fail-fast, sem fila e sem retry:** ocupado -> `SshHostBusyError` -> `429 SSH_READ_BUSY` no `ssh_read_host`; nos coletores a sessao da rodada falha e o ciclo seguinte tenta de novo. Nao ha tempestade de reconexoes contra o sshd (`connection-limit 20` sob inetd).
+- **`SSH_READ_BUSY` nao e falha de saude:** ocupacao e estado de execucao; `SshReadonlyService` nao grava `DeviceSourceHealth` (`FAILED`/`TIMEOUT`/`AUTH_INVALID`) nesse caso, o enriquecimento SSH do `SnmpService` pulado por host ocupado nao marca a fonte SSH como `FAILED` (o SNMP segue e `replaceInterfaces` acontece normalmente) e `SshInterfaceService.testConnectivity` sobe `429 SSH_READ_BUSY` em vez de `AUTH_INVALID`/`TIMEOUT`/`FAILED`.
 - Liberacao garantida em `finally` (sucesso, erro, timeout e abort). `signal` externo (orcamento total da API) aborta e **destroi** a conexao (antes `end()`), liberando socket e vaga do sshd.
 - `SSH_READONLY_CONCURRENCY_LIMIT` global continua **2** para toda a API (o limite por host do Juniper e adicional).
+- **Limitacao entre processos:** o portao e a memoria do processo da API. Outra instancia da API, um cron ou um coletor em processo separado nao compartilham o portao em memoria; para 1 sessao/host entre processos seria preciso lease persistente (padrao `MplsSshGovernor`/`MplsSshSessionLog`), nao implementado nesta etapa.
 
 ### 12.3 Protecao de consultas de rota no Juniper e classificacao da saida
 
@@ -230,11 +232,13 @@ Plataforma: `JUNIPER_MX_JUNOS` (modelo `MX*`) concentra o 422 de `MAC_TABLE`/`VL
 
 ### 12.4 `resolve_circuit` (MCP) / `POST /api/circuits/resolve` — SOMENTE LEITURA, SEM SSH
 
-- Entrada estrita: `{ query?, peerAddress?, deviceId? }` (pelo menos `query` ou `peerAddress`).
-- Fontes: PostgreSQL (`BgpPeer` + `Device` + `Interface`) e, opcionalmente, **SNMP read-only** de uma unica coluna (`jnxBgpM2PeerState`, `1.3.6.1.4.1.2636.5.1.1.2.1.1.1.2`) para confirmar `stateCode`, endereco local e indice de routing-instance.
-- **Nunca abre SSH**, nem para um candidato unico (`verification.ssh.used = false`).
-- Correspondencia por token inteiro em `peerDescription`, `displayName`, descricao/alias/nome da interface e `peerAddress`; zero ou >1 candidatos -> `NOT_FOUND` / `AMBIGUOUS` com a lista; **nunca** associa por proximidade de enderecos.
-- Saida: operadora/isolamento, equipamento (fabricante/modelo), interface (nome, ifIndex, unidade logica, pai, VLAN derivada apenas por unidade Junos com `vlanEvidence: "JUNOS_UNIT_TAG"`), enderecamento local/remoto (local via SNMP quando confirmado; prefixo/mascara `null` quando nao ha fonte homologada — nunca estimado), routing-instance (`id 0 -> DEFAULT_MASTER`, sem nome de VRF inventado), BGP (estado, ASNs, prefixos), `verification.snmp` e horarios.
-- Exemplo homologado (MX204, circuito ITOP): `ae0.3045` ifIndex 730, peer `10.200.200.230` (AS 264385) / local `10.200.200.229` (AS 268568), routing-instance `master` (id 0), VLAN 3045 (unidade), estado `ESTABLISHED`.
+> **Atualizado em 2026-12-22 para o contrato v2.** A fonte oficial e [`IDENTIFICACAO_INTELIGENTE_CIRCUITOS.md`](./IDENTIFICACAO_INTELIGENTE_CIRCUITOS.md). O texto abaixo e o resumo operacional; o v1 (`FOUND`, `vlanEvidence: JUNOS_UNIT_TAG`) foi removido.
+
+- Entrada estrita: `{ query?, peerAddress?, deviceId?, family?: 'IPV4'|'IPV6', cacheSeconds?: 0..3600 }` (pelo menos `query` ou `peerAddress`; campo extra -> 400).
+- Fontes, em ordem: PostgreSQL (`BgpPeer`, `Device`, `Interface`, `Alarm`, `MplsVsi`, historico BGP) -> cache SNMP em processo (TTL) -> SNMP read-only sob demanda (categoria `AUXILIARY`, teto 20 walks/resolucao): IP-MIB `ipAddressTable` (RFC 4293), IP-MIB `ipAddrTable` (RFC 1213, mascara IPv4), IPV6-MIB `ipv6AddrTable` e `jnxBgpM2PeerState` (so Juniper).
+- **Nunca abre SSH**, nem para um candidato unico (`verification.ssh.used = false`). Teste ao vivo e chamada explicita a `ssh_read_host` usando `answer.recommendedTest`.
+- Status: `RESOLVED | MULTIPLE_CIRCUITS | AMBIGUOUS | INCOMPLETE | NOT_FOUND | STALE`. `MULTIPLE_CIRCUITS` = redundancia legitima do mesmo rotulo; `AMBIGUOUS` = rotulos divergentes/duplicidade (nao escolhe, nao consulta SNMP); `STALE` = BGP > 900 s, trafego > 600 s ou interface > 3600 s.
+- Corretude: unidade logica nunca e VLAN (`vlan.outer/inner.status` so `CONFIRMED` com fonte; unidade vira `vlan.inference` `LOGICAL_UNIT_ONLY`/`LOW`); `qinq`/`encapsulamento` `UNKNOWN` sem fonte; peer BGP so por igualdade de IP; sem BGP, exige todos os tokens no mesmo registro; `IDLE` != falha, `UP` != trafego, trafego zero != indisponibilidade.
+- Capacidade: `capacity { physical, lag, logical, contracted, reference }`; **`contracted` sempre `UNKNOWN`** (nao inferida da velocidade fisica/LAG); `traffic.utilizationPercent` com `utilizationBasis` (`LAG`/`PHYSICAL`/`UNKNOWN`); `utilizationOfContractedPercent` sempre `null`; RX/TX absolutos preservados; `answer.limitations[]` registra que BGP/SNMP/trafego nao comprovam ausencia de perda/latencia/degradacao ponta a ponta.
+- Exemplo homologado (MX204, circuito ITOP): `ae0.3045` ifIndex 730, unidade 3045 (inferencia, nao VLAN confirmada), peer `10.200.200.230` (AS 264385) / local `10.200.200.229` (AS 268568), routing-instance `master` (id 0), `ESTABLISHED`, `utilizationBasis: LAG` (400 Gbps do `ae0`).
 - RBAC: `ADMIN`/`OPERATOR`; `VIEWER` -> 403. `Cache-Control: no-store`. Sem credenciais na resposta.
-- Se o operador pedir um teste ao vivo depois, o caminho e explicito e separado: `ssh_read_host` com `PING` + `source` + `routingInstance`, respeitando o portao por host.

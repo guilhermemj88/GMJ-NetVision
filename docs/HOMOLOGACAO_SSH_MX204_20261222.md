@@ -118,3 +118,24 @@ Conclusoes:
 - **Homologacao direta** (sessao SSH unica das 12:57 UTC) e **homologacao ponta a ponta** (Hermes -> gateway -> MCP -> API -> Juniper, 13:39:24 e 15:49:55/15:50:03) sao caminhos distintos: a direta exercita todos os 24 comandos do catalogo; a ponta a ponta exercita apenas `VERSION` e `PING` (e as 14 falhas por `readyTimeout` 8 s sao um artefato do codigo ainda nao publicado, nao da porta).
 - **Divergencia de credencial:** `SshCredential.port` continua **22** (`updatedAt 2026-11-18`) enquanto `Device.sshPort = 2222`; o codigo usa `Device.sshPort`, portanto a leitura funciona, mas o cofre guarda a porta antiga. Nao editar o banco diretamente: a reconciliacao entra pelo guard de acesso do Opus (reentrada de credencial ao mudar porta, `HOST_CREDENTIAL_REENTRY_REQUIRED`) — ver `docs/PLANO_INTEGRACAO_OPUS_20261222.md`.
 
+
+## 8. Baseline real do Hermes ANTES da publicacao (2026-12-22)
+
+O Hermes executou o diagnostico do circuito ITOP usando o MCP **atualmente publicado** na IMPLANTAR (codigo com `readyTimeout` 8 s e schema de `ssh_read_host` sem `source`). Evidencia do agente: `itop-mx204-diag/evidence.jsonl` — **fora do Git** (dados de campo); resumo sanitizado abaixo. Registrado como **baseline para comparacao pos-publicacao**.
+
+| Item | Resultado no baseline |
+| --- | --- |
+| BGP IPv4 | ESTABLISHED |
+| BGP IPv6 | ESTABLISHED |
+| Interface `ae0.3045` | UP/UP |
+| Trafego | RX 59,3 Mbps; TX 616 Mbps |
+| Erros e descartes | zerados |
+| `VERSION` | 2 tentativas `SSH_TIMEOUT` em ~8 s |
+| `PING` | 2 tentativas `SSH_TIMEOUT` em ~8 s; **nenhum PING executado** |
+| Intervalo de retry | 60 s |
+| Schema `ssh_read_host` | **sem suporte ao parametro `source`** |
+| Utilizacao reportada | 0,15% para 616 Mbps sobre os 400 Gbps do LAG `ae0` — matematicamente correto para o LAG, **nao** representa a banda contratada |
+
+Causa provavel compativel com o `readyTimeout` de 8 s **ainda publicado** e com os tempos de negociacao SSH do Juniper ja medidos (0,4–37,9 s). **Nao repetir a investigacao de firewall sem nova evidencia.**
+
+Checklist pos-publicacao (confirmar versao carregada da API, schema do MCP pelo gateway Hermes, `source`/`routingInstance`, `readyTimeout` 60 s, concorrencia por equipamento, `VERSION`, `PING` com origem `10.200.200.229` para `10.200.200.230`, comparacao antes x depois, ausencia de operacao pendente apos timeout, ausencia de regressao nos coletores): `docs/IDENTIFICACAO_INTELIGENTE_CIRCUITOS.md` §11.2.

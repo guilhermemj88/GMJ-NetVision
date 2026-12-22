@@ -1,5 +1,7 @@
 # Proposta — Identificacao automatica de circuitos (`resolve_circuit`) — 2026-12-22
 
+> **SUPERADO em 2026-12-22 pelo contrato v2.** A fonte oficial e [`IDENTIFICACAO_INTELIGENTE_CIRCUITOS.md`](./IDENTIFICACAO_INTELIGENTE_CIRCUITOS.md) (`resolve_circuit` v2 multi-fabricante: `RESOLVED`/`MULTIPLE_CIRCUITS`/`AMBIGUOUS`/`INCOMPLETE`/`NOT_FOUND`/`STALE`, unidade logica nunca e VLAN, capacidade fisica/LAG/logica x banda contratada, `cacheSeconds`/`family`). Este documento permanece como **historico** do v1 (`FOUND`, `vlanEvidence: JUNOS_UNIT_TAG`), removido do codigo; nao usar os campos abaixo como contrato atual.
+
 **Status:** **CODIGO LOCAL PRONTO E TESTADO, NAO PUBLICADO.** `POST /api/circuits/resolve` + tool MCP `resolve_circuit` (66a ferramenta local; registrada so no codigo-fonte, MCP publicado continua com 65). Sem SSH, sem migration, sem alteracao de equipamento.
 
 ## 1. Objetivo
