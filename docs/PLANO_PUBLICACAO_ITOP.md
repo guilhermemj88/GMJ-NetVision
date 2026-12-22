@@ -4,6 +4,8 @@
 **Base:** diagnostico somente leitura [`DIAGNOSTICO_ITOP_20261221.md`](./DIAGNOSTICO_ITOP_20261221.md) e plano geral [`PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md`](./PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md) (Fase B executada).
 **Status:** PLANO — **nada sera publicado na ITOP sem aprovacao especifica (Gate 3)**. Nenhuma alteracao foi feita na ITOP nesta etapa.
 
+**Atualizacao 2026-12-22:** preparacao da VNT retomada apos o backport PPPoE (`vnt-pppoe-20261221T225530Z`); reconciliacao detalhada de migrations ITOP x consolidado consolidada na secao 11 e no plano da VNT [`PLANO_CONVERGENCIA_VNT_20261222.md`](./PLANO_CONVERGENCIA_VNT_20261222.md). Gates G1–G3 continuam pendentes; nada foi alterado na ITOP.
+
 ## 1. Objetivo
 
 Levar a ITOP ao mesmo codigo-fonte oficial consolidado da IMPLANTAR (API + MCP + gateway v4 + modulo SSH READ-ONLY + `ssh_read_host` no perfil `ssh_readonly` do cliente Hermes), **sem fork permanente**, **sem copiar bundle/credenciais/inventario/dashboards da IMPLANTAR**, preservando as funcionalidades e configuracoes proprias da ITOP, com backup e rollback independentes.
@@ -179,3 +181,30 @@ Apos cada fase e por >=30 min apos a publicacao:
 ## 10. Fora de escopo desta etapa
 
 - Publicar na ITOP (Gate 3 pendente), alterar Hermes/AION, alterar VNT/SPEEDYWAY, alterar equipamentos, habilitar SSH no CCR1072, mudar retencao, expandir coleta, criar laboratorios, iniciar Docker Desktop.
+
+## 11. Atualizacao 2026-12-22 — reconciliacao de migrations e features ITOP (planejamento; nada executado)
+
+**Contexto:** a VNT recebeu o backport PPPoE (`vnt-pppoe-20261221T225530Z`) e o plano de convergencia definitiva esta em [`PLANO_CONVERGENCIA_VNT_20261222.md`](./PLANO_CONVERGENCIA_VNT_20261222.md). Nada foi publicado na ITOP; o estado de referencia continua sendo o diagnostico de 2026-12-21 (`00d993e`, 38 migrations aplicadas, 63 tools no MCP principal, gateway v3 com 33 tools, `aion-svc` VIEWER).
+
+**Features ITOP a incorporar ao repositorio oficial antes do Gate G1 (nao copiar configuracao/credenciais):**
+
+- `DiscoverySource.BGP_TRANSIT` no `schema.prisma`/`packages/shared` e `BgpPeer.discoverySource`; modelo de provedores BGP transit como nos cloud, auto-aplicacao de adjacencias descobertas e correlacao por mapa (`topology-auto-apply-service`, `topology-apply-service`).
+- Parsing de AS/descricao de peers BGP e robustez de prompts de senha inicial/desconexao SSH.
+- Descoberta VSI/VPLS/VPWS/L2VC via CLI Huawei, LDP local ID/remote-peer, `MplsDiscoveryState`/`memberDiscovery`; provedor BGP Junos read-only.
+- **Reconciliar** o polling PPPoE Juniper legado da branch ITOP com a regra definitiva do consolidado (`PppPollingService` escalar/GET direcionado; sem WALK periodico de sessoes; `search_pppoe_sessions` indisponivel); nao reintroduzir coleta individual sem validacao e autorizacao.
+- Preservar Web/topologia/rede ITOP (`wg-itop`, `netvision-hermes-proxy.socket`, `netvision-mcp-loopback-fw`, `SNMP_POLL_INTERVAL_SECONDS=60`, `OPTICAL_POLL_INTERVAL_SECONDS=300`, `ZABBIX_*`, contas `admin`/`operador`/`aion-svc`, CCR1072 sem SSH); a decisao Web (Opcao A/B) permanece no Gate G1.
+
+**Reconciliacao de migrations (57 do consolidado + 2 ITOP = 59 no repo oficial):**
+
+| Fato | Consolidado | ITOP | Tratamento |
+| --- | ---: | ---: | --- |
+| Migrations compartilhadas identicas | 36 | 36 | Ja aplicadas nos dois |
+| Exclusivas da ITOP | — | 2 (`20261022000000_bgp_peer_local_as`, `20261118000000_bgp_transit_discovery_source`) | Merge no repo oficial (features ITOP) |
+| Exclusivas do consolidado ausentes na ITOP | 21 (20 outras + `20261117000000_bgp_peer_local_as`) | — | 20 aplicadas via deploy; `20261117000000` registrada via `resolve --applied` na ITOP |
+| Total final | 57 | 38 | 59 em ambas (contando a duplicata resolvida) |
+
+1. `20261117000000_bgp_peer_local_as` permanece a migration canonica (SQL original, checksum preservado na IMPLANTAR): adiciona `localAs` em `BgpPeer`.
+2. A duplicata ITOP `20261022000000_bgp_peer_local_as` deve permanecer como **marcador de compatibilidade sem efeito** no diretorio de migrations (ou baseline documentado), para que instancias novas/VNT nao executem `ADD COLUMN` duplicado antes de `20261117000000`. Na ITOP, a coluna ja existe; `20261117000000` e registrada com `prisma migrate resolve --applied 20261117000000_bgp_peer_local_as` apos conferir `information_schema.columns`. **Testar em copia restaurada** o comportamento do Prisma quanto a divergencia de checksum da migration ITOP ja aplicada; se houver bloqueio, usar o procedimento de baseline/resolve documentado, sem editar `_prisma_migrations` manualmente.
+3. `20261118000000_bgp_transit_discovery_source` fica inalterada (`ALTER TYPE "DiscoverySource" ADD VALUE IF NOT EXISTS 'BGP_TRANSIT'`): ja aplicada na ITOP; aplicavel sem conflito na VNT/IMPLANTAR.
+4. Aplicar as 20 outras migrations ausentes na ITOP; validar em copia restaurada: `prisma migrate deploy`, `prisma migrate diff` sem diferencas, contagens e tabelas novas vazias. Total aplicado: ITOP 38 + 20 + 1 resolve = **59**; VNT 35 + 24 = **59**; IMPLANTAR 57 + 2 = **59** (se o merge ITOP ocorrer antes da VNT, ver §5 do plano da VNT: 24 pendentes na VNT).
+5. **Nada disso foi executado na ITOP nesta etapa:** Gate G1 (merge features + migrations reconciliadas + testes + diff Web) continua aberto; Gates G2/G3 (backup e aprovacao) tambem. Nao publicar, nao aplicar migrations, nao alterar gateways/contas/Hermes/equipamentos.

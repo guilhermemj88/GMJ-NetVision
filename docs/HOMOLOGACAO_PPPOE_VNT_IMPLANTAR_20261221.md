@@ -3,6 +3,8 @@
 **Escopo:** validar em campo o commit `2d5e6d70` (total PPPoE agregado por SNMP GET direcionado + exclusão de interfaces dinâmicas), sem deploy, sem restart, sem migration e sem alteração de equipamentos. **Nada foi publicado, migrado, limpo ou alterado em produção.** As únicas ações em produção foram consultas SQL `SELECT`/estatísticas e SNMP/SSH somente leitura nos equipamentos autorizados.
 
 > **Nota de atualização (2026-12-22):** o backport VNT descrito neste relatório foi **publicado e homologado na VNT em 2026-12-21 22:55:47 UTC** (release `vnt-pppoe-20261221T225530Z`; janela de 60 min; 0 amostras dinâmicas; GO com ressalva de memória). Ver [`PUBLICACAO_PPPOE_VNT_20261221.md`](./PUBLICACAO_PPPOE_VNT_20261221.md). As demais operadoras e a publicação do consolidado seguem não executadas.
+>
+> **Distinção IF-MIB ao vivo × legado PostgreSQL (obrigatória):** os totais de 13.134/13.136 neste relatório referem-se a **linhas dinâmicas legadas armazenadas no PostgreSQL** (inventário histórico acumulado), não a interfaces presentes no IF-MIB no momento nem a sessões ativas. No audit, o IF-MIB ao vivo da VNT tinha RIO 142 (3 `<pppoe-*>`), DED 121 (27), NOC 39 (0 `<pppoe-*>`; 2 PPTP + 1 L2TP), CGNAT 20, NE40-BNG 157 e NE8000-BNG 111 (0 dinâmicas); ver §2.1 de [`PPPOE_MONITORAMENTO.md`](./PPPOE_MONITORAMENTO.md).
 
 **Base de código validada:** `consolidation/graficos-implantar-20261217`, commit `2d5e6d70` + correções desta homologação (ver §9).
 
