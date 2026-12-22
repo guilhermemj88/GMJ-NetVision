@@ -46,6 +46,10 @@ export interface SshReadonlyParams {
   count?: number;
   maxHops?: number;
   lines?: number;
+  /** IP literal de origem para PING/TRACEROUTE (Huawei IPv4 `-a`; Junos `source` IPv4/IPv6 — homologado no MX204 2026-12-22). */
+  source?: string;
+  /** Routing-instance/VRF do Junos para PING/TRACEROUTE (`routing-instance <nome>`); somente Juniper. */
+  routingInstance?: string;
 }
 
 export interface SshReadonlySectionPlan {
@@ -121,6 +125,7 @@ export const SSH_READONLY_LIMITS = {
 } as const;
 
 const INTERFACE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/:-]{0,63}$/;
+const ROUTING_INSTANCE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const HOSTNAME = /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 
 /**
@@ -192,8 +197,8 @@ const PARAMS_BY_OPERATION: Record<SshReadonlyOperation, { required: readonly (ke
   LOGS: { required: [], optional: ['lines'] },
   ALARMS: { required: [], optional: [] },
   VLAN: { required: [], optional: [] },
-  PING: { required: ['target'], optional: ['count'] },
-  TRACEROUTE: { required: ['target'], optional: ['maxHops'] },
+  PING: { required: ['target'], optional: ['count', 'source', 'routingInstance'] },
+  TRACEROUTE: { required: ['target'], optional: ['maxHops', 'source', 'routingInstance'] },
 };
 
 function intInRange(value: unknown, min: number, max: number): value is number {
@@ -237,6 +242,38 @@ export function validateSshReadonlyParams(
     }
     out.prefix = params.prefix;
   }
+  if (params.source !== undefined) {
+    if (vendor === 'MIKROTIK_ROUTEROS') {
+      throw new SshReadonlyPolicyError('PARAM_NOT_ALLOWED', 'source nao e suportado em MikroTik RouterOS');
+    }
+    if (typeof params.source !== 'string' || isIP(params.source) === 0) {
+      throw new SshReadonlyPolicyError('PARAM_INVALID', 'source invalido (use endereco IPv4 ou IPv6 literal)');
+    }
+    if (out.target !== undefined && params.source === out.target) {
+      throw new SshReadonlyPolicyError('PARAM_INVALID', 'source deve ser diferente de target');
+    }
+    if (vendor === 'HUAWEI_VRP' && isIP(params.source) !== 4) {
+      throw new SshReadonlyPolicyError('PARAM_NOT_ALLOWED', 'source IPv6 nao e homologado em Huawei VRP');
+    }
+    out.source = params.source;
+  }
+  if (params.routingInstance !== undefined) {
+    if (vendor !== 'JUNIPER_JUNOS') {
+      throw new SshReadonlyPolicyError('PARAM_NOT_ALLOWED', 'routingInstance so e suportado em Juniper Junos');
+    }
+    if (
+      typeof params.routingInstance !== 'string' ||
+      !ROUTING_INSTANCE_NAME.test(params.routingInstance) ||
+      FORBIDDEN_WORDS.test(params.routingInstance)
+    ) {
+      throw new SshReadonlyPolicyError('PARAM_INVALID', 'routingInstance invalido');
+    }
+    if (params.routingInstance === 'master') {
+      // Evidencia MX204 (JUNOS 23.4R2-S7.4): `routing-instance master` -> "invalid routing instance `master'".
+      throw new SshReadonlyPolicyError('PARAM_INVALID', 'routingInstance master e o padrao do Junos: omita o parametro');
+    }
+    out.routingInstance = params.routingInstance;
+  }
   if (params.count !== undefined) {
     if (!intInRange(params.count, SSH_READONLY_LIMITS.minCount, SSH_READONLY_LIMITS.maxCount)) {
       throw new SshReadonlyPolicyError('PARAM_INVALID', `count deve ser inteiro entre ${SSH_READONLY_LIMITS.minCount} e ${SSH_READONLY_LIMITS.maxCount}`);
@@ -245,6 +282,7 @@ export function validateSshReadonlyParams(
   }
   if (params.maxHops !== undefined) {
     if (vendor === 'JUNIPER_JUNOS') {
+      // JUNOS 23.4 aceita `max-hops` no traceroute, mas nao foi homologado em campo; segue fail-closed explicito.
       throw new SshReadonlyPolicyError('PARAM_NOT_ALLOWED', 'maxHops nao e suportado em Juniper Junos');
     }
     if (!intInRange(params.maxHops, SSH_READONLY_LIMITS.minMaxHops, SSH_READONLY_LIMITS.maxMaxHops)) {
@@ -318,12 +356,15 @@ function huaweiSections(
     case 'PING': {
       const count = params.count ?? SSH_READONLY_LIMITS.defaultCount;
       const v6 = isIP(params.target!) === 6;
-      return [{ name: 'ping', command: v6 ? `ping ipv6 -c ${count} ${params.target}` : `ping -c ${count} ${params.target}` }];
+      // `-a <source>` e a sintaxe Huawei homologada (VSI diagnostics); somente IPv4 (validateSshReadonlyParams).
+      const source = params.source ? `-a ${params.source} ` : '';
+      return [{ name: 'ping', command: v6 ? `ping ipv6 -c ${count} ${params.target}` : `ping ${source}-c ${count} ${params.target}` }];
     }
     case 'TRACEROUTE': {
       const hops = params.maxHops ?? SSH_READONLY_LIMITS.defaultMaxHops;
       const v6 = isIP(params.target!) === 6;
-      return [{ name: 'traceroute', command: v6 ? `tracert ipv6 -m ${hops} ${params.target}` : `tracert -m ${hops} ${params.target}` }];
+      const source = params.source ? `-a ${params.source} ` : '';
+      return [{ name: 'traceroute', command: v6 ? `tracert ipv6 -m ${hops} ${params.target}` : `tracert ${source}-m ${hops} ${params.target}` }];
     }
     default:
       return null;
@@ -381,10 +422,14 @@ function juniperSections(operation: SshReadonlyOperation, params: SshReadonlyPar
     case 'PING': {
       const count = params.count ?? SSH_READONLY_LIMITS.defaultCount;
       const v6 = isIP(params.target!) === 6;
-      return [{ name: 'ping', command: v6 ? `ping inet6 ${params.target} count ${count} | no-more` : `ping ${params.target} count ${count} | no-more` }];
+      // `source <ip>` e `routing-instance <ri>`: homologados no MX204 JUNOS 23.4R2-S7.4 (2026-12-22), nessa ordem.
+      const extras = `${params.source ? ` source ${params.source}` : ''}${params.routingInstance ? ` routing-instance ${params.routingInstance}` : ''}`;
+      return [{ name: 'ping', command: v6 ? `ping inet6 ${params.target} count ${count}${extras} | no-more` : `ping ${params.target} count ${count}${extras} | no-more` }];
     }
-    case 'TRACEROUTE':
-      return [{ name: 'traceroute', command: `traceroute ${params.target} | no-more` }];
+    case 'TRACEROUTE': {
+      const extras = `${params.source ? ` source ${params.source}` : ''}${params.routingInstance ? ` routing-instance ${params.routingInstance}` : ''}`;
+      return [{ name: 'traceroute', command: `traceroute ${params.target}${extras} | no-more` }];
+    }
     default:
       return null;
   }
@@ -452,6 +497,9 @@ function stripJuniperPager(command: string): string {
 const TARGET = '[A-Za-z0-9.:-]{1,253}';
 const IFACE = '[A-Za-z0-9][A-Za-z0-9._/:-]{0,63}';
 const PREFIX = '[0-9A-Fa-f:./]{2,49}';
+/** Tunable concreto de origem (IPv4/IPv6 literal) e nome de routing-instance Junos (sem espacos/metacaracteres). */
+const SOURCE_ADDR = '[0-9A-Fa-f:.]{3,45}';
+const RI = '[A-Za-z0-9][A-Za-z0-9._-]{0,63}';
 
 const ALLOWED_HUAWEI: readonly RegExp[] = [
   /^display version$/,
@@ -477,8 +525,10 @@ const ALLOWED_HUAWEI: readonly RegExp[] = [
   /^display alarm active$/,
   /^display vlan$/,
   new RegExp(`^ping -c [1-5] ${TARGET}$`),
+  new RegExp(`^ping -a \\d{1,3}(?:\\.\\d{1,3}){3} -c [1-5] ${TARGET}$`),
   new RegExp(`^ping ipv6 -c [1-5] ${TARGET}$`),
   new RegExp(`^tracert -m \\d{1,2} ${TARGET}$`),
+  new RegExp(`^tracert -a \\d{1,3}(?:\\.\\d{1,3}){3} -m \\d{1,2} ${TARGET}$`),
   new RegExp(`^tracert ipv6 -m \\d{1,2} ${TARGET}$`),
 ];
 
@@ -504,8 +554,17 @@ const ALLOWED_JUNIPER: readonly RegExp[] = [
   /^show system alarms$/,
   /^show vlans$/,
   new RegExp(`^ping ${TARGET} count [1-5]$`),
+  new RegExp(`^ping ${TARGET} count [1-5] source ${SOURCE_ADDR}$`),
+  new RegExp(`^ping ${TARGET} count [1-5] routing-instance ${RI}$`),
+  new RegExp(`^ping ${TARGET} count [1-5] source ${SOURCE_ADDR} routing-instance ${RI}$`),
   new RegExp(`^ping inet6 ${TARGET} count [1-5]$`),
+  new RegExp(`^ping inet6 ${TARGET} count [1-5] source ${SOURCE_ADDR}$`),
+  new RegExp(`^ping inet6 ${TARGET} count [1-5] routing-instance ${RI}$`),
+  new RegExp(`^ping inet6 ${TARGET} count [1-5] source ${SOURCE_ADDR} routing-instance ${RI}$`),
   new RegExp(`^traceroute ${TARGET}$`),
+  new RegExp(`^traceroute ${TARGET} source ${SOURCE_ADDR}$`),
+  new RegExp(`^traceroute ${TARGET} routing-instance ${RI}$`),
+  new RegExp(`^traceroute ${TARGET} source ${SOURCE_ADDR} routing-instance ${RI}$`),
 ];
 
 const ALLOWED_MIKROTIK: readonly RegExp[] = [
@@ -558,14 +617,26 @@ export function assertReadonlySshCommand(vendor: SshReadonlyVendor, command: str
   if (!ALLOWED_BY_VENDOR[vendor].some((pattern) => pattern.test(core))) reject();
 }
 
-/** Operacoes sem comandos homologados em determinada familia/firmware (fail-closed, 422 especifico). */
+/**
+ * Capacidades negativas por plataforma (fail-closed, 422 especifico) e excecoes ao template padrao.
+ *
+ * Juniper MX204 (JUNOS 23.4R2-S7.4, homologacao real IMPLANTAR 2026-12-22):
+ *  - `MAC_TABLE`: `show ethernet-switching table` e comando da familia EX/QFX (ethernet-switching); o MX204
+ *    (router) responde "syntax error, expecting <command>" e ainda ecoa o texto pos-"ethernet-switching table"
+ *    como se fosse comando — por isso e 422 antes de abrir SSH, nao uma secao que falha;
+ *  - `VLAN`: idem (`show vlans` e de switches EX/QFX; no MX os dominios L2 sao bridge domains).
+ * Nao ha template homologado para esses dois no MX204; permanecem disponiveis para nos Junos de switch (EX/QFX)
+ * quando houver evidencia real de campo.
+ */
+const UNSUPPORTED_BY_PLATFORM: Partial<Record<SshReadonlyPlatform, readonly SshReadonlyOperation[]>> = {
+  HUAWEI_S6750_V600: ['ARP_TABLE', 'OPTICAL_TRANSCEIVERS'],
+  HUAWEI_NE8000_V800: ['OPTICAL_TRANSCEIVERS'],
+  HUAWEI_NE40_V800: ['OPTICAL_TRANSCEIVERS'],
+  JUNIPER_JUNOS: ['MAC_TABLE', 'VLAN'],
+};
+
 function assertPlatformCapability(platform: SshReadonlyPlatform, operation: SshReadonlyOperation): void {
-  const unsupported: Partial<Record<SshReadonlyPlatform, readonly SshReadonlyOperation[]>> = {
-    HUAWEI_S6750_V600: ['ARP_TABLE', 'OPTICAL_TRANSCEIVERS'],
-    HUAWEI_NE8000_V800: ['OPTICAL_TRANSCEIVERS'],
-    HUAWEI_NE40_V800: ['OPTICAL_TRANSCEIVERS'],
-  };
-  if (unsupported[platform]?.includes(operation)) {
+  if (UNSUPPORTED_BY_PLATFORM[platform]?.includes(operation)) {
     throw new SshReadonlyPolicyError(
       'OPERATION_NOT_SUPPORTED_FOR_PLATFORM',
       `Operacao ${operation} nao e suportada para ${platform}`,

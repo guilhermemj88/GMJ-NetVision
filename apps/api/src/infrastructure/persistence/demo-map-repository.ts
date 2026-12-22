@@ -1225,7 +1225,8 @@ export class DemoMapRepository {
     return true;
   }
 
-  private applySsh(host: HostRecord, input: SshHostInput): void {
+  /** Aceita `SshHostInput` completo (criacao) ou sem `port` (PATCH: ausente preserva a porta atual). */
+  private applySsh(host: HostRecord, input: Omit<SshHostInput, 'port'> & { port?: number }): void {
     host.sshEnabled = input.enabled;
     if (!input.enabled) {
       host.ssh = null;
@@ -1241,7 +1242,7 @@ export class DemoMapRepository {
     this.credentials.set(host.id, stored);
     host.ssh = {
       host: input.host || host.managementIp,
-      port: input.port,
+      port: input.port ?? host.ssh?.port ?? 22,
       username: input.username,
       credentialConfigured: Boolean(stored.ssh),
       authenticationType: 'PASSWORD',
@@ -1253,7 +1254,7 @@ export class DemoMapRepository {
   }
 
   private assertCredentialEncryption(
-    ssh: SshHostInput | undefined,
+    ssh: (Omit<SshHostInput, 'port'> & { port?: number }) | undefined,
     snmp: SnmpHostInput | undefined,
   ): void {
     if (

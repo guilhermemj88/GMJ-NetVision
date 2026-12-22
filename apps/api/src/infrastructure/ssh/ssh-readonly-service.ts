@@ -65,6 +65,8 @@ export interface SshReadonlyClientConfig {
   password: string;
   contextCommand: string | null;
   timeoutMs: number;
+  /** Tempo para conexao + negociacao + autenticacao (ssh2 `readyTimeout`). Default 8 s (Huawei/MikroTik). */
+  readyTimeoutMs?: number;
 }
 
 export interface SshReadonlyCommandResult {
@@ -92,6 +94,13 @@ export const SSH_READONLY_CONCURRENCY_LIMIT = 2;
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const PING_TRACEROUTE_TIMEOUT_MS = 45_000;
+/**
+ * Junos: o sshd do MX204 (OpenSSH 9.7 sob inetd) leva de 0,4 s a ~38 s (mediana 8,7 s; p90 16,6 s) para
+ * emitir o banner/KEXINIT — cada conexao nova paga esse custo. O `readyTimeout` de 8 s do ssh2 expirava antes
+ * do banner (SSH_TIMEOUT 502 mesmo com a porta correta); 60 s cobre a cauda medida com folga. O prazo total
+ * da secao continua limitado por `shellTimeoutMs` (`timeoutMs`), entao o teto real vira ~timeoutMs + 60 s.
+ */
+const JUNIPER_READY_TIMEOUT_MS = 60_000;
 
 const HUAWEI_CLI_ERROR = /(?:^|[\r\n])\s*(?:Error:|%\s*(?:Error|Unrecognized|Incomplete|Wrong|Too many|Ambiguous)|Info:\s+(?:Unrecognized|Wrong|Incomplete|Too many))/i;
 const JUNOS_CLI_ERROR = /^\s*error:/im;
@@ -114,6 +123,7 @@ function defaultClientFactory(config: SshReadonlyClientConfig): SshReadonlyClien
       username: config.username,
       password: config.password,
       contextCommand: config.contextCommand,
+      readyTimeout: config.readyTimeoutMs ?? JUNIPER_READY_TIMEOUT_MS,
       shellTimeoutMs: config.timeoutMs,
     });
   }
@@ -303,6 +313,7 @@ export class SshReadonlyService {
         password: credentials.password,
         contextCommand: host.ssh.contextCommand ?? null,
         timeoutMs,
+        ...(plan.vendor === 'JUNIPER_JUNOS' ? { readyTimeoutMs: JUNIPER_READY_TIMEOUT_MS } : {}),
       });
       const sections: SshReadonlySectionResult[] = [];
       let remainingBytes = SSH_READONLY_OUTPUT_LIMITS.maxTotalBytes;

@@ -48,6 +48,12 @@ const sshContextCommand = z
 const sshInput = z.object({
   enabled: z.boolean(), host: z.string().max(255), port: z.number().int().min(1).max(65_535).default(22), username: z.string().max(128), password: z.string().min(1).max(1_024).optional(), clearCredential: z.boolean().optional(), contextCommand: sshContextCommand,
 });
+/**
+ * No PATCH, `port` e OPCIONAL: sem valor explicito o `updateHost` preserva a porta ja cadastrada
+ * (ex.: 2222 do MX204) em vez de cair no default 22 do schema de criacao. So campo de topo `ssh.port`
+ * define a porta; nenhum fluxo de descoberta/importacao/polling escreve `sshPort`.
+ */
+const sshUpdateInput = sshInput.extend({ port: z.number().int().min(1).max(65_535).optional() });
 const snmpInput = z.object({
   enabled: z.boolean(), version: z.enum(['SNMP_V2C', 'SNMP_V3']), host: z.string().max(255), port: z.number().int().min(1).max(65_535).default(161), community: z.string().min(1).max(1_024).optional(), username: z.string().max(128), securityLevel: z.enum(['NO_AUTH_NO_PRIV', 'AUTH_NO_PRIV', 'AUTH_PRIV']), authProtocol: z.enum(['MD5', 'SHA', 'SHA256']).nullable(), authPassword: z.string().min(1).max(1_024).optional(), privacyProtocol: z.enum(['DES', 'AES', 'AES256']).nullable(), privacyPassword: z.string().min(1).max(1_024).optional(), clearCredential: z.boolean().optional(),
 });
@@ -56,7 +62,7 @@ const basicHostFields = {
 };
 const createHostSchema = z.object({ ...basicHostFields, zabbix: zabbixInput, ssh: sshInput, snmp: snmpInput });
 const updateHostSchema = z.object({
-  hostname: basicHostFields.hostname.optional(), displayName: basicHostFields.displayName.optional(), managementIp: basicHostFields.managementIp.optional(), vendor: basicHostFields.vendor.optional(), model: basicHostFields.model.optional(), deviceType: basicHostFields.deviceType.optional(), site: basicHostFields.site.optional(), description: basicHostFields.description.optional(), notes: basicHostFields.notes.optional(), origin: basicHostFields.origin.optional(), zabbix: zabbixInput.optional(), ssh: sshInput.optional(), snmp: snmpInput.optional(), bgpMonitoringEnabled: z.boolean().optional(),
+  hostname: basicHostFields.hostname.optional(), displayName: basicHostFields.displayName.optional(), managementIp: basicHostFields.managementIp.optional(), vendor: basicHostFields.vendor.optional(), model: basicHostFields.model.optional(), deviceType: basicHostFields.deviceType.optional(), site: basicHostFields.site.optional(), description: basicHostFields.description.optional(), notes: basicHostFields.notes.optional(), origin: basicHostFields.origin.optional(), zabbix: zabbixInput.optional(), ssh: sshUpdateInput.optional(), snmp: snmpInput.optional(), bgpMonitoringEnabled: z.boolean().optional(),
 });
 
 interface MapMembershipRepository {

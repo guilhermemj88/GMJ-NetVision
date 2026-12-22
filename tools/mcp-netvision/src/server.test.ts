@@ -194,6 +194,10 @@ test("buildSshReadHostPayload forwards only typed allow-listed params (never fre
     operation: "TRACEROUTE",
     params: { target: "2001:db8::1", maxHops: 10 },
   });
+  assert.deepEqual(buildSshReadHostPayload("PING", { target: "10.200.200.230", count: 3, source: "10.200.200.229", routingInstance: "mgmt_junos" }), {
+    operation: "PING",
+    params: { target: "10.200.200.230", count: 3, source: "10.200.200.229", routingInstance: "mgmt_junos" },
+  });
   const smuggled = buildSshReadHostPayload("VERSION", { command: "reboot", raw: "system-view", target: undefined } as never);
   assert.deepEqual(smuggled, { operation: "VERSION" });
   assert.doesNotMatch(JSON.stringify(smuggled), /reboot|system-view/);

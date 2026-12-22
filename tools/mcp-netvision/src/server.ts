@@ -633,7 +633,7 @@ export const SSH_READ_HOST_OPERATIONS = [
     "PING",
     "TRACEROUTE",
 ] as const;
-const SSH_READ_HOST_PARAM_KEYS = ["interfaceName", "target", "prefix", "count", "maxHops", "lines"] as const;
+const SSH_READ_HOST_PARAM_KEYS = ["interfaceName", "target", "prefix", "count", "maxHops", "lines", "source", "routingInstance"] as const;
 /** Monta o corpo de `ssh_read_host` apenas com operacao + parametros tipados da allowlist (nunca texto livre). */
 export function buildSshReadHostPayload(
     operation: (typeof SSH_READ_HOST_OPERATIONS)[number],
@@ -656,6 +656,8 @@ export const SSH_READ_HOST_INPUT_SCHEMA = z.object({
     count: z.number().int().min(1).max(5).optional(),
     maxHops: z.number().int().min(1).max(30).optional(),
     lines: z.number().int().min(1).max(200).optional(),
+    source: z.string().min(1).max(45).optional(),
+    routingInstance: z.string().min(1).max(64).optional(),
 }).strict();
 
 export function createNetVisionMcpServer() {
@@ -799,8 +801,10 @@ export function createNetVisionMcpServer() {
             "The API holds the SSH credential and enforces a per-vendor command allowlist; there is no free-text command, no configuration mode and no administrative/disconnect action. " +
             "Operations: VERSION; SYSTEM_RESOURCES; INTERFACES_STATUS; INTERFACE_DETAIL (requires interfaceName); OPTICAL_TRANSCEIVERS (optional interfaceName); BGP_PEERS; " +
             "MPLS_LDP (LDP peers/sessions); MPLS_LSP (LSPs; Junos also returns route table inet.3); " +
-            "ROUTING_TABLE (optional prefix, IP or CIDR); ARP_TABLE; MAC_TABLE; LLDP_NEIGHBORS; LOGS (optional lines 1-200); ALARMS; VLAN; PING (requires target, optional count 1-5); " +
-            "TRACEROUTE (requires target, optional maxHops 1-30 on Huawei/MikroTik). Some operations are not available on every vendor (e.g. ALARMS/OPTICAL_TRANSCEIVERS/MPLS_LSP on RouterOS) and are refused by the API.",
+            "ROUTING_TABLE (optional prefix, IP or CIDR); ARP_TABLE; MAC_TABLE; LLDP_NEIGHBORS; LOGS (optional lines 1-200); ALARMS; VLAN; " +
+            "PING (requires target, optional count 1-5, optional source IP literal and routingInstance on Juniper); " +
+            "TRACEROUTE (requires target, optional maxHops 1-30 on Huawei/MikroTik, optional source and routingInstance on Juniper). " +
+            "Some operations are not available on every vendor/platform (e.g. ALARMS/OPTICAL_TRANSCEIVERS/MPLS_LSP on RouterOS; MAC_TABLE/VLAN on Juniper MX; ARP/OPTICAL V600; OPTICAL V800) and are refused by the API.",
         inputSchema: SSH_READ_HOST_INPUT_SCHEMA,
     }, async ({ hostId, operation, ...params }) => {
         const payload = buildSshReadHostPayload(operation, params);

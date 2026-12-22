@@ -482,7 +482,7 @@ export class PrismaHostRepository implements HostRepository {
           zabbixIp: input.zabbix.enabled ? input.zabbix.ip : null,
           sshEnabled: input.ssh.enabled,
           sshHost: input.ssh.enabled ? input.ssh.host || input.managementIp : null,
-          sshPort: input.ssh.port,
+          sshPort: input.ssh.port ?? 22,
           sshUsername: input.ssh.enabled ? input.ssh.username : null,
           sshAuthentication: input.ssh.enabled ? 'PASSWORD' : null,
           sshContextCommand: input.ssh.enabled
@@ -558,16 +558,17 @@ export class PrismaHostRepository implements HostRepository {
         }
         if (input.ssh.password) {
           const encryptedPayload = this.encryptSsh(input.ssh.password);
+          const sshCredentialPort = input.ssh.port ?? existing.sshPort;
           if (sshCredentialId) {
             await tx.sshCredential.update({
               where: { id: sshCredentialId },
-              data: { port: input.ssh.port, username: input.ssh.username, encryptedPayload },
+              data: { port: sshCredentialPort, username: input.ssh.username, encryptedPayload },
             });
           } else {
             const created = await tx.sshCredential.create({
               data: {
                 name: `${existing.hostname} SSH`,
-                port: input.ssh.port,
+                port: sshCredentialPort,
                 username: input.ssh.username,
                 encryptedPayload,
               },
@@ -605,7 +606,8 @@ export class PrismaHostRepository implements HostRepository {
             ? {
                 sshEnabled: input.ssh.enabled,
                 sshHost: input.ssh.enabled ? input.ssh.host || existing.managementIp : null,
-                sshPort: input.ssh.port,
+                // Porta personalizada (ex.: 2222) so muda quando o PATCH envia `ssh.port`; ausente preserva a atual.
+                sshPort: input.ssh.port ?? existing.sshPort,
                 sshUsername: input.ssh.enabled ? input.ssh.username : null,
                 sshAuthentication: input.ssh.enabled ? 'PASSWORD' : null,
                 ...(input.ssh.contextCommand === undefined
@@ -1718,7 +1720,7 @@ export class PrismaHostRepository implements HostRepository {
     const credential = await tx.sshCredential.create({
       data: {
         name: `${hostname} SSH`,
-        port: input.port,
+        port: input.port ?? 22,
         username: input.username,
         encryptedPayload: this.encryptSsh(input.password),
       },

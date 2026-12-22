@@ -370,3 +370,92 @@ describe('import Zabbix -> NetVision com SNMP v2c automatico', () => {
     expect(response.body).not.toContain(SECRET);
   });
 });
+
+describe('PATCH /api/hosts — porta SSH personalizada preservada quando o PATCH nao envia ssh.port', () => {
+  const sshBase = {
+    enabled: true,
+    host: '45.168.203.250',
+    port: 2222,
+    username: 'guilherme',
+    password: 'senha-ssh-de-teste',
+  };
+  const hostBase = {
+    hostname: 'BHE-VTA-MX204-BGP-01',
+    displayName: 'BHE-VTA-MX204-BGP-01',
+    managementIp: '45.168.203.250',
+    vendor: 'Juniper',
+    model: 'MX204',
+    deviceType: 'router',
+    site: '',
+    description: '',
+    notes: '',
+    origin: 'MANUAL',
+    zabbix: { enabled: false, hostId: '', hostName: '', primaryInterfaceId: '', ip: '' },
+    ssh: sshBase,
+    snmp: {
+      enabled: false,
+      version: 'SNMP_V2C',
+      host: '',
+      port: 161,
+      username: '',
+      securityLevel: 'NO_AUTH_NO_PRIV',
+      authProtocol: null,
+      privacyProtocol: null,
+    },
+  };
+
+  async function createWithSsh2222() {
+    const harness = await createHarness({ vault: new CredentialVault(TEST_KEY) });
+    const created = await harness.app.inject({ method: 'POST', url: '/api/hosts', payload: hostBase });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id as string;
+    expect(created.json().ssh.port).toBe(2222);
+    return { ...harness, id };
+  }
+
+  it('PATCH com ssh sem port mantem 2222 (nao volta ao default 22)', async () => {
+    const { app, id } = await createWithSsh2222();
+    const patched = await app.inject({
+      method: 'PATCH',
+      url: `/api/hosts/${id}`,
+      payload: { ssh: { enabled: true, host: '45.168.203.250', username: 'guilherme' } },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json().ssh.port).toBe(2222);
+  });
+
+  it('PATCH com ssh.port explicito altera a porta', async () => {
+    const { app, id } = await createWithSsh2222();
+    const patched = await app.inject({
+      method: 'PATCH',
+      url: `/api/hosts/${id}`,
+      payload: { ssh: { enabled: true, host: '45.168.203.250', username: 'guilherme', port: 2200 } },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json().ssh.port).toBe(2200);
+  });
+
+  it('PATCH de campos nao-SSH nao altera a porta nem a configuracao SSH', async () => {
+    const { app, id } = await createWithSsh2222();
+    const patched = await app.inject({
+      method: 'PATCH',
+      url: `/api/hosts/${id}`,
+      payload: { notes: 'observacao' },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json().ssh.port).toBe(2222);
+    expect(patched.json().ssh.username).toBe('guilherme');
+  });
+
+  it('POST /api/hosts sem ssh.port continua usando o default 22 na criacao', async () => {
+    const harness = await createHarness({ vault: new CredentialVault(TEST_KEY) });
+    const { port: _omitted, ...sshWithoutPort } = sshBase;
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/api/hosts',
+      payload: { ...hostBase, ssh: sshWithoutPort },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().ssh.port).toBe(22);
+  });
+});

@@ -899,7 +899,8 @@ export interface CreateHostInput extends HostBasicInput {
 }
 export type UpdateHostInput = Partial<HostBasicInput> & {
   zabbix?: ZabbixHostInput;
-  ssh?: SshHostInput;
+  /** `ssh.port` e opcional no PATCH: ausente preserva a porta ja cadastrada (nunca volta ao default 22). */
+  ssh?: Omit<SshHostInput, 'port'> & { port?: number };
   snmp?: SnmpHostInput;
   bgpMonitoringEnabled?: boolean;
 };

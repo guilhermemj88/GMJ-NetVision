@@ -69,7 +69,12 @@ describe('catalogo: toda operacao suportada gera comandos que passam na allowlis
           }
         } catch (error) {
           expect(error).toBeInstanceOf(SshReadonlyPolicyError);
-          expect((error as SshReadonlyPolicyError).code).toBe('OPERATION_NOT_SUPPORTED_FOR_VENDOR');
+          const code = (error as SshReadonlyPolicyError).code;
+          const platformBlocked =
+            vendor === 'JUNIPER_JUNOS' &&
+            (operation === 'MAC_TABLE' || operation === 'VLAN') &&
+            code === 'OPERATION_NOT_SUPPORTED_FOR_PLATFORM';
+          expect(platformBlocked || code === 'OPERATION_NOT_SUPPORTED_FOR_VENDOR', `${vendor} ${operation} -> ${code}`).toBe(true);
         }
       });
     }
@@ -140,12 +145,10 @@ describe('templates Juniper Junos', () => {
     expect(plan('JUNIPER_JUNOS', 'ROUTING_TABLE').sections[0]!.command).toBe('show route | no-more');
     expect(plan('JUNIPER_JUNOS', 'ROUTING_TABLE', { prefix: '2001:db8::/32' }).sections[0]!.command).toBe('show route 2001:db8::/32 | no-more');
     expect(plan('JUNIPER_JUNOS', 'ARP_TABLE').sections[0]!.command).toBe('show arp | no-more');
-    expect(plan('JUNIPER_JUNOS', 'MAC_TABLE').sections[0]!.command).toBe('show ethernet-switching table | no-more');
     expect(plan('JUNIPER_JUNOS', 'LLDP_NEIGHBORS').sections[0]!.command).toBe('show lldp neighbors | no-more');
     expect(plan('JUNIPER_JUNOS', 'LOGS').sections[0]!.command).toBe('show log messages | last 50 | no-more');
     expect(plan('JUNIPER_JUNOS', 'LOGS', { lines: 25 }).sections[0]!.command).toBe('show log messages | last 25 | no-more');
     expect(plan('JUNIPER_JUNOS', 'ALARMS').sections[0]!.command).toBe('show system alarms | no-more');
-    expect(plan('JUNIPER_JUNOS', 'VLAN').sections[0]!.command).toBe('show vlans | no-more');
     expect(plan('JUNIPER_JUNOS', 'OPTICAL_TRANSCEIVERS').sections[0]!.command).toBe('show interfaces diagnostics optics | no-more');
     expect(plan('JUNIPER_JUNOS', 'OPTICAL_TRANSCEIVERS', { interfaceName: 'et-0/0/0' }).sections[0]!.command).toBe(
       'show interfaces diagnostics optics et-0/0/0 | no-more',
@@ -161,6 +164,36 @@ describe('templates Juniper Junos', () => {
     expect(plan('JUNIPER_JUNOS', 'PING', { target: '2001:db8::1' }).sections[0]!.command).toBe('ping inet6 2001:db8::1 count 3 | no-more');
     expect(plan('JUNIPER_JUNOS', 'TRACEROUTE', { target: '8.8.8.8' }).sections[0]!.command).toBe('traceroute 8.8.8.8 | no-more');
     expect(policyError(() => plan('JUNIPER_JUNOS', 'TRACEROUTE', { target: '8.8.8.8', maxHops: 10 })).code).toBe('PARAM_NOT_ALLOWED');
+  });
+
+  it('MX204 JUNOS 23.4R2-S7.4 (2026-12-22): MAC_TABLE e VLAN sao 422 de plataforma', () => {
+    for (const operation of ['MAC_TABLE', 'VLAN'] as const) {
+      expect(policyError(() => plan('JUNIPER_JUNOS', operation)).code).toBe('OPERATION_NOT_SUPPORTED_FOR_PLATFORM');
+    }
+  });
+
+  it('MX204: ping/traceroute com source e routing-instance (sintaxe homologada em campo)', () => {
+    expect(plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', count: 3, source: '10.200.200.229' }).sections[0]!.command).toBe(
+      'ping 10.200.200.230 count 3 source 10.200.200.229 | no-more',
+    );
+    expect(plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', source: '10.200.200.229', routingInstance: 'mgmt_junos' }).sections[0]!.command).toBe(
+      'ping 10.200.200.230 count 3 source 10.200.200.229 routing-instance mgmt_junos | no-more',
+    );
+    expect(plan('JUNIPER_JUNOS', 'PING', { target: '2001:db8::1', source: '2001:db8::2' }).sections[0]!.command).toBe(
+      'ping inet6 2001:db8::1 count 3 source 2001:db8::2 | no-more',
+    );
+    expect(plan('JUNIPER_JUNOS', 'TRACEROUTE', { target: '10.200.200.230', source: '10.200.200.229' }).sections[0]!.command).toBe(
+      'traceroute 10.200.200.230 source 10.200.200.229 | no-more',
+    );
+    expect(plan('JUNIPER_JUNOS', 'TRACEROUTE', { target: '10.200.200.230', source: '10.200.200.229', routingInstance: 'mgmt_junos' }).sections[0]!.command).toBe(
+      'traceroute 10.200.200.230 source 10.200.200.229 routing-instance mgmt_junos | no-more',
+    );
+    for (const section of [
+      ...plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', source: '10.200.200.229', routingInstance: 'mgmt_junos' }).sections,
+      ...plan('JUNIPER_JUNOS', 'TRACEROUTE', { target: '10.200.200.230', source: '10.200.200.229' }).sections,
+    ]) {
+      expect(() => assertReadonlySshCommand('JUNIPER_JUNOS', section.command)).not.toThrow();
+    }
   });
 });
 
@@ -266,6 +299,41 @@ describe('validacao de parametros — nada do chamador entra no comando sem vali
     expect(policyError(() => plan('HUAWEI_VRP', 'LOGS', { lines: 201 })).code).toBe('PARAM_INVALID');
     expect(policyError(() => plan('HUAWEI_VRP', 'TRACEROUTE', { target: '8.8.8.8', maxHops: 0 })).code).toBe('PARAM_INVALID');
     expect(policyError(() => plan('HUAWEI_VRP', 'TRACEROUTE', { target: '8.8.8.8', maxHops: 31 })).code).toBe('PARAM_INVALID');
+  });
+
+  it('source/routingInstance: allowlist por operacao e fabricante, IP literal e nome simples', () => {
+    // Somente PING/TRACEROUTE aceitam source/routingInstance.
+    expect(policyError(() => plan('JUNIPER_JUNOS', 'VERSION', { source: '10.0.0.1' })).code).toBe('PARAM_NOT_ALLOWED');
+    expect(policyError(() => plan('JUNIPER_JUNOS', 'BGP_PEERS', { routingInstance: 'master' })).code).toBe('PARAM_NOT_ALLOWED');
+    // routingInstance e exclusivo do Junos; source nao vale no RouterOS; IPv6 source nao e homologado no Huawei.
+    expect(policyError(() => plan('HUAWEI_VRP', 'PING', { target: '8.8.8.8', routingInstance: 'master' })).code).toBe('PARAM_NOT_ALLOWED');
+    expect(policyError(() => plan('MIKROTIK_ROUTEROS', 'PING', { target: '8.8.8.8', source: '10.0.0.1' })).code).toBe('PARAM_NOT_ALLOWED');
+    expect(policyError(() => plan('HUAWEI_VRP', 'PING', { target: '2001:db8::1', source: '2001:db8::2' })).code).toBe('PARAM_NOT_ALLOWED');
+    // IP literal (hostname nao entra como source) e diferente do target.
+    for (const source of ['router.example.com', '10.0.0.0/24', '10.0.0.1; reboot', '10.0.0.1 -c 9', '']) {
+      expect(policyError(() => plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', source })).code).toBe('PARAM_INVALID');
+    }
+    expect(policyError(() => plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', source: '10.200.200.230' })).code).toBe('PARAM_INVALID');
+    // `master` e o routing-instance padrao do Junos (recusado pelo equipamento); omitir o parametro.
+    expect(policyError(() => plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', routingInstance: 'master' })).code).toBe('PARAM_INVALID');
+    // routingInstance: nome simples, sem espacos/metacaracteres/verbos.
+    for (const routingInstance of ['master; reboot', 'a b', '$(id)', 'configure', 'reset', '-master', '']) {
+      if (routingInstance === '') {
+        expect(policyError(() => plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', routingInstance })).code).toBe('PARAM_INVALID');
+        continue;
+      }
+      expect(policyError(() => plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', routingInstance })).code).toBe('PARAM_INVALID');
+    }
+  });
+
+  it('Huawei: source IPv4 gera ping/tracert -a (sintaxe homologada em VSI diagnostics)', () => {
+    expect(plan('HUAWEI_VRP', 'PING', { target: '10.100.101.255', count: 3, source: '10.100.101.0' }).sections[0]!.command).toBe(
+      'ping -a 10.100.101.0 -c 3 10.100.101.255',
+    );
+    expect(plan('HUAWEI_VRP', 'TRACEROUTE', { target: '10.100.101.255', maxHops: 8, source: '10.100.101.0' }).sections[0]!.command).toBe(
+      'tracert -a 10.100.101.0 -m 8 10.100.101.255',
+    );
+    expect(plan('HUAWEI_VRP', 'PING', { target: '8.8.8.8', source: '10.100.101.0' }).sections[0]!.command).toBe('ping -a 10.100.101.0 -c 3 8.8.8.8');
   });
 });
 

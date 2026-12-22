@@ -2,7 +2,7 @@
  * Leitura SSH sob demanda (MCP `ssh_read_host`) — SOMENTE LEITURA.
  *
  *   POST /api/hosts/:hostId/ssh/read
- *     { operation: <enum fechado>, params?: { interfaceName?, target?, prefix?, count?, maxHops?, lines? } }
+ *     { operation: <enum fechado>, params?: { interfaceName?, target?, prefix?, count?, maxHops?, lines?, source?, routingInstance? } }
  *
  * Nenhum texto livre vira comando: a rota aceita apenas a operacao do enum e parametros tipados; o comando
  * executado e o template fixo do fabricante em `ssh-readonly-policy.ts`. A credencial SSH fica no servidor.
@@ -35,6 +35,8 @@ const paramsSchema = z
     count: z.number().int().min(SSH_READONLY_LIMITS.minCount).max(SSH_READONLY_LIMITS.maxCount).optional(),
     maxHops: z.number().int().min(SSH_READONLY_LIMITS.minMaxHops).max(SSH_READONLY_LIMITS.maxMaxHops).optional(),
     lines: z.number().int().min(SSH_READONLY_LIMITS.minLines).max(SSH_READONLY_LIMITS.maxLines).optional(),
+    source: z.string().min(1).max(45).optional(),
+    routingInstance: z.string().min(1).max(64).optional(),
   })
   .strict();
 const bodySchema = z

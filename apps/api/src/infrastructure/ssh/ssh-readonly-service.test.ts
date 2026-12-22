@@ -86,6 +86,8 @@ describe('SshReadonlyService — transporte por fabricante', () => {
       contextCommand: null,
       timeoutMs: 20_000,
     });
+    // Huawei mantem o readyTimeout padrao do ssh2 (8 s): so o Juniper recebe o prazo estendido de handshake.
+    expect(fake.configs[0]!.readyTimeoutMs).toBeUndefined();
     expect(fake.execute).toHaveBeenCalledWith('10.0.0.1', ['screen-length 0 temporary', 'display version']);
     expect(fake.executeExec).not.toHaveBeenCalled();
     expect(response).toMatchObject({
@@ -113,11 +115,27 @@ describe('SshReadonlyService — transporte por fabricante', () => {
     const service = new SshReadonlyService(repository, fake.factory);
     const response = await service.read('host-1', { operation: 'VERSION' });
 
-    expect(fake.configs[0]).toMatchObject({ vendor: 'JUNIPER_JUNOS', contextCommand: 'cli', timeoutMs: 20_000 });
+    expect(fake.configs[0]).toMatchObject({ vendor: 'JUNIPER_JUNOS', contextCommand: 'cli', timeoutMs: 20_000, readyTimeoutMs: 60_000 });
     expect(fake.execute).toHaveBeenCalledWith('10.0.0.2', ['show version | no-more']);
     expect(fake.executeExec).not.toHaveBeenCalled();
     expect(response.platform).toBe('JUNIPER_JUNOS');
     expect(response.sections[0]).toMatchObject({ name: 'version', ok: true });
+  });
+
+  it('Juniper Junos: PING com source/routingInstance usa o template homologado no MX204', async () => {
+    const device = host({ vendor: 'Juniper', model: 'MX204', deviceType: 'router', ssh: { host: '10.0.0.2', port: 2222, username: 'op', credentialConfigured: true, authenticationType: 'PASSWORD', contextCommand: null } });
+    const { repository } = makeRepo(device);
+    const fake = makeClient({ execute: async () => [result({ stdout: 'PING 10.200.200.230: 3 packets transmitted, 3 received\n' })] });
+    const service = new SshReadonlyService(repository, fake.factory);
+    const response = await service.read('host-1', {
+      operation: 'PING',
+      params: { target: '10.200.200.230', count: 2, source: '10.200.200.229', routingInstance: 'mgmt_junos' },
+    });
+    expect(fake.configs[0]).toMatchObject({ vendor: 'JUNIPER_JUNOS', port: 2222, timeoutMs: 45_000, readyTimeoutMs: 60_000 });
+    expect(fake.execute).toHaveBeenCalledWith('10.0.0.2', [
+      'ping 10.200.200.230 count 2 source 10.200.200.229 routing-instance mgmt_junos | no-more',
+    ]);
+    expect(response.sections[0]).toMatchObject({ name: 'ping', ok: true });
   });
 
   it('MikroTik RouterOS: canal exec, uma secao por comando print, sem shell interativo', async () => {
