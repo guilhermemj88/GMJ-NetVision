@@ -32,7 +32,7 @@ Resultado esperado: MCP principal **64 → 65** ferramentas; gateway/Hermes **33
 | `patch-ssh-readonly.cjs` | `4466dbf4182b28c908f884f815c50b7533200027529757c34b1f98263bb8c2d1` (conteúdo idêntico ao consolidado `e5374093`) |
 | `mcp_gateway.py` (v4) | `74bda933e8b1fe0e44b892056170e52589e831071f5f8bb3e4d0b60f75970c6f` |
 | `validate-candidate.sh` (referência) | — |
-| Bundle API ativo reconstruído | `e2f3867ae3a1287c29a15f0af473fe8d7a83ef1e2181eef23947fbcb1b74019` (idêntico à VNT) |
+| Bundle API ativo reconstruído | `e2f3867ae3a1287c229a15f0af473fe8d7a83ef1e2181eef23947fbcb1b74019` (idêntico à VNT) |
 | Bundle API candidato | `8d2c7354cdda71045614e1df0485cccef9972bcc2188e1230ba0a80ecd7da7b9` (1.787.459 B) |
 | MCP `server.js` ativo | `53d6c94065181471373ad9e2337ebf6e7a6333faa241fad4e7bb04c401cb1b4f` |
 | MCP `server.js` patchado | `5f2e60cd519beed5fbbc92dd0506e1f86f7bdf59f09e54705adcdb8b02f5fe84` |

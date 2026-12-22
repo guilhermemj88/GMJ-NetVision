@@ -25,7 +25,7 @@ OPERATOR_ENV="${OPERATOR_ENV:-/etc/netvision/mcp-operator.env}"
 install -d -m 0750 "$OUT_DIR"
 
 python3 - "$OUT_DIR" "$OPERATOR_ENV" "$ONLY_HOSTS" <<'PY'
-import http.cookiejar, json, os, subprocess, sys, time, urllib.error, urllib.request
+import http.cookiejar, json, os, re, subprocess, sys, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 out_dir, operator_env, only_raw = sys.argv[1:4]
@@ -58,6 +58,7 @@ GENERAL_OPS = [
     'ROUTING_TABLE',
     'LLDP_NEIGHBORS',
 ]
+INTERFACE_RE = re.compile(r'^(?:100GE|40GE|25GE|10GE|GigabitEthernet|Ethernet|Eth-Trunk)\d')
 
 def parse_sse_tool(raw: str):
     for line in raw.splitlines():
@@ -147,14 +148,29 @@ for host in targets:
     enabled = bool(host.get('sshEnabled'))
     state = ((host.get('sourceHealth') or {}).get('SSH') or {}).get('state')
     operations = []
+    interface_name = None
     if vendor == 'Huawei' and enabled and state == 'CONNECTED':
-        operations = GENERAL_OPS + ['OPTICAL_TRANSCEIVERS']
+        for item in host.get('interfaces') or []:
+            candidate = (item or {}).get('name') or ''
+            if INTERFACE_RE.match(candidate):
+                interface_name = candidate
+                break
+        operations = [{'operation': op} for op in GENERAL_OPS]
+        operations.append({'operation': 'INTERFACE_DETAIL', 'params': {'interfaceName': interface_name} if interface_name else None})
+        operations.append({'operation': 'OPTICAL_TRANSCEIVERS'})
     else:
-        operations = ['VERSION']
-    for operation in operations:
-        api = call_ssh_tool(host.get('id'), operation)
+        operations = [{'operation': 'VERSION'}]
+    for entry in operations:
+        operation = entry['operation']
+        params = entry.get('params')
+        if operation == 'INTERFACE_DETAIL' and not params:
+            summary = {'outcome': 'SKIPPED_NO_INTERFACE', 'status': None, 'code': 'NO_INTERFACE_NAME'}
+            results.append({'hostname': hostname, 'vendor': vendor, 'model': model, 'sshEnabled': enabled, 'sshState': state, 'operation': operation, **summary})
+            print(f"{hostname} {operation} outcome=SKIPPED_NO_INTERFACE")
+            continue
+        api = call_ssh_tool(host.get('id'), operation, params)
         summary = classify(host, operation, summarize(api))
-        results.append({'hostname': hostname, 'vendor': vendor, 'model': model, 'sshEnabled': enabled, 'sshState': state, 'operation': operation, **summary})
+        results.append({'hostname': hostname, 'vendor': vendor, 'model': model, 'sshEnabled': enabled, 'sshState': state, 'operation': operation, **({'interfaceName': params.get('interfaceName')} if params else {}), **summary})
         print(f"{hostname} {operation} outcome={summary['outcome']} status={summary.get('status')} code={summary.get('code')}")
         time.sleep(1.0)
 
