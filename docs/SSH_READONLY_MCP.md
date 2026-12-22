@@ -93,8 +93,8 @@ Garantias:
 - `DeviceSourceHealth` (fonte `SSH`) é atualizada com `CONNECTED` em leitura concluída e com o estado de transporte (`TIMEOUT`, `AUTH_INVALID`, `UNREACHABLE`, `FAILED`) em falha de conexão — erro de CLI do próprio comando não marca a fonte como falha;
 - o log estruturado registra apenas `hostId`, `platform`, `operation`, nº de seções, `allOk`, `durationMs` (nunca a saída nem credenciais);
 - saída: redação de segredos comuns (`password=…`, `community: …`, `snmp-agent community read/write …`, `password cipher …`, `cipher simple/complex …`), limite de 32 KiB por seção e 64 KiB no total (`truncated=true`), `LOGS` limitado às últimas `lines` linhas;
-- **concorrência:** `SSH_READONLY_CONCURRENCY_LIMIT = 2` — no máximo 2 leituras SSH simultâneas no processo da API (a vaga é ocupada só depois de validados host/fabricante/operação/credencial e liberada em `finally`); excedente → `429 SSH_READ_BUSY`, sem abrir SSH. Não há fila: o chamador tenta novamente;
-- **prazo total por operação:** cada seção abre uma sessão curta com no máximo `readyTimeout` 8 s (conexão/autenticação) + `shellTimeoutMs`/`execTimeoutMs` de 20 s (comando) = **28 s por seção**; `PING`/`TRACEROUTE` (seção única) 8 s + 45 s = **53 s**; o máximo do catálogo é 2 seções (`MPLS_LDP` Huawei/Junos, `MPLS_LSP` Junos, `SYSTEM_RESOURCES` Huawei/Junos, `VERSION` RouterOS) = **56 s**. O timeout MCP de 90 s é maior que o pior caso (56 s) mais a sobrecarga de API/vault/health — não cancela operação válida. Sessões são encerradas em `finally` (`connection.end()`) mesmo em timeout. **Juniper Junos (MX204, homologado 2026-12-22):** o banner/KEXINIT leva 0,4–38 s (p90 16,6 s), então o `readyTimeout` é **60 s** só para Junos (seção: 60 s + 20 s = 80 s; PING/TRACEROUTE 60 s + 45 s = 105 s, acima do timeout de 90 s do MCP — o MCP corta antes em caso extremo; evitar rajadas por causa do limite de 20 conexões do sshd). `MAC_TABLE`/`VLAN` são 422 no Junos; `show route` sem prefixo excede 20 s no MX204 (usar `prefix`).
+- **concorrência:** `SSH_READONLY_CONCURRENCY_LIMIT = 2` — no máximo 2 leituras SSH simultâneas no processo da API (a vaga é ocupada só depois de validados host/fabricante/operação/credencial e liberada em `finally`); excedente → `429 SSH_READ_BUSY`, sem abrir SSH. Não há fila: o chamador tenta novamente. **Concorrência por host (2026-12-22):** para **Juniper** o limite é **1 operação SSH por equipamento** (`apps/api/src/infrastructure/ssh/ssh-host-gate.ts`, portão em processo compartilhado com o coletor BGP Junos, descoberta de interfaces e LLDP — fail-fast, sem fila, excedente → `429 SSH_READ_BUSY`); Huawei/MikroTik mantêm os limites que já tinham (o `MplsSshGovernor` com orçamento persistente continua valendo para o CLI de MPLS);
+- **orçamento total por operação (2026-12-22):** a API não depende mais de somas por seção: `SSH_READONLY_TOTAL_BUDGET_MS = 85_000` é um `AbortController` que cobre handshake + todas as seções; ao abortar, a conexão é **destruída** (`connection.destroy()`) e a resposta é `502 SSH_TIMEOUT`, liberando socket e vaga do host. Envelope: Huawei/MikroTik 8 s + 20 s = 28 s (PING/TRACEROUTE 8 + 45 = 53 s; 2 seções = 56 s); Juniper `readyTimeout` 60 s + 20 s = 80 s (PING/TRACEROUTE 60 + 45 = 105 s no pior caso teórico, abortado em 85 s pela API). Cadeia verificada: **API 85 s < MCP 90 s (`SSH_READ_HOST_TIMEOUT_MS`) < gateway 120 s (`upstream_timeout_seconds`) < Hermes 300 s** (`_DEFAULT_TOOL_TIMEOUT`); não há retry automático no MCP/gateway para timeout (o MCP só repete uma vez em `401` de sessão expirada). Seções `truncated` ou `partial` carregam `status: "TRUNCATED" | "PARTIAL" | "COMPLETE" | "ERROR"` — saída nunca é apresentada como completa quando foi resumida (ex.: `show route summary`).alth — não cancela operação válida. Sessões são encerradas em `finally` (`connection.end()`) mesmo em timeout. **Juniper Junos (MX204, homologado 2026-12-22):** o banner/KEXINIT leva 0,4–38 s (p90 16,6 s), então o `readyTimeout` é **60 s** só para Junos (seção: 60 s + 20 s = 80 s; PING/TRACEROUTE 60 s + 45 s = 105 s, acima do timeout de 90 s do MCP — o MCP corta antes em caso extremo; evitar rajadas por causa do limite de 20 conexões do sshd). `MAC_TABLE`/`VLAN` são 422 no Junos; `show route` sem prefixo excede 20 s no MX204 (usar `prefix`).
 
 ## 5. MCP
 
@@ -186,8 +186,55 @@ ssh_read_host(hostId, operation, interfaceName?, target?, prefix?, count?, maxHo
    - por usuario + equipamento: **6 chamadas/minuto**, rajada 2, no maximo **1 operacao `PING`/`TRACEROUTE` por minuto por host** (count recomendado 1);
    - por usuario: **20 chamadas/minuto** no total e **40 por hora** em diagnostico multi-host (ex.: correlacao de anel MPLS);
    - por equipamento: **4 chamadas simultaneas** no gateway e **2 em voo** na API (limite ja existente `SSH_READONLY_CONCURRENCY_LIMIT = 2`, que responde `429 SSH_READ_BUSY`);
-   - prazos: `upstream_timeout_seconds: 120` (gateway) > 90 s (MCP) > 56 s (orcamento maximo da API: 8 s conexao + 2 x 20 s + folga) — nenhum timeout do gateway cancela operacao valida;
+   - prazos: `upstream_timeout_seconds: 120` (gateway) > 90 s (MCP) > `SSH_READONLY_TOTAL_BUDGET_MS` = 85 s (orçamento total da API, incluindo handshake; `AbortController` destrói o socket ao estourar) — nenhum timeout do gateway cancela operacao valida;
    - tamanho: resposta limitada a 64 KiB na API (orcamento por secao/total ja existente) e o gateway nao deve buferizar acima do limite atual.
 5. **Auditoria:** o gateway registra evento sanitizado por chamada (timestamp, usuario/cliente, `hostId`, `operation`, duracao, `ok`, codigo de erro HTTP/SSH) sem corpo de resposta e sem credencial; a API ja registra `SourceHealth` e o `ssh_read_host` nao devolve segredo. Alertar para `429 SSH_READ_BUSY`, `422 OPERATION_NOT_SUPPORTED_FOR_PLATFORM` e picos de `502 SSH_TIMEOUT`.
 6. **Ordem de ativacao (apos Gate 1 e Gate 4):** (a) publicar API/MCP consolidados; (b) criar `svc-mcp-operator` e validar via MCP real; (c) adicionar o perfil `ssh_readonly` e o cliente dedicado no `gateway.json` com backup do arquivo e `systemctl restart netvision-mcp-readonly`; (d) testes negativos pelo gateway (tool fora do perfil = 403; `command` extra = erro de validacao; `VIEWER` = 403; host de outra operadora/inexistente = 404); (e) so entao liberar o cliente do AION/HERMES. **Rollback:** restaurar o `gateway.json` anterior (backup datado) e reiniciar o servico; remover o cliente desabilita o acesso sem tocar API/MCP.
 7. **Fora de escopo nesta proposta:** qualquer tool de execucao de comando no servidor, alteracao de codigo, administracao de servicos, Prisma/banco generico, deploy, gestao de usuarios ou alteracao de configuracao de equipamento — todas continuam bloqueadas e nao entram em nenhum perfil do gateway operacional.
+
+## 12. Orcamento de tempo, concorrencia por host e `resolve_circuit` (2026-12-22 — codigo local, NAO publicado)
+
+### 12.1 Cadeia de timeouts (orçamento coerente entre camadas)
+
+| Camada | Constante / config | Valor | Observacao |
+| --- | --- | --- | --- |
+| API — orcamento total | `SSH_READONLY_TOTAL_BUDGET_MS` (`ssh-readonly-service.ts`) | **85 s** | `AbortController` cobre handshake + todas as secoes; ao estourar, `connection.destroy()` e `502 SSH_TIMEOUT` |
+| API — handshake Juniper | `JUNIPER_READY_TIMEOUT_MS` | 60 s | **somente** `JUNIPER_JUNOS` (banner medido 0,4–37,9 s); Huawei/MikroTik mantem 8 s |
+| API — comando | `DEFAULT_TIMEOUT_MS` / `PING_TRACEROUTE_TIMEOUT_MS` | 20 s / 45 s | por secao; efetivamente limitado pelo orcamento total |
+| MCP | `SSH_READ_HOST_TIMEOUT_MS` (`server.ts`) | 90 s | `AbortSignal.timeout`; unico retry e em `401` (relogin de sessao), nunca em timeout |
+| Gateway | `upstream_timeout_seconds` (`gateway.json`) | 120 s | `urlopen(..., timeout=...)`; limites `ssh_limits` por usuario/host/minuto e `per_host_max_concurrent` |
+| Hermes | `_DEFAULT_TOOL_TIMEOUT` (`tools/mcp/common.py`) | 300 s | configuravel no cliente; nao ha prazo por servidor no `config.yaml` |
+
+Pior caso por fabricante (soma real): Huawei `8 + 20 = 28 s` (PING/TRACEROUTE `8 + 45 = 53 s`; 2 secoes `56 s`); Junos `60 + 20 = 80 s` (PING/TRACEROUTE `60 + 45 = 105 s` teorico -> abortado em **85 s** pela API). Nenhum timeout foi aumentado alem do `readyTimeout` 60 s ja homologado; a API passou a cortar total em vez de depender da soma por secao.
+
+### 12.2 Concorrencia por host (`ssh-host-gate.ts`)
+
+- `sshHostConcurrencyLimit(host)`: **Juniper = 1**, demais = `null` (sem limite novo).
+- Portao **global do processo** (`getSharedSshHostGate()`) compartilhado por `SshClientImpl` (`hostGate`), portanto vale para `ssh_read_host`, coletor BGP Junos (`JuniperJunosBgpSshProvider`), descoberta de interfaces (`SshInterfaceService`) e LLDP SSH.
+- **Fail-fast, sem fila e sem retry:** ocupado -> `SshHostBusyError` -> `429 SSH_READ_BUSY` no `ssh_read_host`; nos coletores a sessao da rodada falha e o ciclo seguinte tenta de novo. Nao ha tempestade de reconexoes contra o sshd (`connection-limit 20` sob inetd).
+- Liberacao garantida em `finally` (sucesso, erro, timeout e abort). `signal` externo (orcamento total da API) aborta e **destroi** a conexao (antes `end()`), liberando socket e vaga do sshd.
+- `SSH_READONLY_CONCURRENCY_LIMIT` global continua **2** para toda a API (o limite por host do Juniper e adicional).
+
+### 12.3 Protecao de consultas de rota no Juniper e classificacao da saida
+
+| Operacao | Sem parametro | Resultado |
+| --- | --- | --- |
+| `ROUTING_TABLE` Junos | `show route summary \| no-more` | `partial: true`, `status: "PARTIAL"`, `note` orienta usar `prefix`; `show route` completo (1,1 M destinos no MX204) **saiu da allowlist** |
+| `ROUTING_TABLE` Junos com `prefix` | `show route <prefix> \| no-more` | `status: "COMPLETE"` (ou `TRUNCATED` se passar de 32 KiB) |
+
+`SshReadonlySectionResult` ganhou `status: "COMPLETE" | "PARTIAL" | "TRUNCATED" | "ERROR"`, `partial?` e `note?`. Saida nunca e apresentada como completa quando e resumo (`PARTIAL`) ou foi cortada (`TRUNCATED`). Erro de CLI (`error:`) -> `ok:false`, `status:"ERROR"`. Os limites de 32 KiB/secao e 64 KiB/total e a redacao permanecem.
+
+`routingInstance: "master"` e aceito como identidade da tabela padrao e **omitido** do comando (`ping ... count N | no-more`), pois o Junos rejeita `routing-instance master`. Qualquer outro nome continua validado e enviado (`routing-instance <nome>`).
+
+Plataforma: `JUNIPER_MX_JUNOS` (modelo `MX*`) concentra o 422 de `MAC_TABLE`/`VLAN`; `JUNIPER_JUNOS` generico (EX/QFX) preserva o template — a restricao do MX nao se generaliza sem homologacao real.
+
+### 12.4 `resolve_circuit` (MCP) / `POST /api/circuits/resolve` — SOMENTE LEITURA, SEM SSH
+
+- Entrada estrita: `{ query?, peerAddress?, deviceId? }` (pelo menos `query` ou `peerAddress`).
+- Fontes: PostgreSQL (`BgpPeer` + `Device` + `Interface`) e, opcionalmente, **SNMP read-only** de uma unica coluna (`jnxBgpM2PeerState`, `1.3.6.1.4.1.2636.5.1.1.2.1.1.1.2`) para confirmar `stateCode`, endereco local e indice de routing-instance.
+- **Nunca abre SSH**, nem para um candidato unico (`verification.ssh.used = false`).
+- Correspondencia por token inteiro em `peerDescription`, `displayName`, descricao/alias/nome da interface e `peerAddress`; zero ou >1 candidatos -> `NOT_FOUND` / `AMBIGUOUS` com a lista; **nunca** associa por proximidade de enderecos.
+- Saida: operadora/isolamento, equipamento (fabricante/modelo), interface (nome, ifIndex, unidade logica, pai, VLAN derivada apenas por unidade Junos com `vlanEvidence: "JUNOS_UNIT_TAG"`), enderecamento local/remoto (local via SNMP quando confirmado; prefixo/mascara `null` quando nao ha fonte homologada — nunca estimado), routing-instance (`id 0 -> DEFAULT_MASTER`, sem nome de VRF inventado), BGP (estado, ASNs, prefixos), `verification.snmp` e horarios.
+- Exemplo homologado (MX204, circuito ITOP): `ae0.3045` ifIndex 730, peer `10.200.200.230` (AS 264385) / local `10.200.200.229` (AS 268568), routing-instance `master` (id 0), VLAN 3045 (unidade), estado `ESTABLISHED`.
+- RBAC: `ADMIN`/`OPERATOR`; `VIEWER` -> 403. `Cache-Control: no-store`. Sem credenciais na resposta.
+- Se o operador pedir um teste ao vivo depois, o caminho e explicito e separado: `ssh_read_host` com `PING` + `source` + `routingInstance`, respeitando o portao por host.

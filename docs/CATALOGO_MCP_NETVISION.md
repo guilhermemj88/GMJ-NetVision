@@ -1,7 +1,7 @@
-# Catalogo MCP GMJ-NetVision — 65 ferramentas consolidadas no codigo-fonte
+# Catalogo MCP GMJ-NetVision — 66 ferramentas no codigo-fonte (65 publicadas + `resolve_circuit` local)
 
 **Data:** 2026-12-21
-**Escopo:** consolidacao do MCP de producao da IMPLANTAR (`mcp-pppoe-online-20261213` + patch `ssh_read_host` = 65 tools) para o codigo-fonte oficial em `tools/mcp-netvision/`. Nenhuma publicacao, migration ou alteracao de equipamento foi feita nesta etapa.
+**Escopo:** consolidacao do MCP de producao da IMPLANTAR (`mcp-pppoe-online-20261213` + patch `ssh_read_host` = 65 tools) para o codigo-fonte oficial em `tools/mcp-netvision/`. Nenhuma publicacao, migration ou alteracao de equipamento foi feita nesta etapa. **Atualizacao 2026-12-22:** o codigo-fonte ganhou `resolve_circuit` (**66** ferramentas; NAO publicada), ver `docs/SSH_READONLY_MCP.md` §12.4 e `docs/PROPOSTA_IDENTIFICACAO_CIRCUITOS_20261222.md`.
 
 ## 1. Resultado da consolidacao
 
@@ -37,7 +37,7 @@ Evidencia reproduzivel: `npm run build` + servidor local apontando para API fals
 
 Legenda: `*` = parametro obrigatorio; `=valor` = default do schema. A coluna "Papel minimo" descreve o que a rota/guarda da API exige hoje; a coluna "Exposicao AION/HERMES" e a recomendacao para o gateway somente leitura (o `gateway.json` de producao **nao** foi alterado nesta etapa).
 
-Contagem por grupo: 15 desenvolvimento/admin + 8 disparo de coleta/escrita + 10 operacionais somente leitura + 1 `ssh_read_host` + 23 engenharia somente leitura + 8 VSI = **65**.
+Contagem por grupo: 15 desenvolvimento/admin + 8 disparo de coleta/escrita + 10 operacionais somente leitura + 1 `ssh_read_host` + 1 `resolve_circuit` (local, nao publicado) + 23 engenharia somente leitura + 8 VSI = **66**. A publicacao do MCP de 65 tools permanece inalterada ate aprovacao.
 
 ## 1. Desenvolvimento / administracao do servidor (15)
 
@@ -92,6 +92,7 @@ Leitura operacional. `ssh_read_host` e `get_interface_brief_ssh` abrem SSH somen
 | `get_bgp_peer_history` | `peerId*`:string, `period`:string=1h | GET — leitura de dados armazenados (API) | autenticado | expor em perfil somente leitura | parcial em src/server.test.ts |
 | `get_pppoe_online` | `q`:string, `vendor`:string, `site`:string, `source`:string | GET — leitura de dados armazenados (API) | autenticado | expor em perfil somente leitura | sem teste específico |
 | `ssh_read_host` | `hostId*`:string, `operation*`:string, `interfaceName`:string, `target`:string, `prefix`:string, `count`:integer, `maxHops`:integer, `lines`:integer, `source`:string, `routingInstance`:string (Junos) | POST /api/hosts/:hostId/ssh/read — 17 operacoes read-only por allowlist (Huawei VRP/Junos/RouterOS) | ADMIN ou OPERATOR (viewer recusado na rota) | expor em perfil restrito `ssh_readonly` (proposta) | src/server.test.ts + src/ssh-readonly-strict.test.ts + API ssh-readonly-*.test.ts |
+| `resolve_circuit` (2026-12-22, NAO publicada) | `query`:string, `peerAddress`:string, `deviceId`:string (ao menos `query` ou `peerAddress`; schema `.strict()`) | POST /api/circuits/resolve — SOMENTE LEITURA, SEM SSH (PostgreSQL + SNMP read-only `jnxBgpM2PeerState`); `FOUND`/`AMBIGUOUS`/`NOT_FOUND` com fonte e horario | ADMIN ou OPERATOR (VIEWER -> 403) | expor somente a perfil de leitura com aprovacao; nunca libera SSH | src/ssh-readonly-strict.test.ts, src/server.test.ts, circuit-resolver-routes.test.ts, application/circuit-resolver-service.test.ts |
 
 ## 4. Engenharia somente leitura (23)
 

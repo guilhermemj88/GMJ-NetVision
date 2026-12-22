@@ -83,11 +83,38 @@ Sessao unica via `ssh2` com `readyTimeout` 60 s (equivalente ao codigo novo), se
 2. **Limite de 20 conexoes do sshd (inetd) do MX204:** evitar rajadas; o gateway v4 nao serializa `ssh_read_host` por host e a API permite 2 simultaneas — um teste concorrente pode saturar o sshd. Opcao futura (aprovacao): serializar `ssh_read_host` por host ou reduzir para 1 concorrente em Juniper.
 3. **`ROUTING_TABLE` sem prefixo** em MX204 excede 20 s (1,1 M destinos): usar `prefix`; nao aumentar timeout.
 4. **`MAC_TABLE`/`VLAN`** inexistentes no MX204 (422); em Junos switch (EX/QFX) nao homologados — nao liberar sem evidencia.
-5. **`routingInstance`** util somente se houver RT configurada; no MX204 atual nao ha VRF (e `master` e rejeitado).
+5. **`routingInstance`** util somente se houver RT configurada; no MX204 atual nao ha VRF. `master` e a tabela padrao: desde 2026-12-22 o codigo aceita `routingInstance: "master"` como identidade e **omite o parametro do comando** (o Junos rejeita `routing-instance master`).
 6. **`PING`/`TRACEROUTE` IPv6** no Juniper: homologado `ping inet6 ... source`, `traceroute inet6 ... source` (sem `max-hops`).
+7. **`ROUTING_TABLE` sem prefixo** (2026-12-22): o template passou a ser `show route summary | no-more` marcado `partial:true`/`status:"PARTIAL"`; `show route` completo saiu da allowlist.
+8. **Concorrencia e orcamento** (2026-12-22): Juniper = 1 operacao SSH por host (`ssh-host-gate.ts`, compartilhado com BGP/LLDP/interfaces) e orcamento total da API = 85 s (`SSH_READONLY_TOTAL_BUDGET_MS`) < MCP 90 s < gateway 120 s < Hermes 300 s; abort/timeout destroi o socket.
+9. **Plataforma Junos**: `JUNIPER_MX_JUNOS` (modelos `MX*`) concentra os 422 de `MAC_TABLE`/`VLAN`; `JUNIPER_JUNOS` generico (EX/QFX) mantem o template sem homologacao.
 
 ## 6. Evidencias
 
 - `session-state/.../files/mx204-homologacao-20261222/mx204-homolog.json` — respostas completas da sessao unica (24 comandos).
 - `mx204-summary.txt`, `mx204-detail.txt`, `mx204-extra.txt`, `mx204-ri.txt` — recortes usados neste relatorio.
 - Logs da API/gateway em 2026-12-22 12:38–13:58 UTC (IMPLANTAR) — `ssh readonly read/refused`, `SSH_RATE_LIMITED_PING_TRACEROUTE`.
+
+## 7. Revisao da cronologia dos registros (2026-12-22)
+
+A sequencia abaixo reconcilia o horario do `VERSION` pelo MCP (13:39:24 UTC) com o `Device.updatedAt` (14:07:06 UTC): **sao eventos distintos**, nao uma inconsistencia.
+
+| Hora UTC | Evento | Fonte | E o `sshPort`? |
+| --- | --- | --- | --- |
+| 12:40:22 | `PATCH /api/hosts/...` (req `req-ene`): `Device.sshPort` 22 -> **2222** | journal da API (`host PATCH`) | **Sim** — unica escrita do campo |
+| 12:42:30–12:42:38 | `ssh readonly refused SSH_TIMEOUT` para `VERSION` (codigo ainda com `readyTimeout` 8 s) | journal da API | Nao (leitura falha) |
+| 12:57 UTC (09:57 -03) | Sessao SSH direta unica (ssh2, 24 comandos, `readyTimeout` 60 s) — matriz 20 OK / 2 422 / 1 timeout / 1 sintaxe (`mx204-homolog.json`) | evidencia local | Nao (sessao de homologacao) |
+| 13:39:24 | **`VERSION` pelo MCP `ssh_read_host`**, HTTP 200, 2,55 s (gateway -> MCP -> API -> Juniper) | journal da API (`ssh readonly read`) | Nao |
+| 13:42:30 | `VERSION` pelo MCP, 5,76 s OK | journal da API | Nao |
+| 13:42:40–13:45:23 | 14x `502 SSH_TIMEOUT` (mesmo codigo com `readyTimeout` 8 s e sshd sob carga `connection-limit 20`) | journal da API | Nao |
+| 14:07:06 | `Device.updatedAt` avancou | **poll SNMP do piloto** (`snmpPilot POLL` as 14:07:07 grava `lastPollingAt`/`status` -> `updatedAt`) | **Nao** — `sshPort` continuou 2222 |
+| 15:49:09 | `Device.updatedAt` avancou de novo | outro ciclo `snmpPilot POLL` | Nao |
+| 15:49:55 | `VERSION` pelo MCP a partir do cliente `hermes-implantar` (gateway: ~1,85 s; API: 1,79 s) | journal da API + log do gateway | Nao |
+| 15:50:03 | `PING` pelo MCP (gateway ~3,47 s; API 3,41 s) | journal da API + log do gateway | Nao |
+
+Conclusoes:
+
+- `Device.updatedAt` e movido por qualquer `device.update` (inclusive `saveSnmpPoll`, que grava `lastPollingAt`/`status` a cada ciclo de 60 s do piloto). O `updatedAt` das 14:07:06 **nao** registra a troca de porta; o unico evento de porta e o PATCH das 12:40:22.
+- **Homologacao direta** (sessao SSH unica das 12:57 UTC) e **homologacao ponta a ponta** (Hermes -> gateway -> MCP -> API -> Juniper, 13:39:24 e 15:49:55/15:50:03) sao caminhos distintos: a direta exercita todos os 24 comandos do catalogo; a ponta a ponta exercita apenas `VERSION` e `PING` (e as 14 falhas por `readyTimeout` 8 s sao um artefato do codigo ainda nao publicado, nao da porta).
+- **Divergencia de credencial:** `SshCredential.port` continua **22** (`updatedAt 2026-11-18`) enquanto `Device.sshPort = 2222`; o codigo usa `Device.sshPort`, portanto a leitura funciona, mas o cofre guarda a porta antiga. Nao editar o banco diretamente: a reconciliacao entra pelo guard de acesso do Opus (reentrada de credencial ao mudar porta, `HOST_CREDENTIAL_REENTRY_REQUIRED`) — ver `docs/PLANO_INTEGRACAO_OPUS_20261222.md`.
+
