@@ -1,8 +1,11 @@
-# VNT — backport SSH READ-ONLY (`ssh_read_host`) — PREPARADO, NÃO PUBLICADO
+# VNT — backport SSH READ-ONLY (`ssh_read_host`) — PUBLICADO E HOMOLOGADO
 
-**Status:** artefatos preparados e validados apenas offline. **Nada foi publicado, reiniciado, migrado ou alterado na VNT.** A publicação depende de autorização específica.  
-**Documento:** [docs/BACKPORT_SSH_READONLY_VNT_20261222.md](../../docs/BACKPORT_SSH_READONLY_VNT_20261222.md)  
+**Status:** **publicado e homologado em 2026-12-22 01:48 UTC** (janela de 60 min concluída 02:56:06 UTC; GO com ressalvas documentadas): API `vnt-ssh-readonly-20261222T014810Z`, MCP `mcp-ssh-readonly-20261222T014810Z` (65 ferramentas), gateway v4 (Hermes 34 / tunel 33), conta `svc-mcp-operator` OPERATOR, 35 migrations (nenhuma aplicada), 0 amostras PPPoE dinâmicas novas.  
+**Relatório de publicação:** [docs/PUBLICACAO_SSH_READONLY_VNT_20261222.md](../../docs/PUBLICACAO_SSH_READONLY_VNT_20261222.md)  
+**Preparação/viabilidade:** [docs/BACKPORT_SSH_READONLY_VNT_20261222.md](../../docs/BACKPORT_SSH_READONLY_VNT_20261222.md)  
 **Plano de convergência:** [docs/PLANO_CONVERGENCIA_VNT_20261222.md](../../docs/PLANO_CONVERGENCIA_VNT_20261222.md)
+
+> Os scripts abaixo foram usados (ou preparados) para a publicação controlada; as seções de procedimento descrevem o runbook executado. O backport VNT ainda retorna 200 parcial para `OPTICAL_TRANSCEIVERS` em NE40; o consolidado (`cb51251b`) já aplica 422 fail-closed.
 
 ## 1. Objetivo
 
