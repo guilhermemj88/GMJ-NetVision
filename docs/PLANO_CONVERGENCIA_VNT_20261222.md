@@ -4,6 +4,8 @@
 **Status:** **PLANO — NADA EXECUTADO** (nenhuma migration, deploy, restart, limpeza, alteração de equipamento ou de outra operadora nesta etapa). Aguarda aprovação dos Gates V1–V3.  
 **Base:** estado real da VNT verificado em 2026-12-22 00:12 UTC, após o backport PPPoE `vnt-pppoe-20261221T225530Z`; código oficial `consolidation/graficos-implantar-20261217` em `3410c44b` (inclui `2d5e6d70`, `59daeb0c`, `dc80465b`); [DIAGNOSTICO_VNT_SSH_READONLY_20261221.md](./DIAGNOSTICO_VNT_SSH_READONLY_20261221.md); [PUBLICACAO_PPPOE_VNT_20261221.md](./PUBLICACAO_PPPOE_VNT_20261221.md); [PLANO_PUBLICACAO_ITOP.md](./PLANO_PUBLICACAO_ITOP.md).
 
+> **Atualização 2026-12-22 (backport SSH READ-ONLY preparado, NÃO publicado):** o módulo SSH READ-ONLY (endpoint `POST /api/hosts/:hostId/ssh/read`, `ssh_read_host` no MCP 64→65, gateway v4 33→34 para o Hermes, perfil `ssh_readonly` e `ssh_limits`, conta `svc-mcp-operator` OPERATOR) foi preparado como **backport independente, sem aplicar as 22 migrations pendentes**, em [BACKPORT_SSH_READONLY_VNT_20261222.md](./BACKPORT_SSH_READONLY_VNT_20261222.md) e [deploy/vnt-backport-ssh-readonly/](../deploy/vnt-backport-ssh-readonly/README.md). Na convergência, o catálogo consolidado deve incorporar o ajuste VNT (`HUAWEI_NE40_V800` com óptica permitida e `S5732` em `HUAWEI_S_V200`); o restante deste plano permanece válido e nada foi executado.
+
 ## 1. Estado atual da VNT após o backport
 
 | Item | Estado real (2026-12-22 00:12 UTC) |
