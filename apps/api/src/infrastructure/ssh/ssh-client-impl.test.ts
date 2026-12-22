@@ -15,6 +15,8 @@ const mockState = vi.hoisted(() => ({
   connectConfigs: [] as unknown[],
   /** Erros a emitir no proximo `connect()`, consumidos em ordem. */
   connectErrors: [] as Error[],
+  /** Quantidade de chamadas a `Client.destroy()`. */
+  destroyCalls: 0,
 }));
 
 vi.mock('ssh2', async () => {
@@ -71,12 +73,16 @@ vi.mock('ssh2', async () => {
       queueMicrotask(() => stream.emit('data', mockState.initialOutput));
     }
     end() {}
+    destroy() {
+      mockState.destroyCalls += 1;
+    }
   }
 
   return { Client: FakeClient };
 });
 
 import { SshClientImpl } from './ssh-client-impl';
+import { SshHostGate } from './ssh-host-gate';
 
 const FAST_IDLE = 25;
 
@@ -494,6 +500,7 @@ describe('SshClientImpl — fallback controlado de KEX legado', () => {
   beforeEach(() => {
     mockState.connectConfigs.length = 0;
     mockState.connectErrors.length = 0;
+    mockState.destroyCalls = 0;
   });
 
   afterEach(() => {
@@ -502,6 +509,7 @@ describe('SshClientImpl — fallback controlado de KEX legado', () => {
     mockState.initialOutput = '<HUAWEI>';
     mockState.connectConfigs.length = 0;
     mockState.connectErrors.length = 0;
+    mockState.destroyCalls = 0;
   });
 
   function respond(): void {
@@ -598,5 +606,142 @@ describe('SshClientImpl — fallback controlado de KEX legado', () => {
     const offered = mockState.connectConfigs.flatMap((_, index) => kexOf(index) ?? []);
     expect(offered).not.toContain('diffie-hellman-group1-sha1');
     expect(offered).not.toContain('diffie-hellman-group14-sha1');
+  });
+});
+
+describe('SshClientImpl — portao por host (hostGate) e cancelamento (signal)', () => {
+  beforeEach(() => {
+    mockState.connectConfigs.length = 0;
+    mockState.connectErrors.length = 0;
+    mockState.destroyCalls = 0;
+  });
+
+  afterEach(() => {
+    mockState.channels.length = 0;
+    mockState.script = null;
+    mockState.initialOutput = '<HUAWEI>';
+    mockState.connectConfigs.length = 0;
+    mockState.connectErrors.length = 0;
+    mockState.destroyCalls = 0;
+  });
+
+  function respond(): void {
+    mockState.script = (command, channel) => {
+      if (command === 'quit') return;
+      echoWithPrompt(channel, command);
+    };
+  }
+
+  it('hostGate ocupado: falha rapido com SshHostBusyError sem conectar', async () => {
+    const gate = new SshHostGate();
+    const release = gate.tryAcquire('h1', 1)!;
+    try {
+      const client = new SshClientImpl({
+        port: 22,
+        username: 'u',
+        password: 'p',
+        commandIdleMs: FAST_IDLE,
+        hostGate: { key: 'h1', limit: 1, gate },
+      });
+
+      await expect(client.execute('10.0.0.1', ['display version'])).rejects.toMatchObject({
+        name: 'SshHostBusyError',
+        code: 'SSH_HOST_BUSY',
+      });
+      expect(mockState.connectConfigs).toHaveLength(0);
+    } finally {
+      release();
+    }
+  });
+
+  it('hostGate e liberado apos sucesso', async () => {
+    respond();
+    const gate = new SshHostGate();
+    const client = new SshClientImpl({
+      port: 22,
+      username: 'u',
+      password: 'p',
+      commandIdleMs: FAST_IDLE,
+      hostGate: { key: 'h1', limit: 1, gate },
+    });
+
+    await client.execute('10.0.0.1', ['display version']);
+    expect(gate.activeFor('h1')).toBe(0);
+  });
+
+  it('hostGate e liberado apos timeout de comando', async () => {
+    mockState.script = () => undefined;
+    const gate = new SshHostGate();
+    const client = new SshClientImpl({
+      port: 22,
+      username: 'u',
+      password: 'p',
+      shellTimeoutMs: 40,
+      commandIdleMs: 60_000,
+      hostGate: { key: 'h1', limit: 1, gate },
+    });
+
+    await expect(client.execute('10.0.0.1', ['display travado'])).rejects.toThrow(
+      /SSH command timeout/,
+    );
+    expect(gate.activeFor('h1')).toBe(0);
+  });
+
+  it('signal ja abortado: rejeita timeout sem conectar', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const client = new SshClientImpl({
+      port: 22,
+      username: 'u',
+      password: 'p',
+      commandIdleMs: FAST_IDLE,
+      signal: controller.signal,
+    });
+
+    await expect(client.execute('10.0.0.1', ['display version'])).rejects.toThrow(/timeout/i);
+    expect(mockState.connectConfigs).toHaveLength(0);
+  });
+
+  it('signal abortado no meio da sessao: rejeita timeout e destroi a conexao', async () => {
+    mockState.script = () => undefined;
+    const controller = new AbortController();
+    const client = new SshClientImpl({
+      port: 22,
+      username: 'u',
+      password: 'p',
+      shellTimeoutMs: 10_000,
+      commandIdleMs: 60_000,
+      signal: controller.signal,
+    });
+
+    const promise = client.execute('10.0.0.1', ['display travado']);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    controller.abort();
+
+    await expect(promise).rejects.toThrow(/timeout/i);
+    expect(mockState.destroyCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('executeExec com hostGate ocupado: SshHostBusyError sem conectar', async () => {
+    const gate = new SshHostGate();
+    const release = gate.tryAcquire('h1', 1)!;
+    try {
+      const client = new SshClientImpl({
+        port: 22,
+        username: 'u',
+        password: 'p',
+        hostGate: { key: 'h1', limit: 1, gate },
+      });
+
+      await expect(
+        client.executeExec('10.0.0.1', 'system identity print'),
+      ).rejects.toMatchObject({
+        name: 'SshHostBusyError',
+        code: 'SSH_HOST_BUSY',
+      });
+      expect(mockState.connectConfigs).toHaveLength(0);
+    } finally {
+      release();
+    }
   });
 });

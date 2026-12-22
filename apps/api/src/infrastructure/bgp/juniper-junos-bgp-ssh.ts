@@ -2,6 +2,7 @@ import type { HostRecord } from '@gmj/shared';
 import type { SshClient } from '../../domain/ports';
 import type { HostRepository } from '../persistence/host-repository';
 import { SshClientImpl } from '../ssh/ssh-client-impl';
+import { sshHostGateFor } from '../ssh/ssh-host-gate';
 import {
   JuniperBgpConfigError,
   assertJunosReadOnly,
@@ -20,6 +21,7 @@ export interface JunosSshOptions {
   username: string;
   password: string;
   contextCommand?: string | null;
+  hostGate?: import('../ssh/ssh-client-impl').SshHostGateOption;
 }
 
 export type JunosSshClientFactory = (options: JunosSshOptions) => SshClient;
@@ -170,11 +172,14 @@ export class JuniperJunosBgpSshProvider implements BgpSshDiscoveryProvider {
     }
     const credentials = await this.repository.getDecryptedSshCredentials(device.id);
     if (!credentials?.password) throw new JuniperBgpConfigError('Credencial SSH não configurada');
+    const hostGate = sshHostGateFor(device);
     return this.clientFactory({
       port: device.ssh.port,
       username: device.ssh.username,
       password: credentials.password,
       contextCommand: device.ssh.contextCommand ?? null,
+      // Concorrencia por host (Juniper = 1 sessao): compartilhada com `ssh_read_host` e demais consumidores SSH.
+      ...(hostGate ? { hostGate } : {}),
     });
   }
 }

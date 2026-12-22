@@ -10,6 +10,7 @@ import {
 import { hasHuaweiMultiLaneCapability } from '../topology/huawei-optical';
 import { interfaceNameKeys, mergeSnmpAndSshInterfaces } from '../topology/interface-correlation';
 import { SshClientImpl } from './ssh-client-impl';
+import { sshHostGateFor } from './ssh-host-gate';
 import { isJuniperVendor, isMikroTikVendor, sshDiscoveryDriverFor } from './ssh-driver-select';
 import { MIKROTIK_IDENTITY_COMMAND, parseRouterOsIdentity } from './mikrotik-routeros';
 
@@ -289,7 +290,12 @@ export class SshInterfaceService {
       port: device.ssh.port,
       username: device.ssh.username,
       password: credentials.password,
-      contextCommand: device.ssh.contextCommand ?? null,
+      // Portao compartilhado (Juniper = 1 sessao por host); Huawei/MikroTik: sem limite novo.
+      ...(() => {
+        const gate = sshHostGateFor(device);
+        return gate ? { hostGate: gate } : {};
+      })(),
+      ...(device.ssh.contextCommand ? { contextCommand: device.ssh.contextCommand } : {}),
     });
     const results = await client.execute(device.ssh.host, driver.interfaceCommands());
     const commandResult = results.at(-1);

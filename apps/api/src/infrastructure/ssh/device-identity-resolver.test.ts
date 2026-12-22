@@ -54,7 +54,7 @@ describe('resolveDeviceIdentity — evidencia SNMP real da IMPLANTAR (2026-12-21
     expect(resolved.model).toBe('MX204');
     expect(resolved.family).toBe('MX204 JUNOS');
     expect(resolved.firmware).toBe('23.4R2-S7.4');
-    expect(resolved.platform).toBe('JUNIPER_JUNOS');
+    expect(resolved.platform).toBe('JUNIPER_MX_JUNOS');
     expect(resolved.profileId).toBe('juniper');
   });
 

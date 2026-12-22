@@ -26,7 +26,7 @@ function response(overrides: Partial<SshReadonlyResponse> = {}): SshReadonlyResp
     operation: 'VERSION',
     collectedAt: '2026-12-21T17:00:00.000Z',
     durationMs: 1234,
-    sections: [{ name: 'version', ok: true, exitCode: 0, output: 'Huawei Versatile Routing Platform Software', truncated: false }],
+    sections: [{ name: 'version', ok: true, exitCode: 0, output: 'Huawei Versatile Routing Platform Software', truncated: false, status: 'COMPLETE' }],
     ...overrides,
   };
 }

@@ -2,6 +2,7 @@ import { Client, type ConnectConfig, type ClientChannel } from 'ssh2';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import type { CommandResult, SshClient } from '../../domain/ports';
+import { getSharedSshHostGate, SshHostBusyError, type SshHostGate } from './ssh-host-gate';
 import { isDiagnosticSshContext, withSshContext } from './ssh-context';
 import {
   TEMPORARY_DIAGNOSTIC_PAGING,
@@ -41,12 +42,26 @@ export interface SshExecutionMetrics {
   timeout: boolean;
   retries: 0;
 }
-interface SshClientOptions {
+export type SshHostGateOption = { key: string; limit: number; gate?: SshHostGate };
+
+export interface SshClientOptions {
   metrics?: (metrics: SshExecutionMetrics) => void;
   port: number;
   username: string;
   password: string;
   readyTimeout?: number;
+  /**
+   * Portao compartilhado por host (politica de concorrencia SSH). Para Juniper
+   * e `{ key: hostId, limit: 1 }`: uma sessao por host entre todos os
+   * consumidores do processo. Sem a opcao, o consumidor nao e limitado aqui.
+   */
+  hostGate?: SshHostGateOption;
+  /**
+   * Prazo total da operacao (conexao + comando). Quando `abort()` dispara, a
+   * conexao e destruida imediatamente e o erro vira timeout de transporte.
+   * Usado pelo orcamento unico de `SshReadonlyService`.
+   */
+  signal?: AbortSignal;
   /**
    * Keepalive do ssh2 (`keepalive@openssh.com`), em ms. 0/ausente = desligado
    * (default): servidores que ignoram global requests — RouterOS, por exemplo —
@@ -184,6 +199,19 @@ export class SshClientImpl implements SshClient {
       diagnostic?.sessionPreparation ? [diagnostic.sessionPreparation, ...commands] : commands,
       this.options.contextCommand,
     );
+    const hostGate = this.options.hostGate;
+    const gate = hostGate ? (hostGate.gate ?? getSharedSshHostGate()) : null;
+    const externalSignal = this.options.signal;
+    let releaseHostLease: (() => void) | null = null;
+    if (hostGate && gate) {
+      // Fail-fast: nunca enfileira sessao contra o sshd do equipamento.
+      releaseHostLease = gate.tryAcquire(hostGate.key, hostGate.limit);
+      if (!releaseHostLease) throw new SshHostBusyError(hostGate.key);
+    }
+    if (externalSignal?.aborted) {
+      releaseHostLease?.();
+      throw new Error('SSH operation timeout');
+    }
     let diagnosticKeyRejected = false;
     let diagnosticKeyStoreFailed = false;
     const connection = new Client();
@@ -250,6 +278,11 @@ export class SshClientImpl implements SshClient {
       connection.destroy();
     };
     diagnostic?.signal.addEventListener('abort', abort, { once: true });
+    const abortExternal = () => {
+      rejectConnectionFailure(new Error('SSH operation timeout'));
+      connection.destroy();
+    };
+    externalSignal?.addEventListener('abort', abortExternal, { once: true });
     connection.once('close', () => rejectConnectionFailure(new Error('SSH transport closed')));
 
     const ready = new Promise<void>((resolve) => {
@@ -271,8 +304,11 @@ export class SshClientImpl implements SshClient {
       timeout = error instanceof Error && /timeout/i.test(error.message);
       throw error;
     } finally {
+      releaseHostLease?.();
       diagnostic?.signal.removeEventListener('abort', abort);
-      if (diagnostic) connection.destroy();
+      externalSignal?.removeEventListener('abort', abortExternal);
+      // Sessao cancelada/timeout e DESTRUIDA (nao apenas `end()`): libera o socket e a vaga do sshd do equipamento.
+      if (diagnostic || externalSignal?.aborted) connection.destroy();
       else connection.end();
       try {
         this.options.metrics?.({
@@ -688,12 +724,29 @@ export class SshClientImpl implements SshClient {
       commandStarted: number | null = null,
       ok = false,
       timeout = false;
+    const hostGate = this.options.hostGate;
+    const gate = hostGate ? (hostGate.gate ?? getSharedSshHostGate()) : null;
+    let releaseHostLease: (() => void) | null = null;
+    if (hostGate && gate) {
+      releaseHostLease = gate.tryAcquire(hostGate.key, hostGate.limit);
+      if (!releaseHostLease) throw new SshHostBusyError(hostGate.key);
+    }
+    const externalSignal = this.options.signal;
+    if (externalSignal?.aborted) {
+      releaseHostLease?.();
+      throw new Error('SSH operation timeout');
+    }
     const connection = new Client();
     let rejectConnectionFailure: (error: Error) => void = () => undefined;
     const connectionFailure = new Promise<never>((_resolve, reject) => {
       rejectConnectionFailure = reject;
     });
     connection.on('error', (error) => rejectConnectionFailure(this.safeError(error)));
+    const abortExternal = () => {
+      rejectConnectionFailure(new Error('SSH operation timeout'));
+      connection.destroy();
+    };
+    externalSignal?.addEventListener('abort', abortExternal, { once: true });
     connection.once('close', () => rejectConnectionFailure(new Error('SSH transport closed')));
     const ready = new Promise<void>((resolve) => {
       connection.once('ready', resolve);
@@ -717,7 +770,10 @@ export class SshClientImpl implements SshClient {
       timeout = error instanceof Error && /timeout/i.test(error.message);
       throw error;
     } finally {
-      connection.end();
+      releaseHostLease?.();
+      externalSignal?.removeEventListener('abort', abortExternal);
+      if (externalSignal?.aborted) connection.destroy();
+      else connection.end();
       try {
         this.options.metrics?.({
           connectionMs,

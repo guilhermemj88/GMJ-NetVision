@@ -2,6 +2,12 @@ import type { ConnectionTestResult, HostRecord } from '@gmj/shared';
 import type { HostRepository } from '../persistence/host-repository';
 import { SshClientImpl } from './ssh-client-impl';
 import {
+  getSharedSshHostGate,
+  SshHostBusyError,
+  sshHostConcurrencyLimit,
+  type SshHostLeaseRelease,
+} from './ssh-host-gate';
+import {
   SshReadonlyPolicyError,
   buildSshReadonlyPlan,
   resolveSshReadonlyPlatform,
@@ -33,8 +39,15 @@ export interface SshReadonlySectionResult {
   exitCode: number | null;
   output: string;
   truncated: boolean;
+  /** `true` = secao deliberadamente resumida (ex.: `show route summary`); nunca apresentar como tabela completa. */
+  partial?: boolean;
+  note?: string;
+  /** Classificacao explicita do resultado da secao (completo/parcial/truncado/erro). */
+  status: SshReadonlySectionStatus;
   error?: string;
 }
+
+export type SshReadonlySectionStatus = 'COMPLETE' | 'PARTIAL' | 'TRUNCATED' | 'ERROR';
 
 export interface SshReadonlyResponse {
   hostId: string;
@@ -67,6 +80,8 @@ export interface SshReadonlyClientConfig {
   timeoutMs: number;
   /** Tempo para conexao + negociacao + autenticacao (ssh2 `readyTimeout`). Default 8 s (Huawei/MikroTik). */
   readyTimeoutMs?: number;
+  /** Prazo total da operacao (orcamento unico, inclui handshake + secoes). Aborta e destroi o socket. */
+  signal?: AbortSignal;
 }
 
 export interface SshReadonlyCommandResult {
@@ -92,6 +107,16 @@ export const SSH_READONLY_OUTPUT_LIMITS = {
 /** Maximo de leituras SSH simultaneas no processo da API (protecao dos equipamentos e do servidor). Excedente -> 429 SSH_READ_BUSY. */
 export const SSH_READONLY_CONCURRENCY_LIMIT = 2;
 
+/**
+ * Orcamento TOTAL de uma operacao de leitura SSH na API (todas as secoes, incluindo o handshake). Fica
+ * abaixo do fetch do MCP (`SSH_READ_HOST_TIMEOUT_MS` 90 s), que fica abaixo do gateway (120 s) e do
+ * Hermes (300 s): quando o equipamento trava, quem responde e a API com 502 SSH_TIMEOUT — o cliente
+ * nunca corta antes de receber o erro e nao existe retry automatico. Envelope medido no MX204:
+ * handshake 0,4–37,9 s (p90 16,6 s; teto 60 s) + comando 20 s (PING/TRACEROUTE 45 s) -> 80/85 s no
+ * pior caso medido.
+ */
+export const SSH_READONLY_TOTAL_BUDGET_MS = 85_000;
+
 const DEFAULT_TIMEOUT_MS = 20_000;
 const PING_TRACEROUTE_TIMEOUT_MS = 45_000;
 /**
@@ -115,6 +140,7 @@ function defaultClientFactory(config: SshReadonlyClientConfig): SshReadonlyClien
       contextCommand: config.contextCommand,
       exitMode: 'quit',
       shellTimeoutMs: config.timeoutMs,
+      ...(config.signal ? { signal: config.signal } : {}),
     });
   }
   if (config.vendor === 'JUNIPER_JUNOS') {
@@ -125,6 +151,7 @@ function defaultClientFactory(config: SshReadonlyClientConfig): SshReadonlyClien
       contextCommand: config.contextCommand,
       readyTimeout: config.readyTimeoutMs ?? JUNIPER_READY_TIMEOUT_MS,
       shellTimeoutMs: config.timeoutMs,
+      ...(config.signal ? { signal: config.signal } : {}),
     });
   }
   return new SshClientImpl({
@@ -132,6 +159,7 @@ function defaultClientFactory(config: SshReadonlyClientConfig): SshReadonlyClien
     username: config.username,
     password: config.password,
     execTimeoutMs: config.timeoutMs,
+    ...(config.signal ? { signal: config.signal } : {}),
   });
 }
 
@@ -303,7 +331,23 @@ export class SshReadonlyService {
     if (this.activeReads >= SSH_READONLY_CONCURRENCY_LIMIT) {
       throw new SshReadonlyError(429, 'SSH_READ_BUSY', 'Limite de leituras SSH simultâneas atingido; tente novamente em instantes');
     }
+    // Concorrencia por host: Juniper = 1 operacao SSH por equipamento, compartilhada com os demais
+    // consumidores SSH (coletor BGP, LLDP, interfaces) pelo mesmo portao em processo. Fail-fast, sem fila.
+    const hostLimit = sshHostConcurrencyLimit(host);
+    let releaseHostLease: SshHostLeaseRelease | null = null;
+    if (hostLimit !== null) {
+      releaseHostLease = getSharedSshHostGate().tryAcquire(host.id, hostLimit);
+      if (!releaseHostLease) {
+        throw new SshReadonlyError(
+          429,
+          'SSH_READ_BUSY',
+          'Já existe uma leitura SSH em andamento neste equipamento; tente novamente em instantes',
+        );
+      }
+    }
     this.activeReads += 1;
+    const totalBudget = new AbortController();
+    const totalBudgetTimer = setTimeout(() => totalBudget.abort('TOTAL_BUDGET'), SSH_READONLY_TOTAL_BUDGET_MS);
     try {
       const timeoutMs = timeoutFor(plan.operation);
       const client = this.clientFactory({
@@ -313,6 +357,7 @@ export class SshReadonlyService {
         password: credentials.password,
         contextCommand: host.ssh.contextCommand ?? null,
         timeoutMs,
+        signal: totalBudget.signal,
         ...(plan.vendor === 'JUNIPER_JUNOS' ? { readyTimeoutMs: JUNIPER_READY_TIMEOUT_MS } : {}),
       });
       const sections: SshReadonlySectionResult[] = [];
@@ -320,25 +365,39 @@ export class SshReadonlyService {
       const logLines = plan.operation === 'LOGS' ? (typeof request.params?.lines === 'number' ? request.params.lines : SSH_READONLY_LIMITS.defaultLines) : null;
       try {
         for (const section of plan.sections) {
+          if (totalBudget.signal.aborted) throw new Error('SSH operation timeout');
           const raw = await runSection(client, plan, host.ssh.host, section.command);
           let output = redactSshReadonlyOutput(raw.stdout ?? '');
           if (logLines !== null) output = tailLines(output, logLines);
           const budget = Math.max(0, Math.min(SSH_READONLY_OUTPUT_LIMITS.maxSectionBytes, remainingBytes));
           const limited = logLines !== null ? tailLinesToBudget(output, budget) : truncateUtf8(output, budget);
           remainingBytes -= Buffer.byteLength(limited.text, 'utf8');
+          const status: SshReadonlySectionStatus = !raw.ok
+            ? 'ERROR'
+            : limited.truncated
+              ? 'TRUNCATED'
+              : section.partial
+                ? 'PARTIAL'
+                : 'COMPLETE';
           sections.push({
             name: section.name,
             ok: raw.ok,
             exitCode: raw.exitCode,
             output: limited.text,
             truncated: limited.truncated,
+            status,
+            ...(section.partial ? { partial: true } : {}),
+            ...(section.note ? { note: section.note } : {}),
             ...(raw.error ? { error: raw.error } : {}),
           });
         }
       } catch (error) {
-        const failure = classifyTransportError(error);
+        const busy = error instanceof SshHostBusyError;
+        const failure = busy
+          ? { code: 'SSH_READ_BUSY', state: 'FAILED' as const, message: 'Equipamento ocupado com outra leitura SSH' }
+          : classifyTransportError(error);
         await this.safeUpdateHealth(host, failure.state, `SSH somente leitura: ${failure.message}`);
-        throw new SshReadonlyError(502, failure.code, failure.message);
+        throw new SshReadonlyError(busy ? 429 : 502, failure.code, failure.message);
       }
       await this.safeUpdateHealth(host, 'CONNECTED', `SSH somente leitura (${plan.operation})`);
       return {
@@ -352,7 +411,9 @@ export class SshReadonlyService {
         sections,
       };
     } finally {
+      clearTimeout(totalBudgetTimer);
       this.activeReads -= 1;
+      releaseHostLease?.();
     }
   }
 

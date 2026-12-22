@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HostRecord } from '@gmj/shared';
+import { getSharedSshHostGate } from './ssh-host-gate';
 import {
   SSH_READONLY_CONCURRENCY_LIMIT,
   SSH_READONLY_OUTPUT_LIMITS,
+  SSH_READONLY_TOTAL_BUDGET_MS,
   SshReadonlyError,
   SshReadonlyService,
   redactSshReadonlyOutput,
@@ -434,5 +436,173 @@ describe('SshReadonlyService — compatibilidade por familia/firmware (homologac
     const response = await new SshReadonlyService(repository, fake.factory).read('host-1', { operation: 'MPLS_LDP' });
     expect(response.sections[0]).toMatchObject({ name: 'ldp_neighbor', ok: false });
     expect(response.sections[0]!.error).toContain('MPLS nao suportado neste RouterOS');
+  });
+});
+
+describe('SshReadonlyService — orcamento total e sinal de cancelamento', () => {
+  afterEach(() => {
+    getSharedSshHostGate().reset();
+  });
+
+  it('SSH_READONLY_TOTAL_BUDGET_MS fica entre o timeout do MCP e o teto de 90 s', () => {
+    expect(SSH_READONLY_TOTAL_BUDGET_MS).toBe(85_000);
+    expect(SSH_READONLY_TOTAL_BUDGET_MS).toBeGreaterThan(60_000);
+    expect(SSH_READONLY_TOTAL_BUDGET_MS).toBeLessThan(90_000);
+  });
+
+  it('leitura bem-sucedida passa um AbortSignal nao abortado ao clientFactory', async () => {
+    const { repository } = makeRepo(host({ id: 'host-signal' }));
+    const fake = makeClient({ execute: async () => [result({ stdout: '' }), result({ stdout: 'Huawei Versatile Routing Platform Software\n' })] });
+    const response = await new SshReadonlyService(repository, fake.factory).read('host-signal', { operation: 'VERSION' });
+    expect(response.sections[0]!.ok).toBe(true);
+    const signal = fake.configs[0]!.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal!.aborted).toBe(false);
+  });
+});
+
+describe('SshReadonlyService — portao por host (Juniper)', () => {
+  afterEach(() => {
+    getSharedSshHostGate().reset();
+  });
+
+  it('Juniper MX204: segunda leitura simultanea no mesmo host -> 429 SSH_READ_BUSY sem abrir nova sessao', async () => {
+    const device = host({ id: 'mx-gate', vendor: 'Juniper', model: 'MX204', deviceType: 'router' });
+    const { repository } = makeRepo(device);
+    let release!: () => void;
+    const deferred = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = 0;
+    const fake = makeClient({
+      execute: async () => {
+        started += 1;
+        await deferred;
+        return [result({ stdout: 'Hostname: VTA-MX204-BGP-01\n' })];
+      },
+    });
+    const service = new SshReadonlyService(repository, fake.factory);
+
+    const first = service.read('mx-gate', { operation: 'VERSION' });
+    await vi.waitFor(() => expect(started).toBe(1));
+    const busy = await expectReadonlyError(service.read('mx-gate', { operation: 'VERSION' }));
+    expect(busy.status).toBe(429);
+    expect(busy.code).toBe('SSH_READ_BUSY');
+    expect(fake.factory).toHaveBeenCalledTimes(1);
+    expect(started).toBe(1);
+
+    release();
+    const firstResponse = await first;
+    expect(firstResponse.sections[0]!).toMatchObject({ name: 'version', ok: true });
+
+    const third = await service.read('mx-gate', { operation: 'VERSION' });
+    expect(third.sections[0]!.ok).toBe(true);
+  });
+
+  it('Huawei S6730: duas leituras simultaneas no mesmo host iniciam (sem portao por host)', async () => {
+    const device = host({ id: 'host-1', vendor: 'Huawei', model: 'S6730' });
+    const { repository } = makeRepo(device);
+    let release!: () => void;
+    const deferred = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = 0;
+    const fake = makeClient({
+      execute: async () => {
+        started += 1;
+        await deferred;
+        return [result({ stdout: '' }), result({ stdout: 'Huawei Versatile Routing Platform Software\n' })];
+      },
+    });
+    const service = new SshReadonlyService(repository, fake.factory);
+
+    const first = service.read('host-1', { operation: 'VERSION' });
+    const second = service.read('host-1', { operation: 'VERSION' });
+    await vi.waitFor(() => expect(started).toBe(2));
+    expect(fake.execute).toHaveBeenCalledTimes(2);
+    release();
+    const [firstResponse, secondResponse] = await Promise.all([first, second]);
+    expect(firstResponse.sections[0]!.ok).toBe(true);
+    expect(secondResponse.sections[0]!.ok).toBe(true);
+  });
+
+  it('timeout de transporte libera a vaga do portao (activeFor volta a 0)', async () => {
+    const device = host({ id: 'mx-timeout', vendor: 'Juniper', model: 'MX204', deviceType: 'router' });
+    const { repository } = makeRepo(device);
+    const fake = makeClient({
+      execute: async () => {
+        throw new Error('SSH operation timeout');
+      },
+    });
+    const service = new SshReadonlyService(repository, fake.factory);
+    const error = await expectReadonlyError(service.read('mx-timeout', { operation: 'VERSION' }));
+    expect(error.status).toBe(502);
+    expect(error.code).toBe('SSH_TIMEOUT');
+    expect(getSharedSshHostGate().activeFor('mx-timeout')).toBe(0);
+  });
+});
+
+describe('SshReadonlyService — ROUTING_TABLE Juniper MX204 e status de secao', () => {
+  afterEach(() => {
+    getSharedSshHostGate().reset();
+  });
+
+  const mxHost = (overrides: Partial<HostRecord> = {}) =>
+    host({
+      id: 'mx-route',
+      vendor: 'Juniper',
+      model: 'MX204',
+      deviceType: 'router',
+      ssh: { host: '10.0.0.2', port: 22, username: 'op', credentialConfigured: true, authenticationType: 'PASSWORD', contextCommand: 'cli' },
+      ...overrides,
+    });
+
+  it('MX204 ROUTING_TABLE sem params: show route summary marcado PARTIAL com nota', async () => {
+    const { repository } = makeRepo(mxHost());
+    const fake = makeClient({
+      execute: async () => [result({ stdout: 'inet.0: 1102739 destinations, 4808922 routes\n' })],
+    });
+    const response = await new SshReadonlyService(repository, fake.factory).read('mx-route', { operation: 'ROUTING_TABLE' });
+    expect(response.sections[0]).toMatchObject({
+      name: 'routing_table',
+      partial: true,
+      status: 'PARTIAL',
+      truncated: false,
+    });
+    expect(response.sections[0]!.note).toContain('prefix');
+    expect(fake.execute).toHaveBeenLastCalledWith('10.0.0.2', ['show route summary | no-more']);
+  });
+
+  it('MX204 ROUTING_TABLE com prefix: comando especifico e status COMPLETE', async () => {
+    const { repository } = makeRepo(mxHost());
+    const fake = makeClient({
+      execute: async () => [result({ stdout: '10.200.200.228/30 *[BGP/170] 00:12:34, MED 100\n' })],
+    });
+    const response = await new SshReadonlyService(repository, fake.factory).read('mx-route', {
+      operation: 'ROUTING_TABLE',
+      params: { prefix: '10.200.200.228/30' },
+    });
+    expect(fake.execute).toHaveBeenLastCalledWith('10.0.0.2', ['show route 10.200.200.228/30 | no-more']);
+    expect(response.sections[0]!.status).toBe('COMPLETE');
+    expect(response.sections[0]!.partial).toBeUndefined();
+  });
+
+  it('saida Huawei grande (50_000 chars) tem status TRUNCATED', async () => {
+    const { repository } = makeRepo(host({ id: 'host-trunc', model: 'S6730' }));
+    const big = 'x'.repeat(50_000);
+    const fake = makeClient({
+      execute: async () => [result({ stdout: '' }), result({ stdout: big })],
+    });
+    const response = await new SshReadonlyService(repository, fake.factory).read('host-trunc', { operation: 'VERSION' });
+    expect(response.sections[0]).toMatchObject({ name: 'version', ok: true, status: 'TRUNCATED', truncated: true });
+  });
+
+  it('erro de CLI Junos ("error:") tem status ERROR e ok=false', async () => {
+    const { repository } = makeRepo(mxHost({ id: 'mx-err' }));
+    const fake = makeClient({
+      execute: async () => [result({ stdout: 'error: syntax error, expecting <command>\n' })],
+    });
+    const response = await new SshReadonlyService(repository, fake.factory).read('mx-err', { operation: 'ARP_TABLE' });
+    expect(response.sections[0]).toMatchObject({ name: 'arp', ok: false, status: 'ERROR' });
   });
 });

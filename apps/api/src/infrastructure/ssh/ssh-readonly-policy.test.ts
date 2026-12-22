@@ -142,8 +142,14 @@ describe('templates Juniper Junos', () => {
       'show mpls lsp | no-more',
       'show route table inet.3 | no-more',
     ]);
-    expect(plan('JUNIPER_JUNOS', 'ROUTING_TABLE').sections[0]!.command).toBe('show route | no-more');
-    expect(plan('JUNIPER_JUNOS', 'ROUTING_TABLE', { prefix: '2001:db8::/32' }).sections[0]!.command).toBe('show route 2001:db8::/32 | no-more');
+    // MX204 (~1,1 M destinos): sem prefixo o template pede o resumo curto e marca `partial`; prefixo traz a rota.
+    const summary = plan('JUNIPER_JUNOS', 'ROUTING_TABLE').sections[0]!;
+    expect(summary.command).toBe('show route summary | no-more');
+    expect(summary.partial).toBe(true);
+    expect(summary.note).toContain('prefix');
+    const byPrefix = plan('JUNIPER_JUNOS', 'ROUTING_TABLE', { prefix: '2001:db8::/32' }).sections[0]!;
+    expect(byPrefix.command).toBe('show route 2001:db8::/32 | no-more');
+    expect(byPrefix.partial).toBeUndefined();
     expect(plan('JUNIPER_JUNOS', 'ARP_TABLE').sections[0]!.command).toBe('show arp | no-more');
     expect(plan('JUNIPER_JUNOS', 'LLDP_NEIGHBORS').sections[0]!.command).toBe('show lldp neighbors | no-more');
     expect(plan('JUNIPER_JUNOS', 'LOGS').sections[0]!.command).toBe('show log messages | last 50 | no-more');
@@ -168,8 +174,16 @@ describe('templates Juniper Junos', () => {
 
   it('MX204 JUNOS 23.4R2-S7.4 (2026-12-22): MAC_TABLE e VLAN sao 422 de plataforma', () => {
     for (const operation of ['MAC_TABLE', 'VLAN'] as const) {
-      expect(policyError(() => plan('JUNIPER_JUNOS', operation)).code).toBe('OPERATION_NOT_SUPPORTED_FOR_PLATFORM');
+      expect(policyError(() => buildSshReadonlyPlan('JUNIPER_JUNOS', operation, undefined, 'JUNIPER_MX_JUNOS')).code).toBe(
+        'OPERATION_NOT_SUPPORTED_FOR_PLATFORM',
+      );
     }
+    // A restricao do MX NAO se generaliza para switches Junos (EX/QFX): sem homologacao real, o template generico
+    // permanece (nao foi homologado no MX nem bloqueado nos switches por esta rodada).
+    expect(buildSshReadonlyPlan('JUNIPER_JUNOS', 'MAC_TABLE', undefined, 'JUNIPER_JUNOS').sections[0]!.command).toBe(
+      'show ethernet-switching table | no-more',
+    );
+    expect(buildSshReadonlyPlan('JUNIPER_JUNOS', 'VLAN', undefined, 'JUNIPER_JUNOS').sections[0]!.command).toBe('show vlans | no-more');
   });
 
   it('MX204: ping/traceroute com source e routing-instance (sintaxe homologada em campo)', () => {
@@ -314,8 +328,13 @@ describe('validacao de parametros — nada do chamador entra no comando sem vali
       expect(policyError(() => plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', source })).code).toBe('PARAM_INVALID');
     }
     expect(policyError(() => plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', source: '10.200.200.230' })).code).toBe('PARAM_INVALID');
-    // `master` e o routing-instance padrao do Junos (recusado pelo equipamento); omitir o parametro.
-    expect(policyError(() => plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', routingInstance: 'master' })).code).toBe('PARAM_INVALID');
+    // `master` e a tabela PADRAO do Junos: aceito como identidade e OMITIDO do comando (o equipamento o rejeita).
+    expect(plan('JUNIPER_JUNOS', 'PING', { target: '10.200.200.230', routingInstance: 'master' }).sections[0]!.command).toBe(
+      'ping 10.200.200.230 count 3 | no-more',
+    );
+    expect(
+      plan('JUNIPER_JUNOS', 'TRACEROUTE', { target: '10.200.200.230', source: '10.200.200.229', routingInstance: 'master' }).sections[0]!.command,
+    ).toBe('traceroute 10.200.200.230 source 10.200.200.229 | no-more');
     // routingInstance: nome simples, sem espacos/metacaracteres/verbos.
     for (const routingInstance of ['master; reboot', 'a b', '$(id)', 'configure', 'reset', '-master', '']) {
       if (routingInstance === '') {
@@ -456,7 +475,11 @@ describe('resolveSshReadonlyPlatform — familia/firmware por modelo (fail-close
     [{ vendor: 'Huawei', model: 'S5732-H24S6Q', deviceType: 'switch' }, 'HUAWEI_S_V200'],
     [{ vendor: 'Huawei', model: '', deviceType: 'switch' }, 'HUAWEI_GENERIC'],
     [{ vendor: 'Huawei', model: 'CE6865', deviceType: 'switch' }, 'HUAWEI_GENERIC'],
-    [{ vendor: 'Juniper', model: 'MX204', deviceType: 'router' }, 'JUNIPER_JUNOS'],
+    [{ vendor: 'Juniper', model: 'MX204', deviceType: 'router' }, 'JUNIPER_MX_JUNOS'],
+    [{ vendor: 'Juniper', model: 'MX240', deviceType: 'router' }, 'JUNIPER_MX_JUNOS'],
+    // EX/QFX (switch Junos) NAO herdam a restricao 422 do MX sem homologacao real.
+    [{ vendor: 'Juniper', model: 'EX4300', deviceType: 'switch' }, 'JUNIPER_JUNOS'],
+    [{ vendor: 'Juniper', model: 'QFX5120', deviceType: 'switch' }, 'JUNIPER_JUNOS'],
     [{ vendor: 'Mikrotik', model: 'CCR 1036', deviceType: 'router' }, 'MIKROTIK_ROUTEROS'],
     [{ vendor: 'Huawei Integrated Access Software', model: 'MA5800', deviceType: 'olt' }, null],
     [{ vendor: null, model: null, deviceType: null }, null],

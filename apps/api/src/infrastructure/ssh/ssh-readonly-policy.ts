@@ -48,13 +48,16 @@ export interface SshReadonlyParams {
   lines?: number;
   /** IP literal de origem para PING/TRACEROUTE (Huawei IPv4 `-a`; Junos `source` IPv4/IPv6 — homologado no MX204 2026-12-22). */
   source?: string;
-  /** Routing-instance/VRF do Junos para PING/TRACEROUTE (`routing-instance <nome>`); somente Juniper. */
+  /** Routing-instance/VRF do Junos para PING/TRACEROUTE (`routing-instance <nome>`); somente Juniper. `master` = padrao (omitido). */
   routingInstance?: string;
 }
 
 export interface SshReadonlySectionPlan {
   name: string;
   command: string;
+  /** Secao deliberadamente RESUMIDA (ex.: `show route summary`): nunca apresentar como tabela completa. */
+  partial?: boolean;
+  note?: string;
 }
 
 export interface SshReadonlyPlan {
@@ -87,13 +90,18 @@ export type SshReadonlyPlatform =
   | 'HUAWEI_NE40_V800'
   | 'HUAWEI_S_V200'
   | 'HUAWEI_GENERIC'
+  | 'JUNIPER_MX_JUNOS'
   | 'JUNIPER_JUNOS'
   | 'MIKROTIK_ROUTEROS';
 
 export function resolveSshReadonlyPlatform(device: { vendor?: string | null; model?: string | null; deviceType?: string | null }): SshReadonlyPlatform | null {
   const vendor = resolveSshReadonlyVendor(device);
   if (!vendor) return null;
-  if (vendor === 'JUNIPER_JUNOS') return 'JUNIPER_JUNOS';
+  if (vendor === 'JUNIPER_JUNOS') {
+    // O 422 de MAC_TABLE/VLAN e especifico do MX (router). Nao generalizar para EX/QFX sem homologacao real:
+    // esses modelos ficam na plataforma generica `JUNIPER_JUNOS` (template Junos comum).
+    return /^MX\d/i.test((device.model ?? '').trim()) ? 'JUNIPER_MX_JUNOS' : 'JUNIPER_JUNOS';
+  }
   if (vendor === 'MIKROTIK_ROUTEROS') return 'MIKROTIK_ROUTEROS';
   const model = (device.model ?? '').trim().toUpperCase();
   if (/^S6750(?:-|$|\s)/.test(model)) return 'HUAWEI_S6750_V600';
@@ -201,6 +209,13 @@ const PARAMS_BY_OPERATION: Record<SshReadonlyOperation, { required: readonly (ke
   TRACEROUTE: { required: ['target'], optional: ['maxHops', 'source', 'routingInstance'] },
 };
 
+/**
+ * Motivo devolvido na secao `routing_table` do Junos sem prefixo: `show route` completo no MX204 (~1,1 milhao de
+ * destinos) nao termina em 20 s; o template passou a pedir `show route summary` (sempre marcado `partial`).
+ */
+export const JUNIPER_ROUTING_TABLE_SUMMARY_NOTE =
+  'Resumo (show route summary) em vez da tabela completa; use prefix para consultar um destino/prefixo especifico.';
+
 function intInRange(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 }
@@ -270,9 +285,10 @@ export function validateSshReadonlyParams(
     }
     if (params.routingInstance === 'master') {
       // Evidencia MX204 (JUNOS 23.4R2-S7.4): `routing-instance master` -> "invalid routing instance `master'".
-      throw new SshReadonlyPolicyError('PARAM_INVALID', 'routingInstance master e o padrao do Junos: omita o parametro');
+      // `master` e a tabela PADRAO (inet.0/inet6.0): o parametro e aceito como identidade e OMITIDO do comando.
+    } else {
+      out.routingInstance = params.routingInstance;
     }
-    out.routingInstance = params.routingInstance;
   }
   if (params.count !== undefined) {
     if (!intInRange(params.count, SSH_READONLY_LIMITS.minCount, SSH_READONLY_LIMITS.maxCount)) {
@@ -406,7 +422,13 @@ function juniperSections(operation: SshReadonlyOperation, params: SshReadonlyPar
         { name: 'inet3', command: 'show route table inet.3 | no-more' },
       ];
     case 'ROUTING_TABLE':
-      return [{ name: 'routing_table', command: params.prefix ? `show route ${params.prefix} | no-more` : 'show route | no-more' }];
+      // Sem prefixo: resumo curto (destinos + resumo por protocolo/instancia). `show route` completo no MX204 tem
+      // ~1,1 M destinos e nao termina em 20 s; a tabela completa sem prefixo deixou de ser pedida ao equipamento.
+      return [
+        params.prefix
+          ? { name: 'routing_table', command: `show route ${params.prefix} | no-more` }
+          : { name: 'routing_table', command: 'show route summary | no-more', partial: true, note: JUNIPER_ROUTING_TABLE_SUMMARY_NOTE },
+      ];
     case 'ARP_TABLE':
       return [{ name: 'arp', command: 'show arp | no-more' }];
     case 'MAC_TABLE':
@@ -423,6 +445,7 @@ function juniperSections(operation: SshReadonlyOperation, params: SshReadonlyPar
       const count = params.count ?? SSH_READONLY_LIMITS.defaultCount;
       const v6 = isIP(params.target!) === 6;
       // `source <ip>` e `routing-instance <ri>`: homologados no MX204 JUNOS 23.4R2-S7.4 (2026-12-22), nessa ordem.
+      // `routingInstance` master e validado como padrao e NAO entra no comando (o Junos o rejeita).
       const extras = `${params.source ? ` source ${params.source}` : ''}${params.routingInstance ? ` routing-instance ${params.routingInstance}` : ''}`;
       return [{ name: 'ping', command: v6 ? `ping inet6 ${params.target} count ${count}${extras} | no-more` : `ping ${params.target} count ${count}${extras} | no-more` }];
     }
@@ -545,7 +568,7 @@ const ALLOWED_JUNIPER: readonly RegExp[] = [
   /^show ldp session$/,
   /^show mpls lsp$/,
   /^show route table inet\.3$/,
-  /^show route$/,
+  /^show route summary$/,
   new RegExp(`^show route ${PREFIX}$`),
   /^show arp$/,
   /^show ethernet-switching table$/,
@@ -632,7 +655,7 @@ const UNSUPPORTED_BY_PLATFORM: Partial<Record<SshReadonlyPlatform, readonly SshR
   HUAWEI_S6750_V600: ['ARP_TABLE', 'OPTICAL_TRANSCEIVERS'],
   HUAWEI_NE8000_V800: ['OPTICAL_TRANSCEIVERS'],
   HUAWEI_NE40_V800: ['OPTICAL_TRANSCEIVERS'],
-  JUNIPER_JUNOS: ['MAC_TABLE', 'VLAN'],
+  JUNIPER_MX_JUNOS: ['MAC_TABLE', 'VLAN'],
 };
 
 function assertPlatformCapability(platform: SshReadonlyPlatform, operation: SshReadonlyOperation): void {
