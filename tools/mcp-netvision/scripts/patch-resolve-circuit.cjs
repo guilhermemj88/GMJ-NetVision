@@ -37,21 +37,26 @@ if (source.split('    return server;').length !== 2) throw new Error('bundle inc
 
 const registration = `    server.registerTool("resolve_circuit", {
         title: "Resolve Network Circuit (Read-Only)",
-        description: "Resolve a circuit request (e.g. 'circuito da ITOP') or a BGP peer IP into persisted evidence: device, interface, VLAN when derivable, local/remote addressing (local address via BGP4-V2-MIB SNMP read-only when available), routing-instance, ASNs and BGP state with source and timestamp. " +
-            "Strictly read-only: never opens SSH, never runs a device command, never exposes credentials. If more than one circuit matches, returns AMBIGUOUS with the candidates instead of choosing. " +
-            "Use the returned peerAddress/deviceId with ssh_read_host only when the operator asks for a live test.",
+        description: "Resolve a circuit request (e.g. 'circuito da ITOP', 'IP de transporte da CIRION', 'circuitos da TUDDO') or a BGP peer IP into structured, evidence-backed circuit data: operator, client, device/model/vendor, physical/logical/parent interface and logical unit, VLAN only when confirmed (logical unit is NEVER treated as VLAN), L2/L3 transport, IPv4/IPv6 local+remote addressing with mask/prefix, routing-instance/VRF, ASNs, BGP state, RX/TX and capacity breakdown (physical/LAG/logical; contracted bandwidth is UNKNOWN and never inferred), history, alarms, freshness, and source+timestamp for every field. " +
+            "Strictly read-only: never opens SSH, never runs a device command, never exposes credentials. Uses persisted inventory first, then cached/on-demand SNMP read-only (IP-MIB/IPV6-MIB and Juniper BGP4-V2-MIB when available). " +
+            "Status explains the outcome: RESOLVED, MULTIPLE_CIRCUITS (legitimate redundancy), AMBIGUOUS (do not pick), INCOMPLETE, NOT_FOUND, STALE. Never presents stale data as current; BGP/SNMP/traffic health does NOT prove absence of loss/latency end-to-end. " +
+            "For a live test (PING/TRACEROUTE), call ssh_read_host explicitly using answer.recommendedTest.",
         inputSchema: z.object({
-            query: z.string().trim().min(1).max(120).optional(),
+            query: z.string().trim().min(1).max(160).optional(),
             peerAddress: z.string().trim().min(2).max(45).optional(),
             deviceId: z.string().trim().min(1).max(80).optional(),
+            family: z.enum(["IPV4", "IPV6"]).optional(),
+            cacheSeconds: z.number().int().min(0).max(3600).optional(),
         }).strict().refine((value) => Boolean(value.query || value.peerAddress), {
             message: "Informe query ou peerAddress",
         }),
-    }, async ({ query, peerAddress, deviceId }) => {
+    }, async ({ query, peerAddress, deviceId, family, cacheSeconds }) => {
         const payload = {
             ...(query ? { query } : {}),
             ...(peerAddress ? { peerAddress } : {}),
             ...(deviceId ? { deviceId } : {}),
+            ...(family ? { family } : {}),
+            ...(cacheSeconds !== undefined ? { cacheSeconds } : {}),
         };
         return textResult(await apiRequest("POST", "/api/circuits/resolve", payload, 35_000));
     });

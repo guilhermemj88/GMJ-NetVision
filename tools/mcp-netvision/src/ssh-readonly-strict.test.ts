@@ -87,7 +87,7 @@ test("MCP real: chamada valida encaminha somente { operation } e nunca o texto l
   }
 });
 
-test("MCP real: resolve_circuit encaminha somente { query | peerAddress, deviceId } e rejeita campo extra", async () => {
+test("MCP real: resolve_circuit encaminha somente { query | peerAddress, deviceId, family, cacheSeconds } e rejeita campo extra", async () => {
   const before = requests.length;
   const { client, server } = await connectedClient();
   try {
@@ -98,14 +98,35 @@ test("MCP real: resolve_circuit encaminha somente { query | peerAddress, deviceI
       arguments: { query: "circuito da ITOP", command: "show bgp neighbor" },
     });
     assert.equal(withExtra.isError, true);
+    const badFamily = await client.callTool({
+      name: "resolve_circuit",
+      arguments: { query: "circuito da ITOP", family: "IPX" },
+    });
+    assert.equal(badFamily.isError, true);
+    const badCache = await client.callTool({
+      name: "resolve_circuit",
+      arguments: { query: "circuito da ITOP", cacheSeconds: 99999 },
+    });
+    assert.equal(badCache.isError, true);
     assert.equal(requests.length, before, "nenhuma requisicao HTTP para argumento invalido");
     const ok = await client.callTool({ name: "resolve_circuit", arguments: { query: "circuito da ITOP" } });
     assert.notEqual(ok.isError, true);
+    const typed = await client.callTool({
+      name: "resolve_circuit",
+      arguments: { peerAddress: "10.200.200.230", deviceId: "mx204", family: "IPV6", cacheSeconds: 0 },
+    });
+    assert.notEqual(typed.isError, true);
     const sent = requests.slice(before);
-    assert.equal(sent.length, 1);
+    assert.equal(sent.length, 2);
     assert.equal(sent[0]!.method, "POST");
     assert.equal(sent[0]!.url, "/api/circuits/resolve");
     assert.deepEqual(JSON.parse(sent[0]!.body), { query: "circuito da ITOP" });
+    assert.deepEqual(JSON.parse(sent[1]!.body), {
+      peerAddress: "10.200.200.230",
+      deviceId: "mx204",
+      family: "IPV6",
+      cacheSeconds: 0,
+    });
   } finally {
     await client.close();
     await server.close();

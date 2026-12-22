@@ -230,6 +230,11 @@ test("patch-resolve-circuit.cjs adiciona resolve_circuit ao bundle de producao s
     assert.ok(patched.includes('server.registerTool("existing_tool", {});'), "existing tools must be preserved");
     assert.ok(patched.includes('apiRequest("POST", "/api/circuits/resolve", payload, 35_000)'));
     assert.ok(patched.includes("}).strict().refine("), "schema do patch deve ser estrito e exigir query ou peerAddress");
+    assert.ok(patched.includes('family: z.enum(["IPV4", "IPV6"]).optional()'), "v2: filtro de familia");
+    assert.ok(patched.includes("cacheSeconds: z.number().int().min(0).max(3600).optional()"), "v2: TTL de cache SNMP limitado");
+    assert.ok(patched.includes("...(cacheSeconds !== undefined ? { cacheSeconds } : {})"), "cacheSeconds=0 deve ser encaminhado");
+    assert.ok(patched.includes("MULTIPLE_CIRCUITS"), "descricao v2 explicita os status");
+    assert.ok(patched.includes("contracted bandwidth is UNKNOWN"), "capacidade contratada nunca inferida");
     assert.equal((patched.match(/return server;/g) ?? []).length, 1);
     assert.ok(patched.indexOf('registerTool("resolve_circuit"') < patched.indexOf("    return server;"));
     // Nunca chama SSH: nenhuma referencia a /ssh/read ou a SSH_READ_HOST_* no patch novo.
