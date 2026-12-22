@@ -26,13 +26,13 @@ Documento de referência da evolução do MCP para consultas SSH **estritamente 
 | `MPLS_LSP` | — | `display mpls lsp` | `show mpls lsp \| no-more` + `show route table inet.3 \| no-more` | — |
 | `ROUTING_TABLE` | `prefix` (opcional, IP/CIDR) | sem prefixo: `display ip routing-table`; IPv4: `display ip routing-table <ip> <mask-length>` (CIDR convertido; VRP rejeita `/`); IPv6: `display ipv6 routing-table <ipv6> <prefix-length>` | `show route [<prefix>] \| no-more` | `/ip route print [where dst-address=<prefix>]` |
 | `ARP_TABLE` | — | `display arp all` | `show arp \| no-more` | `/ip arp print` |
-| `MAC_TABLE` | — | `display mac-address` | `show ethernet-switching table \| no-more` | `/interface bridge host print` |
+| `MAC_TABLE` | — | `display mac-address` | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** no Juniper (comando de switch EX/QFX; MX204: `syntax error`) | `/interface bridge host print` |
 | `LLDP_NEIGHBORS` | — | `display lldp neighbor brief` | `show lldp neighbors \| no-more` | `/ip neighbor print` (vizinhos MNDP/LLDP) |
 | `LOGS` | `lines` (opcional, 1–200, default 50) | `display logbuffer` (saída reduzida às últimas N linhas) | `show log messages \| last <N> \| no-more` | `/log print` (últimas N linhas) |
 | `ALARMS` | — | `display alarm active` | `show system alarms \| no-more` | — |
-| `VLAN` | — | `display vlan` | `show vlans \| no-more` | `/interface vlan print` |
-| `PING` | `target` (obrigatório), `count` (1–5, default 3) | `ping -c <N> <target>` / `ping ipv6 -c <N> <target>` | `ping <target> count <N> \| no-more` / `ping inet6 <target> count <N> \| no-more` | `ping <target> count=<N>` |
-| `TRACEROUTE` | `target` (obrigatório), `maxHops` (1–30, default 15; **não suportado em Junos**) | `tracert -m <H> <target>` / `tracert ipv6 -m <H> <target>` | `traceroute <target> \| no-more` | `/tool traceroute <target> max-hops=<H> count=1` |
+| `VLAN` | — | `display vlan` | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** no Juniper (idem) | `/interface vlan print` |
+| `PING` | `target` (obrigatório), `count` (1–5, default 3), `source` (IP literal opcional; Huawei só IPv4, Junos IPv4/IPv6), `routingInstance` (só Junos; `master` recusado) | `ping [-a <src>] -c <N> <target>` / `ping ipv6 -c <N> <target>` | `ping <target> count <N> [source <ip>] [routing-instance <ri>] \| no-more` / `ping inet6 <target> count <N> [source <ip>] [routing-instance <ri>] \| no-more` | `ping <target> count=<N>` |
+| `TRACEROUTE` | `target` (obrigatório), `maxHops` (1–30, default 15; **não suportado em Junos**), `source`/`routingInstance` (como em `PING`) | `tracert [-a <src>] -m <H> <target>` / `tracert ipv6 -m <H> <target>` | `traceroute <target> [source <ip>] [routing-instance <ri>] \| no-more` | `/tool traceroute <target> max-hops=<H> count=1` |
 
 Notas de fabricante:
 - **Huawei VRP**: executado em sessão curta de shell com `screen-length 0 temporary` (user view, não é configuração) seguido de **um** comando. OLT Huawei (`MA5xxx`) e modelos não-VRP (`EA/CX/ME`) são recusados (`VENDOR_NOT_SUPPORTED`).
@@ -46,6 +46,7 @@ Notas de fabricante:
 
 - `operation`: enum fechado (`VERSION`, `SYSTEM_RESOURCES`, `INTERFACES_STATUS`, `INTERFACE_DETAIL`, `OPTICAL_TRANSCEIVERS`, `BGP_PEERS`, `MPLS_LDP`, `MPLS_LSP`, `ROUTING_TABLE`, `ARP_TABLE`, `MAC_TABLE`, `LLDP_NEIGHBORS`, `LOGS`, `ALARMS`, `VLAN`, `PING`, `TRACEROUTE`); corpo com campo desconhecido (ex.: `command`) é recusado (`400 SSH_READ_REQUEST_INVALID`).
 - `interfaceName`: `^[A-Za-z0-9][A-Za-z0-9._/:-]{0,63}$`.
+- `source` (PING/TRACEROUTE): endereço IPv4/IPv6 literal (≠ `target`); recusado em RouterOS e IPv6 em Huawei; `routingInstance` (PING/TRACEROUTE, só Junos): `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, recusa `master` (padrão do Junos rejeitado pelo equipamento) e verbos de escrita.
 - `target` (ping/tracert): IPv4, IPv6 ou hostname RFC-1123 (`[A-Za-z0-9.-]{1,253}`); nada de espaços, `-inicial`, `;`, `|`, `$`, crases, parênteses.
 - `prefix`: IP ou CIDR IPv4/IPv6 válido (octetos/prefixo 0–32 ou 0–128).
 - `count` 1–5; `maxHops` 1–30; `lines` 1–200 (inteiros).
@@ -93,7 +94,7 @@ Garantias:
 - o log estruturado registra apenas `hostId`, `platform`, `operation`, nº de seções, `allOk`, `durationMs` (nunca a saída nem credenciais);
 - saída: redação de segredos comuns (`password=…`, `community: …`, `snmp-agent community read/write …`, `password cipher …`, `cipher simple/complex …`), limite de 32 KiB por seção e 64 KiB no total (`truncated=true`), `LOGS` limitado às últimas `lines` linhas;
 - **concorrência:** `SSH_READONLY_CONCURRENCY_LIMIT = 2` — no máximo 2 leituras SSH simultâneas no processo da API (a vaga é ocupada só depois de validados host/fabricante/operação/credencial e liberada em `finally`); excedente → `429 SSH_READ_BUSY`, sem abrir SSH. Não há fila: o chamador tenta novamente;
-- **prazo total por operação:** cada seção abre uma sessão curta com no máximo `readyTimeout` 8 s (conexão/autenticação) + `shellTimeoutMs`/`execTimeoutMs` de 20 s (comando) = **28 s por seção**; `PING`/`TRACEROUTE` (seção única) 8 s + 45 s = **53 s**; o máximo do catálogo é 2 seções (`MPLS_LDP` Huawei/Junos, `MPLS_LSP` Junos, `SYSTEM_RESOURCES` Huawei/Junos, `VERSION` RouterOS) = **56 s**. O timeout MCP de 90 s é maior que o pior caso (56 s) mais a sobrecarga de API/vault/health — não cancela operação válida. Sessões são encerradas em `finally` (`connection.end()`) mesmo em timeout.
+- **prazo total por operação:** cada seção abre uma sessão curta com no máximo `readyTimeout` 8 s (conexão/autenticação) + `shellTimeoutMs`/`execTimeoutMs` de 20 s (comando) = **28 s por seção**; `PING`/`TRACEROUTE` (seção única) 8 s + 45 s = **53 s**; o máximo do catálogo é 2 seções (`MPLS_LDP` Huawei/Junos, `MPLS_LSP` Junos, `SYSTEM_RESOURCES` Huawei/Junos, `VERSION` RouterOS) = **56 s**. O timeout MCP de 90 s é maior que o pior caso (56 s) mais a sobrecarga de API/vault/health — não cancela operação válida. Sessões são encerradas em `finally` (`connection.end()`) mesmo em timeout. **Juniper Junos (MX204, homologado 2026-12-22):** o banner/KEXINIT leva 0,4–38 s (p90 16,6 s), então o `readyTimeout` é **60 s** só para Junos (seção: 60 s + 20 s = 80 s; PING/TRACEROUTE 60 s + 45 s = 105 s, acima do timeout de 90 s do MCP — o MCP corta antes em caso extremo; evitar rajadas por causa do limite de 20 conexões do sshd). `MAC_TABLE`/`VLAN` são 422 no Junos; `show route` sem prefixo excede 20 s no MX204 (usar `prefix`).
 
 ## 5. MCP
 

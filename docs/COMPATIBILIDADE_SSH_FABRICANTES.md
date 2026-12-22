@@ -1,7 +1,7 @@
 # Compatibilidade SSH por fabricante, familia, modelo e firmware
 
-**Data:** 2026-12-22 (atualizado com a homologacao real na VNT)
-**Escopo:** catalogo `ssh_read_host` (`apps/api/src/infrastructure/ssh/ssh-readonly-policy.ts`) e resolvedor de identidade (`apps/api/src/infrastructure/ssh/device-identity-resolver.ts`). Base: homologacao real na IMPLANTAR (ver `docs/HOMOLOGACAO_SSH_READONLY_MCP.md`), homologacao real na VNT em 2026-12-22 (ver §6 e `docs/PUBLICACAO_SSH_READONLY_VNT_20261222.md`) e banners SNMP ja coletados (`DeviceMetricSample.sysDescr` / `sysObjectId`). Nenhum comando novo foi inventado: toda capacidade declarada abaixo tem evidencia de campo; o que nao tem evidencia permanece como pendencia.
+**Data:** 2026-12-22 (atualizado com a homologacao real na VNT e no Juniper MX204)
+**Escopo:** catalogo `ssh_read_host` (`apps/api/src/infrastructure/ssh/ssh-readonly-policy.ts`) e resolvedor de identidade (`apps/api/src/infrastructure/ssh/device-identity-resolver.ts`). Base: homologacao real na IMPLANTAR (ver `docs/HOMOLOGACAO_SSH_READONLY_MCP.md`), homologacao real na VNT em 2026-12-22 (ver §6 e `docs/PUBLICACAO_SSH_READONLY_VNT_20261222.md`), homologacao real do Juniper MX204 em 2026-12-22 (ver §7 e `docs/HOMOLOGACAO_SSH_MX204_20261222.md`) e banners SNMP ja coletados (`DeviceMetricSample.sysDescr` / `sysObjectId`). Nenhum comando novo foi inventado: toda capacidade declarada abaixo tem evidencia de campo; o que nao tem evidencia permanece como pendencia.
 
 ## 1. Principio: Huawei VRP nao e um unico dialeto
 
@@ -14,7 +14,7 @@ A homologacao real mostrou que a CLI muda dentro do proprio Huawei VRP conforme 
 | **NE8000 — NetEngine 8000 V800** (`VRP 8.220`, `V800R022C00SPC600`) | NE8-IXBR, BHE-VTA-F1A-BGP-01, NE8000 F1A-8H20Q; VNT: RTR-CBF-JDM-NE8000-BGP-01 e -BNG-MPLS-01 | 16/17 em campo (IMPLANTAR); VNT: VERSION/recursos/interfaces/BGP/MPLS LDP/LSP/INTERFACE_DETAIL OK, rota com prefixo OK, LLDP desabilitado no equipamento, optica 422 | `display arp` sem `all` -> "Incomplete command" (`display arp all` funciona); `display transceiver verbose` e `diagnosis` -> "Unrecognized command" (422); memoria funciona; LLDP responde "Global LLDP is not enabled" quando a feature nao esta habilitada **no equipamento** (estado, nao incompatibilidade de comando); `display ip routing-table` completo pode exceder o timeout de 20 s em roteador com tabela cheia — usar `prefix` (funciona em <2 s) |
 | **NE40E — NetEngine 40E V800** (`V800R011C10SPC100`) | VNT: RTR-CBF-VNV-NE40-BGP-01 e -BNG-01 (modelo cadastrado `NE40`; ITOP `NE40E-M2K-B`) | VNT 2026-12-22: VERSION/recursos/interfaces/BGP/MPLS LDP/LSP/INTERFACE_DETAIL OK (rota com prefixo OK) | `display transceiver verbose` e `display transceiver diagnosis interface <if>` -> "Unrecognized command" (fail-closed **422** no consolidado; o backport VNT publicado ainda respondia 200 parcial — nao contabilizado como sucesso); `display arp all`, `display cpu-usage`, `display memory-usage` classicos V800; tabela cheia com timeout (usar `prefix`) |
 | **MA5800 — OLT** (`Huawei Integrated Access Software`) | IIE-VSR-X15-OLT-01 | 422 `VENDOR_NOT_SUPPORTED` | Nao e VRP de roteador/switch: `ssh_read_host` recusa por desenho (fail-closed) |
-| Juniper MX204 — JUNOS 23.4R2-S7.4 | VTA-MX204-BGP-01 | SSH inacessivel (TCP 22 timeout, pre-existente) | Catalogo Junos mantido, **nao testado em campo** (NO-GO na homologacao) |
+| **Juniper MX204 — JUNOS 23.4R2-S7.4** | IMPLANTAR: VTA-MX204-BGP-01 (hostname real `BHE-VTA-MX204-BGP-01`) | **Homologado 20/24 na sessao unica 2026-12-22** (ver §7) | Porta SSH `2222` (`port 2222; connection-limit 20; rate-limit 20`). Banner/KEXINIT lento (0,4–38 s; p90 16,6 s) -> `readyTimeout` de **60 s** para Junos (8 s do ssh2 expirava antes do banner). `MAC_TABLE` e `VLAN` (comandos de switch EX/QFX) -> **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`**. `show route` sem prefixo excede 20 s (1,1 M destinos) — usar `prefix`. `traceroute max-hops` invalido no JUNOS 23.4. `PING`/`TRACEROUTE` aceitam `source` (IPv4/IPv6) e `routingInstance` (nome simples; `master` recusado; sem VRF no MX204). `LDP`/`MPLS` nao configurados no equipamento (estado valido). `LLDP : Disabled` (estado) |
 | MikroTik CCR1036 — RouterOS 6.46.1 (v6) | CCR 1036 - SERVIDOR | 14/17 em campo | `/mpls ldp neighbor print` -> "bad command name mpls" (pacote/menu MPLS ausente); `ALARMS`/`OPTICAL_TRANSCEIVERS`/`MPLS_LSP` -> 422 por desenho; RouterOS **v7** (MPLS nativo) nao existe equipamento autorizado na IMPLANTAR -> nao homologado |
 
 ## 2. Mudancas implementadas no catalogo
@@ -35,18 +35,21 @@ A homologacao real mostrou que a CLI muda dentro do proprio Huawei VRP conforme 
 
 ### 2.2 Capacidades por plataforma (`assertPlatformCapability`)
 
-| Operacao | V200 | V600 (S6750) | V800 (NE8000) | V800 (NE40E) | Generico Huawei |
-| --- | --- | --- | --- | --- | --- |
-| `ARP_TABLE` | `display arp all` | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** | `display arp all` | `display arp all` | `display arp all` |
-| `OPTICAL_TRANSCEIVERS` | `display transceiver verbose` / `display transceiver diagnosis interface <if>` | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** | template historico |
-| `SYSTEM_RESOURCES` | secoes `cpu` + `memory` | **somente `cpu`** (`display cpu-usage`) | secoes `cpu` + `memory` | secoes `cpu` + `memory` | secoes `cpu` + `memory` |
-| `ROUTING_TABLE` | `<ip> <mask-length>` / `display ipv6 routing-table <ipv6> <len>` | igual (homologado) | igual (homologado) | igual (homologado com prefixo) | igual |
-| Demais 14 operacoes | inalteradas (17/17 homologadas no S6730 e S5732) | inalteradas (14/17: falhavam justamente ARP, OPTICAL e memoria) | inalteradas (16/17) | inalteradas (VNT: 7 operacoes OK; LLDP depende do equipamento) | inalteradas |
+| Operacao | V200 | V600 (S6750) | V800 (NE8000) | V800 (NE40E) | Generico Huawei | Juniper Junos (MX204) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ARP_TABLE` | `display arp all` | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** | `display arp all` | `display arp all` | `display arp all` | `show arp` |
+| `OPTICAL_TRANSCEIVERS` | `display transceiver verbose` / `display transceiver diagnosis interface <if>` | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** | template historico | `show interfaces diagnostics optics [<if>]` (OK no MX204) |
+| `SYSTEM_RESOURCES` | secoes `cpu` + `memory` | **somente `cpu`** (`display cpu-usage`) | secoes `cpu` + `memory` | secoes `cpu` + `memory` | secoes `cpu` + `memory` | `show chassis routing-engine` + `show system uptime` |
+| `ROUTING_TABLE` | `<ip> <mask-length>` / `display ipv6 routing-table <ipv6> <len>` | igual (homologado) | igual (homologado) | igual (homologado com prefixo) | igual | `show route [<prefix>]` (sem prefixo excede 20 s no MX204) |
+| `MAC_TABLE` | `display mac-address` | `display mac-address` | `display mac-address` | `display mac-address` | `display mac-address` | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** (comando de switch EX/QFX; MX204: `syntax error`) |
+| `VLAN` | `display vlan` | `display vlan` | `display vlan` | `display vlan` | `display vlan` | **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** (idem) |
+| `PING`/`TRACEROUTE` | `ping -a <src> -c N <dst>` (IPv4) / `tracert -a <src> -m H <dst>` | idem | idem | idem | idem | `ping <dst> count N [source <ip>] [routing-instance <ri>]`; `traceroute <dst> [source <ip>] [routing-instance <ri>]` — `source` IPv4/IPv6 homologado; `routingInstance` recusa `master`; `maxHops` nao suportado |
+| Demais operacoes | inalteradas (17/17 homologadas no S6730 e S5732) | inalteradas (14/17: falhavam justamente ARP, OPTICAL e memoria) | inalteradas (16/17) | inalteradas (VNT: 7 operacoes OK; LLDP depende do equipamento) | inalteradas | homologadas no MX204: VERSION, SYSTEM_RESOURCES, INTERFACES_STATUS, INTERFACE_DETAIL, OPTICAL_TRANSCEIVERS, BGP_PEERS, MPLS_LDP, MPLS_LSP, ROUTING_TABLE(prefixo), ARP_TABLE, LLDP_NEIGHBORS, LOGS, ALARMS (LDP/MPLS/LDP sao estado do equipamento) |
 
 - Novo codigo de erro: `OPERATION_NOT_SUPPORTED_FOR_PLATFORM` -> HTTP **422** na rota `POST /api/hosts/:hostId/ssh/read` (antes a secao voltava `ok=false` com o texto cru do equipamento). A recusa acontece **antes** de abrir SSH.
 - `SYSTEM_RESOURCES` no V600 deixa de tentar `display memory-usage` (elimina resposta parcial sistematica nessa familia).
 - RouterOS: quando `/mpls ...` responde `bad command name mpls`, a secao passa a retornar o erro explicito **"MPLS nao suportado neste RouterOS (menu/pacote mpls ausente)"** em vez do texto cru de sintaxe. A ausencia de pacote/menu e tratada como funcionalidade nao suportada, nao como falha do template.
-- Limites e seguranca preservados: concorrencia 2 (`SSH_READ_BUSY` 429), orcamento 8 s conexao + 20 s/secao (max. 56 s < 90 s do MCP), allowlist estrita, sem comandos novos.
+- Limites e seguranca preservados: concorrencia 2 (`SSH_READ_BUSY` 429), orcamento 8 s conexao (60 s `readyTimeout` **somente Juniper**, por causa do banner lento do MX204) + 20 s/secao, allowlist estrita, sem comandos livres. Novos parametros tipados (`source`, `routingInstance`) so existem em `PING`/`TRACEROUTE`: `source` e IP literal (RouterOS e Huawei IPv6 recusados; diferente de `target`), `routingInstance` e nome simples so no Junos (`master` recusado). `MAC_TABLE`/`VLAN` viram `OPERATION_NOT_SUPPORTED_FOR_PLATFORM` (422) no Juniper; `ARP_TABLE`/`OPTICAL_TRANSCEIVERS` no V600; `OPTICAL_TRANSCEIVERS` no V800 (NE8000/NE40E).
 
 ### 2.3 O que permanece pendente de homologacao real
 
@@ -59,7 +62,8 @@ A homologacao real mostrou que a CLI muda dentro do proprio Huawei VRP conforme 
 | NE40E (VNT, `HUAWEI_NE40_V800`) | Homologado em 2026-12-22: comandos classicos V800 OK; `display transceiver ...` nao reconhecido -> 422 no consolidado (VNT publicado retorna parcial; alinhar na convergencia) | Repetir apos a convergencia VNT ao consolidado |
 | S5732 (VNT, `HUAWEI_S_V200`) | Homologado em 2026-12-22 na VNT (SW-SPA-SJO-5732-MPLS-01): 10/10 operacoes OK, inclusive `OPTICAL_TRANSCEIVERS` | Manter na matriz de regressao |
 | ITOP — S6730S-H24X6C-A, NE40E-M2K-B, NE8000 M4 | Ainda sem teste real na ITOP; classificados por modelo (NE40E -> `HUAWEI_NE40_V800`) | Homologar antes de expor `ssh_read_host` na ITOP |
-| Juniper MX204 | SSH inacessivel (TCP 22 timeout) – NO-GO; comandos `show ldp ... | no-more`, `show mpls lsp | no-more`, `show route table inet.3 | no-more` nao testados em campo | Resolver alcance SSH (sem alterar ACL/config agora) e homologar |
+| Juniper MX204 (`VTA-MX204-BGP-01` / `BHE-VTA-MX204-BGP-01`) | **Homologado em 2026-12-22** (§7): 20 comandos OK na sessao unica com `readyTimeout` 60 s; `MAC_TABLE`/`VLAN` 422; `show route` sem prefixo estoura 20 s; `routingInstance` sem VRF no equipamento. Falta publicar API/MCP com `readyTimeout` 60 s e `source`/`routingInstance` | Publicar (aprovacao) e repetir a matriz via MCP; observar o limite de 20 conexoes do sshd sob inetd (evitar rajadas) |
+| Junos switch (EX/QFX) | `MAC_TABLE`/`VLAN` mantidos no catalogo generico, sem equipamento autorizado | Homologar antes de liberar; hoje so MX204 tem evidencia |
 
 ## 3. Resolvedor deterministico de identidade
 
@@ -152,3 +156,21 @@ Matriz executada via MCP upstream (`ssh_read_host`, conta `svc-mcp-operator` OPE
 
 - **Implementacao consolidada (`cb51251b`):** `HUAWEI_NE40_V800` com `OPTICAL_TRANSCEIVERS` em fail-closed 422, `S5732` em `HUAWEI_S_V200`; testes `ssh-readonly-policy.test.ts` 180/180 e suite SSH 407/407.
 - **Diferenca temporaria do backport VNT:** o backport publicado na VNT ainda responde 200 parcial para `OPTICAL_TRANSCEIVERS` em NE40 (template generico); nao e contabilizado como sucesso e sera alinhado ao 422 na convergencia ao consolidado.
+
+## 7. Homologacao real do Juniper MX204 (2026-12-22, IMPLANTAR `VTA-MX204-BGP-01`)
+
+Relatorio completo, medicoes e comandos: [`HOMOLOGACAO_SSH_MX204_20261222.md`](./HOMOLOGACAO_SSH_MX204_20261222.md).
+
+| Fato | Evidencia |
+| --- | --- |
+| Porta SSH | Equipamento configurado com `port 2222` (`protocol-version v2; connection-limit 20; rate-limit 20; root-login deny`); cadastro corrigido de 22 para 2222. TCP/22 = timeout (era a causa do `SSH_TIMEOUT` original); TCP/2222 conecta em 0,00 s, `SSH-2.0-OpenSSH_9.7` |
+| Handshake lento | Banner/KEXINIT levam de 0,4 s a 38 s (20 amostras: min 3,11 s, mediana 8,65 s, p90 16,63 s, max 37,88 s). O `readyTimeout` de 8 s do ssh2 expirava em 3/3 tentativas -> **60 s para `JUNIPER_JUNOS`** no codigo novo (`JUNIPER_READY_TIMEOUT_MS`); Huawei/MikroTik mantem 8 s |
+| Algoritmos | Modernos e compativeis com ssh2 1.17 (sntrup761x25519/curve25519/ecdh/group14-18-sha256/512; rsa-sha2/ecdsa/ed25519; aes-gcm/ctr/chacha). Nao ha fallback legado usado |
+| Limite de conexoes | sshd sob inetd: `Number of 2222 connections at max limit (20)`; a porta 2222 sofre varredura da Internet. Apos uma chamada MCP OK (`VERSION`, 5,82 s), uma matriz sequencial imediata recebeu 14 `502 SSH_TIMEOUT` seguidos (~8,3 s); evitar rajadas (gateway v4 nao serializa `ssh_read_host` por host; API permite 2 simultaneas) |
+| Matriz (sessao unica, `readyTimeout` 60 s) | **20 OK**: VERSION, SYSTEM_RESOURCES (2 secoes), INTERFACES_STATUS, INTERFACE_DETAIL `ae0.3045`, OPTICAL_TRANSCEIVERS (sem e com `et-0/0/0`), BGP_PEERS, MPLS_LDP (LDP nao rodando), MPLS_LSP (MPLS nao configurado), ROUTING_TABLE com prefixo, ARP_TABLE, LLDP_NEIGHBORS (LLDP desabilitado), LOGS, ALARMS, PING (3/3), PING `source 10.200.200.229`, TRACEROUTE, TRACEROUTE `source`, PING/TRACEROUTE IPv6 `source`, `show interfaces descriptions`. **2 nao suportadas**: `MAC_TABLE`, `VLAN` (comandos EX/QFX) -> **422 `OPERATION_NOT_SUPPORTED_FOR_PLATFORM`** no codigo. **1 timeout**: `show route` sem prefixo (1,1 M destinos). **1 sintaxe invalida**: `traceroute max-hops` |
+| Parametros novos | `source` (PING/TRACEROUTE; IP literal; Huawei IPv4 `-a`, Junos IPv4/IPv6 `source`; RouterOS/Huawei IPv6 recusados) e `routingInstance` (Junos; `master` recusado porque o equipamento o trata como invalido; MX204 sem VRF) |
+| Circuito ITOP | Peer `10.200.200.230` AS 264385 ESTABLISHED no MX204 (desde 11/12, 1 prefixo recebido), `ae0.3045` (ifIndex 730, VLAN 3045, desc `ITOP`), rede `10.200.200.228/30`, local `10.200.200.229`, remoto `10.200.200.230`, routing-instance `master` (inet.0), IPv6 `2804:532c:0:1::148/126` local `::149`. F1A: mesmo peer **IDLE**. BGP4-V2-MIB confirma indice `0.1.10.200.200.229.1.10.200.200.230` estado 6 |
+
+**Testes:** `ssh-readonly-policy.test.ts` 184/184, `ssh-readonly-service.test.ts` 27/27, `ssh-client-impl.test.ts` 25/25, `ssh-readonly-routes.test.ts` 21/21, suite `infrastructure/ssh` 391/391, `host-routes.test.ts` 13/13 (4 novos de preservacao de porta), `prisma-host-repository.test.ts` + `app.test.ts` 58/58, MCP `server.test.ts` 16/16, `ssh-readonly-strict.test.ts` 4/4, build MCP OK.
+
+**Porta SSH personalizada no PATCH:** `updateHostSchema` do PATCH passou a usar `sshUpdateInput` (`ssh.port` opcional); `PrismaHostRepository.updateHost` grava `sshPort: input.ssh.port ?? existing.sshPort` e a credencial usa a mesma porta; `DemoMapRepository.applySsh` idem. Nenhum fluxo de descoberta, importacao, polling ou health check escreve `sshPort` (unica escrita: `createHost` (default 22) e `updateHost` quando `ssh.port` e enviado). O Formulario Web sempre envia `ssh.port` com o valor atual do host (`host.ssh?.port ?? 22`), portanto salvar outro campo no formulario preserva a porta cadastrada.

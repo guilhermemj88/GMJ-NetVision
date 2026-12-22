@@ -91,7 +91,7 @@ Leitura operacional. `ssh_read_host` e `get_interface_brief_ssh` abrem SSH somen
 | `get_bgp_peer` | `peerId*`:string | GET — leitura de dados armazenados (API) | autenticado | expor em perfil somente leitura | parcial em src/server.test.ts |
 | `get_bgp_peer_history` | `peerId*`:string, `period`:string=1h | GET — leitura de dados armazenados (API) | autenticado | expor em perfil somente leitura | parcial em src/server.test.ts |
 | `get_pppoe_online` | `q`:string, `vendor`:string, `site`:string, `source`:string | GET — leitura de dados armazenados (API) | autenticado | expor em perfil somente leitura | sem teste específico |
-| `ssh_read_host` | `hostId*`:string, `operation*`:string, `interfaceName`:string, `target`:string, `prefix`:string, `count`:integer, `maxHops`:integer, `lines`:integer | POST /api/hosts/:hostId/ssh/read — 17 operacoes read-only por allowlist (Huawei VRP/Junos/RouterOS) | ADMIN ou OPERATOR (viewer recusado na rota) | expor em perfil restrito `ssh_readonly` (proposta) | src/server.test.ts + src/ssh-readonly-strict.test.ts + API ssh-readonly-*.test.ts |
+| `ssh_read_host` | `hostId*`:string, `operation*`:string, `interfaceName`:string, `target`:string, `prefix`:string, `count`:integer, `maxHops`:integer, `lines`:integer, `source`:string, `routingInstance`:string (Junos) | POST /api/hosts/:hostId/ssh/read — 17 operacoes read-only por allowlist (Huawei VRP/Junos/RouterOS) | ADMIN ou OPERATOR (viewer recusado na rota) | expor em perfil restrito `ssh_readonly` (proposta) | src/server.test.ts + src/ssh-readonly-strict.test.ts + API ssh-readonly-*.test.ts |
 
 ## 4. Engenharia somente leitura (23)
 
