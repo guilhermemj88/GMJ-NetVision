@@ -10,7 +10,7 @@ import {
 import { hasHuaweiMultiLaneCapability } from '../topology/huawei-optical';
 import { interfaceNameKeys, mergeSnmpAndSshInterfaces } from '../topology/interface-correlation';
 import { SshClientImpl } from './ssh-client-impl';
-import { sshHostGateFor } from './ssh-host-gate';
+import { SshHostBusyError, sshHostGateFor } from './ssh-host-gate';
 import { isJuniperVendor, isMikroTikVendor, sshDiscoveryDriverFor } from './ssh-driver-select';
 import { MIKROTIK_IDENTITY_COMMAND, parseRouterOsIdentity } from './mikrotik-routeros';
 
@@ -71,6 +71,17 @@ export class SshInterfaceService {
         ? { state: 'CONNECTED', message: `SSH respondeu com ${interfaces.length} interfaces` }
         : { state: 'FAILED', message: 'SSH respondeu, mas não retornou interfaces válidas' };
     } catch (error) {
+      if (error instanceof SshHostBusyError) {
+        // Portao por host ocupado: NAO e falha de autenticacao, indisponibilidade ou timeout — e estado
+        // de execucao. Sobe 429 (statusCode lido pelo Fastify) para nao gravar saude da fonte como FAILED.
+        const busy = new Error('Equipamento ocupado por outra leitura SSH; saude da fonte nao avaliada') as Error & {
+          statusCode: number;
+          code: string;
+        };
+        busy.statusCode = 429;
+        busy.code = 'SSH_READ_BUSY';
+        throw busy;
+      }
       const message = error instanceof Error ? error.message : 'SSH transport failed';
       if (message.toLowerCase().includes('authentication')) return { state: 'AUTH_INVALID', message };
       if (message.toLowerCase().includes('timeout')) return { state: 'TIMEOUT', message };

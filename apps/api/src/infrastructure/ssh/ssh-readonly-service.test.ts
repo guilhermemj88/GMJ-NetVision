@@ -459,6 +459,62 @@ describe('SshReadonlyService — orcamento total e sinal de cancelamento', () =>
     expect(signal).toBeInstanceOf(AbortSignal);
     expect(signal!.aborted).toBe(false);
   });
+
+  it('timeoutMs do cliente e limitado pelo orcamento restante (nao espera 20 s se restam 5 s)', async () => {
+    const { repository } = makeRepo(host({ id: 'host-shrink' }));
+    const fake = makeClient();
+    const nowSpy = vi.spyOn(Date, 'now');
+    nowSpy.mockReturnValueOnce(1_000_000); // startedAt
+    nowSpy.mockReturnValue(1_080_000); // 80 s depois: restam 5 s
+    try {
+      await new SshReadonlyService(repository, fake.factory).read('host-shrink', { operation: 'VERSION' });
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(fake.configs[0]!.timeoutMs).toBe(5_000);
+    expect(fake.configs[0]!.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('orcamento esgotado entre secoes: secao seguinte fica NOT_EXECUTED e budgetExhausted=true (nunca completa)', async () => {
+    const { repository, updateSourceHealth } = makeRepo(host({ id: 'host-budget', model: 'S6730' }));
+    let clock = 1_000_000;
+    const fake = makeClient({
+      execute: async (_h, commands) => {
+        // 82 s consumidos na primeira secao: restam 3 s (< minimo de 5 s para iniciar a proxima).
+        clock += 82_000;
+        return [result({ stdout: '' }), result({ stdout: `ok ${commands.at(-1)}` })];
+      },
+    });
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    let response;
+    try {
+      response = await new SshReadonlyService(repository, fake.factory).read('host-budget', { operation: 'MPLS_LDP' });
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(fake.execute).toHaveBeenCalledTimes(1);
+    expect(response.sections).toHaveLength(2);
+    expect(response.sections[0]).toMatchObject({ name: 'ldp_peer', status: 'COMPLETE' });
+    expect(response.sections[1]).toMatchObject({ name: 'ldp_session', ok: false, status: 'NOT_EXECUTED' });
+    expect(response.sections[1]!.note).toContain('Orcamento total de 85 s esgotado');
+    expect(response.budgetExhausted).toBe(true);
+    expect(response.budgetNote).toContain('NAO e completo');
+    expect(updateSourceHealth).toHaveBeenCalledWith('host-budget', expect.objectContaining({ state: 'CONNECTED' }));
+  });
+
+  it('SSH_READ_BUSY nao e registrado como falha de saude da fonte SSH (estado de execucao, nao indisponibilidade)', async () => {
+    const { repository, updateSourceHealth } = makeRepo(host({ id: 'host-busy-health', vendor: 'Juniper', model: 'MX204', deviceType: 'router' }));
+    const { SshHostBusyError } = await import('./ssh-host-gate');
+    const fake = makeClient({
+      execute: async () => {
+        throw new SshHostBusyError('host-busy-health');
+      },
+    });
+    const error = await expectReadonlyError(new SshReadonlyService(repository, fake.factory).read('host-busy-health', { operation: 'VERSION' }));
+    expect(error.status).toBe(429);
+    expect(error.code).toBe('SSH_READ_BUSY');
+    expect(updateSourceHealth).not.toHaveBeenCalled();
+  });
 });
 
 describe('SshReadonlyService — portao por host (Juniper)', () => {

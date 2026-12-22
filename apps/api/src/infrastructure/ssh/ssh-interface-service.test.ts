@@ -346,6 +346,15 @@ describe('MikroTik RouterOS SSH — teste de conectividade via canal exec', () =
     }
   });
 
+  it('host ocupado por outra leitura SSH -> 429 SSH_READ_BUSY (nao vira AUTH_INVALID/TIMEOUT/FAILED)', async () => {
+    const { SshHostBusyError } = await import('./ssh-host-gate');
+    vi.spyOn(SshClientImpl.prototype, 'executeExec').mockRejectedValueOnce(new SshHostBusyError('mk-busy'));
+    await expect(service().testConnectivity(mikrotikDevice())).rejects.toMatchObject({
+      statusCode: 429,
+      code: 'SSH_READ_BUSY',
+    });
+  });
+
   it('falha sem credencial configurada', async () => {
     await expect(serviceWithoutCredential().testConnectivity(mikrotikDevice())).resolves.toEqual({
       state: 'FAILED',

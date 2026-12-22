@@ -16,6 +16,7 @@ import { SnmpClientImpl } from './snmp-client-impl';
 import { SnmpV2cDiscoveryAdapter, type SnmpInterfaceDiscoveryResult } from './snmpv2c-discovery-adapter';
 import { SnmpLeaseLostError, type SnmpLeaseGuard } from './snmp-lease';
 import type { SshInterfaceService } from '../ssh/ssh-interface-service';
+import { SshHostBusyError } from '../ssh/ssh-host-gate';
 import { supportsSshInterfaceDiscovery } from '../ssh/ssh-driver-select';
 import type { OpticalThresholdService } from '../ssh/optical-threshold-service';
 import { SnmpProfileMetricService } from './profile-metric-service';
@@ -363,6 +364,9 @@ export class SnmpService {
       } catch (error) {
         if (error instanceof SnmpLeaseLostError) throw error;
         await this.assertLease(leaseGuard);
+        // Host ocupado por outra sessao SSH (portao compartilhado) e estado de EXECUCAO:
+        // nao marca a fonte SSH como FAILED (nao e falha de autenticacao/transporte).
+        if (error instanceof SshHostBusyError) return this.repository.replaceInterfaces(device.id, merged.filter((item) => !isDynamicPppoeSessionInterface(item)), { reconcileMissing: discovery.complete });
         await this.repository.updateSourceHealth(device.id, {
           source: 'SSH',
           state: 'FAILED',

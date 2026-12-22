@@ -47,7 +47,7 @@ export interface SshReadonlySectionResult {
   error?: string;
 }
 
-export type SshReadonlySectionStatus = 'COMPLETE' | 'PARTIAL' | 'TRUNCATED' | 'ERROR';
+export type SshReadonlySectionStatus = 'COMPLETE' | 'PARTIAL' | 'TRUNCATED' | 'ERROR' | 'NOT_EXECUTED';
 
 export interface SshReadonlyResponse {
   hostId: string;
@@ -58,6 +58,10 @@ export interface SshReadonlyResponse {
   collectedAt: string;
   durationMs: number;
   sections: SshReadonlySectionResult[];
+  /** `true` quando o orcamento total (85 s) encerrou a operacao antes da ultima secao; nunca apresentar como completa. */
+  budgetExhausted?: boolean;
+  /** Motivo explicito quando `budgetExhausted` (ex.: secao X nao executada por falta de orcamento). */
+  budgetNote?: string;
 }
 
 export class SshReadonlyError extends Error {
@@ -119,6 +123,8 @@ export const SSH_READONLY_TOTAL_BUDGET_MS = 85_000;
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const PING_TRACEROUTE_TIMEOUT_MS = 45_000;
+/** Abaixo disso nao vale iniciar uma secao nova dentro do orcamento total. */
+const SSH_READONLY_MIN_SECTION_BUDGET_MS = 5_000;
 /**
  * Junos: o sshd do MX204 (OpenSSH 9.7 sob inetd) leva de 0,4 s a ~38 s (mediana 8,7 s; p90 16,6 s) para
  * emitir o banner/KEXINIT — cada conexao nova paga esse custo. O `readyTimeout` de 8 s do ssh2 expirava antes
@@ -348,8 +354,9 @@ export class SshReadonlyService {
     this.activeReads += 1;
     const totalBudget = new AbortController();
     const totalBudgetTimer = setTimeout(() => totalBudget.abort('TOTAL_BUDGET'), SSH_READONLY_TOTAL_BUDGET_MS);
+    const remainingBudgetMs = (): number => SSH_READONLY_TOTAL_BUDGET_MS - (Date.now() - startedAt);
     try {
-      const timeoutMs = timeoutFor(plan.operation);
+      const timeoutMs = Math.max(1_000, Math.min(timeoutFor(plan.operation), remainingBudgetMs()));
       const client = this.clientFactory({
         vendor: plan.vendor,
         port: host.ssh.port,
@@ -362,10 +369,28 @@ export class SshReadonlyService {
       });
       const sections: SshReadonlySectionResult[] = [];
       let remainingBytes = SSH_READONLY_OUTPUT_LIMITS.maxTotalBytes;
+      let budgetExhausted = false;
+      let budgetNote: string | undefined;
       const logLines = plan.operation === 'LOGS' ? (typeof request.params?.lines === 'number' ? request.params.lines : SSH_READONLY_LIMITS.defaultLines) : null;
       try {
         for (const section of plan.sections) {
-          if (totalBudget.signal.aborted) throw new Error('SSH operation timeout');
+          const remaining = remainingBudgetMs();
+          if (totalBudget.signal.aborted || remaining < SSH_READONLY_MIN_SECTION_BUDGET_MS) {
+            // Orcamento esgotado: a secao NAO e iniciada e o resultado e explicitamente incompleto.
+            budgetExhausted = true;
+            budgetNote = `Orcamento total de ${Math.round(SSH_READONLY_TOTAL_BUDGET_MS / 1000)} s esgotado antes de concluir a secao "${section.name}" (restavam ${Math.max(0, remaining)} ms): resultado NAO e completo.`;
+            sections.push({
+              name: section.name,
+              ok: false,
+              exitCode: null,
+              output: '',
+              truncated: false,
+              status: 'NOT_EXECUTED',
+              note: budgetNote,
+              error: budgetNote,
+            });
+            continue;
+          }
           const raw = await runSection(client, plan, host.ssh.host, section.command);
           let output = redactSshReadonlyOutput(raw.stdout ?? '');
           if (logLines !== null) output = tailLines(output, logLines);
@@ -392,12 +417,19 @@ export class SshReadonlyService {
           });
         }
       } catch (error) {
-        const busy = error instanceof SshHostBusyError;
-        const failure = busy
-          ? { code: 'SSH_READ_BUSY', state: 'FAILED' as const, message: 'Equipamento ocupado com outra leitura SSH' }
-          : classifyTransportError(error);
+        if (error instanceof SshHostBusyError) {
+          // Ocupacao e estado de EXECUCAO, nao saude da fonte: nao marca falha/timeout/autenticacao.
+          throw new SshReadonlyError(429, 'SSH_READ_BUSY', 'Equipamento ocupado com outra leitura SSH');
+        }
+        const failure = classifyTransportError(error);
         await this.safeUpdateHealth(host, failure.state, `SSH somente leitura: ${failure.message}`);
-        throw new SshReadonlyError(busy ? 429 : 502, failure.code, failure.message);
+        throw new SshReadonlyError(502, failure.code, failure.message);
+      }
+      if (budgetExhausted && sections.every((section) => section.status === 'NOT_EXECUTED')) {
+        // Nada foi lido: erro de timeout de transporte, como antes.
+        const failure = { code: 'SSH_TIMEOUT', state: 'TIMEOUT' as const, message: 'Tempo esgotado na leitura SSH' };
+        await this.safeUpdateHealth(host, failure.state, `SSH somente leitura: ${failure.message}`);
+        throw new SshReadonlyError(502, failure.code, failure.message);
       }
       await this.safeUpdateHealth(host, 'CONNECTED', `SSH somente leitura (${plan.operation})`);
       return {
@@ -409,6 +441,7 @@ export class SshReadonlyService {
         collectedAt: new Date().toISOString(),
         durationMs: Date.now() - startedAt,
         sections,
+        ...(budgetExhausted ? { budgetExhausted: true, ...(budgetNote ? { budgetNote } : {}) } : {}),
       };
     } finally {
       clearTimeout(totalBudgetTimer);
