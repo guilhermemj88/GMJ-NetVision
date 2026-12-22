@@ -1,14 +1,13 @@
 /**
- * Resolucao automatica de circuitos — SOMENTE LEITURA.
+ * Identificacao inteligente de circuitos — SOMENTE LEITURA, SEM SSH.
  *
  *   POST /api/circuits/resolve
- *     { query?: string, peerAddress?: string, deviceId?: string }
+ *     { query?, peerAddress?, deviceId?, family?: 'IPV4'|'IPV6', cacheSeconds?: 0..3600 }
  *
- * Responde com o circuito identificado (ou AMBIGUO / NAO ENCONTRADO) a partir do
- * inventario persistido e de SNMP somente leitura. NUNCA abre SSH, nunca executa
- * comando no equipamento, nunca expoe credenciais. RBAC: ADMIN/OPERATOR
- * (VIEWER -> 403). `Cache-Control: no-store`. Isolamento: apenas o banco desta
- * instalacao (operadora).
+ * Responde com evidencia estruturada (circuitos, candidatos, ausencias, notas,
+ * resposta pronta para o agente). Nunca abre SSH, nunca executa comando no
+ * equipamento, nunca expoe credenciais. RBAC: ADMIN/OPERATOR (VIEWER -> 403).
+ * `Cache-Control: no-store`. Isolamento: apenas o banco desta instalacao.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -18,16 +17,17 @@ import type { CircuitResolverService } from './application/circuit-resolver-serv
 export interface CircuitResolverRoutesDeps {
   service: Pick<CircuitResolverService, 'resolve'>;
   currentUser: (request: FastifyRequest) => Promise<AuthUser | null>;
-  operatorName?: string;
 }
 
 const ALLOWED_ROLES: ReadonlySet<string> = new Set(['ADMIN', 'OPERATOR']);
 
 const bodySchema = z
   .object({
-    query: z.string().trim().min(1).max(120).optional(),
+    query: z.string().trim().min(1).max(160).optional(),
     peerAddress: z.string().trim().min(2).max(45).optional(),
     deviceId: z.string().trim().min(1).max(80).optional(),
+    family: z.enum(['IPV4', 'IPV6']).optional(),
+    cacheSeconds: z.number().int().min(0).max(3600).optional(),
   })
   .strict()
   .refine((value) => Boolean(value.query || value.peerAddress), {
@@ -50,13 +50,17 @@ export function registerCircuitResolverRoutes(app: FastifyInstance, deps: Circui
       ...(body.data.query ? { query: body.data.query } : {}),
       ...(body.data.peerAddress ? { peerAddress: body.data.peerAddress } : {}),
       ...(body.data.deviceId ? { deviceId: body.data.deviceId } : {}),
+      ...(body.data.family ? { family: body.data.family } : {}),
+      ...(body.data.cacheSeconds !== undefined ? { cacheSeconds: body.data.cacheSeconds } : {}),
     });
     request.log.info(
       {
         status: result.status,
+        intent: result.intent,
+        circuits: result.circuits.length,
         candidates: result.candidates.length,
-        deviceId: result.circuit?.device.id ?? null,
-        sshUsed: result.circuit?.verification.ssh.used ?? false,
+        snmp: result.cache.snmp,
+        sshUsed: result.circuits.some((circuit) => circuit.verification.ssh.used),
       },
       'circuit resolve',
     );

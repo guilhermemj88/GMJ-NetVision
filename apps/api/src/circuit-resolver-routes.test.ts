@@ -16,13 +16,26 @@ afterEach(async () => {
 
 function resolution(overrides: Partial<CircuitResolution> = {}): CircuitResolution {
   return {
-    status: 'FOUND',
+    status: 'RESOLVED',
     query: 'circuito da ITOP',
+    intent: 'GENERAL',
     operator: { name: 'IMPLANTAR', isolated: true, scope: 'INSTALLATION_ONLY' },
     resolvedAt: '2026-12-22T16:00:00.000Z',
-    circuit: null,
+    cache: { snmp: 'SKIPPED' },
+    circuits: [],
     candidates: [],
-    notes: ['Resolucao somente leitura: nenhuma sessao SSH foi aberta e nenhum comando foi executado.'],
+    missing: [],
+    notes: ['Resolucao somente leitura: nenhuma sessao SSH foi aberta e nenhum comando foi executado no equipamento.'],
+    answer: {
+      summary: 'Circuito resolvido.',
+      transportIps: [],
+      delivery: [],
+      activeCircuit: null,
+      bgpTestOrigin: null,
+      capacity: [],
+      limitations: [],
+      recommendedTest: null,
+    },
     ...overrides,
   };
 }
@@ -70,7 +83,7 @@ describe('POST /api/circuits/resolve — autenticacao e RBAC', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.json()).toMatchObject({ status: 'FOUND', query: 'circuito da ITOP' });
+    expect(res.json()).toMatchObject({ status: 'RESOLVED', query: 'circuito da ITOP' });
     expect(res.body).not.toMatch(/password|community|secret|credential/i);
     expect(serviceResolve).toHaveBeenCalledWith({ query: 'circuito da ITOP' });
   });
@@ -90,9 +103,18 @@ describe('POST /api/circuits/resolve — validacao do corpo', () => {
     expect(serviceResolve).not.toHaveBeenCalled();
   });
 
-  it('corpo vazio ou tipos invalidos -> 400', async () => {
+  it('corpo vazio, tipos invalidos, family fora do enum e cacheSeconds fora do limite -> 400', async () => {
     const { app, serviceResolve } = await harness();
-    for (const payload of [{}, { query: 123 }, { peerAddress: 'x'.repeat(60) }, { query: 'a'.repeat(200) }]) {
+    for (const payload of [
+      {},
+      { query: 123 },
+      { peerAddress: 'x'.repeat(60) },
+      { query: 'a'.repeat(200) },
+      { query: 'ITOP', family: 'IPX' },
+      { query: 'ITOP', cacheSeconds: -1 },
+      { query: 'ITOP', cacheSeconds: 3601 },
+      { query: 'ITOP', cacheSeconds: 1.5 },
+    ]) {
       const res = await app.inject({
         method: 'POST',
         url: '/api/circuits/resolve',
@@ -104,15 +126,32 @@ describe('POST /api/circuits/resolve — validacao do corpo', () => {
     expect(serviceResolve).not.toHaveBeenCalled();
   });
 
-  it('repassa peerAddress e deviceId tipados', async () => {
+  it('repassa peerAddress, deviceId, family e cacheSeconds tipados', async () => {
     const { app, serviceResolve } = await harness();
     const res = await app.inject({
       method: 'POST',
       url: '/api/circuits/resolve',
       headers: { 'x-user': 'operator' },
-      payload: { peerAddress: '10.200.200.230', deviceId: 'mx204' },
+      payload: { peerAddress: '10.200.200.230', deviceId: 'mx204', family: 'IPV4', cacheSeconds: 60 },
     });
     expect(res.statusCode).toBe(200);
-    expect(serviceResolve).toHaveBeenCalledWith({ peerAddress: '10.200.200.230', deviceId: 'mx204' });
+    expect(serviceResolve).toHaveBeenCalledWith({
+      peerAddress: '10.200.200.230',
+      deviceId: 'mx204',
+      family: 'IPV4',
+      cacheSeconds: 60,
+    });
+  });
+
+  it('cacheSeconds 0 e aceito (desliga cache) e nao vira undefined', async () => {
+    const { app, serviceResolve } = await harness();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/circuits/resolve',
+      headers: { 'x-user': 'operator' },
+      payload: { query: 'ITOP', cacheSeconds: 0 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(serviceResolve).toHaveBeenCalledWith({ query: 'ITOP', cacheSeconds: 0 });
   });
 });

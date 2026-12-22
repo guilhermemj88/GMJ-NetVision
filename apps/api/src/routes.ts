@@ -1253,12 +1253,13 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     service: new CircuitResolverService({
       bgp: bgpRepository,
       hosts,
+      alarms: alarmRepository,
+      mpls: mplsRepository,
       snmp: new SnmpClientImpl(3000, 0),
       now: () => new Date(),
       operatorName: config.NETVISION_OPERATOR,
     }),
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
-    operatorName: config.NETVISION_OPERATOR,
   });
   // ---- Camada de MIDIAS (Fase 9): n8n configuravel pela UI --------------
   // A migration desta fase pode nao estar aplicada: o roteador cai para o
