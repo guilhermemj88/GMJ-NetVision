@@ -87,13 +87,39 @@ test("MCP real: chamada valida encaminha somente { operation } e nunca o texto l
   }
 });
 
-test("MCP real: tools/list expoe as 65 ferramentas consolidadas com ssh_read_host estrito", async () => {
+test("MCP real: resolve_circuit encaminha somente { query | peerAddress, deviceId } e rejeita campo extra", async () => {
+  const before = requests.length;
+  const { client, server } = await connectedClient();
+  try {
+    const empty = await client.callTool({ name: "resolve_circuit", arguments: {} });
+    assert.equal(empty.isError, true);
+    const withExtra = await client.callTool({
+      name: "resolve_circuit",
+      arguments: { query: "circuito da ITOP", command: "show bgp neighbor" },
+    });
+    assert.equal(withExtra.isError, true);
+    assert.equal(requests.length, before, "nenhuma requisicao HTTP para argumento invalido");
+    const ok = await client.callTool({ name: "resolve_circuit", arguments: { query: "circuito da ITOP" } });
+    assert.notEqual(ok.isError, true);
+    const sent = requests.slice(before);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.method, "POST");
+    assert.equal(sent[0]!.url, "/api/circuits/resolve");
+    assert.deepEqual(JSON.parse(sent[0]!.body), { query: "circuito da ITOP" });
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("MCP real: tools/list expoe as 66 ferramentas consolidadas com ssh_read_host estrito e resolve_circuit", async () => {
   const { client, server } = await connectedClient();
   try {
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 65);
+    assert.equal(listed.tools.length, 66);
     const names = listed.tools.map((tool) => tool.name);
     assert.ok(names.includes("ssh_read_host"));
+    assert.ok(names.includes("resolve_circuit"));
     assert.ok(names.includes("get_pppoe_online"));
     assert.ok(names.includes("get_interface_brief_ssh"));
     assert.ok(names.includes("diagnose_vsi"));

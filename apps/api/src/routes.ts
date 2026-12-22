@@ -40,6 +40,8 @@ import { config } from './config';
 import { registerHostRoutes } from './host-routes';
 import { registerSshReadonlyRoutes } from './ssh-readonly-routes';
 import { SshReadonlyService } from './infrastructure/ssh/ssh-readonly-service';
+import { CircuitResolverService } from './application/circuit-resolver-service';
+import { registerCircuitResolverRoutes } from './circuit-resolver-routes';
 import { registerMplsRoutes } from './mpls-routes';
 import { registerVsiDiagnosticRoutes } from './vsi-diagnostic-routes';
 import { registerVsiDiagnosticBatchRoutes } from './vsi-diagnostic-batch-routes';
@@ -333,6 +335,7 @@ import {
 } from './infrastructure/media/n8n-media-transport';
 import { registerMediaRoutes } from './media-routes';
 import { SshClientImpl } from './infrastructure/ssh/ssh-client-impl';
+import { sshHostGateFor } from './infrastructure/ssh/ssh-host-gate';
 import { SshInterfaceService } from './infrastructure/ssh/ssh-interface-service';
 import { OpticalThresholdService } from './infrastructure/ssh/optical-threshold-service';
 import { DemoTopologyAdapter } from './infrastructure/topology/demo-topology-adapter';
@@ -641,6 +644,7 @@ function buildTopologyAdapters(hosts: HostRepository): TopologyDiscoveryAdapter[
         username: host.ssh.username,
         password: credentials.password,
         contextCommand: host.ssh.contextCommand ?? null,
+        ...(sshHostGateFor(host) ? { hostGate: sshHostGateFor(host)! } : {}),
       });
       return { client, host: host.ssh.host };
     },
@@ -1244,6 +1248,17 @@ export function registerRoutes(app: FastifyInstance, options: RouteRegistrationO
     advertisedRoutes: bgpAdvertisedRoutes,
     peerExclusions: mitigationRepository,
     currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
+  });
+  registerCircuitResolverRoutes(app, {
+    service: new CircuitResolverService({
+      bgp: bgpRepository,
+      hosts,
+      snmp: new SnmpClientImpl(3000, 0),
+      now: () => new Date(),
+      operatorName: config.NETVISION_OPERATOR,
+    }),
+    currentUser: (request) => auth.userForToken(request.cookies.netvision_session),
+    operatorName: config.NETVISION_OPERATOR,
   });
   // ---- Camada de MIDIAS (Fase 9): n8n configuravel pela UI --------------
   // A migration desta fase pode nao estar aplicada: o roteador cai para o

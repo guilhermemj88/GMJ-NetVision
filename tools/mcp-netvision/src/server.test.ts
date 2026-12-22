@@ -203,6 +203,47 @@ test("buildSshReadHostPayload forwards only typed allow-listed params (never fre
   assert.doesNotMatch(JSON.stringify(smuggled), /reboot|system-view/);
 });
 
+test("patch-resolve-circuit.cjs adiciona resolve_circuit ao bundle de producao sem tocar nas tools existentes", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const script = path.resolve(here, "../scripts/patch-resolve-circuit.cjs");
+  const dir = mkdtempSync(path.join(tmpdir(), "mcp-patch-circuit-"));
+  try {
+    const input = path.join(dir, "server.js");
+    const output = path.join(dir, "server.patched.js");
+    const bundle = [
+      'import { z } from "zod";',
+      "export function createNetVisionMcpServer() {",
+      "    const server = { registerTool() {} };",
+      "    function apiRequest() {}",
+      "    function textResult() {}",
+      '    server.registerTool("existing_tool", {});',
+      "    return server;",
+      "}",
+      "",
+    ].join("\n");
+    writeFileSync(input, bundle, "utf8");
+
+    const first = execFileSync(process.execPath, [script, input, output], { encoding: "utf8" });
+    assert.match(first, /patched/);
+    const patched = readFileSync(output, "utf8");
+    assert.ok(patched.includes('server.registerTool("resolve_circuit"'));
+    assert.ok(patched.includes('server.registerTool("existing_tool", {});'), "existing tools must be preserved");
+    assert.ok(patched.includes('apiRequest("POST", "/api/circuits/resolve", payload, 35_000)'));
+    assert.ok(patched.includes("}).strict().refine("), "schema do patch deve ser estrito e exigir query ou peerAddress");
+    assert.equal((patched.match(/return server;/g) ?? []).length, 1);
+    assert.ok(patched.indexOf('registerTool("resolve_circuit"') < patched.indexOf("    return server;"));
+    // Nunca chama SSH: nenhuma referencia a /ssh/read ou a SSH_READ_HOST_* no patch novo.
+    assert.ok(!patched.includes("/ssh/read"));
+    assert.ok(!patched.includes("SSH_READ_HOST"));
+
+    const second = execFileSync(process.execPath, [script, output, output], { encoding: "utf8" });
+    assert.match(second, /ja_patchado/);
+    assert.equal(readFileSync(output, "utf8"), patched);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("ssh_read_host uses an explicit upstream timeout above the 30 s default", () => {
   assert.equal(SSH_READ_HOST_TIMEOUT_MS, 90_000);
   assert.ok(SSH_READ_HOST_TIMEOUT_MS > 45_000, "must exceed the API per-command PING/TRACEROUTE timeout");

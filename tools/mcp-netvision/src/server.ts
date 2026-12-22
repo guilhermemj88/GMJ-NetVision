@@ -810,6 +810,27 @@ export function createNetVisionMcpServer() {
         const payload = buildSshReadHostPayload(operation, params);
         return textResult(await apiRequest("POST", `/api/hosts/${encodeURIComponent(hostId)}/ssh/read`, payload, SSH_READ_HOST_TIMEOUT_MS));
     });
+    /* --- resolve_circuit (somente leitura; SEM SSH; DB + SNMP read-only) ------ */
+    server.registerTool("resolve_circuit", {
+        title: "Resolve Network Circuit (Read-Only)",
+        description: "Resolve a circuit request (e.g. 'circuito da ITOP') or a BGP peer IP into persisted evidence: device, interface, VLAN when derivable, local/remote addressing (local address via BGP4-V2-MIB SNMP read-only when available), routing-instance, ASNs and BGP state with source and timestamp. " +
+            "Strictly read-only: never opens SSH, never runs a device command, never exposes credentials. If more than one circuit matches, returns AMBIGUOUS with the candidates instead of choosing. " +
+            "Use the returned peerAddress/deviceId with ssh_read_host only when the operator asks for a live test.",
+        inputSchema: z.object({
+            query: z.string().trim().min(1).max(120).optional(),
+            peerAddress: z.string().trim().min(2).max(45).optional(),
+            deviceId: z.string().trim().min(1).max(80).optional(),
+        }).strict().refine((value) => Boolean(value.query || value.peerAddress), {
+            message: "Informe query ou peerAddress",
+        }),
+    }, async ({ query, peerAddress, deviceId }) => {
+        const payload = {
+            ...(query ? { query } : {}),
+            ...(peerAddress ? { peerAddress } : {}),
+            ...(deviceId ? { deviceId } : {}),
+        };
+        return textResult(await apiRequest("POST", "/api/circuits/resolve", payload, 35_000));
+    });
     return server;
 }
 const httpServer = createServer(async (req, res) => {
