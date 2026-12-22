@@ -32,6 +32,27 @@ Consultas `SELECT` executadas em 2026-12-21 nas bases `netvision` da VNT e da IM
 
 Conclusão da inspeção: a explosão de inventário vem das **sessões dinâmicas do RouterOS** (`<pppoe-login>`); os BNGs Huawei inspecionados não expõem sessões individuais no IF-MIB (as `Virtual-Ethernet*`/`Virtual-Template*` são estáticas/serviço e precisam ser preservadas); o Juniper usa `pp0.<unit>` para unidades de assinante (a base `pp0` é preservada).
 
+### 2.1 Distinção obrigatória: IF-MIB ao vivo × linhas legadas no PostgreSQL
+
+A coluna “Interfaces no banco” da tabela acima é o **inventário histórico acumulado no PostgreSQL** (linhas criadas ao longo de meses, inclusive por sessões já encerradas); **não** é a quantidade de interfaces existentes no IF-MIB agora e **não** é a quantidade de sessões ativas. O WALK somente leitura do IF-MIB ao vivo no mesmo audit mostrou:
+
+| Equipamento | IF-MIB ao vivo | Sessões PPPoE dinâmicas ao vivo (`<pppoe-*>`/`pp0.*`) | Observação |
+| --- | ---: | ---: | --- |
+| VNT `RTR-RIO-BAR-CCR1036-BNG-01` | 142 | **3** | 11.549 linhas no PostgreSQL são legado histórico |
+| VNT `RTR-CBF-VNV-CCR1036-DED-01` | 121 | **27** | 2.090 linhas no PostgreSQL são legado histórico |
+| VNT `RTR-CBF-ESC-CCR1016-NOC-01` | 39 | 0 `<pppoe-*>` (2 PPTP + 1 L2TP) | 774 linhas no PostgreSQL |
+| VNT `RTR-CBF-JDM-CCR1072-CGNAT-01` | 20 | 0 | — |
+| VNT `RTR-CBF-VNV-NE40-BNG-01` | 157 | 0 | `Virtual-Ethernet*`/`Virtual-Template*`/VLANs/LAGs preservadas |
+| VNT `RTR-CBF-JDM-NE8000-BNG-MPLS-01` | 111 | 0 | idem |
+| IMPLANTAR `CCR 1036 - SERVIDOR` | 80 | 0 `<pppoe-*>` | 47 `<pptp-*>` no IF-MIB |
+| IMPLANTAR `BHE-VTA-NE40-BRAS-01` | 140 | 0 | — |
+| IMPLANTAR `BHE-VTA-F1A-BGP-01` | 196 | 0 | — |
+| IMPLANTAR `VTA-MX204-BGP-01` | 604 | 0 `pp0.<unit>` | `pp0` base preservado |
+
+- **13.136** é o total de **linhas legadas PPPoE dinâmicas armazenadas no PostgreSQL da VNT** (13.134 do audit + 2 criadas pelo código antigo antes do restart de 2026-12-21 22:55 UTC); não significa 13.136 sessões online.
+- No audit, as sessões PPPoE dinâmicas observadas no IF-MIB ao vivo eram ~30 (3 no RIO + 27 no DED), enquanto o total de clientes online Huawei medido pelo contador escalar era ~9,7 mil — grandezas diferentes: uma é inventário de interfaces/sessões individuais no equipamento, a outra é contagem agregada de assinantes.
+- Após o backport, **novas linhas/amostras PPPoE dinâmicas persistidas = 0**; as sessões dinâmicas ainda retornam no WALK completo da IF-MIB (filtro pós-WALK), mas não são gravadas, monitoradas, alarmadas nem exibidas no inventário operacional. As 2 linhas novas `<l2tp-josenoc>` no NOC são L2TP (não PPPoE) e seguem a regra de preservação.
+
 ## 3. Causa raiz da arquitetura anterior
 
 - `SnmpV2cDiscoveryAdapter.discoverIfMib` persiste **todo** `ifIndex` retornado pelo IF-MIB; o OID `ifType` existia no mapa IF-MIB mas nunca era usado para classificar e não havia filtro de padrão dinâmico.
