@@ -44,7 +44,7 @@ done
 
 ACTIVE_API_RELEASE="/opt/GMJ-NetVision-releases/vnt-pppoe-20261221T225530Z"
 ACTIVE_MCP_RELEASE="/opt/GMJ-NetVision-releases/mcp-pppoe-online-20261213"
-EXPECTED_ACTIVE_API_SHA="e2f3867ae3a1287c29a15f0af473fe8d7a83ef1e2181eef23947fbcb1b74019"
+EXPECTED_ACTIVE_API_SHA="e2f3867ae3a1287c229a15f0af473fe8d7a83ef1e2181eef23947fbcb1b74019"
 EXPECTED_ACTIVE_MCP_SHA="53d6c94065181471373ad9e2337ebf6e7a6333faa241fad4e7bb04c401cb1b4f"
 EXPECTED_ACTIVE_GATEWAY_SHA="122e6e739ab512cc93d8d68c0ae061ec875cae6e77508f30c38266f5916b1a6e"
 EXPECTED_CANDIDATE_API_SHA="8d2c7354cdda71045614e1df0485cccef9972bcc2188e1230ba0a80ecd7da7b9"
@@ -206,7 +206,8 @@ else:
         'enabled': True,
     })
 
-# Verifica que o login OPERATOR funciona (sessao nova) e que a rota existe.
+# Verifica que o login OPERATOR funciona (sessao nova). A rota SSH e testada
+# na pos-verificacao, depois do restart da API com o release novo.
 jar2 = http.cookiejar.CookieJar()
 op2 = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar2))
 req = urllib.request.Request(base + '/api/auth/login', data=json.dumps({'usernameOrEmail': username, 'password': password}).encode(), headers={'content-type': 'application/json'})
@@ -214,15 +215,6 @@ with op2.open(req, timeout=15) as resp:
     me = json.loads(resp.read())
 if (me.get('user') or {}).get('role') != 'OPERATOR':
     raise SystemExit('conta OPERATOR nao autenticou como OPERATOR')
-probe = urllib.request.Request(base + '/api/hosts/__probe__/ssh/read', data=json.dumps({'operation': 'VERSION'}).encode(), headers={'content-type': 'application/json'})
-try:
-    op2.open(probe, timeout=15)
-except urllib.error.HTTPError as exc:
-    body = json.loads(exc.read() or b'{}')
-    if exc.code != 404 or body.get('code') != 'HOST_NOT_FOUND':
-        raise SystemExit(f'rota SSH inesperada para OPERATOR: HTTP {exc.code} {body}')
-else:
-    raise SystemExit('rota SSH deveria retornar 404 para host inexistente')
 
 directory = os.path.dirname(out_file) or '.'
 fd, tmp = tempfile.mkstemp(prefix='.mcp-operator.', dir=directory)

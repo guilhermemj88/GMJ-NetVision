@@ -95,7 +95,7 @@ Arquivos contra a fonte ativa (`vnt-backport-src.tar.gz` + patch PPPoE `59daeb0c
 
 | Verificação | Resultado |
 | --- | --- |
-| Fonte ativa reconstruída (tar + patch PPPoE) compilada com esbuild 0.28.2, entrada relativa, Node 24 | SHA-256 `e2f3867ae3a1287c29a15f0af473fe8d7a83ef1e2181eef23947fbcb1b74019` — **idêntico à release ativa da VNT** |
+| Fonte ativa reconstruída (tar + patch PPPoE) compilada com esbuild 0.28.2, entrada relativa, Node 24 | SHA-256 `e2f3867ae3a1287c229a15f0af473fe8d7a83ef1e2181eef23947fbcb1b74019` — **idêntico à release ativa da VNT** |
 | Bundle candidato (mesma fonte + patch SSH) | 1.787.459 B; SHA-256 `8d2c7354cdda71045614e1df0485cccef9972bcc2188e1230ba0a80ecd7da7b9`; `node --check` OK |
 | Rotas | baseline 120 / candidato 121 (contagem única por regex); **+1** exatamente `/api/hosts/:hostId/ssh/read`; 0 removidas |
 | Marcadores preservados | `executeExec`, `system identity print`, `ssh readonly read`, `SSH_READ_REQUEST_INVALID`, `isDynamicPppoeSessionInterface`, `isHuaweiVrpDevice`, `OPERATION_NOT_SUPPORTED_FOR_PLATFORM` |

@@ -68,15 +68,19 @@ export type SshReadonlyPolicyErrorCode =
   | 'COMMAND_NOT_ALLOWED';
 
 /**
- * Familia/firmware do equipamento (evidencia de homologacao real na IMPLANTAR, 2026-12-21).
+ * Familia/firmware do equipamento (evidencia de homologacao real na IMPLANTAR, 2026-12-21;
+ * NE40E-M2K-B e S5732 homologados na VNT, 2026-12-22).
  * A CLI varia dentro do proprio Huawei VRP:
  *  - S6750 (S6700 V600R024): `display arp all` e `display transceiver ...` nao existem; `display memory-usage` nao existe;
  *  - NE8000 (NetEngine 8000 V800R022): `display transceiver ...` nao existe; `display arp` exige `all`;
- *  - S6730/S6720 (V200): comandos classicos (`display arp all`, `display transceiver diagnosis interface`, `display memory-usage`).
+ *  - NE40E (NetEngine 40E V800R011, VNT 2026-12-22): `display transceiver ...` nao existe (fail-closed 422); `display arp all`,
+ *    `display cpu-usage` e `display memory-usage` sao os comandos classicos do VRP V800;
+ *  - S6730/S6720/S5732 (V200): comandos classicos (`display arp all`, `display transceiver diagnosis interface`, `display memory-usage`).
  */
 export type SshReadonlyPlatform =
   | 'HUAWEI_S6750_V600'
   | 'HUAWEI_NE8000_V800'
+  | 'HUAWEI_NE40_V800'
   | 'HUAWEI_S_V200'
   | 'HUAWEI_GENERIC'
   | 'JUNIPER_JUNOS'
@@ -89,8 +93,9 @@ export function resolveSshReadonlyPlatform(device: { vendor?: string | null; mod
   if (vendor === 'MIKROTIK_ROUTEROS') return 'MIKROTIK_ROUTEROS';
   const model = (device.model ?? '').trim().toUpperCase();
   if (/^S6750(?:-|$|\s)/.test(model)) return 'HUAWEI_S6750_V600';
+  if (/^NE40(?:E)?(?:-|$|\s)/.test(model)) return 'HUAWEI_NE40_V800';
   if (/^NE(?:8000|8\d{3}|40E|40|20)/.test(model)) return 'HUAWEI_NE8000_V800';
-  if (/^(?:S6730|S6720|S5730|S5735|S5720|S12700|S7700|S9700)/.test(model)) return 'HUAWEI_S_V200';
+  if (/^(?:S6730|S6720|S5732|S5730|S5735|S5720|S12700|S7700|S9700)/.test(model)) return 'HUAWEI_S_V200';
   return 'HUAWEI_GENERIC';
 }
 
@@ -558,6 +563,7 @@ function assertPlatformCapability(platform: SshReadonlyPlatform, operation: SshR
   const unsupported: Partial<Record<SshReadonlyPlatform, readonly SshReadonlyOperation[]>> = {
     HUAWEI_S6750_V600: ['ARP_TABLE', 'OPTICAL_TRANSCEIVERS'],
     HUAWEI_NE8000_V800: ['OPTICAL_TRANSCEIVERS'],
+    HUAWEI_NE40_V800: ['OPTICAL_TRANSCEIVERS'],
   };
   if (unsupported[platform]?.includes(operation)) {
     throw new SshReadonlyPolicyError(

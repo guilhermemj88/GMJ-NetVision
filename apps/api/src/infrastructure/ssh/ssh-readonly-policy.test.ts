@@ -378,10 +378,14 @@ describe('resolveSshReadonlyPlatform — familia/firmware por modelo (fail-close
     [{ vendor: 'Huawei', model: 'S6750-H', deviceType: 'switch' }, 'HUAWEI_S6750_V600'],
     [{ vendor: 'Huawei', model: 'NE8000 F1A', deviceType: 'router' }, 'HUAWEI_NE8000_V800'],
     [{ vendor: 'Huawei', model: 'NE8000 F1A-8H20Q', deviceType: 'router' }, 'HUAWEI_NE8000_V800'],
+    [{ vendor: 'Huawei', model: 'NE40', deviceType: 'router' }, 'HUAWEI_NE40_V800'],
+    [{ vendor: 'Huawei', model: 'NE40E-M2K-B', deviceType: 'router' }, 'HUAWEI_NE40_V800'],
     [{ vendor: 'Huawei', model: 'NE8', deviceType: 'router' }, 'HUAWEI_GENERIC'],
     [{ vendor: 'Huawei', model: 'S6730', deviceType: 'switch' }, 'HUAWEI_S_V200'],
     [{ vendor: 'Huawei', model: 'S6730-H24X6C', deviceType: 'switch' }, 'HUAWEI_S_V200'],
     [{ vendor: 'Huawei', model: 'S6720S-26Q-EI-24S-AC', deviceType: 'switch' }, 'HUAWEI_S_V200'],
+    [{ vendor: 'Huawei', model: 'S5732', deviceType: 'switch' }, 'HUAWEI_S_V200'],
+    [{ vendor: 'Huawei', model: 'S5732-H24S6Q', deviceType: 'switch' }, 'HUAWEI_S_V200'],
     [{ vendor: 'Huawei', model: '', deviceType: 'switch' }, 'HUAWEI_GENERIC'],
     [{ vendor: 'Huawei', model: 'CE6865', deviceType: 'switch' }, 'HUAWEI_GENERIC'],
     [{ vendor: 'Juniper', model: 'MX204', deviceType: 'router' }, 'JUNIPER_JUNOS'],
@@ -421,6 +425,20 @@ describe('buildSshReadonlyPlan — capacidades por plataforma (homologacao real 
     expect(arp).toEqual([{ name: 'arp', command: 'display arp all' }]);
     const resources = buildSshReadonlyPlan('HUAWEI_VRP', 'SYSTEM_RESOURCES', undefined, 'HUAWEI_NE8000_V800').sections;
     expect(resources.map((s) => s.name)).toEqual(['cpu', 'memory']);
+  });
+
+  it('NE40E V800 (VNT 2026-12-22): OPTICAL_TRANSCEIVERS -> OPERATION_NOT_SUPPORTED_FOR_PLATFORM; comandos classicos V800', () => {
+    const error = policyError(() => buildSshReadonlyPlan('HUAWEI_VRP', 'OPTICAL_TRANSCEIVERS', undefined, 'HUAWEI_NE40_V800'));
+    expect(error.code).toBe('OPERATION_NOT_SUPPORTED_FOR_PLATFORM');
+    expect(policyError(() => buildSshReadonlyPlan('HUAWEI_VRP', 'OPTICAL_TRANSCEIVERS', { interfaceName: '100GE0/3/0' }, 'HUAWEI_NE40_V800')).code).toBe(
+      'OPERATION_NOT_SUPPORTED_FOR_PLATFORM',
+    );
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'ARP_TABLE', undefined, 'HUAWEI_NE40_V800').sections).toEqual([{ name: 'arp', command: 'display arp all' }]);
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'SYSTEM_RESOURCES', undefined, 'HUAWEI_NE40_V800').sections.map((s) => s.name)).toEqual(['cpu', 'memory']);
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'ROUTING_TABLE', { prefix: '10.0.0.0/24' }, 'HUAWEI_NE40_V800').sections[0]!.command).toBe(
+      'display ip routing-table 10.0.0.0 24',
+    );
+    expect(buildSshReadonlyPlan('HUAWEI_VRP', 'INTERFACES_STATUS', undefined, 'HUAWEI_NE40_V800').sections[0]!.command).toBe('display interface brief');
   });
 
   it('S6730/S6720 V200: mantem o catalogo classico completo (17 operacoes, com parametros obrigatorios)', () => {

@@ -19,7 +19,7 @@ GATEWAY_PY="/opt/netvision-mcp-readonly/mcp_gateway.py"
 GATEWAY_CONFIG="/etc/netvision/mcp-gateway/gateway.json"
 OPERATOR_ENV="/etc/netvision/mcp-operator.env"
 ENV_FILE="/opt/GMJ-NetVision/.env"
-EXPECTED_ACTIVE_API_SHA="e2f3867ae3a1287c29a15f0af473fe8d7a83ef1e2181eef23947fbcb1b74019"
+EXPECTED_ACTIVE_API_SHA="e2f3867ae3a1287c229a15f0af473fe8d7a83ef1e2181eef23947fbcb1b74019"
 EXPECTED_ACTIVE_MCP_SHA="53d6c94065181471373ad9e2337ebf6e7a6333faa241fad4e7bb04c401cb1b4f"
 EXPECTED_ACTIVE_GATEWAY_SHA="122e6e739ab512cc93d8d68c0ae061ec875cae6e77508f30c38266f5916b1a6e"
 
