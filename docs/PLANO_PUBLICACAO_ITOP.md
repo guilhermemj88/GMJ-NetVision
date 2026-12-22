@@ -4,7 +4,7 @@
 **Base:** diagnostico somente leitura [`DIAGNOSTICO_ITOP_20261221.md`](./DIAGNOSTICO_ITOP_20261221.md) e plano geral [`PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md`](./PLANO_IMPLANTACAO_IMPLANTAR_ITOP.md) (Fase B executada).
 **Status:** PLANO — **nada sera publicado na ITOP sem aprovacao especifica (Gate 3)**. Nenhuma alteracao foi feita na ITOP nesta etapa.
 
-**Atualizacao 2026-12-22:** preparacao da VNT retomada apos o backport PPPoE (`vnt-pppoe-20261221T225530Z`); reconciliacao detalhada de migrations ITOP x consolidado consolidada na secao 11 e no plano da VNT [`PLANO_CONVERGENCIA_VNT_20261222.md`](./PLANO_CONVERGENCIA_VNT_20261222.md). Gates G1–G3 continuam pendentes; nada foi alterado na ITOP.
+**Atualizacao 2026-12-22 (2):** VNT com backport SSH READ-ONLY **publicado e homologado** (`vnt-ssh-readonly-20261222T014810Z` / `mcp-ssh-readonly-20261222T014810Z`: MCP 65, Hermes 34, tunel 33, conta `svc-mcp-operator`, janela 60 min GO com ressalvas; ver [`PUBLICACAO_SSH_READONLY_VNT_20261222.md`](./PUBLICACAO_SSH_READONLY_VNT_20261222.md)). O catalogo consolidado recebeu `cb51251b` (NE40E → `HUAWEI_NE40_V800` com optica 422; S5732 → `HUAWEI_S_V200`), com evidencia real VNT que tambem serve a ITOP (`NE40E-M2K-B` homologado na VNT para comandos classicos; S5732 10/10 OK). A preparacao da ITOP e **retomada** a partir deste ponto (Gate 1 offline: incorporar `feature/vsi-ldp-discovery`/`BGP_TRANSIT` e reconciliar migrations no consolidado; nada publicado ou alterado na ITOP). Reconciliacao de migrations na secao 11 e no plano da VNT [`PLANO_CONVERGENCIA_VNT_20261222.md`](./PLANO_CONVERGENCIA_VNT_20261222.md). Gates G1–G3 continuam pendentes.
 
 ## 1. Objetivo
 

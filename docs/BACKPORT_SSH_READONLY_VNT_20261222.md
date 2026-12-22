@@ -1,7 +1,7 @@
 # VNT — backport do SSH READ-ONLY (ssh_read_host) sem migrations
 
 **Data:** 2026-12-22  
-**Status:** **PREPARADO — NADA PUBLICADO, NENHUM SERVIÇO REINICIADO, NENHUMA MIGRATION EXECUTADA**  
+**Status:** **PREPARAÇÃO HISTÓRICA — BACKPORT PUBLICADO E HOMOLOGADO EM 2026-12-22 01:48 UTC**; resultados reais em [PUBLICACAO_SSH_READONLY_VNT_20261222.md](./PUBLICACAO_SSH_READONLY_VNT_20261222.md). Este documento registra a viabilidade e o desenho aprovados antes da publicação. **Resultado real:** NE40 `OPTICAL_TRANSCEIVERS` nao suportada (200 parcial na VNT; 422 no consolidado `cb51251b`), S5732 10/10 OK, ROUTING_TABLE sem prefixo com timeout em rota cheia (prefixo OK).  
 **Escopo:** VNT exclusivamente. IMPLANTAR, ITOP e SPEEDYWAY não são alteradas. A preparação da ITOP segue o [PLANO_PUBLICACAO_ITOP.md](./PLANO_PUBLICACAO_ITOP.md) sem mudanças.  
 **Contexto:** [PLANO_CONVERGENCIA_VNT_20261222.md](./PLANO_CONVERGENCIA_VNT_20261222.md), [DIAGNOSTICO_VNT_SSH_READONLY_20261221.md](./DIAGNOSTICO_VNT_SSH_READONLY_20261221.md), [PUBLICACAO_PPPOE_VNT_20261221.md](./PUBLICACAO_PPPOE_VNT_20261221.md).  
 **Artefatos:** [deploy/vnt-backport-ssh-readonly/](../deploy/vnt-backport-ssh-readonly/README.md).
